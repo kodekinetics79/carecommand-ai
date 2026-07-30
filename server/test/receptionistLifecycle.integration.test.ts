@@ -68,7 +68,7 @@ describe('receptionist inbound-call lifecycle (event webhook)', () => {
       event: 'call_analyzed',
       call: {
         call_id: callId, from_number: caller, direction: 'inbound', recording_url: 'https://recordings.test/abc', duration_ms: 125_000,
-        call_analysis: { call_summary: 'Patient booked a cleaning.', user_sentiment: 'Positive', custom_analysis_data: { outcome: 'BOOKED', first_name: 'Jane', appointment_date: '2030-02-02', appointment_time: '10:00' } },
+        call_analysis: { call_summary: 'Patient booked a cleaning.', user_sentiment: 'Positive', custom_analysis_data: { outcome: 'BOOKED', recording_consent: 'GRANTED', first_name: 'Jane', appointment_date: '2030-02-02', appointment_time: '10:00' } },
       },
     };
     expect((await webhook(t.clinicId, analyzed)).statusCode).toBe(200);

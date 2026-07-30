@@ -7,7 +7,7 @@ import { runWithTenantContext } from '../../server/lib/tenantContext';
 import { generatePasswordHash } from '../../server/lib/security';
 import { recomputeEntitlements } from '../../server/lib/entitlements';
 
-const API = 'http://127.0.0.1:3201';
+const API = 'http://127.0.0.1:43201';
 const OUTBOX = '.playwright/portal-outbox.jsonl';
 const STAFF_PASSWORD = 'E2E-Staff-Pw-123!';
 const STRIPE_SECRET = 'whsec_pw_e2e';
@@ -120,15 +120,17 @@ async function seedGoldenData(projectName: string): Promise<GoldenData> {
   };
 }
 
-async function latestPortalToken() {
+async function latestPortalToken(tenantId: string) {
+  const matchingTokens = async () => {
+    const raw = await readFile(OUTBOX, 'utf8').catch(() => '');
+    return raw.trim().split('\n').filter(Boolean)
+      .map(line => JSON.parse(line) as { tenantId: string; token: string })
+      .filter(event => event.tenantId === tenantId);
+  };
   await expect
-    .poll(async () => {
-      const raw = await readFile(OUTBOX, 'utf8').catch(() => '');
-      return raw.trim().split('\n').filter(Boolean).length;
-    })
+    .poll(async () => (await matchingTokens()).length)
     .toBeGreaterThan(0);
-  const raw = await readFile(OUTBOX, 'utf8');
-  return JSON.parse(raw.trim().split('\n').at(-1)!) as { token: string };
+  return (await matchingTokens()).at(-1)!;
 }
 
 async function loginPatient(page: Page, data: GoldenData) {
@@ -137,7 +139,7 @@ async function loginPatient(page: Page, data: GoldenData) {
   await page.getByLabel('Email').fill(data.patientEmail);
   await page.getByRole('button', { name: 'Send sign-in link' }).click();
   await expect(page.getByText('Enter your link code')).toBeVisible();
-  const outbox = await latestPortalToken();
+  const outbox = await latestPortalToken(data.tenantId);
   await page.getByLabel('Sign-in code').fill(outbox.token);
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByText(/Hi Avery/)).toBeVisible();
@@ -151,6 +153,56 @@ async function loginStaff(page: Page, data: GoldenData) {
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByText('CareCommand AI').first()).toBeVisible();
 }
+
+async function openStaffSection(page: Page, name: string) {
+  const mobileNavigation = page.getByRole('button', { name: 'Open navigation' });
+  if (await mobileNavigation.isVisible()) await mobileNavigation.click();
+  await page.getByRole('link', { name, exact: true }).click();
+}
+
+test.describe('staff authentication and accessibility contract', () => {
+  test('preserves a deep link across login and reload, supports keyboard login, then logs out', async ({ page }, testInfo) => {
+    const data = await seedGoldenData(`auth-${testInfo.project.name}`);
+    try {
+      await page.goto('/patients');
+      await expect(page).toHaveURL(/\/login$/);
+
+      const email = page.getByLabel('Email');
+      const password = page.getByRole('textbox', { name: /Password/ });
+      await expect(email).toBeVisible();
+      await expect(password).toBeVisible();
+
+      // Keyboard-only form completion and submission.
+      await email.focus();
+      await page.keyboard.type(data.staffEmail);
+      await password.focus();
+      await page.keyboard.type(STAFF_PASSWORD);
+      const submit = page.getByRole('button', { name: /^Sign in$/i });
+      await submit.focus();
+      await page.keyboard.press('Enter');
+
+      await expect(page).toHaveURL(/\/patients$/);
+      await expect(page.getByRole('main', { name: 'Clinic workspace' })).toBeVisible();
+      await expect(page.getByRole('navigation').first()).toBeVisible();
+      await expect(page.locator('img:not([alt])')).toHaveCount(0);
+      await expect(page.locator('button a, a button')).toHaveCount(0);
+
+      await page.reload();
+      await expect(page).toHaveURL(/\/patients$/);
+      await expect(page.getByRole('main', { name: 'Clinic workspace' })).toBeVisible();
+
+      const accountMenu = page.getByRole('banner').getByRole('button', { name: /Account menu for E2E Admin/i });
+      await accountMenu.click();
+      await page.getByRole('button', { name: 'Sign out' }).click();
+      await expect(page).toHaveURL(/\/login$/);
+
+      await page.goto('/patients');
+      await expect(page).toHaveURL(/\/login$/);
+    } finally {
+      await db.tenant.delete({ where: { id: data.tenantId } }).catch(() => {});
+    }
+  });
+});
 
 test.describe.serial('production-style browser golden journey', () => {
   let data: GoldenData;
@@ -169,6 +221,10 @@ test.describe.serial('production-style browser golden journey', () => {
   });
 
   test('patient books a real slot, updates insurance, and staff sees the result', async ({ page, context, request }, testInfo) => {
+    // This deliberately spans patient booking, staff payment, webhook payment,
+    // and clinical monitoring in two browser tabs. Keep the stricter global
+    // timeout for focused tests while allowing this comprehensive gate 3x.
+    test.slow();
     const consoleErrors: string[] = [];
     const failedRequests: string[] = [];
     const watch = (p: Page) => {
@@ -209,7 +265,7 @@ test.describe.serial('production-style browser golden journey', () => {
     const staffPage = await context.newPage();
     watch(staffPage);
     await loginStaff(staffPage, data);
-    await staffPage.getByRole('link', { name: 'Scheduling' }).click();
+    await openStaffSection(staffPage, 'Scheduling');
     await staffPage.getByRole('button', { name: 'Tomorrow', exact: true }).click();
     const apptRow = staffPage.locator(`[data-appointment-id="${appointment.id}"]`);
     await expect(apptRow).toBeVisible();
@@ -249,9 +305,9 @@ test.describe.serial('production-style browser golden journey', () => {
     });
     expect(await replay.json()).toMatchObject({ duplicate: true });
 
-    await staffPage.getByRole('link', { name: 'Patients' }).click();
-    await expect(staffPage.getByText('Avery Pilot')).toBeVisible();
-    await staffPage.getByRole('link', { name: 'Remote Monitoring' }).click();
+    await openStaffSection(staffPage, 'Patients');
+    await expect(staffPage.getByText('Avery Pilot').first()).toBeVisible();
+    await openStaffSection(staffPage, 'Remote Monitoring');
 
     const ingest = await request.post(`${API}/v1/monitoring/readings/ingest`, {
       headers: { authorization: `Bearer ${await staffToken(data)}`, 'content-type': 'application/json' },

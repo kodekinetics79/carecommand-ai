@@ -157,6 +157,9 @@ model Tenant {
   receptionistAppointmentRequests ReceptionistAppointmentRequest[]
   receptionistCallLogs ReceptionistCallLog[]
   receptionistOptOuts ReceptionistOptOut[]
+  receptionistRecordingConsentEvents ReceptionistRecordingConsentEvent[]
+  receptionistArtifactLifecycleEvents ReceptionistArtifactLifecycleEvent[]
+  receptionistCallLegalHolds ReceptionistCallLegalHold[]
   passwordResetTokens PasswordResetToken[]
   complianceFrameworks ComplianceFramework[]
   complianceControls ComplianceControl[]
@@ -858,6 +861,9 @@ model PatientInsurancePolicy {
   relationship         String?
   subscriberName       String?
   payerReference       String?
+  coverageOrder        Int      @default(1) // 1 = primary, 2 = secondary; ordered benefits coordination
+  effectiveFrom        DateTime @default(now())
+  effectiveTo          DateTime?
   verificationStatus   String   @default("pending")
   active               Boolean  @default(true)
   verifiedAt           DateTime?
@@ -871,6 +877,7 @@ model PatientInsurancePolicy {
 
   @@index([tenantId, branchId, active])
   @@index([tenantId, patientId, active])
+  @@index([tenantId, patientId, coverageOrder, effectiveFrom, effectiveTo])
 }
 
 model EligibilityVerification {
@@ -1378,6 +1385,32 @@ enum ReceptionistOptOutChannel {
   ALL
 }
 
+enum ReceptionistRecordingConsentStatus {
+  UNDETERMINED
+  GRANTED
+  REFUSED
+  WITHDRAWN
+}
+
+enum ReceptionistCallArtifactType {
+  RECORDING
+  TRANSCRIPT
+}
+
+enum ReceptionistArtifactLifecycleAction {
+  RETENTION_SCHEDULED
+  PURGE_REQUESTED
+  PURGED
+  VENDOR_DELETE_REQUESTED
+  VENDOR_DELETE_CONFIRMED
+  VENDOR_DELETE_FAILED
+}
+
+enum ReceptionistLegalHoldStatus {
+  ACTIVE
+  RELEASED
+}
+
 model ReceptionistClinic {
   id                   String   @id @default(uuid()) @db.Uuid
   tenantId             String   @db.Uuid
@@ -1535,6 +1568,13 @@ model ReceptionistCallLog {
   durationSeconds   Int                     @default(0)
   recordingUrl      String?
   transcriptSummary String?
+  recordingConsentStatus ReceptionistRecordingConsentStatus @default(UNDETERMINED)
+  recordingConsentAt DateTime?
+  recordingRetentionExpiresAt DateTime?
+  transcriptRetentionExpiresAt DateTime?
+  recordingPurgedAt DateTime?
+  transcriptPurgedAt DateTime?
+  vendorDeletionConfirmedAt DateTime?
   sentiment         String?
   startedAt         DateTime?
   endedAt           DateTime?
@@ -1546,9 +1586,77 @@ model ReceptionistCallLog {
   clinic            ReceptionistClinic?   @relation(fields: [clinicId], references: [id], onDelete: SetNull)
   campaign          ReceptionistCampaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
   outboundCampaign  ReceptionistOutboundCampaign? @relation(fields: [outboundCampaignId], references: [id], onDelete: SetNull)
+  recordingConsentEvents ReceptionistRecordingConsentEvent[]
+  artifactLifecycleEvents ReceptionistArtifactLifecycleEvent[]
+  legalHolds ReceptionistCallLegalHold[]
 
   @@index([tenantId, outcome, createdAt])
   @@index([outboundCampaignId])
+  @@index([tenantId, recordingRetentionExpiresAt])
+  @@index([tenantId, transcriptRetentionExpiresAt])
+}
+
+// Append-only recording decisions. Database triggers reject UPDATE and DELETE.
+model ReceptionistRecordingConsentEvent {
+  id                     String @id @default(uuid()) @db.Uuid
+  tenantId               String @db.Uuid
+  callLogId              String @db.Uuid
+  decision               ReceptionistRecordingConsentStatus
+  source                 String
+  policyVersion          String
+  disclosureTextHash     String
+  jurisdiction           String?
+  providerStorageSetting String
+  idempotencyKey         String
+  occurredAt             DateTime @default(now())
+  createdAt              DateTime @default(now())
+  tenant                 Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  callLog                ReceptionistCallLog @relation(fields: [callLogId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, callLogId, occurredAt])
+}
+
+// Append-only operational evidence; never store transcript/disclosure text here.
+model ReceptionistArtifactLifecycleEvent {
+  id                String @id @default(uuid()) @db.Uuid
+  tenantId          String @db.Uuid
+  callLogId         String @db.Uuid
+  artifactType      ReceptionistCallArtifactType
+  action            ReceptionistArtifactLifecycleAction
+  provider          String?
+  providerRequestId String?
+  errorCode         String?
+  metadata          Json?
+  occurredAt        DateTime @default(now())
+  tenant            Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  callLog           ReceptionistCallLog @relation(fields: [callLogId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, callLogId, occurredAt])
+  @@index([tenantId, action, occurredAt])
+}
+
+model ReceptionistCallLegalHold {
+  id               String @id @default(uuid()) @db.Uuid
+  tenantId         String @db.Uuid
+  callLogId        String @db.Uuid
+  // Null scope holds every artifact for the call.
+  scope            ReceptionistCallArtifactType?
+  reason           String
+  authority        String
+  status           ReceptionistLegalHoldStatus @default(ACTIVE)
+  placedByUserId   String? @db.Uuid
+  placedAt         DateTime @default(now())
+  releasedByUserId String? @db.Uuid
+  releasedAt       DateTime?
+  releaseReason    String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  tenant           Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  callLog          ReceptionistCallLog @relation(fields: [callLogId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, callLogId, status])
+  @@index([tenantId, status, placedAt])
 }
 
 model ReceptionistOptOut {

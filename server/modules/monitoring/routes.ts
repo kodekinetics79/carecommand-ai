@@ -160,7 +160,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     return alert;
   }
 
-  app.patch('/alerts/:id/acknowledge', async request => {
+  app.patch('/alerts/:id/acknowledge', { preHandler: writeRoles }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const alert = await loadAlert(request, id);
     if (alert.branchId) assertBranchAccess(request, alert.branchId);
@@ -169,7 +169,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     return updated;
   });
 
-  app.patch('/alerts/:id/assign', async request => {
+  app.patch('/alerts/:id/assign', { preHandler: writeRoles }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const { assignedToUserId } = z.object({ assignedToUserId: uuid }).parse(request.body);
     const alert = await loadAlert(request, id);
@@ -181,7 +181,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     return { ...updated, assignedToName: assignee.displayName };
   });
 
-  app.patch('/alerts/:id/resolve', async request => {
+  app.patch('/alerts/:id/resolve', { preHandler: writeRoles }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const { note } = z.object({ note: z.string().trim().max(500).optional() }).parse(request.body ?? {});
     const alert = await loadAlert(request, id);

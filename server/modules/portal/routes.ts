@@ -3,7 +3,12 @@ import { z } from 'zod';
 import { db } from '../../lib/db';
 import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
 import { publicView, submitSection, submitPacket, readinessScore } from '../../lib/intake';
-import { computeProviderSlots, findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, unmetPreVisitRequirements } from '../../lib/scheduling';
+import { computeProviderSlots, findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements } from '../../lib/scheduling';
+import { handleAppointmentCancellationDeposit, evaluateDepositForAppointment } from '../../lib/deposits';
+
+// Appointment states a patient can still act on from the portal. COMPLETED /
+// ARRIVED / NO_SHOW are terminal-for-the-patient (staff-only from here on).
+const PATIENT_MUTABLE_STATUSES = ['CONFIRMED', 'RISKY', 'WAITLIST'] as const;
 
 const n = (v: unknown): number => typeof v === 'object' && v !== null && 'toString' in v ? Number(v) : Number(v) || 0;
 
@@ -135,10 +140,12 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.get('/booking/providers/:providerId/slots', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
     const { providerId } = z.object({ providerId: z.string().uuid() }).parse(request.params);
-    const { date, durationMin } = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), durationMin: z.coerce.number().int().min(5).max(240).optional() }).parse(request.query);
+    const { date, durationMin, serviceCatalogItemId, service: serviceName } = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), durationMin: z.coerce.number().int().min(5).max(240).optional(), serviceCatalogItemId: z.string().uuid().optional(), service: z.string().trim().max(160).optional() }).parse(request.query);
     const provider = await loadBookableProvider(tenantId, patientId, providerId);
     if (!provider) return reply.code(404).send({ error: 'not_found' });
-    const slots = await computeProviderSlots({ tenantId, providerProfileId: providerId, dateISO: date, durationMin });
+    const service = await resolveSchedulingService({ tenantId, serviceCatalogItemId, service: serviceName, fallbackDurationMin: durationMin });
+    if (!service) return reply.code(400).send({ error: 'invalid_service' });
+    const slots = await computeProviderSlots({ tenantId, providerProfileId: providerId, dateISO: date, durationMin: service.durationMin });
     return { providerId, date, slots: slots.map(s => ({ startsAt: s.startsAt.toISOString(), endsAt: s.endsAt.toISOString() })) };
   });
 
@@ -147,12 +154,15 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const { providerId } = z.object({ providerId: z.string().uuid() }).parse(request.params);
     const body = z.object({
       startsAt: z.coerce.date(),
-      durationMin: z.number().int().min(5).max(240).default(30),
+      durationMin: z.number().int().min(5).max(240).optional(),
+      serviceCatalogItemId: z.string().uuid().optional(),
       reason: z.string().trim().min(2).max(160),
       channel: z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']).default('EMAIL'),
     }).parse(request.body);
     const provider = await loadBookableProvider(tenantId, patientId, providerId);
     if (!provider) return reply.code(404).send({ error: 'not_found' });
+    const service = await resolveSchedulingService({ tenantId, serviceCatalogItemId: body.serviceCatalogItemId, service: body.reason, fallbackDurationMin: body.durationMin });
+    if (!service) return reply.code(400).send({ error: 'invalid_service', message: 'Select an active service before booking.' });
 
     // Per-tenant self-scheduling policy: toggle, booking horizon/notice, and
     // pre-visit requirement gates — all backend-enforced.
@@ -174,17 +184,17 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       return reply.code(422).send({ error: 'pre_visit_requirements_unmet', unmet, message: 'Please complete the required pre-visit steps before booking.' });
     }
 
-    const endsAt = new Date(body.startsAt.getTime() + body.durationMin * 60_000);
+    const endsAt = new Date(body.startsAt.getTime() + service.durationMin * 60_000);
 
     // DB exclusion constraint is the final guard if a concurrent booking races
     // past the in-transaction conflict check.
     let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> } | { appointment: Awaited<ReturnType<typeof db.appointment.create>> };
     try {
       result = await db.$transaction(async tx => {
-        const conflict = await findSlotConflict({ tenantId, providerProfileId: providerId, startsAt: body.startsAt, durationMin: body.durationMin }, tx);
+        const conflict = await findSlotConflict({ tenantId, providerProfileId: providerId, startsAt: body.startsAt, durationMin: service.durationMin }, tx);
         if (conflict) return { conflict } as const;
         const appointment = await tx.appointment.create({
-          data: { tenantId, branchId: provider.branchId, patientId, providerProfileId: providerId, providerRef: providerId, service: body.reason, startsAt: body.startsAt, endsAt, status: 'CONFIRMED', channel: body.channel },
+          data: { tenantId, branchId: provider.branchId, patientId, providerProfileId: providerId, providerRef: providerId, service: service.name, serviceCatalogItemId: service.id, startsAt: body.startsAt, endsAt, status: 'CONFIRMED', channel: body.channel },
         });
         return { appointment } as const;
       });
@@ -196,6 +206,104 @@ export const portalRoutes: FastifyPluginAsync = async app => {
 
     await portalAudit(tenantId, 'portal.appointment.booked', result.appointment.id, request, { providerId }, { critical: true });
     return reply.code(201).send(safeAppt(result.appointment));
+  });
+
+  // ===== Self cancel / reschedule =========================================
+  // The patient acts on THEIR OWN appointment only. Ownership is enforced by a
+  // findFirst scoped to BOTH the session tenantId AND patientId — a 404 (never a
+  // 403) is returned otherwise, so one patient can never confirm the existence
+  // of, or touch, another patient's appointment. The clinic SchedulingPolicy's
+  // min-notice window bounds how late a self-service change is allowed; deposits
+  // reuse the same staff-path helpers (void unpaid, flag paid for MANUAL refund —
+  // never a faked refund).
+
+  app.post('/appointments/:id/cancel', async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const { tenantId, patientId } = request.portal!;
+    const body = z.object({ reason: z.string().trim().max(240).optional() }).parse(request.body ?? {});
+    // STRICT ownership: must belong to this patient AND tenant, or 404.
+    const appt = await db.appointment.findFirst({ where: { id, tenantId, patientId, deletedAt: null } });
+    if (!appt) return reply.code(404).send({ error: 'not_found' });
+    if (appt.status === 'CANCELED') return { id, status: 'CANCELED', deduped: true }; // idempotent
+    if (!PATIENT_MUTABLE_STATUSES.includes(appt.status as (typeof PATIENT_MUTABLE_STATUSES)[number])) {
+      return reply.code(409).send({ error: 'not_cancellable', message: 'This appointment can no longer be changed online. Please contact the clinic.' });
+    }
+
+    // Min-notice window: a patient may not self-cancel inside the clinic's notice window.
+    const policy = await getSchedulingPolicy(tenantId);
+    if (policy.minNoticeHours > 0 && Date.now() > appt.startsAt.getTime() - policy.minNoticeHours * 3600_000) {
+      return reply.code(422).send({ error: 'too_late_to_cancel', message: `Cancellations require at least ${policy.minNoticeHours} hours notice. Please contact the clinic to cancel.` });
+    }
+
+    await db.appointment.update({ where: { id }, data: { status: 'CANCELED' } });
+    // Void unpaid deposit requirements; paid ones are flagged for MANUAL refund
+    // (staff path helper — no money movement, never a faked refund).
+    const deposit = await handleAppointmentCancellationDeposit(tenantId, id, null);
+    await portalAudit(tenantId, 'portal.appointment.cancelled', id, request, { reason: body.reason ?? null, needsManualRefund: deposit.needsManualRefund }, { critical: true });
+    return { id, status: 'CANCELED', deposit: { needsManualRefund: deposit.needsManualRefund } };
+  });
+
+  app.post('/appointments/:id/reschedule', async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const { tenantId, patientId } = request.portal!;
+    const body = z.object({ startsAt: z.coerce.date(), durationMin: z.number().int().min(5).max(240).optional() }).parse(request.body);
+    // STRICT ownership: must belong to this patient AND tenant, or 404.
+    const appt = await db.appointment.findFirst({ where: { id, tenantId, patientId, deletedAt: null } });
+    if (!appt) return reply.code(404).send({ error: 'not_found' });
+    if (appt.status === 'CANCELED') return reply.code(409).send({ error: 'not_reschedulable', message: 'A cancelled appointment cannot be rescheduled. Please book a new time.' });
+    if (!PATIENT_MUTABLE_STATUSES.includes(appt.status as (typeof PATIENT_MUTABLE_STATUSES)[number])) {
+      return reply.code(409).send({ error: 'not_reschedulable', message: 'This appointment can no longer be changed online. Please contact the clinic.' });
+    }
+
+    const policy = await getSchedulingPolicy(tenantId);
+    if (!policy.selfBookEnabled) return reply.code(403).send({ error: 'self_book_disabled', message: 'Online self-scheduling is not available at this clinic.' });
+
+    const now = Date.now();
+    // Moving an imminent appointment inside the notice window is a staff action.
+    if (policy.minNoticeHours > 0 && now > appt.startsAt.getTime() - policy.minNoticeHours * 3600_000) {
+      return reply.code(422).send({ error: 'too_late_to_reschedule', message: `Changes require at least ${policy.minNoticeHours} hours notice. Please contact the clinic.` });
+    }
+    // The NEW time respects the same notice/horizon gates as a fresh booking.
+    if (body.startsAt.getTime() < now + policy.minNoticeHours * 3600_000) {
+      return reply.code(400).send({ error: 'too_soon', message: `Bookings require at least ${policy.minNoticeHours} hours notice.` });
+    }
+    if (body.startsAt > new Date(now + policy.maxHorizonDays * 86400000)) {
+      return reply.code(400).send({ error: 'too_far_out', message: `Bookings are limited to the next ${policy.maxHorizonDays} days.` });
+    }
+
+    const service = await resolveSchedulingService({ tenantId, serviceCatalogItemId: appt.serviceCatalogItemId, service: appt.service, fallbackDurationMin: body.durationMin ?? Math.max(5, Math.round((appt.endsAt.getTime() - appt.startsAt.getTime()) / 60_000)) });
+    if (!service) return reply.code(409).send({ error: 'invalid_service', message: 'This service must be reviewed by staff before rescheduling.' });
+    const durationMin = service.durationMin;
+    const endsAt = new Date(body.startsAt.getTime() + durationMin * 60_000);
+
+    // Conflict-safe move: in-transaction check excludes self; the DB exclusion
+    // constraint is the final guard against a concurrent booking racing in.
+    let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> } | { appointment: Awaited<ReturnType<typeof db.appointment.update>> };
+    try {
+      result = await db.$transaction(async tx => {
+        if (appt.providerProfileId) {
+          const conflict = await findSlotConflict({ tenantId, providerProfileId: appt.providerProfileId, startsAt: body.startsAt, durationMin, excludeAppointmentId: appt.id }, tx);
+          if (conflict) return { conflict } as const;
+        }
+        const appointment = await tx.appointment.update({ where: { id }, data: { startsAt: body.startsAt, endsAt, service: service.name, serviceCatalogItemId: service.id, status: appt.status } });
+        return { appointment } as const;
+      });
+    } catch (error) {
+      if (isDoubleBookConflictError(error)) return reply.code(409).send({ error: 'slot_unavailable', reason: 'already_booked', message: 'That time is no longer available. Please pick another.' });
+      throw error;
+    }
+    if ('conflict' in result) {
+      const message = result.conflict === 'outside_availability' ? 'That time is outside the provider\'s available hours. Please pick another.'
+        : result.conflict === 'in_past' ? 'That time is in the past. Please pick a future time.'
+        : 'That time is no longer available. Please pick another.';
+      return reply.code(409).send({ error: 'slot_unavailable', reason: result.conflict, message });
+    }
+
+    // Idempotently re-evaluate the deposit (never duplicated) — best-effort.
+    try { await evaluateDepositForAppointment(tenantId, id, { actorUserId: null }); }
+    catch (err) { request.log.error({ err }, 'portal reschedule deposit re-eval failed'); }
+    await portalAudit(tenantId, 'portal.appointment.rescheduled', id, request, { startsAt: body.startsAt.toISOString() }, { critical: true });
+    return safeAppt(result.appointment);
   });
 
   // ===== Intake (reuse the Patient Intake engine) ========================
@@ -266,13 +374,24 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   // ===== Payments & estimates (never settle from portal) =================
   app.get('/payments', async request => {
     const { tenantId, patientId } = request.portal!;
-    const rows = await db.paymentRequest.findMany({ where: { tenantId, patientId }, orderBy: { createdAt: 'desc' }, take: 30, select: { id: true, amount: true, currency: true, status: true, reason: true, publicToken: true, linkExpiresAt: true, dueAt: true } });
-    return rows.map(p => ({
-      id: p.id, amount: n(p.amount), currency: p.currency, status: p.status, reason: p.reason,
-      // Existing tokenized public link only (never a new/faked link).
-      payLink: p.publicToken && (!p.linkExpiresAt || p.linkExpiresAt > new Date()) ? `/public/checkout/${p.publicToken}` : null,
-      dueAt: p.dueAt?.toISOString() ?? null,
-    }));
+    const rows = await db.paymentRequest.findMany({ where: { tenantId, patientId }, orderBy: { createdAt: 'desc' }, take: 30, select: { id: true, amount: true, currency: true, status: true, reason: true, paymentUrl: true, publicToken: true, linkExpiresAt: true, dueAt: true } });
+    const now = new Date();
+    return rows.map(p => {
+      const live = !p.linkExpiresAt || p.linkExpiresAt > now;
+      const settled = p.status === 'collected' || p.status === 'paid';
+      // The REAL, provider-hosted checkout page (absolute Stripe/mock URL the
+      // provider returned). We never fabricate a link: when none exists (mock/
+      // unconfigured or expired), payLink is null and the UI shows an honest
+      // "not available — contact clinic" state instead of a dead 404.
+      const payLink = !settled && live && p.paymentUrl ? p.paymentUrl : null;
+      return {
+        id: p.id, amount: n(p.amount), currency: p.currency, status: p.status, reason: p.reason,
+        payLink,
+        // True when a balance is owed but no usable link exists yet (honest CTA).
+        payLinkUnavailable: !settled && !payLink,
+        dueAt: p.dueAt?.toISOString() ?? null,
+      };
+    });
   });
   app.get('/estimates', async request => {
     const { tenantId, patientId } = request.portal!;

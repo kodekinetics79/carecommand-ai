@@ -110,7 +110,7 @@ npm run dev:all
 
 - Frontend: `http://localhost:12000`
 - API: `http://localhost:3001`
-- API docs: `http://localhost:3001/docs`
+- OpenAPI document (development only): `http://localhost:3001/docs/json`
 - Readiness probe: `http://localhost:3001/health/ready`
 - Local development login:
   - Email: `admin@carecommand.ai`

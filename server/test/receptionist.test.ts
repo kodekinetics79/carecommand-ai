@@ -10,7 +10,10 @@ async function makeTenant() {
   const id = randomUUID();
   await db.tenant.create({ data: { id, name: `rt-${id.slice(0, 6)}`, slug: `rt-${id.slice(0, 8)}` } });
   tenants.push(id);
-  await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'X' } });
+  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'X', timezone: 'UTC' } });
+  const user = await db.user.create({ data: { tenantId: id, role: 'PROVIDER', active: true, email: `pv-${id.slice(0, 8)}@rt.test`, displayName: 'Provider' } });
+  const provider = await db.providerProfile.create({ data: { tenantId: id, branchId: branch.id, userId: user.id, specialty: 'General' } });
+  await db.providerAvailability.createMany({ data: Array.from({ length: 7 }, (_, dayOfWeek) => ({ tenantId: id, branchId: branch.id, providerProfileId: provider.id, dayOfWeek, startMinute: 540, endMinute: 1020, slotMinutes: 30 })) });
   return id;
 }
 const futureDate = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);

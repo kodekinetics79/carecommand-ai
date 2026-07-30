@@ -48,10 +48,13 @@ async function makeTenant(planKey: 'enterprise' | 'starter') {
   await recomputeEntitlements(id);
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
   const patient = await db.patient.create({ data: { tenantId: id, branchId: branch.id, firstName: 'IT', lastName: 'Patient', lifecycleStage: 'NEW' } });
+  const payer = await db.insurancePayer.create({ data: { tenantId: id, name: 'Aetna', sourceProvider: 'stedi' } });
+  const activePolicy = await db.patientInsurancePolicy.create({ data: { tenantId: id, branchId: branch.id, patientId: patient.id, payerId: payer.id, planName: 'PPO', memberId: 'AET-110293', coverageOrder: 1 } });
+  const inactivePolicy = await db.patientInsurancePolicy.create({ data: { tenantId: id, branchId: branch.id, patientId: patient.id, payerId: payer.id, planName: 'Secondary', memberId: 'AET-1100', coverageOrder: 2 } });
   // Real users — the auth plugin derives the role from the DB user, not the token.
   const adminUser = await db.user.create({ data: { tenantId: id, role: 'ADMIN', active: true, email: `a-${id.slice(0, 8)}@it.test`, displayName: 'Admin' } });
   const providerUser = await db.user.create({ data: { tenantId: id, role: 'PROVIDER', active: true, email: `p-${id.slice(0, 8)}@it.test`, displayName: 'Provider' } });
-  return { id, branchId: branch.id, patientId: patient.id, adminUserId: adminUser.id, providerUserId: providerUser.id };
+  return { id, branchId: branch.id, patientId: patient.id, activePolicyId: activePolicy.id, inactivePolicyId: inactivePolicy.id, adminUserId: adminUser.id, providerUserId: providerUser.id };
 }
 const tok = (tenantId: string, userId: string) => app.jwt.sign({ userId, tenantId, type: 'access' });
 const auth = (t: string, ip = '203.0.113.1') => ({ authorization: `Bearer ${t}`, 'x-forwarded-for': ip });
@@ -91,11 +94,11 @@ describe('insurance provider registry + eligibility (integration)', () => {
     const admin = tok(t.id, t.adminUserId);
     await app.inject({ method: 'POST', url: '/v1/insurance/providers/stedi/configure', headers: auth(admin), payload: { mode: 'sandbox', config: {} } });
 
-    const active = JSON.parse((await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(admin), payload: { patientId: t.patientId, payerName: 'Aetna', memberId: 'AET-110293' } })).body);
+    const active = JSON.parse((await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(admin), payload: { patientId: t.patientId, policyId: t.activePolicyId, payerName: 'Aetna', memberId: 'AET-110293' } })).body);
     expect(active.status).toBe('ACTIVE');
     expect(active.maskedMemberId).toBe('••••0293');
 
-    const inactive = JSON.parse((await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(admin), payload: { patientId: t.patientId, payerName: 'Aetna', memberId: 'AET-1100' } })).body);
+    const inactive = JSON.parse((await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(admin), payload: { patientId: t.patientId, policyId: t.inactivePolicyId, payerName: 'Aetna', memberId: 'AET-1100' } })).body);
     expect(inactive.status).toBe('INACTIVE');
 
     const history = JSON.parse((await app.inject({ method: 'GET', url: '/v1/insurance/eligibility/history', headers: auth(admin) })).body);
@@ -119,7 +122,7 @@ describe('insurance provider registry + eligibility (integration)', () => {
     const b = await makeTenant('enterprise');
     const aAdmin = tok(a.id, a.adminUserId);
     await app.inject({ method: 'POST', url: '/v1/insurance/providers/stedi/configure', headers: auth(aAdmin), payload: { mode: 'sandbox', config: {} } });
-    await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(aAdmin), payload: { patientId: a.patientId, payerName: 'Aetna', memberId: 'AET-110293' } });
+    await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(aAdmin), payload: { patientId: a.patientId, policyId: a.activePolicyId, payerName: 'Aetna', memberId: 'AET-110293' } });
 
     const aHistory = JSON.parse((await app.inject({ method: 'GET', url: '/v1/insurance/eligibility/history', headers: auth(aAdmin) })).body);
     expect(aHistory.length).toBe(1);

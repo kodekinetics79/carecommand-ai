@@ -33,8 +33,14 @@ export interface PortalRequest { id: string; service: string | null; requestedDa
 export interface PortalBookingProvider { id: string; name: string; specialty: string | null; rating: number; reviewCount: number }
 export interface PortalBookingSlot { startsAt: string; endsAt: string }
 export interface PortalIntake { id: string; status: string; label: string; readinessScore: number; createdAt: string }
+export interface PortalIntakeSection { sectionType: string; status: string; prompt: string }
+export interface PortalIntakePacket {
+  clinicName: string; status: string; expiresAt: string | null; readinessScore: number;
+  appointment: { service: string; startsAt: string } | null;
+  objectStorageEnabled: boolean; sections: PortalIntakeSection[];
+}
 export interface PortalInsurance { id: string; planName: string; memberId: string; groupNumber: string | null; subscriberName: string | null; status: string }
-export interface PortalPayment { id: string; amount: number; currency: string; status: string; reason: string; payLink: string | null; dueAt: string | null }
+export interface PortalPayment { id: string; amount: number; currency: string; status: string; reason: string; payLink: string | null; payLinkUnavailable: boolean; dueAt: string | null }
 export interface PortalEstimate { id: string; estimatedPatientResponsibility: number; recommendedCollectAmount: number; acknowledged: boolean; createdAt: string; disclaimer: string }
 export interface PortalPreferences { sms: boolean; email: boolean; whatsapp: boolean; voice: boolean; marketing: boolean }
 
@@ -47,6 +53,8 @@ export const portalClient = {
 
   dashboard: () => pf<PortalDashboard>('/v1/portal/dashboard'),
   appointments: () => pf<{ upcoming: PortalAppt[]; past: PortalAppt[] }>('/v1/portal/appointments'),
+  cancelAppointment: (id: string, reason?: string) => pf<{ id: string; status: string; deduped?: boolean; deposit?: { needsManualRefund: boolean } }>(`/v1/portal/appointments/${id}/cancel`, { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) }),
+  rescheduleAppointment: (id: string, body: { startsAt: string; durationMin?: number }) => pf<PortalAppt>(`/v1/portal/appointments/${id}/reschedule`, { method: 'POST', body: JSON.stringify(body) }),
   bookingProviders: () => pf<PortalBookingProvider[]>('/v1/portal/booking/providers'),
   bookingSlots: (providerId: string, date: string) => pf<{ providerId: string; date: string; slots: PortalBookingSlot[] }>(`/v1/portal/booking/providers/${providerId}/slots?date=${encodeURIComponent(date)}`),
   bookSlot: (providerId: string, body: { startsAt: string; durationMin?: number; reason: string; channel?: 'WHATSAPP' | 'SMS' | 'EMAIL' | 'PUSH' | 'CALL' | 'VIDEO' }) =>
@@ -54,6 +62,9 @@ export const portalClient = {
   requests: () => pf<PortalRequest[]>('/v1/portal/appointment-requests'),
   createRequest: (body: { service: string; requestedDateTime?: string; notes?: string }) => pf<{ id: string; status: string; deduped: boolean }>('/v1/portal/appointment-requests', { method: 'POST', body: JSON.stringify(body) }),
   intake: () => pf<PortalIntake[]>('/v1/portal/intake'),
+  intakePacket: (packetId: string) => pf<PortalIntakePacket>(`/v1/portal/intake/${packetId}`),
+  submitIntakeSection: (packetId: string, sectionType: string, data: Record<string, unknown>) => pf<string>(`/v1/portal/intake/${packetId}/sections`, { method: 'POST', body: JSON.stringify({ sectionType, data }) }),
+  submitIntakePacket: (packetId: string) => pf<{ alreadySubmitted?: boolean }>(`/v1/portal/intake/${packetId}/submit`, { method: 'POST' }),
   insurance: () => pf<PortalInsurance[]>('/v1/portal/insurance'),
   saveInsurance: (body: { planName: string; memberId: string; groupNumber?: string; subscriberName?: string }) => pf<{ id: string; status: string }>('/v1/portal/insurance', { method: 'POST', body: JSON.stringify(body) }),
   payments: () => pf<PortalPayment[]>('/v1/portal/payments'),

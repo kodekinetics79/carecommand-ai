@@ -4,8 +4,12 @@ import { z } from 'zod';
 import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
 import { env } from '../../config/env';
-import { requireRoles } from '../../plugins/roles';
 import { requireFeature } from '../../lib/entitlements';
+import {
+  hasReceptionistPermission,
+  RECEPTIONIST_PERMISSIONS,
+  requireReceptionistPermission,
+} from '../../lib/receptionist/accessControl';
 import {
   generateSystemPrompt,
   generateSamples,
@@ -14,13 +18,20 @@ import {
   type PromptIntakeField,
   type PromptBookingRules,
 } from './promptService';
-import { outboundRoutes } from './outbound';
+import { outboundRoutes, targetStatusAfterOutcome } from './outbound';
 import { runBookingHandoff } from './handoff';
 import { handleAgentTool } from '../../lib/receptionist/liveTools';
+import {
+  disclosureEvidenceHash,
+  ingestCallArtifacts,
+  recordRecordingConsent,
+  RECORDING_DISCLOSURE_EVIDENCE_TEMPLATE,
+} from '../../lib/receptionist/privacyLifecycle';
 
 const uuid = z.string().uuid();
 const idParam = z.object({ id: uuid });
-const writeRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER');
+const writeRoles = requireReceptionistPermission(RECEPTIONIST_PERMISSIONS.MANAGE);
+const callArtifactRead = requireReceptionistPermission(RECEPTIONIST_PERMISSIONS.CALL_ARTIFACTS_READ);
 
 const FIELD_TYPES = [
   'FIRST_NAME', 'LAST_NAME', 'PHONE', 'EMAIL', 'PREFERRED_DATE', 'PREFERRED_TIME',
@@ -462,7 +473,7 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
   });
 
   // ===== Appointment requests (read) ======================================
-  app.get('/appointment-requests', async request => {
+  app.get('/appointment-requests', { preHandler: callArtifactRead }, async request => {
     const query = z.object({
       clinicId: uuid.optional(),
       campaignId: uuid.optional(),
@@ -495,13 +506,13 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
   });
 
   // ===== Call logs (read) =================================================
-  app.get('/call-logs', async request => {
+  app.get('/call-logs', { preHandler: callArtifactRead }, async request => {
     const query = z.object({
       clinicId: uuid.optional(),
       campaignId: uuid.optional(),
       limit: z.coerce.number().int().min(1).max(200).default(100),
     }).parse(request.query);
-    return db.receptionistCallLog.findMany({
+    const rows = await db.receptionistCallLog.findMany({
       where: {
         tenantId: request.auth.tenantId,
         ...(query.clinicId ? { clinicId: query.clinicId } : {}),
@@ -511,6 +522,38 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       take: query.limit,
       include: { campaign: { select: { id: true, name: true } } },
     });
+    const canReadRecordings = await hasReceptionistPermission(request, RECEPTIONIST_PERMISSIONS.RECORDINGS_READ);
+    await audit(request, {
+      action: 'receptionistCallLog.listRead',
+      resource: 'receptionistCallLog',
+      metadata: { count: rows.length, recordingsDisclosed: canReadRecordings },
+    });
+    return rows.map(row => ({
+      ...row,
+      recordingAvailable: Boolean(row.recordingUrl),
+      recordingUrl: canReadRecordings ? row.recordingUrl : null,
+    }));
+  });
+
+  app.get('/call-logs/:id', { preHandler: callArtifactRead }, async request => {
+    const { id } = idParam.parse(request.params);
+    const row = await db.receptionistCallLog.findFirst({
+      where: { id, tenantId: request.auth.tenantId },
+      include: { campaign: { select: { id: true, name: true } } },
+    });
+    if (!row) throw app.httpErrors.notFound('Call log not found');
+    const canReadRecording = await hasReceptionistPermission(request, RECEPTIONIST_PERMISSIONS.RECORDINGS_READ);
+    await audit(request, {
+      action: 'receptionistCallLog.read',
+      resource: 'receptionistCallLog',
+      resourceId: row.id,
+      metadata: { recordingDisclosed: canReadRecording && Boolean(row.recordingUrl) },
+    });
+    return {
+      ...row,
+      recordingAvailable: Boolean(row.recordingUrl),
+      recordingUrl: canReadRecording ? row.recordingUrl : null,
+    };
   });
 
   // ===== Opt-outs =========================================================
@@ -524,7 +567,7 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
     message: 'A phone number or email is required',
   });
 
-  app.get('/opt-outs', async request => {
+  app.get('/opt-outs', { preHandler: callArtifactRead }, async request => {
     return db.receptionistOptOut.findMany({
       where: { tenantId: request.auth.tenantId },
       orderBy: { createdAt: 'desc' },
@@ -687,36 +730,96 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
       ? await db.receptionistCallLog.findFirst({ where: { retellCallId: call.call_id, tenantId } })
       : null;
 
-    if (existingCall) {
-      await db.receptionistCallLog.update({
-        where: { id: existingCall.id },
-        data: {
-          outcome,
-          recordingUrl: call.recording_url,
-          transcriptSummary: analysis.call_summary,
-          sentiment: analysis.user_sentiment,
-          durationSeconds,
-          endedAt: ended ? new Date() : undefined,
-        },
+    // Serialize lifecycle and usage accounting for this provider call. Retell
+    // commonly sends call_ended and call_analyzed with the same duration; only
+    // the positive billable-minute delta is charged, so replay cannot inflate
+    // tenant usage or bypass the outbound spend gate.
+    const persistedCall = await db.$transaction(async tx => {
+      const lifecycleKey = `receptionist-call-lifecycle:${tenantId}:${call.call_id ?? `${call.from_number ?? 'unknown'}:${query.clinicId ?? query.campaignId ?? 'unknown'}`}`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lifecycleKey})::bigint)`;
+      const current = call.call_id
+        ? await tx.receptionistCallLog.findFirst({ where: { retellCallId: call.call_id, tenantId } })
+        : existingCall;
+      const row = current
+        ? await tx.receptionistCallLog.update({
+          where: { id: current.id },
+          data: {
+            outcome,
+            sentiment: analysis.user_sentiment,
+            durationSeconds: Math.max(current.durationSeconds, durationSeconds),
+            endedAt: ended ? (current.endedAt ?? new Date()) : undefined,
+          },
+        })
+        : await tx.receptionistCallLog.create({
+          data: {
+            tenantId,
+            clinicId: query.clinicId,
+            campaignId: query.campaignId,
+            retellCallId: call.call_id,
+            callerPhone: call.from_number,
+            direction: call.direction ?? 'outbound',
+            outcome,
+            sentiment: analysis.user_sentiment,
+            durationSeconds,
+            startedAt: new Date(),
+            endedAt: ended ? new Date() : undefined,
+          },
+        });
+      if (ended) {
+        const priorMinutes = current ? Math.ceil(current.durationSeconds / 60) : 0;
+        const finalMinutes = Math.ceil(row.durationSeconds / 60);
+        const delta = Math.max(0, finalMinutes - priorMinutes);
+        if (delta > 0) {
+          await tx.tenantAiUsage.upsert({
+            where: { tenantId },
+            update: { receptionistMinutes: { increment: delta } },
+            create: { tenantId, receptionistMinutes: delta },
+          });
+          await tx.tenantUsageLimit.upsert({
+            where: { tenantId_key: { tenantId, key: 'voice_minutes' } },
+            update: { used: { increment: delta } },
+            create: { tenantId, key: 'voice_minutes', limitValue: 500, used: delta },
+          });
+        }
+      }
+      return row;
+    });
+
+    const recordingDecisionRaw = String(custom.recording_consent ?? '').toUpperCase();
+    if (['GRANTED', 'REFUSED', 'WITHDRAWN'].includes(recordingDecisionRaw)) {
+      // Hash the product-controlled disclosure template, not caller-supplied
+      // webhook content. The version identifies the matching prompt policy.
+      await recordRecordingConsent({
+        tenantId,
+        callLogId: persistedCall.id,
+        decision: recordingDecisionRaw as 'GRANTED' | 'REFUSED' | 'WITHDRAWN',
+        disclosureTextHash: disclosureEvidenceHash(RECORDING_DISCLOSURE_EVIDENCE_TEMPLATE),
       });
-    } else {
-      await db.receptionistCallLog.create({
-        data: {
-          tenantId,
-          clinicId: query.clinicId,
-          campaignId: query.campaignId,
-          retellCallId: call.call_id,
-          callerPhone: call.from_number,
-          direction: call.direction ?? 'outbound',
-          outcome,
-          recordingUrl: call.recording_url,
-          transcriptSummary: analysis.call_summary,
-          sentiment: analysis.user_sentiment,
-          durationSeconds,
-          startedAt: new Date(),
-          endedAt: ended ? new Date() : undefined,
-        },
+    }
+
+    await ingestCallArtifacts({
+      tenantId,
+      callLogId: persistedCall.id,
+      recordingUrl: call.recording_url,
+      transcriptSummary: analysis.call_summary,
+      retentionFrom: ended ? new Date() : undefined,
+    });
+
+    // Move an owned outbound target out of CALLING exactly once. Retryable
+    // outcomes return to PENDING only while the configured retry allowance
+    // remains; terminal states cannot be reopened by webhook redelivery.
+    if (existingCall?.targetId && existingCall.outboundCampaignId && ended) {
+      const target = await db.receptionistCallTarget.findFirst({
+        where: { id: existingCall.targetId, tenantId, campaignId: existingCall.outboundCampaignId },
+        include: { campaign: { select: { maxRetryAttempts: true } } },
       });
+      const nextStatus = target ? targetStatusAfterOutcome(outcomeRaw, target.attempts, target.campaign.maxRetryAttempts) : null;
+      if (target && nextStatus) {
+        await db.receptionistCallTarget.updateMany({
+          where: { id: target.id, tenantId, campaignId: existingCall.outboundCampaignId, status: 'CALLING' },
+          data: { status: nextStatus, lastOutcome: outcomeRaw, lastCallLogId: existingCall.id },
+        });
+      }
     }
 
     // Opt-out and booking writes are guarded by the call id so webhook
@@ -726,10 +829,13 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
     // AppointmentRequest workflow); only studio calls use the legacy request.
     const isOutbound = !!existingCall?.outboundCampaignId;
 
-    if (outcome === 'OPTED_OUT' && (call.from_number || custom.email)) {
+    const optOutPhone = existingCall?.direction === 'outbound'
+      ? existingCall.callerPhone
+      : call.from_number;
+    if (outcome === 'OPTED_OUT' && (optOutPhone || custom.email)) {
       if (await claimWebhookIdempotency('retell.optout', `${tenantId}:${idempotencyAnchor}`, tenantId)) {
         await db.receptionistOptOut.create({
-          data: { tenantId, clinicId: query.clinicId, contactPhone: call.from_number, contactEmail: typeof custom.email === 'string' ? custom.email : undefined, channel: 'ALL', reason: 'Requested during AI call' },
+          data: { tenantId, clinicId: query.clinicId, contactPhone: optOutPhone, contactEmail: typeof custom.email === 'string' ? custom.email : undefined, channel: 'ALL', reason: 'Requested during AI call' },
         });
       }
     }
@@ -790,11 +896,21 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
       phone: z.string().max(40).optional(),
       email: z.string().max(160).optional(),
       service: z.string().max(120).optional(),
+      caller_name: z.string().max(80).optional(),
+      callback_phone: z.string().max(40).optional(),
+      reason_category: z.string().max(40).optional(),
+      message: z.string().max(500).optional(),
+      date_of_birth: z.string().max(10).optional(),
     }).passthrough();
     const body = z.object({
       name: z.string().max(64),
       args: fnArgs.default({}),
-      call: z.object({ call_id: z.string().max(128).optional(), from_number: z.string().max(40).optional() }).optional(),
+      call: z.object({
+        call_id: z.string().max(128).optional(),
+        from_number: z.string().max(40).optional(),
+        to_number: z.string().max(40).optional(),
+        direction: z.enum(['inbound', 'outbound']).optional(),
+      }).optional(),
     }).parse(request.body);
 
     let tenantId: string | null = null;
@@ -837,7 +953,11 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
     }
 
     const result = await handleAgentTool(
-      { tenantId, callId: body.call?.call_id ?? null, callerPhone: body.call?.from_number ?? null },
+      {
+        tenantId,
+        callId: body.call?.call_id ?? null,
+        callerPhone: (body.call?.direction === 'outbound' ? body.call.to_number : body.call?.from_number) ?? null,
+      },
       body.name,
       body.args,
     );

@@ -449,11 +449,16 @@ async function resolveBranchIdAndEntities(request: FastifyRequest, context: Reve
   return { branchId: resolvedBranchId, patient, appointment };
 }
 
-async function ensurePolicy(context: RevenueContext, entities: Awaited<ReturnType<typeof resolveBranchIdAndEntities>>, payerId?: string) {
+async function ensurePolicy(context: RevenueContext, entities: Awaited<ReturnType<typeof resolveBranchIdAndEntities>>, payerId?: string, policyId?: string) {
   if (!entities.patient) return null;
-
+  const now = new Date();
   const existing = await db.patientInsurancePolicy.findFirst({
-    where: { tenantId: context.tenantId, patientId: entities.patient.id, active: true },
+    where: {
+      tenantId: context.tenantId, branchId: entities.branchId, patientId: entities.patient.id, active: true,
+      effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
+      ...(policyId ? { id: policyId } : payerId ? { payerId } : { coverageOrder: 1 }),
+    },
+    orderBy: [{ coverageOrder: 'asc' }, { effectiveFrom: 'desc' }],
     include: { payer: { select: { id: true, name: true, tradingPartnerServiceId: true, sourceProvider: true } } },
   });
 
@@ -468,36 +473,7 @@ async function ensurePolicy(context: RevenueContext, entities: Awaited<ReturnTyp
     };
   }
 
-  const payer = payerId
-    ? await db.insurancePayer.findFirst({ where: { id: payerId, tenantId: context.tenantId, active: true } })
-    : await db.insurancePayer.findFirst({ where: { tenantId: context.tenantId, active: true }, orderBy: { sortOrder: 'asc' } });
-
-  const created = await db.patientInsurancePolicy.create({
-    data: {
-      tenantId: context.tenantId,
-      branchId: entities.branchId,
-      patientId: entities.patient.id,
-      payerId: payer?.id,
-      planName: payer?.name ? `${payer.name} Standard` : 'Demo Health Plan',
-      memberId: `TEST-${entities.patient.id.slice(0, 8).toUpperCase()}`,
-      groupNumber: 'GRP-TEST-001',
-      relationship: 'self',
-      subscriberName: `${entities.patient.firstName} ${entities.patient.lastName}`,
-      payerReference: payer?.tradingPartnerServiceId ?? `TEST-${randomUUID().slice(0, 8).toUpperCase()}`,
-      verificationStatus: 'pending',
-      active: true,
-    },
-    include: { payer: { select: { id: true, name: true, tradingPartnerServiceId: true, sourceProvider: true } } },
-  });
-
-  return {
-    id: created.id,
-    planName: created.planName,
-    memberId: created.memberId,
-    groupNumber: created.groupNumber,
-    subscriberName: created.subscriberName,
-    payer: created.payer,
-  };
+  return null;
 }
 
 function mapPayer(row: {
@@ -591,7 +567,7 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
 
   async runEligibilityCheck(context: EligibilityCheckContext): Promise<EligibilityOutcome> {
     if (!env.STEDI_API_KEY) {
-      return super.runEligibilityCheck(context);
+      throw new Error('Stedi eligibility is not configured');
     }
 
     try {
@@ -627,12 +603,12 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
         body: JSON.stringify(requestBody),
       });
       if (!response.ok) {
-        return super.runEligibilityCheck(context);
+        throw new Error(`Stedi eligibility request failed with status ${response.status}`);
       }
 
       return this.normalizeEligibilityResponse(payload, context);
-    } catch {
-      return super.runEligibilityCheck(context);
+    } catch (error) {
+      throw error instanceof Error ? error : new Error('Stedi eligibility request failed');
     }
   }
 
@@ -1762,6 +1738,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       patientId: uuid.optional(),
       appointmentId: uuid.optional(),
       payerId: uuid.optional(),
+      policyId: uuid.optional(),
       serviceType: z.string().trim().min(2).max(120).optional(),
     }).parse(request.body);
 
@@ -1783,7 +1760,10 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const payer = body.payerId
       ? await db.insurancePayer.findFirst({ where: { id: body.payerId, tenantId: request.auth.tenantId, active: true } })
       : await selectDefaultPayer({ tenantId: request.auth.tenantId, branchId: entities.branchId });
-    const policy = await ensurePolicy({ tenantId: request.auth.tenantId, branchId: entities.branchId }, entities, payer?.id);
+    const policy = await ensurePolicy({ tenantId: request.auth.tenantId, branchId: entities.branchId }, entities, payer?.id, body.policyId);
+    if (!policy || !policy.payer) throw app.httpErrors.badRequest('Select an active patient policy with a configured payer before checking eligibility');
+    if (payer && policy.payer.id !== payer.id) throw app.httpErrors.badRequest('Selected payer does not match the policy');
+    const selectedPayer = payer ?? policy.payer;
     const provider = createInsuranceProvider();
 
     const outcome = await provider.runEligibilityCheck({
@@ -1791,7 +1771,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       branchId: entities.branchId,
       patient: entities.patient ?? undefined,
       appointment: entities.appointment ?? undefined,
-      payer: payer ? { id: payer.id, name: payer.name, tradingPartnerServiceId: payer.tradingPartnerServiceId, sourceProvider: payer.sourceProvider } : undefined,
+      payer: { id: selectedPayer.id, name: selectedPayer.name, tradingPartnerServiceId: selectedPayer.tradingPartnerServiceId, sourceProvider: selectedPayer.sourceProvider },
       policy: policy ? {
         id: policy.id,
         planName: policy.planName,
@@ -1808,7 +1788,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         branchId: entities.branchId,
         patientId: entities.patient?.id ?? body.patientId!,
         appointmentId: entities.appointment?.id ?? body.appointmentId ?? undefined,
-        payerId: payer?.id ?? undefined,
+        payerId: selectedPayer.id,
         policyId: policy?.id ?? undefined,
         providerMode: outcome.providerMode,
         coverageStatus: outcome.coverageStatus,

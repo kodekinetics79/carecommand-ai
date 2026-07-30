@@ -121,7 +121,7 @@ describe('#3 control-plane test buttons are honest (no fabricated success)', () 
 });
 
 describe('#5 insurance eligibility never presents a simulator result as a real payer response', () => {
-  it('a provider row in production mode WITHOUT a live key is reported as sandbox/simulated, never production', async () => {
+  it('a provider row in production mode WITHOUT a live key fails closed', async () => {
     const t = await makeTenant();
     const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Pat', lastName: 'Roe' } });
     // Configure Stedi in PRODUCTION mode in the DB — but there is no live STEDI key
@@ -132,13 +132,9 @@ describe('#5 insurance eligibility never presents a simulator result as a real p
       method: 'POST', url: '/v1/insurance/eligibility/check', headers: { ...auth(t, t.ownerId), 'content-type': 'application/json' },
       payload: JSON.stringify({ patientId: patient.id, payerName: 'Acme Health', memberId: 'MEM12345' }),
     });
-    expect(res.statusCode).toBe(201);
-    const json = res.json();
-    expect(json.simulated).toBe(true);
-    expect(json.mode).toBe('sandbox');
-    expect(json.providerMode).toBe('sandbox');
-    // Persisted verification is also labelled sandbox — no 'production' fabrication.
+    expect(res.statusCode).toBe(503);
+    expect(res.json().message).toBe('An unexpected error occurred');
     const v = await db.eligibilityVerification.findFirst({ where: { tenantId: t.id, patientId: patient.id } });
-    expect(v?.providerMode).toBe('sandbox');
+    expect(v).toBeNull();
   });
 });

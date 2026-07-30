@@ -31,10 +31,11 @@ async function makeTenant() {
   const plan = await db.subscriptionPlan.findUnique({ where: { key: 'enterprise' } });
   await db.tenantSubscription.create({ data: { tenantId: id, planId: plan!.id, status: 'ACTIVE', startedAt: new Date() } });
   await recomputeEntitlements(id);
-  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'X', active: true }, select: { id: true } });
+  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'X', timezone: 'UTC', active: true }, select: { id: true } });
   const admin = await db.user.create({ data: { tenantId: id, role: 'ADMIN', active: true, email: `ad-${id.slice(0, 8)}@bk.test`, displayName: 'Admin' }, select: { id: true } });
   const provUser = await db.user.create({ data: { tenantId: id, role: 'PROVIDER', active: true, email: `pv-${id.slice(0, 8)}@bk.test`, displayName: 'Dr' }, select: { id: true } });
   const provider = await db.providerProfile.create({ data: { tenantId: id, branchId: branch.id, userId: provUser.id, specialty: 'Primary Care' }, select: { id: true } });
+  await db.providerAvailability.createMany({ data: Array.from({ length: 7 }, (_, dayOfWeek) => ({ tenantId: id, branchId: branch.id, providerProfileId: provider.id, dayOfWeek, startMinute: 540, endMinute: 1020, slotMinutes: 30 })) });
   const patient = await db.patient.create({ data: { tenantId: id, branchId: branch.id, firstName: 'Pat', lastName: 'Roe', lifecycleStage: 'ACTIVE' }, select: { id: true } });
   const clinic = await db.receptionistClinic.create({ data: { tenantId: id, name: 'Clinic', phone: '+15550000000' }, select: { id: true } });
   return { id, branchId: branch.id, adminId: admin.id, providerId: provider.id, patientId: patient.id, clinicId: clinic.id };
@@ -61,6 +62,29 @@ afterAll(async () => {
 });
 
 describe('receptionist /fn booking — real availability + booking', () => {
+  it('uses the branch timezone and canonical catalog duration for offers and booking', async () => {
+    const t = await makeTenant();
+    await db.branch.update({ where: { id: t.branchId }, data: { timezone: 'America/New_York' } });
+    const service = await db.serviceCatalogItem.create({
+      data: { tenantId: t.id, name: 'Extended Consultation', category: 'general', defaultDurationMinutes: 45, active: true },
+    });
+    const future = new Date(Date.now() + 7 * 86_400_000);
+    const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(future);
+    const avail = (await fn(t.clinicId, 'check_availability', { appointment_date: date, service: service.name })).json() as { available: boolean; slots: Array<{ time: string }> };
+    expect(avail.available).toBe(true);
+    expect(avail.slots[0]?.time).toBe('09:00');
+
+    const booked = (await fn(t.clinicId, 'book_appointment', {
+      first_name: 'Time', last_name: 'Zone', appointment_date: date,
+      appointment_time: '09:00', service: service.name,
+    }, `tz-${randomUUID()}`, '+15551234444')).json() as { booked: boolean; appointment_id: string };
+    expect(booked.booked).toBe(true);
+    const appointment = await db.appointment.findUniqueOrThrow({ where: { id: booked.appointment_id } });
+    expect(appointment.startsAt.toISOString()).not.toContain('T09:00:00.000Z');
+    expect((appointment.endsAt.getTime() - appointment.startsAt.getTime()) / 60_000).toBe(45);
+    expect(appointment.serviceCatalogItemId).toBe(service.id);
+  });
+
   it('check_availability returns real open slots and book_appointment creates a real appointment', async () => {
     const t = await makeTenant();
     const date = futureDate(3);
@@ -137,6 +161,26 @@ describe('receptionist /fn booking — real availability + booking', () => {
     expect(review[0].status).toBe('MISSING_INFO');
     expect(review[0].collectedPhone).toBe('+15551112222'); // bound to the verified caller
   });
+
+  it('does not invent capacity when provider selection is ambiguous', async () => {
+    const t = await makeTenant();
+    const user = await db.user.create({ data: { tenantId: t.id, role: 'PROVIDER', active: true, email: `pv2-${t.id.slice(0, 8)}@bk.test`, displayName: 'Dr Two' } });
+    await db.providerProfile.create({ data: { tenantId: t.id, branchId: t.branchId, userId: user.id, specialty: 'Primary Care' } });
+    const date = futureDate(3);
+    const result = (await fn(t.clinicId, 'check_availability', { appointment_date: date, service: 'Consultation' })).json() as { available: boolean; needs_review?: boolean; slots: unknown[] };
+    expect(result.available).toBe(false);
+    expect(result.needs_review).toBe(true);
+    expect(result.slots).toHaveLength(0);
+  });
+
+  it('fails closed when clinic location is ambiguous', async () => {
+    const t = await makeTenant();
+    await db.branch.create({ data: { tenantId: t.id, name: 'Second', location: 'Y', timezone: 'America/Chicago', active: true } });
+    const result = (await fn(t.clinicId, 'check_availability', { appointment_date: futureDate(3), service: 'Consultation' })).json() as { available: boolean; needs_review?: boolean; slots: unknown[] };
+    expect(result.available).toBe(false);
+    expect(result.needs_review).toBe(true);
+    expect(result.slots).toHaveLength(0);
+  });
 });
 
 describe('receptionist outbound dial — opt-out gate (FIX 4)', () => {
@@ -144,7 +188,7 @@ describe('receptionist outbound dial — opt-out gate (FIX 4)', () => {
     const t = await makeTenant();
     const optedPhone = '+15553330001';
     await db.receptionistOptOut.create({ data: { tenantId: t.id, contactPhone: optedPhone, channel: 'ALL', reason: 'AI call' } });
-    const campaign = await db.receptionistOutboundCampaign.create({ data: { tenantId: t.id, clinicId: t.clinicId, name: 'Cleanup', script: 'Call the patient.', requiredFields: ['firstName', 'lastName', 'phone'] }, select: { id: true } });
+    const campaign = await db.receptionistOutboundCampaign.create({ data: { tenantId: t.id, clinicId: t.clinicId, name: 'Cleanup', script: 'Call the patient.', requiredFields: ['firstName', 'lastName', 'phone'], status: 'RUNNING' }, select: { id: true } });
 
     const res = await app.inject({ method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaign.id}/call`, headers: adminAuth(t), payload: { phone: optedPhone, firstName: 'Opted', lastName: 'Out' } });
     expect(res.statusCode).toBe(200);
@@ -159,7 +203,7 @@ describe('receptionist outbound dial — opt-out gate (FIX 4)', () => {
 
   it('a non-opted-out number is NOT skipped by the gate (contrast: falls through to provider setup)', async () => {
     const t = await makeTenant();
-    const campaign = await db.receptionistOutboundCampaign.create({ data: { tenantId: t.id, clinicId: t.clinicId, name: 'Cleanup', script: 'Call the patient.', requiredFields: ['firstName', 'lastName', 'phone'] }, select: { id: true } });
+    const campaign = await db.receptionistOutboundCampaign.create({ data: { tenantId: t.id, clinicId: t.clinicId, name: 'Cleanup', script: 'Call the patient.', requiredFields: ['firstName', 'lastName', 'phone'], status: 'RUNNING' }, select: { id: true } });
     const res = await app.inject({ method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaign.id}/call`, headers: adminAuth(t), payload: { phone: '+15553330002', firstName: 'Fresh', lastName: 'Lead' } });
     expect(res.statusCode).toBe(200);
     // Retell is unconfigured in test → the gate passed and we reach setup_required

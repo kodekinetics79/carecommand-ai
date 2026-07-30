@@ -13,11 +13,13 @@ import { generateTotpSecret, verifyTotp, totpAuthUri } from '../../lib/totp';
 const loginSchema = z.object({
   email: z.string().email().trim().toLowerCase(),
   password: z.string().min(1).max(200),
+  tenantSlug: z.string().trim().toLowerCase().min(2).max(80).optional(),
 });
 
 const refreshCookieName = 'cc_refresh';
 const csrfCookieName = 'cc_csrf';
 const refreshCookiePath = '/v1/auth';
+const csrfCookiePath = '/';
 const refreshTokenTtlSeconds = 60 * 60 * 24 * 30;
 const accessTokenTtl = '15m';
 const accessTokenTtlMinutes = 15;
@@ -36,12 +38,12 @@ function isProduction() {
 const sameSiteAttr = `SameSite=${env.COOKIE_SAMESITE.charAt(0).toUpperCase()}${env.COOKIE_SAMESITE.slice(1)}`;
 function cookieSecure() { return isProduction() || env.COOKIE_SAMESITE === 'none'; }
 
-function cookieFlags(httpOnly: boolean, maxAgeSeconds: number, value: string) {
+function cookieFlags(name: string, path: string, httpOnly: boolean, maxAgeSeconds: number, value: string) {
   const attributes = [
-    `${httpOnly ? refreshCookieName : csrfCookieName}=${encodeURIComponent(value)}`,
+    `${name}=${encodeURIComponent(value)}`,
     `Max-Age=${maxAgeSeconds}`,
     httpOnly ? 'HttpOnly' : undefined,
-    `Path=${refreshCookiePath}`,
+    `Path=${path}`,
     sameSiteAttr,
     cookieSecure() ? 'Secure' : undefined,
   ].filter(Boolean);
@@ -50,15 +52,15 @@ function cookieFlags(httpOnly: boolean, maxAgeSeconds: number, value: string) {
 
 function setAuthCookies(reply: FastifyReply, refreshToken: string, csrfToken: string) {
   reply.raw.setHeader('Set-Cookie', [
-    cookieFlags(true, refreshTokenTtlSeconds, refreshToken),
-    cookieFlags(false, refreshTokenTtlSeconds, csrfToken),
+    cookieFlags(refreshCookieName, refreshCookiePath, true, refreshTokenTtlSeconds, refreshToken),
+    cookieFlags(csrfCookieName, csrfCookiePath, false, refreshTokenTtlSeconds, csrfToken),
   ]);
 }
 
 function clearAuthCookies(reply: FastifyReply) {
   reply.raw.setHeader('Set-Cookie', [
     `${refreshCookieName}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Path=${refreshCookiePath}; ${sameSiteAttr}${cookieSecure() ? '; Secure' : ''}`,
-    `${csrfCookieName}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=${refreshCookiePath}; ${sameSiteAttr}${cookieSecure() ? '; Secure' : ''}`,
+    `${csrfCookieName}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=${csrfCookiePath}; ${sameSiteAttr}${cookieSecure() ? '; Secure' : ''}`,
   ]);
 }
 
@@ -86,6 +88,11 @@ function verifyCsrf(request: FastifyRequest) {
 }
 
 type SessionUserShape = { id: string; tenantId: string; role: string; branchId: string | null };
+type LoginUser = NonNullable<Awaited<ReturnType<typeof resolveSessionUser>>>;
+
+function tenantBlocksSessions(status: string) {
+  return status === 'suspended' || status === 'archived';
+}
 
 async function tenantPolicy(tenantId: string) {
   return db.tenantSecurityPolicy.findUnique({ where: { tenantId } });
@@ -120,16 +127,32 @@ async function issueSession(app: FastifyInstance, user: SessionUserShape, ttlSec
 async function resolveSessionUser(userId: string) {
   return db.user.findFirst({
     where: { id: userId, active: true },
-    include: { tenant: { select: { id: true, name: true, slug: true } }, branch: { select: { id: true, name: true, location: true } } },
+    include: { tenant: { select: { id: true, name: true, slug: true, status: true } }, branch: { select: { id: true, name: true, location: true } } },
   });
 }
 
 function serializeUser(user: NonNullable<Awaited<ReturnType<typeof resolveSessionUser>>>) {
   return {
     id: user.id, email: user.email, displayName: user.displayName, role: user.role,
-    branchId: user.branchId, branch: user.branch, tenant: user.tenant, active: user.active,
+    branchId: user.branchId, branch: user.branch,
+    tenant: { id: user.tenant.id, name: user.tenant.name, slug: user.tenant.slug },
+    active: user.active,
     mfaEnabled: user.mfaEnabled,
   };
+}
+
+async function loginCandidates(email: string, tenantSlug?: string): Promise<LoginUser[]> {
+  return db.user.findMany({
+    where: {
+      email,
+      active: true,
+      ...(tenantSlug ? { tenant: { slug: tenantSlug } } : {}),
+    },
+    include: { tenant: { select: { id: true, name: true, slug: true, status: true } }, branch: { select: { id: true, name: true, location: true } } },
+    // A tenant-scoped email is unique, but cap this defensive lookup so malformed
+    // data cannot turn login into an unbounded password-hash workload.
+    take: tenantSlug ? 1 : 10,
+  });
 }
 
 async function auditAuth(request: FastifyRequest, tenantId: string, userId: string | null, action: string, metadata?: Record<string, unknown>) {
@@ -157,10 +180,24 @@ export const authRoutes: FastifyPluginAsync = async app => {
   app.post('/login', rateLogin, async (request, reply) => {
     const input = loginSchema.parse(request.body);
     const now = new Date();
-    const user = await db.user.findFirst({
-      where: { email: input.email, active: true },
-      include: { tenant: { select: { id: true, name: true, slug: true } }, branch: { select: { id: true, name: true, location: true } } },
-    });
+    const candidates = await loginCandidates(input.email, input.tenantSlug);
+
+    // Do not reveal duplicate workspace membership to an unauthenticated email
+    // probe. Only a caller who has supplied a valid password for at least one of
+    // the duplicate accounts receives the neutral tenant-selector challenge;
+    // tenant names and slugs are never enumerated by this response.
+    if (!input.tenantSlug && candidates.length > 1) {
+      const passwordMatches = await Promise.all(candidates.map(candidate =>
+        candidate.passwordHash ? verifyPassword(input.password, candidate.passwordHash) : Promise.resolve(false),
+      ));
+      if (!passwordMatches.some(Boolean)) throw app.httpErrors.unauthorized(genericAuthError);
+      return reply.code(409).send({
+        status: 'tenant_required',
+        message: 'This email is linked to more than one workspace. Enter your clinic workspace identifier.',
+      });
+    }
+
+    const user = candidates[0] ?? null;
     const policy = user ? await tenantPolicy(user.tenantId) : null;
 
     // Locked account → generic error (no existence/lock leak), still audited.
@@ -190,10 +227,9 @@ export const authRoutes: FastifyPluginAsync = async app => {
     // Password verified — clear failed counters.
     await db.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null } });
 
-    // Platform-controlled suspension blocks tenant login (reactivate via Platform Admin).
-    const tenantStatus = await db.tenant.findUnique({ where: { id: user.tenantId }, select: { status: true } });
-    if (tenantStatus?.status === 'suspended') {
-      await auditAuth(request, user.tenantId, user.id, 'auth.login.failed', { reason: 'suspended_tenant' });
+    // Platform-controlled suspension/archival blocks tenant login.
+    if (tenantBlocksSessions(user.tenant.status)) {
+      await auditAuth(request, user.tenantId, user.id, 'auth.login.failed', { reason: `${user.tenant.status}_tenant` });
       return reply.code(403).send({ status: 'suspended_tenant', message: 'This account is suspended. Please contact support.' });
     }
 
@@ -233,9 +269,15 @@ export const authRoutes: FastifyPluginAsync = async app => {
     const refreshTokenHash = hashRefreshToken(refreshToken);
     const user = await db.user.findFirst({
       where: { refreshTokenHash, refreshTokenExpiresAt: { gt: new Date() }, active: true },
-      include: { tenant: { select: { id: true, name: true, slug: true } }, branch: { select: { id: true, name: true, location: true } } },
+      include: { tenant: { select: { id: true, name: true, slug: true, status: true } }, branch: { select: { id: true, name: true, location: true } } },
     });
     if (!user) throw app.httpErrors.unauthorized(authErrorMessage);
+    if (tenantBlocksSessions(user.tenant.status)) {
+      await db.user.update({ where: { id: user.id }, data: { refreshTokenHash: null, refreshTokenExpiresAt: null } });
+      await auditAuth(request, user.tenantId, user.id, 'auth.refresh.denied', { reason: `${user.tenant.status}_tenant` });
+      clearAuthCookies(reply);
+      return reply.code(403).send({ status: 'suspended_tenant', message: 'This account is suspended. Please contact support.' });
+    }
     const policy = await tenantPolicy(user.tenantId);
     const session = await issueSession(app, user, accessTtlSeconds(policy?.sessionTimeoutMinutes));
     setAuthCookies(reply, session.refreshToken, session.csrfToken);
@@ -246,10 +288,10 @@ export const authRoutes: FastifyPluginAsync = async app => {
     if (!verifyCsrf(request)) { clearAuthCookies(reply); return reply.code(204).send(); }
     const refreshToken = readCookieValue(request, refreshCookieName);
     if (refreshToken) {
-      await db.user.updateMany({ where: { refreshTokenHash: hashRefreshToken(refreshToken) }, data: { refreshTokenHash: null, refreshTokenExpiresAt: null } });
-    }
-    if (request.auth?.userId) {
-      await auditAuth(request, request.auth.tenantId, request.auth.userId, 'auth.logout', { reason: 'user-initiated' });
+      const refreshTokenHash = hashRefreshToken(refreshToken);
+      const user = await db.user.findFirst({ where: { refreshTokenHash }, select: { id: true, tenantId: true } });
+      await db.user.updateMany({ where: { refreshTokenHash }, data: { refreshTokenHash: null, refreshTokenExpiresAt: null } });
+      if (user) await auditAuth(request, user.tenantId, user.id, 'auth.logout', { reason: 'user-initiated' });
     }
     clearAuthCookies(reply);
     return reply.code(204).send();
@@ -266,7 +308,7 @@ export const authRoutes: FastifyPluginAsync = async app => {
     return {
       accessTokenTtlMinutes: Math.round(accessTtlSeconds(policy?.sessionTimeoutMinutes) / 60),
       refreshTokenTtlDays: Math.round(refreshTokenTtlSeconds / 86400),
-      csrfEnabled: true, cookiePath: refreshCookiePath, sameSite: 'Lax', secure: isProduction(),
+      csrfEnabled: true, cookiePath: refreshCookiePath, csrfCookiePath, sameSite: env.COOKIE_SAMESITE, secure: cookieSecure(),
       httpOnlyRefreshCookie: true, devTokenEnabled: env.NODE_ENV !== 'production', productionHttpsRequired: isProduction(),
       rbacEnabled: true, auditLoggingEnabled: true,
       accountLockoutEnabled: policy?.failedLoginLockout ?? false,
@@ -353,9 +395,10 @@ export const authRoutes: FastifyPluginAsync = async app => {
     const actor = await resolveMfaActor(request);
     const user = await db.user.findFirst({
       where: { id: actor.userId, active: true },
-      include: { tenant: { select: { id: true, name: true, slug: true } }, branch: { select: { id: true, name: true, location: true } } },
+      include: { tenant: { select: { id: true, name: true, slug: true, status: true } }, branch: { select: { id: true, name: true, location: true } } },
     });
     if (!user || !user.mfaSecretEnc) throw app.httpErrors.badRequest('MFA is not set up for this account.');
+    if (tenantBlocksSessions(user.tenant.status)) throw app.httpErrors.forbidden('suspended_tenant');
     const secret = decryptSecret(user.mfaSecretEnc);
     if (!secret || !verifyTotp(secret, code)) {
       await auditAuth(request, actor.tenantId, user.id, 'auth.mfa.verify.failed');
