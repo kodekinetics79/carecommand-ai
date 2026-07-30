@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { describe, it, expect, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { db } from '../lib/db';
+import { fixtureDb as db } from './helpers/fixtureDb';
 import { detectMissedReadings, detectOfflineDevices } from '../lib/connectedCare/safetyDetection';
 
 // Proves the proactive RPM safety net actually DETECTS at runtime (missed

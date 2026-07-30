@@ -1501,7 +1501,7 @@ for (const t of await db.tenant.findMany({ select: { id: true } })) {
       update: { planId: enterprise.id, status: 'ACTIVE' },
       create: { tenantId, planId: enterprise.id, status: 'ACTIVE', startedAt: new Date() },
     });
-    await recomputeEntitlements(tenantId);
+    await recomputeEntitlements(tenantId, db);
   }
 }
 

@@ -86,7 +86,7 @@ export default function Scheduling() {
     const from = `${selectedDate}T00:00:00.000Z`;
     const to = `${selectedDate}T23:59:59.999Z`;
     const branchParam = selectedBranch === 'all' ? '' : `&branchId=${selectedBranch}`;
-    return `/v1/appointments?limit=200&from=${from}&to=${to}${branchParam}`;
+    return `/v1/appointments?limit=100&from=${from}&to=${to}${branchParam}`;
   }, [selectedDate, selectedBranch]);
   const { data: appointmentRecords, source, error: appointmentError, reload } = useApiResource<ApiAppointment, ReturnType<typeof mapAppointment>>(appointmentsPath, [], mapAppointment);
   const { data: providerRecords, error: providerError } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
@@ -120,13 +120,12 @@ export default function Scheduling() {
   // Load real open slots whenever a provider + date are chosen.
   useEffect(() => {
     if (!showBooking || !booking.providerId || !booking.date) {
-      setSlots([]);
       return;
     }
     let active = true;
-    setSlotsLoading(true);
-    setSlotsError(null);
     void (async () => {
+      setSlotsLoading(true);
+      setSlotsError(null);
       try {
         const res = await schedulingApi.slots(booking.providerId, booking.date);
         if (!active) return;

@@ -14,7 +14,7 @@ vi.mock('../workers/queues', () => ({
 }));
 
 const { buildApp } = await import('../app');
-const { db } = await import('../lib/db');
+const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
 
 let app: FastifyInstance;
@@ -27,14 +27,14 @@ async function makeClinic() {
   tenants.push(id);
   const plan = await db.subscriptionPlan.findUnique({ where: { key: 'enterprise' } });
   await db.tenantSubscription.create({ data: { tenantId: id, planId: plan!.id, status: 'ACTIVE', startedAt: new Date() } });
-  await recomputeEntitlements(id);
+  await recomputeEntitlements(id, db);
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
   const email = `match-${id.slice(0, 8)}@patient.test`;
   const patient = await db.patient.create({ data: { tenantId: id, branchId: branch.id, firstName: 'Maya', lastName: 'Singh', email, lifecycleStage: 'NEW' } });
   const admin = await db.user.create({ data: { tenantId: id, role: 'FRONT_DESK', active: true, email: `fd-${id.slice(0, 8)}@clinic.test`, displayName: 'Front Desk' } });
   return { id, slug, patientId: patient.id, patientEmail: email, adminId: admin.id };
 }
-const staff = (tenantId: string, userId: string) => ({ authorization: `Bearer ${app.jwt.sign({ userId, tenantId, type: 'access' })}`, 'x-forwarded-for': '203.0.113.20' });
+const staff = (tenantId: string, userId: string) => ({ authorization: `Bearer ${app.jwt.sign({ userId, tenantId, role: 'FRONT_DESK', type: 'access' })}`, 'x-forwarded-for': '203.0.113.20' });
 const json = (r: { body: string }) => JSON.parse(r.body);
 
 beforeAll(async () => { app = await buildApp(); }, 60_000);
@@ -87,7 +87,9 @@ describe('patient portal self-signup (mobile, Option A)', () => {
     // The token row was consumed exactly once and a third attempt also fails.
     const third = await app.inject({ method: 'POST', url: '/v1/portal/auth/verify', payload: { token: devToken } });
     expect(third.statusCode).toBe(401);
-    expect(json(third).error).toBe('token_used');
+    // Already-consumed credentials are no longer exposed by the public
+    // resolver and are indistinguishable from unknown credentials.
+    expect(json(third).error).toBe('invalid_token');
   });
 
   it('queues a staff review when no patient matches (never auto-grants access)', async () => {

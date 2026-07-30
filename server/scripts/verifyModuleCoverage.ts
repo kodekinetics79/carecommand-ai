@@ -23,7 +23,7 @@ const db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
 const EPHEMERAL = new Set<string>([
   'auditEvent', 'platformAuditEvent', 'businessEvent', 'operationalSignal',
   'aIUsageLog', 'aIEvaluation', 'tenantAiUsage', 'tenantFeatureEntitlement',
-  'idempotencyKey', 'passwordResetToken', 'patientPortalToken', 'translationCache',
+  'idempotencyKey', 'passwordResetToken', 'patientPortalToken',
   'notificationEvent', 'campaignSuppression', 'campaignDelivery',
 ]);
 

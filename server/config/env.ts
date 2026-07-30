@@ -52,6 +52,10 @@ const baseEnvSchema = z.object({
   RLS_ENFORCE_RUNTIME_ROLE: booleanString(false),
   JWT_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
+  // Dedicated HMAC key for tenant-scoped BullMQ envelopes. Optional for a
+  // staged rollout; JWT_REFRESH_SECRET is used with domain separation if unset.
+  // The secret never appears in queue payloads.
+  JOB_ENVELOPE_SECRET: z.string().min(32).optional(),
   // Auth hardening (Phase A). Optional dedicated key for encrypting MFA secrets
   // at rest; if unset, a key is derived from JWT_SECRET.
   AUTH_ENCRYPTION_KEY: z.string().optional(),

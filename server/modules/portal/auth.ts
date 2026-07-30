@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { db } from '../../lib/db';
 import { env } from '../../config/env';
 import { signPortalSession, createMagicToken, hashPortalToken, requirePortalAccess, portalAudit, portalConfig } from '../../lib/portalAuth';
+import { enterTenantContext } from '../../lib/tenantContext';
+import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 
 // Generic response used for every request-link outcome to prevent account
 // enumeration (we never reveal whether an email/phone matched an account).
@@ -24,11 +26,12 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       phone: z.string().trim().max(40).optional(),
     }).refine(v => v.email || v.phone, { message: 'Provide an email or phone.' }).parse(request.body);
 
-    const tenant = await db.tenant.findUnique({ where: { slug: body.clinicSlug }, select: { id: true, status: true } });
-    if (!tenant || tenant.status !== 'active') return GENERIC;
+    const tenant = await resolveIngressTenant('tenant_slug', body.clinicSlug);
+    if (!tenant) return GENERIC;
+    enterTenantContext({ tenantId: tenant.tenantId, actorId: 'portal:request-link', actorRole: 'PUBLIC_PORTAL', source: 'portal', requestId: request.id });
 
     const account = await db.patientPortalAccount.findFirst({
-      where: { tenantId: tenant.id, status: { in: ['invited', 'active'] }, OR: [body.email ? { email: body.email } : {}, body.phone ? { phone: body.phone } : {}].filter(o => Object.keys(o).length) },
+      where: { tenantId: tenant.tenantId, status: { in: ['invited', 'active'] }, OR: [body.email ? { email: body.email } : {}, body.phone ? { phone: body.phone } : {}].filter(o => Object.keys(o).length) },
     });
     if (!account) return GENERIC;
 
@@ -38,10 +41,10 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
     if (!recent) {
       const t = createMagicToken();
       raw = t.raw;
-      await db.patientPortalToken.create({ data: { tenantId: tenant.id, accountId: account.id, tokenHash: t.hash, type: 'magic_login', expiresAt: new Date(Date.now() + portalConfig.MAGIC_TTL_MINUTES * 60_000) } });
+      await db.patientPortalToken.create({ data: { tenantId: tenant.tenantId, accountId: account.id, tokenHash: t.hash, type: 'magic_login', expiresAt: new Date(Date.now() + portalConfig.MAGIC_TTL_MINUTES * 60_000) } });
     }
-    await portalAudit(tenant.id, 'portal.login.requested', account.id, request, { channel: body.email ? 'email' : 'sms', reused: !!recent });
-    if (raw) await writePortalTokenOutbox({ tenantId: tenant.id, accountId: account.id, token: raw, channel: body.email ? 'email' : 'sms', purpose: 'request-link' });
+    await portalAudit(tenant.tenantId, 'portal.login.requested', account.id, request, { channel: body.email ? 'email' : 'sms', reused: !!recent });
+    if (raw) await writePortalTokenOutbox({ tenantId: tenant.tenantId, accountId: account.id, token: raw, channel: body.email ? 'email' : 'sms', purpose: 'request-link' });
 
     // No portal comms provider is configured, so we never fake delivery. In dev/
     // test only (matching the existing dev-token pattern), surface the raw token
@@ -63,16 +66,17 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       phone: z.string().trim().max(40).optional(),
     }).refine(v => v.email || v.phone, { message: 'Provide an email or phone.' }).parse(request.body);
 
-    const tenant = await db.tenant.findUnique({ where: { slug: body.clinicSlug }, select: { id: true, status: true } });
-    if (!tenant || tenant.status !== 'active') return GENERIC_SIGNUP;
+    const tenant = await resolveIngressTenant('tenant_slug', body.clinicSlug);
+    if (!tenant) return GENERIC_SIGNUP;
+    enterTenantContext({ tenantId: tenant.tenantId, actorId: 'portal:signup', actorRole: 'PUBLIC_PORTAL', source: 'portal', requestId: request.id });
 
     const orFilters = [body.email ? { email: body.email } : {}, body.phone ? { phone: body.phone } : {}].filter(o => Object.keys(o).length);
-    const matches = await db.patient.findMany({ where: { tenantId: tenant.id, deletedAt: null, OR: orFilters }, select: { id: true }, take: 2 });
+    const matches = await db.patient.findMany({ where: { tenantId: tenant.tenantId, deletedAt: null, OR: orFilters }, select: { id: true }, take: 2 });
 
     if (matches.length === 1) {
       const account = await db.patientPortalAccount.upsert({
-        where: { tenantId_patientId: { tenantId: tenant.id, patientId: matches[0].id } },
-        create: { tenantId: tenant.id, patientId: matches[0].id, email: body.email ?? null, phone: body.phone ?? null, status: 'invited' },
+        where: { tenantId_patientId: { tenantId: tenant.tenantId, patientId: matches[0].id } },
+        create: { tenantId: tenant.tenantId, patientId: matches[0].id, email: body.email ?? null, phone: body.phone ?? null, status: 'invited' },
         update: {},
       });
       if (account.status === 'disabled') return GENERIC_SIGNUP; // never silently re-enable
@@ -81,28 +85,33 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       if (!recent) {
         const t = createMagicToken();
         raw = t.raw;
-        await db.patientPortalToken.create({ data: { tenantId: tenant.id, accountId: account.id, tokenHash: t.hash, type: 'magic_login', expiresAt: new Date(Date.now() + portalConfig.MAGIC_TTL_MINUTES * 60_000) } });
+        await db.patientPortalToken.create({ data: { tenantId: tenant.tenantId, accountId: account.id, tokenHash: t.hash, type: 'magic_login', expiresAt: new Date(Date.now() + portalConfig.MAGIC_TTL_MINUTES * 60_000) } });
       }
       // Critical: matching a signup to a patient record starts an access grant.
-      await portalAudit(tenant.id, 'portal.signup.matched', account.id, request, { channel: body.email ? 'email' : 'sms' }, { critical: true });
-      if (raw) await writePortalTokenOutbox({ tenantId: tenant.id, accountId: account.id, token: raw, channel: body.email ? 'email' : 'sms', purpose: 'signup' });
+      await portalAudit(tenant.tenantId, 'portal.signup.matched', account.id, request, { channel: body.email ? 'email' : 'sms' }, { critical: true });
+      if (raw) await writePortalTokenOutbox({ tenantId: tenant.tenantId, accountId: account.id, token: raw, channel: body.email ? 'email' : 'sms', purpose: 'signup' });
       if (env.NODE_ENV !== 'production' && raw) return { ...GENERIC_SIGNUP, devToken: raw, devNote: 'Dev only — delivery provider not configured.' };
       return GENERIC_SIGNUP;
     }
 
     // 0 or >1 matches → queue for staff review (no PHI access granted).
-    await db.portalAccessRequest.create({ data: { tenantId: tenant.id, email: body.email ?? null, phone: body.phone ?? null, status: 'pending', matchCount: matches.length } });
-    await portalAudit(tenant.id, 'portal.signup.unmatched', null, request, { matchCount: matches.length });
+    await db.portalAccessRequest.create({ data: { tenantId: tenant.tenantId, email: body.email ?? null, phone: body.phone ?? null, status: 'pending', matchCount: matches.length } });
+    await portalAudit(tenant.tenantId, 'portal.signup.unmatched', null, request, { matchCount: matches.length });
     return GENERIC_SIGNUP;
   });
 
   // --- Verify a magic token → issue a session ----------------------------
   app.post('/verify', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (request, reply) => {
     const { token } = z.object({ token: z.string().min(10).max(200) }).parse(request.body);
-    const row = await db.patientPortalToken.findUnique({ where: { tokenHash: hashPortalToken(token) } });
+    const tokenHash = hashPortalToken(token);
+    const resolved = await resolveIngressTenant('portal_token_hash', tokenHash);
+    if (!resolved) return reply.code(401).send({ error: 'invalid_token', message: 'This sign-in link is invalid.' });
+    enterTenantContext({ tenantId: resolved.tenantId, actorId: 'portal:verify', actorRole: 'PUBLIC_PORTAL', source: 'portal', requestId: request.id });
+    const row = await db.patientPortalToken.findFirst({ where: { id: resolved.resourceId, tokenHash } });
     if (!row || row.type !== 'magic_login') return reply.code(401).send({ error: 'invalid_token', message: 'This sign-in link is invalid.' });
     if (row.usedAt) return reply.code(401).send({ error: 'token_used', message: 'This link has already been used.' });
     if (row.expiresAt < new Date()) return reply.code(401).send({ error: 'token_expired', message: 'This link has expired. Request a new one.' });
+    enterTenantContext({ tenantId: row.tenantId, actorId: row.accountId, actorRole: 'PATIENT_PORTAL', source: 'portal', requestId: request.id });
 
     const account = await db.patientPortalAccount.findUnique({ where: { id: row.accountId } });
     if (!account || account.status === 'disabled') { await portalAudit(row.tenantId, 'portal.login.failed', row.accountId, request, { reason: 'disabled' }); return reply.code(403).send({ error: 'account_disabled', message: 'This account is disabled.' }); }

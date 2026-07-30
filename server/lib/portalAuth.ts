@@ -5,6 +5,7 @@ import { db } from './db';
 import { env } from '../config/env';
 import { isFeatureEnabled } from './entitlements';
 import { captureException } from './observability';
+import { enterTenantContext, runWithTrustedTenantContext } from './tenantContext';
 
 // Portal identity is separate from staff User. A portal JWT carries type:'portal'
 // so it is rejected by the staff authenticate hook (type must be 'access') and
@@ -51,10 +52,20 @@ export function requirePortalAccess() {
     if (payload?.type !== 'portal' || !payload.portalAccountId) {
       return reply.code(401).send({ error: 'portal_unauthorized', message: 'Sign in to continue.' });
     }
-    const account = await db.patientPortalAccount.findFirst({ where: { id: payload.portalAccountId, tenantId: payload.tenantId, patientId: payload.patientId } });
+    const context = {
+      tenantId: payload.tenantId,
+      actorId: payload.portalAccountId,
+      actorRole: 'PATIENT_PORTAL',
+      source: 'portal' as const,
+      requestId: request.id,
+    };
+    const account = await runWithTrustedTenantContext(context, tx => tx.patientPortalAccount.findFirst({
+      where: { id: payload.portalAccountId, tenantId: payload.tenantId, patientId: payload.patientId },
+    }));
     if (!account || account.status !== 'active') {
       return reply.code(401).send({ error: 'portal_unauthorized', message: 'This account is not active.' });
     }
+    enterTenantContext(context);
     // Suspended/archived tenants block portal access (payment links remain via the
     // separate public payment-token route, not the authenticated portal).
     const tenant = await db.tenant.findUnique({ where: { id: account.tenantId }, select: { status: true } });

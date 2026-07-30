@@ -47,6 +47,14 @@ jobs:
       - run: npm ci
       - run: npm run db:generate
       - run: npm run db:deploy
+      - name: Configure restricted RLS runtime role for verification
+        env:
+          PGPASSWORD: carecommand
+        run: psql -h localhost -U carecommand -d carecommand -v ON_ERROR_STOP=1 -c "ALTER ROLE app_rls PASSWORD 'ci-app-rls-only'"
+      - name: Verify complete RLS catalog as restricted runtime role
+        env:
+          DATABASE_URL: postgresql://app_rls:ci-app-rls-only@localhost:5432/carecommand?schema=public
+        run: npm run rls:verify
       - run: npm run api:typecheck
       - run: npm run lint
       - run: npm test

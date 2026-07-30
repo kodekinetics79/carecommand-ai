@@ -14,7 +14,7 @@ vi.mock('../workers/queues', () => ({
 }));
 
 const { buildApp } = await import('../app');
-const { db } = await import('../lib/db');
+const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { signPlatformToken } = await import('../lib/platformAuth');
 const { generatePasswordHash } = await import('../lib/security');
 

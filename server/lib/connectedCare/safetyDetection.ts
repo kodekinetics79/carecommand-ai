@@ -1,5 +1,6 @@
 import { db } from '../db';
 import type { Prisma } from '../../generated/prisma/client';
+import { forEachActiveJobTenant } from '../jobTenantResolver';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // RPM PROACTIVE SAFETY NET — runtime detectors (P0)
@@ -25,11 +26,6 @@ import type { Prisma } from '../../generated/prisma/client';
 export const DEVICE_OFFLINE_AFTER_HOURS = 24;
 
 const OPEN_STATUSES = ['open', 'acknowledged', 'assigned'];
-
-async function tenantIds(only?: string): Promise<string[]> {
-  if (only) return [only];
-  return (await db.tenant.findMany({ select: { id: true } })).map(t => t.id);
-}
 
 // Jobs have no request context, so they write AuditEvent directly (actorUserId
 // null = system actor) — mirroring the compliance/autopilot worker audit pattern.
@@ -68,7 +64,7 @@ export interface MissedReadingResult { checked: number; created: number; alerts:
  */
 export async function detectMissedReadings(only?: string, now = new Date()): Promise<MissedReadingResult> {
   const result: MissedReadingResult = { checked: 0, created: 0, alerts: [] };
-  for (const tenantId of await tenantIds(only)) {
+  await forEachActiveJobTenant(only, 'worker:monitoring:missed-readings', async tenantId => {
     const enrollments = await db.patientDeviceEnrollment.findMany({
       where: { tenantId, status: 'active' },
       select: { patientId: true, branchId: true, enrolledAt: true },
@@ -113,7 +109,7 @@ export async function detectMissedReadings(only?: string, now = new Date()): Pro
       result.created++;
       result.alerts.push(alert.id);
     }
-  }
+  });
   return result;
 }
 
@@ -128,7 +124,7 @@ export interface OfflineDeviceResult { checked: number; flipped: number; created
 export async function detectOfflineDevices(only?: string, offlineAfterHours = DEVICE_OFFLINE_AFTER_HOURS, now = new Date()): Promise<OfflineDeviceResult> {
   const result: OfflineDeviceResult = { checked: 0, flipped: 0, created: 0, alerts: [] };
   const cutoff = new Date(now.getTime() - offlineAfterHours * 36e5);
-  for (const tenantId of await tenantIds(only)) {
+  await forEachActiveJobTenant(only, 'worker:monitoring:offline-devices', async tenantId => {
     // Only devices currently believed healthy can transition to offline.
     const devices = await db.device.findMany({
       where: { tenantId, active: true, status: { in: ['online', 'pending'] } },
@@ -171,6 +167,6 @@ export async function detectOfflineDevices(only?: string, offlineAfterHours = DE
       result.created++;
       result.alerts.push(alert.id);
     }
-  }
+  });
   return result;
 }

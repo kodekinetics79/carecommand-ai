@@ -1,10 +1,11 @@
 import { db } from '../db';
+import { createHash } from 'node:crypto';
 import type { Prisma } from '../../generated/prisma/client';
 import { sendMessage } from '../commsProvider';
 import { recordWorkflowEvent } from '../intelligence';
 import { toE164, isValidE164 } from '../campaigns';
 import { getOpenSlots, isSlotOpen, parseSlot, speakTime, SLOT_MIN } from './availability';
-import { isDoubleBookConflictError } from '../scheduling';
+import { isDoubleBookConflictError, resolveSchedulingService } from '../scheduling';
 
 // Real-time tools the AI receptionist invokes DURING a call (Retell custom
 // functions). Each returns a JSON result with a `message` the agent can speak.
@@ -23,6 +24,9 @@ export interface ToolContext { tenantId: string; callId: string | null; callerPh
 const MAX_NAME = 80;
 const MAX_SERVICE = 120;
 const MAX_SHORT = 40;
+const MAX_MESSAGE = 500;
+const MAX_IDENTITY_ATTEMPTS = 3;
+const IDENTITY_LOCK_MINUTES = 15;
 
 function str(v: unknown, max = MAX_SHORT): string | null {
   const s = typeof v === 'string' ? v.trim() : '';
@@ -57,15 +61,13 @@ function validPhone(v: unknown): string | null {
 async function auditLive(tenantId: string, action: string, resourceId: string | null, metadata: Record<string, unknown>) {
   await db.auditEvent.create({ data: { tenantId, actorUserId: null, action, resource: 'receptionistLiveAgent', resourceId: resourceId ?? undefined, userAgent: 'retell-webhook', metadata: metadata as Prisma.InputJsonValue } }).catch(() => {});
 }
-async function resolveBranch(tenantId: string): Promise<{ id: string } | null> {
-  return db.branch.findFirst({ where: { tenantId, active: true }, orderBy: { createdAt: 'asc' }, select: { id: true } });
+async function resolveBranch(tenantId: string): Promise<{ id: string; timezone: string } | null> {
+  const branches = await db.branch.findMany({ where: { tenantId, active: true }, orderBy: { createdAt: 'asc' }, select: { id: true, timezone: true }, take: 2 });
+  return branches.length === 1 ? branches[0] : null;
 }
 
-// Link the booking to a provider ONLY when it is unambiguous — a branch with a
-// single provider. That makes the live-call booking participate in the canonical
-// cross-path double-book guard (the Appointment.providerProfileId exclusion
-// constraint). When 0 or >1 providers exist the choice isn't determinable from a
-// phone call, so we leave it null (branch-level advisory lock still applies).
+// Live booking requires an unambiguous provider. Ambiguity is routed to staff;
+// provider-null appointments would bypass the canonical capacity guard.
 async function resolveSoleProvider(tenantId: string, branchId: string): Promise<string | null> {
   const providers = await db.providerProfile.findMany({ where: { tenantId, branchId }, select: { id: true }, take: 2 });
   return providers.length === 1 ? providers[0].id : null;
@@ -74,16 +76,6 @@ function speakList(times: string[]): string {
   const labels = times.map(speakTime);
   if (labels.length <= 2) return labels.join(' or ');
   return `${labels.slice(0, -1).join(', ')}, or ${labels.slice(-1)}`;
-}
-
-// Whether a service is bookable for this tenant. When a service catalog exists,
-// an unrecognized service is routed to staff review instead of booked; when no
-// catalog is configured the free-text service is accepted (backward-compatible).
-async function serviceKnown(tenantId: string, service: string): Promise<boolean> {
-  const catalog = await db.serviceCatalogItem.findMany({ where: { tenantId, active: true }, select: { name: true } });
-  if (catalog.length === 0) return true;
-  const target = service.trim().toLowerCase();
-  return catalog.some(s => s.name.trim().toLowerCase() === target);
 }
 
 // Persist an appointment request that a human must review (never books). Used
@@ -110,12 +102,237 @@ async function routeToReview(
   return { booked: false, needs_review: true, appointment_request_id: req.id, message: opts.speak };
 }
 
+type SafetyWorkflow = 'human_handoff' | 'message' | 'emergency';
+
+const SAFETY_TASK: Record<SafetyWorkflow, { title: string; priority: string; dueMinutes: number }> = {
+  human_handoff: { title: 'AI receptionist human handoff requested', priority: 'high', dueMinutes: 15 },
+  message: { title: 'AI receptionist callback requested', priority: 'high', dueMinutes: 30 },
+  emergency: { title: 'URGENT: AI receptionist emergency mention', priority: 'high', dueMinutes: 0 },
+};
+
+// Creates the existing, staff-visible acknowledgment primitive before the
+// agent promises follow-up or attempts a transfer. Caller content stays in the
+// task only; the audit row contains classifications and identifiers, not names,
+// phone numbers, or message text. A stable call id makes Retell retries safe.
+async function createSafetyTask(ctx: ToolContext, workflow: SafetyWorkflow, args: Record<string, unknown>) {
+  const branch = await resolveBranch(ctx.tenantId);
+  const callbackPhone = validPhone(ctx.callerPhone) ?? validPhone(args.callback_phone);
+  const callerName = sanitizeText(args.caller_name, MAX_NAME);
+  const message = sanitizeText(args.message, MAX_MESSAGE);
+  const reasonCategory = sanitizeText(args.reason_category, MAX_SHORT) ?? 'other';
+  const config = SAFETY_TASK[workflow];
+  const safeCallId = sanitizeText(ctx.callId, 128);
+  // Retell normally supplies call_id. For a malformed/replayed callback without
+  // one, hash minimum-necessary inputs into a short time bucket: no caller
+  // content leaks into the key, while immediate provider retries remain safe.
+  const fallbackDigest = createHash('sha256')
+    .update(JSON.stringify({ tenantId: ctx.tenantId, workflow, callbackPhone, callerName, message, reasonCategory, bucket: Math.floor(Date.now() / 600_000) }))
+    .digest('hex');
+  const idemKey = safeCallId ? `${ctx.tenantId}:${safeCallId}:${workflow}` : `${ctx.tenantId}:fallback:${fallbackDigest}`;
+  const lockKey = `receptionist-safety:${idemKey}`;
+
+  const result = await db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`;
+    const prior = await tx.idempotencyKey.findUnique({
+      where: { scope_key: { scope: 'receptionist.live-safety', key: idemKey } },
+      select: { id: true, resultId: true },
+    });
+    if (prior?.resultId) {
+      const task = await tx.staffTask.findFirst({
+        where: { id: prior.resultId, tenantId: ctx.tenantId },
+        select: { id: true },
+      });
+      if (task) return { taskId: task.id, duplicate: true };
+    }
+    if (prior) await tx.idempotencyKey.delete({ where: { id: prior.id } });
+
+    const task = await tx.staffTask.create({
+      data: {
+        tenantId: ctx.tenantId,
+        branchId: branch?.id,
+        title: config.title,
+        priority: config.priority,
+        dueAt: new Date(Date.now() + config.dueMinutes * 60_000),
+        metadata: {
+          workflow: 'receptionist_safety',
+          kind: workflow,
+          callId: safeCallId,
+          callbackPhone,
+          callerName,
+          message,
+          reasonCategory,
+          requiresAcknowledgement: true,
+          source: 'retell_live_call',
+        },
+      },
+      select: { id: true },
+    });
+    await tx.idempotencyKey.create({
+      data: { tenantId: ctx.tenantId, scope: 'receptionist.live-safety', key: idemKey, resultId: task.id },
+    });
+    await tx.auditEvent.create({
+      data: {
+        tenantId: ctx.tenantId,
+        actorUserId: null,
+        action: `receptionist.safety.${workflow}.created`,
+        resource: 'staffTask',
+        resourceId: task.id,
+        userAgent: 'retell-webhook',
+        // Minimum necessary: caller content is deliberately excluded.
+        metadata: { workflow, branchId: branch?.id ?? null, hasCallbackPhone: Boolean(callbackPhone), callIdPresent: Boolean(safeCallId) },
+      },
+    });
+    if (workflow === 'emergency') {
+      await tx.operationalSignal.create({
+        data: {
+          tenantId: ctx.tenantId,
+          signalType: 'receptionist_emergency_mention',
+          entityType: 'staffTask',
+          entityId: task.id,
+          severity: 'critical',
+          score: 100,
+          reason: 'Emergency language was reported during an AI receptionist call; staff acknowledgment is required.',
+        },
+      });
+    }
+    await tx.businessEvent.create({
+      data: {
+        tenantId: ctx.tenantId,
+        eventType: `receptionist.safety.${workflow}.created`,
+        entityType: 'staffTask',
+        entityId: task.id,
+        sourceModule: 'receptionist',
+        payload: { workflow, acknowledgmentRequired: true },
+      },
+    });
+    return { taskId: task.id, duplicate: false };
+  });
+  return result;
+}
+
+/** Records an acknowledgment-required handoff before Retell attempts transfer. */
+export async function requestHumanHandoff(ctx: ToolContext, args: Record<string, unknown>) {
+  const task = await createSafetyTask(ctx, 'human_handoff', args);
+  return {
+    handoff_recorded: true,
+    transfer_completed: false,
+    duplicate: task.duplicate,
+    task_id: task.taskId,
+    message: 'I created a request in the front desk queue. Staff have not acknowledged it yet. If a transfer option is available, I can try it next; no transfer has occurred yet, and the callback request remains open.',
+  };
+}
+
+/** Persists a bounded callback message as a staff task with explicit acknowledgment status. */
+export async function takeMessage(ctx: ToolContext, args: Record<string, unknown>) {
+  const task = await createSafetyTask(ctx, 'message', args);
+  return {
+    message_recorded: true,
+    acknowledgment_pending: true,
+    duplicate: task.duplicate,
+    task_id: task.taskId,
+    message: 'Thank you. I have recorded a callback request for the front desk. A team member still needs to review and acknowledge it.',
+  };
+}
+
+/** Creates a critical staff signal without delaying immediate emergency advice. */
+export async function reportEmergency(ctx: ToolContext, args: Record<string, unknown>) {
+  const task = await createSafetyTask(ctx, 'emergency', args);
+  return {
+    emergency_recorded: true,
+    acknowledgment_pending: true,
+    duplicate: task.duplicate,
+    task_id: task.taskId,
+    message: 'If you may be experiencing an emergency, hang up and call 911 now, or go to the nearest emergency room. Do not wait for a callback from this office.',
+  };
+}
+
+/**
+ * Verifies possession of the provider call number plus one approved demographic
+ * factor. The result is server-side call state; a model-supplied boolean can
+ * never assert identity. Responses are deliberately non-enumerating.
+ */
+export async function verifyPatientIdentity(ctx: ToolContext, args: Record<string, unknown>) {
+  const callId = sanitizeText(ctx.callId, 128);
+  const phone = validPhone(ctx.callerPhone);
+  const dobText = str(args.date_of_birth, 10);
+  if (!callId || !phone || !dobText || !/^\d{4}-\d{2}-\d{2}$/.test(dobText)) {
+    return { verified: false, needs_human: true, message: 'I cannot complete secure verification on this call. I can connect you with the front desk.' };
+  }
+  const since = new Date(Date.now() - IDENTITY_LOCK_MINUTES * 60_000);
+  const failedAttempts = await db.auditEvent.count({
+    where: {
+      tenantId: ctx.tenantId,
+      action: 'receptionist.identity.failed',
+      resource: 'receptionistCall',
+      resourceId: callId,
+      occurredAt: { gte: since },
+    },
+  });
+  if (failedAttempts >= MAX_IDENTITY_ATTEMPTS) {
+    await db.auditEvent.create({ data: { tenantId: ctx.tenantId, action: 'receptionist.identity.locked', resource: 'receptionistCall', resourceId: callId, metadata: { lockMinutes: IDENTITY_LOCK_MINUTES } } });
+    return { verified: false, locked: true, needs_human: true, message: 'I cannot continue identity verification on this call. Please contact the front desk.' };
+  }
+
+  const candidates = await db.patient.findMany({
+    where: { tenantId: ctx.tenantId, deletedAt: null, phone: { not: null } },
+    select: { id: true, phone: true, dateOfBirth: true },
+  });
+  const matches = candidates.filter(patient =>
+    toE164(patient.phone ?? '') === phone
+    && patient.dateOfBirth?.toISOString().slice(0, 10) === dobText,
+  );
+  if (matches.length !== 1) {
+    await db.auditEvent.create({ data: { tenantId: ctx.tenantId, action: 'receptionist.identity.failed', resource: 'receptionistCall', resourceId: callId, metadata: { attempt: failedAttempts + 1 } } });
+    return { verified: false, remaining_attempts: Math.max(0, MAX_IDENTITY_ATTEMPTS - failedAttempts - 1), message: 'I could not verify those details. Please try again or ask for the front desk.' };
+  }
+
+  const key = `${ctx.tenantId}:${callId}`;
+  await db.idempotencyKey.upsert({
+    where: { scope_key: { scope: 'receptionist.voice-identity', key } },
+    update: { resultId: matches[0].id },
+    create: { tenantId: ctx.tenantId, scope: 'receptionist.voice-identity', key, resultId: matches[0].id },
+  });
+  await db.auditEvent.create({ data: { tenantId: ctx.tenantId, action: 'receptionist.identity.verified', resource: 'receptionistCall', resourceId: callId, metadata: { method: 'caller_number_plus_dob' } } });
+  return { verified: true, message: 'Thank you. Your identity is verified for this call.' };
+}
+
+/** Persist an immediate voice/ALL suppression before the agent ends the call. */
+export async function recordDoNotCall(ctx: ToolContext, args: Record<string, unknown>) {
+  void args;
+  const phone = validPhone(ctx.callerPhone);
+  const callId = sanitizeText(ctx.callId, 128);
+  if (!phone || !callId) {
+    return { recorded: false, needs_human: true, message: 'I cannot safely save that preference automatically. I will end outreach on this call and route it to the front desk.' };
+  }
+  const key = `${ctx.tenantId}:${callId}`;
+  const result = await db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-dnc:${key}`})::bigint)`;
+    const prior = await tx.idempotencyKey.findUnique({ where: { scope_key: { scope: 'receptionist.voice-optout', key } }, select: { resultId: true } });
+    if (prior?.resultId) return { id: prior.resultId, duplicate: true };
+    const row = await tx.receptionistOptOut.create({
+      data: { tenantId: ctx.tenantId, contactPhone: phone, channel: 'ALL', reason: 'Requested during AI call' },
+      select: { id: true },
+    });
+    await tx.idempotencyKey.create({ data: { tenantId: ctx.tenantId, scope: 'receptionist.voice-optout', key, resultId: row.id } });
+    await tx.auditEvent.create({ data: { tenantId: ctx.tenantId, action: 'receptionist.optout.recorded', resource: 'receptionistOptOut', resourceId: row.id, metadata: { channel: 'ALL', source: 'retell_live_call' } } });
+    return { id: row.id, duplicate: false };
+  });
+  return { recorded: true, duplicate: result.duplicate, opt_out_id: result.id, message: 'I recorded your request. We will not make further outreach calls to this number.' };
+}
+
 /** check_availability(appointment_date) → real open slots for the branch. */
 export async function checkAvailability(ctx: ToolContext, args: Record<string, unknown>) {
   const branch = await resolveBranch(ctx.tenantId);
   const date = str(args.appointment_date) ?? '';
-  if (!branch) return { available: false, slots: [], message: "I'm sorry, I can't reach the schedule right now. Let me take your details and have someone call you back." };
-  const slots = await getOpenSlots(ctx.tenantId, branch.id, date, SLOT_MIN, 6);
+  if (!branch) return { available: false, needs_review: true, slots: [], message: "I need a team member to confirm which clinic location you want before I offer a time." };
+  const providerProfileId = await resolveSoleProvider(ctx.tenantId, branch.id);
+  const requestedService = sanitizeText(args.service, MAX_SERVICE) ?? 'Consultation';
+  const service = await resolveSchedulingService({ tenantId: ctx.tenantId, service: requestedService, fallbackDurationMin: SLOT_MIN });
+  if (!providerProfileId || !service) {
+    await auditLive(ctx.tenantId, 'receptionist.availability.needsReview', branch.id, { reason: !providerProfileId ? 'provider_ambiguous' : 'service_ambiguous' });
+    return { available: false, needs_review: true, slots: [], message: "I need a team member to confirm the provider or service before I offer a time." };
+  }
+  const slots = await getOpenSlots(ctx.tenantId, branch.id, date, service.durationMin, 6, providerProfileId);
   await auditLive(ctx.tenantId, 'receptionist.availability.checked', branch.id, { date, count: slots.length });
   if (slots.length === 0) return { available: false, slots: [], message: `I don't see any openings on ${date}. Would a different day work?` };
   return {
@@ -132,7 +349,7 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
 
   const date = str(args.appointment_date) ?? '';
   const time = str(args.appointment_time) ?? '';
-  const startsAt = parseSlot(date, time);
+  const startsAt = parseSlot(date, time, branch.timezone);
   const firstName = sanitizeText(args.first_name, MAX_NAME);
   const lastName = sanitizeText(args.last_name, MAX_NAME);
   const service = sanitizeText(args.service, MAX_SERVICE) ?? 'Consultation';
@@ -146,6 +363,29 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
     appointment_date: date, appointment_time: time,
     first_name: firstName, last_name: lastName, service, phone,
   };
+
+  // Linking an appointment to an existing chart is a protected patient-specific
+  // action. Require server-side verification for this exact provider call;
+  // proxy/minor and ambiguous-record cases always go to a human workflow.
+  const existingPatients = phone
+    ? (await db.patient.findMany({ where: { tenantId: ctx.tenantId, deletedAt: null, phone: { not: null } }, select: { id: true, phone: true }, take: 100 }))
+      .filter(patient => toE164(patient.phone ?? '') === phone)
+    : [];
+  let verifiedExistingPatientId: string | null = null;
+  if (existingPatients.length > 0) {
+    const callId = sanitizeText(ctx.callId, 128);
+    const proof = callId
+      ? await db.idempotencyKey.findUnique({ where: { scope_key: { scope: 'receptionist.voice-identity', key: `${ctx.tenantId}:${callId}` } }, select: { resultId: true } })
+      : null;
+    if (!proof?.resultId || !existingPatients.some(patient => patient.id === proof.resultId)) {
+      return routeToReview(ctx, branch.id, {
+        firstName, lastName, phone, service, args: cleanArgs, missingFields: ['identityVerification'],
+        reason: existingPatients.length > 1 ? 'Patient identity is ambiguous' : 'Existing patient identity was not verified for this call',
+        speak: 'Before I make a change linked to an existing patient record, I need to verify identity or have the front desk help.',
+      });
+    }
+    verifiedExistingPatientId = proof.resultId;
+  }
 
   if (!startsAt) {
     // Malformed date/time → never crash, never book nonsense. Route to review
@@ -161,23 +401,21 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
   }
   if (!firstName || !lastName) return { booked: false, message: 'I just need your first and last name to confirm the booking.' };
 
-  // Unknown service (only when a catalog is configured) → staff review, not a
-  // nonsense booking.
-  if (!(await serviceKnown(ctx.tenantId, service))) {
+  const providerProfileId = await resolveSoleProvider(ctx.tenantId, branch.id);
+  const schedulingService = await resolveSchedulingService({ tenantId: ctx.tenantId, service, fallbackDurationMin: SLOT_MIN });
+  if (!providerProfileId || !schedulingService) {
     return routeToReview(ctx, branch.id, {
-      firstName, lastName, phone, service, args: cleanArgs, missingFields: ['preferredService'],
-      reason: `Requested service is not in the clinic catalog: ${service}`,
-      speak: `Let me have someone confirm availability for ${service} and call you right back.`,
+      firstName, lastName, phone, service, args: cleanArgs, missingFields: [!providerProfileId ? 'preferredProvider' : 'preferredService'],
+      reason: !providerProfileId ? 'Provider selection is ambiguous' : `Requested service is not in the clinic catalog: ${service}`,
+      speak: `Let me have someone confirm the provider and availability for ${service} and call you right back.`,
     });
   }
 
   // Same-call idempotency — the same call booking the same slot only books once.
+  // The claim is written in the SAME transaction as the canonical Appointment
+  // and stores its id. A replay may only report success after re-reading that
+  // Appointment; a stale/failed claim can never produce a false confirmation.
   const idemKey = `${ctx.callId ?? 'nocall'}:${branch.id}:${startsAt.toISOString()}`;
-  try {
-    await db.idempotencyKey.create({ data: { tenantId: ctx.tenantId, scope: 'receptionist.live-booking', key: idemKey } });
-  } catch {
-    return { booked: true, duplicate: true, message: `You're already set for ${speakTime(time)} on ${date}.` };
-  }
 
   // Slot-check + create inside ONE transaction, serialized by a slot-scoped
   // advisory lock so two concurrent callers can never both take the same slot.
@@ -187,35 +425,70 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
   // Unambiguous single-provider branch → link the provider so this booking joins
   // the cross-path exclusion-constraint guard (defense in depth over the
   // branch-level advisory lock below).
-  const providerProfileId = await resolveSoleProvider(ctx.tenantId, branch.id);
   const lockKey = `receptionist-book:${ctx.tenantId}:${branch.id}:${startsAt.toISOString()}`;
-  let booked: { apptId: string; patientId: string; reqId: string } | null;
+  let booked: { apptId: string; patientId: string; reqId: string; duplicate?: boolean } | null;
   try {
     booked = await db.$transaction(async tx => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`;
-    if (!(await isSlotOpen(ctx.tenantId, branch.id, startsAt, SLOT_MIN, tx))) return null;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`;
 
-    let patient = phone
-      ? await tx.patient.findFirst({ where: { tenantId: ctx.tenantId, deletedAt: null, phone }, select: { id: true } })
-      : null;
-    if (!patient) {
-      patient = await tx.patient.create({ data: { tenantId: ctx.tenantId, branchId: branch.id, firstName, lastName, phone, lifecycleStage: 'NEW' }, select: { id: true } });
-    }
-    const endsAt = new Date(startsAt.getTime() + SLOT_MIN * 60_000);
-    const appt = await tx.appointment.create({
-      data: { tenantId: ctx.tenantId, branchId: branch.id, patientId: patient.id, providerProfileId, providerRef: providerProfileId, service, startsAt, endsAt, status: 'CONFIRMED', channel: 'CALL' },
-      select: { id: true },
-    });
-    const reqRow = await tx.appointmentRequest.create({
-      data: {
-        tenantId: ctx.tenantId, branchId: branch.id, patientId: patient.id, requestedService: service,
-        collectedName: `${firstName} ${lastName}`, collectedPhone: phone, status: 'BOOKED', source: 'ai_receptionist',
-        rawCollectedFields: cleanArgs, missingFields: [], bookedAppointmentId: appt.id,
-        outcomeReason: 'Booked live by AI receptionist', requestedDateTime: startsAt,
-      },
-      select: { id: true },
-    });
-    return { apptId: appt.id, patientId: patient.id, reqId: reqRow.id };
+      const priorClaim = await tx.idempotencyKey.findUnique({
+        where: { scope_key: { scope: 'receptionist.live-booking', key: idemKey } },
+        select: { id: true, resultId: true },
+      });
+      if (priorClaim?.resultId) {
+        const priorAppointment = await tx.appointment.findFirst({
+          where: {
+            id: priorClaim.resultId,
+            tenantId: ctx.tenantId,
+            branchId: branch.id,
+            deletedAt: null,
+            status: { in: ['CONFIRMED', 'RISKY', 'ARRIVED', 'COMPLETED', 'WAITLIST'] },
+          },
+          select: { id: true, patientId: true },
+        });
+        if (priorAppointment) {
+          const priorRequest = await tx.appointmentRequest.findFirst({
+            where: { tenantId: ctx.tenantId, bookedAppointmentId: priorAppointment.id },
+            select: { id: true },
+          });
+          return {
+            apptId: priorAppointment.id,
+            patientId: priorAppointment.patientId,
+            reqId: priorRequest?.id ?? '',
+            duplicate: true,
+          };
+        }
+      }
+      // Clean up a legacy or rolled-forward claim that has no live canonical
+      // Appointment. This is safe under the slot lock and lets a real retry run.
+      if (priorClaim) await tx.idempotencyKey.delete({ where: { id: priorClaim.id } });
+
+      if (!(await isSlotOpen(ctx.tenantId, branch.id, startsAt, schedulingService.durationMin, tx, providerProfileId))) return null;
+
+      let patient = verifiedExistingPatientId
+        ? await tx.patient.findFirst({ where: { id: verifiedExistingPatientId, tenantId: ctx.tenantId, deletedAt: null }, select: { id: true } })
+        : null;
+      if (!patient) {
+        patient = await tx.patient.create({ data: { tenantId: ctx.tenantId, branchId: branch.id, firstName, lastName, phone, lifecycleStage: 'NEW' }, select: { id: true } });
+      }
+      const endsAt = new Date(startsAt.getTime() + schedulingService.durationMin * 60_000);
+      const appt = await tx.appointment.create({
+        data: { tenantId: ctx.tenantId, branchId: branch.id, patientId: patient.id, providerProfileId, providerRef: providerProfileId, service: schedulingService.name, serviceCatalogItemId: schedulingService.id, startsAt, endsAt, status: 'CONFIRMED', channel: 'CALL' },
+        select: { id: true },
+      });
+      const reqRow = await tx.appointmentRequest.create({
+        data: {
+          tenantId: ctx.tenantId, branchId: branch.id, patientId: patient.id, requestedService: service,
+          collectedName: `${firstName} ${lastName}`, collectedPhone: phone, status: 'BOOKED', source: 'ai_receptionist',
+          rawCollectedFields: cleanArgs, missingFields: [], bookedAppointmentId: appt.id,
+          outcomeReason: 'Booked live by AI receptionist', requestedDateTime: startsAt,
+        },
+        select: { id: true },
+      });
+      await tx.idempotencyKey.create({
+        data: { tenantId: ctx.tenantId, scope: 'receptionist.live-booking', key: idemKey, resultId: appt.id },
+      });
+      return { apptId: appt.id, patientId: patient.id, reqId: reqRow.id };
     });
   } catch (error) {
     // A concurrent booking on another path took this provider's slot and the DB
@@ -225,6 +498,15 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
   }
 
   if (!booked) return { booked: false, message: `I'm sorry — ${speakTime(time)} was just taken. Would you like another time?` };
+
+  if (booked.duplicate) {
+    return {
+      booked: true,
+      duplicate: true,
+      appointment_id: booked.apptId,
+      message: `You're already set for ${speakTime(time)} on ${date}.`,
+    };
+  }
 
   await auditLive(ctx.tenantId, 'receptionist.appointment.booked', booked.apptId, { branchId: branch.id, appointmentRequestId: booked.reqId, via: 'live_call' });
   await recordWorkflowEvent(ctx.tenantId, { eventType: 'receptionist.appointmentRequest.created', entityType: 'appointmentRequest', entityId: booked.reqId, sourceModule: 'receptionist', payload: { status: 'BOOKED', live: true } }).catch(() => {});
@@ -244,7 +526,12 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
 }
 
 export async function handleAgentTool(ctx: ToolContext, name: string, args: Record<string, unknown>) {
+  if (name === 'verify_patient_identity') return verifyPatientIdentity(ctx, args);
+  if (name === 'record_do_not_call') return recordDoNotCall(ctx, args);
   if (name === 'check_availability') return checkAvailability(ctx, args);
   if (name === 'book_appointment') return bookAppointment(ctx, args);
+  if (name === 'request_human_handoff') return requestHumanHandoff(ctx, args);
+  if (name === 'take_message') return takeMessage(ctx, args);
+  if (name === 'report_emergency') return reportEmergency(ctx, args);
   return { error: 'unknown_function', message: "I'm not able to help with that just yet." };
 }

@@ -22,10 +22,11 @@ vi.mock('../workers/queues', () => ({
 }));
 
 const { buildApp } = await import('../app');
-const { db } = await import('../lib/db');
+const { fixtureDb: db } = await import('./helpers/fixtureDb');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
+const databaseCleanup: Array<() => Promise<void>> = [];
 const SECRET = process.env.STRIPE_WEBHOOK_SECRET!;
 
 function stripeSignature(body: string, secret = SECRET, ts = Math.floor(Date.now() / 1000)) {
@@ -57,6 +58,7 @@ const webhook = (body: string, headers: Record<string, string> = {}) =>
 beforeAll(async () => { app = await buildApp(); }, 60_000);
 
 afterAll(async () => {
+  for (const cleanup of databaseCleanup.reverse()) await cleanup().catch(() => {});
   for (const id of createdTenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await app?.close();
   await db.$disconnect();
@@ -111,18 +113,40 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const eventId = `evt_${randomUUID()}`;
     const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
 
-    // First delivery: force the money-movement transaction to throw ONCE, AFTER the
-    // idempotency key has already been claimed. Previously this permanently skipped
-    // the event (money collected at Stripe, DB never reconciled). We capture the real
-    // create first, then throw on the first call only and delegate to the real impl
-    // afterwards (avoids Prisma-proxy mockRestore breakage between deliveries).
-    const realCreate = db.paymentTransaction.create.bind(db.paymentTransaction);
-    let createCalls = 0;
-    const spy = vi.spyOn(db.paymentTransaction, 'create').mockImplementation(((...args: unknown[]) => {
-      createCalls += 1;
-      if (createCalls === 1) throw new Error('boom: processing failed after claim');
-      return (realCreate as (...a: unknown[]) => unknown)(...args);
-    }) as typeof db.paymentTransaction.create);
+    // Inject the failure in the real PostgreSQL engine. Mocking the fixture
+    // client cannot affect the restricted runtime transaction and would not be
+    // valid rollback evidence. A non-transactional sequence makes the trigger
+    // fail exactly once for this payment request; the second delivery exercises
+    // the real retry path. Identifiers contain only generated hex characters.
+    const suffix = randomUUID().replaceAll('-', '');
+    const sequenceName = `test_payment_fail_seq_${suffix}`;
+    const functionName = `test_payment_fail_fn_${suffix}`;
+    const triggerName = `test_payment_fail_trg_${suffix}`;
+    await db.$executeRawUnsafe(`CREATE SEQUENCE public."${sequenceName}"`);
+    await db.$executeRawUnsafe(`GRANT USAGE, SELECT, UPDATE ON SEQUENCE public."${sequenceName}" TO app_rls`);
+    await db.$executeRawUnsafe(`
+      CREATE FUNCTION public."${functionName}"() RETURNS trigger
+      LANGUAGE plpgsql AS $fn$
+      BEGIN
+        IF NEW."paymentRequestId" = '${pr.id}'::uuid
+           AND nextval('public."${sequenceName}"') = 1 THEN
+          RAISE EXCEPTION 'injected payment reconciliation failure';
+        END IF;
+        RETURN NEW;
+      END
+      $fn$
+    `);
+    await db.$executeRawUnsafe(`
+      CREATE TRIGGER "${triggerName}"
+      BEFORE INSERT ON public."PaymentTransaction"
+      FOR EACH ROW EXECUTE FUNCTION public."${functionName}"()
+    `);
+    databaseCleanup.push(async () => {
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}" ON public."PaymentTransaction"`);
+      await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS public."${functionName}"()`);
+      await db.$executeRawUnsafe(`DROP SEQUENCE IF EXISTS public."${sequenceName}"`);
+    });
+
     const first = await webhook(body, { 'stripe-signature': stripeSignature(body) });
     expect(first.statusCode).toBeGreaterThanOrEqual(500);
 
@@ -148,8 +172,6 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect(dup.json().duplicate).toBe(true);
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'succeeded' } })).toBe(1);
 
-    spy.mockRestore();
-    expect(createCalls).toBe(2); // one throwing call, one successful reprocess
   });
 });
 

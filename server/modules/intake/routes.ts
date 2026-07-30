@@ -4,6 +4,8 @@ import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
 import { requireRoles } from '../../plugins/roles';
 import { requireFeature } from '../../lib/entitlements';
+import { enterTenantContext } from '../../lib/tenantContext';
+import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 import {
   generateIntakePacket, issueIntakeToken, submitSection, submitPacket, reviewPacket,
   packetView, publicView, hashIntakeToken, hashValue, SECTION_TYPES,
@@ -102,9 +104,12 @@ export const intakeRoutes: FastifyPluginAsync = async app => {
 };
 
 // ===== Public, hashed-token, packet-scoped patient surface =================
-async function resolvePacketByToken(app: import('fastify').FastifyInstance, token: string) {
+async function resolvePacketByToken(app: import('fastify').FastifyInstance, token: string, requestId: string) {
   const hash = hashIntakeToken(token);
-  const packet = await db.patientIntakePacket.findFirst({ where: { publicTokenHash: hash }, include: { sections: true } });
+  const resolved = await resolveIngressTenant('intake_token_hash', hash);
+  if (!resolved) throw app.httpErrors.notFound('This intake link is invalid or has expired');
+  enterTenantContext({ tenantId: resolved.tenantId, actorId: resolved.resourceId, actorRole: 'PUBLIC_INTAKE', source: 'portal', requestId });
+  const packet = await db.patientIntakePacket.findFirst({ where: { id: resolved.resourceId, publicTokenHash: hash }, include: { sections: true } });
   if (!packet || !packet.tokenExpiresAt || packet.tokenExpiresAt.getTime() < Date.now()) throw app.httpErrors.notFound('This intake link is invalid or has expired');
   if (['cancelled', 'expired', 'approved'].includes(packet.status)) throw app.httpErrors.conflict('This intake is no longer open');
   return packet;
@@ -116,7 +121,7 @@ export const intakePublicRoutes: FastifyPluginAsync = async app => {
 
   app.get('/public/:token', rate, async request => {
     const { token } = tokenParam.parse(request.params);
-    const packet = await resolvePacketByToken(app, token);
+    const packet = await resolvePacketByToken(app, token, request.id);
     await db.auditEvent.create({ data: { tenantId: packet.tenantId, action: 'intake.public_token.used', resource: 'patientIntake', resourceId: packet.id, ipAddress: request.ip, metadata: { op: 'view' } } }).catch(() => {});
     return publicView(packet.tenantId, packet, packet.sections);
   });
@@ -124,7 +129,7 @@ export const intakePublicRoutes: FastifyPluginAsync = async app => {
   app.post('/public/:token/sections', rate, async (request, reply) => {
     const { token } = tokenParam.parse(request.params);
     const body = z.object({ sectionType: sectionEnum, data: z.record(z.string(), z.unknown()).default({}) }).parse(request.body);
-    const packet = await resolvePacketByToken(app, token);
+    const packet = await resolvePacketByToken(app, token, request.id);
     const ctx = { ipHash: hashValue(request.ip), uaHash: hashValue(typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : null), source: 'intake_public' };
     await submitSection(packet.tenantId, packet.id, body.sectionType, body.data, ctx).catch((e: Error) => { throw app.httpErrors.badRequest(e.message); });
     const refreshed = await db.patientIntakePacket.findUniqueOrThrow({ where: { id: packet.id }, include: { sections: true } });
@@ -133,7 +138,7 @@ export const intakePublicRoutes: FastifyPluginAsync = async app => {
 
   app.post('/public/:token/submit', rate, async (request, reply) => {
     const { token } = tokenParam.parse(request.params);
-    const packet = await resolvePacketByToken(app, token);
+    const packet = await resolvePacketByToken(app, token, request.id);
     const result = await submitPacket(packet.tenantId, packet.id);
     await db.auditEvent.create({ data: { tenantId: packet.tenantId, action: 'intake.packet.submitted', resource: 'patientIntake', resourceId: packet.id, ipAddress: request.ip, metadata: { idempotent: result.alreadySubmitted } } }).catch(() => {});
     return reply.send({ submitted: true, status: result.packet.status, alreadySubmitted: result.alreadySubmitted, message: 'Thank you — your information has been submitted to the clinic for review.' });

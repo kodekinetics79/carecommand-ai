@@ -263,16 +263,23 @@ async function applyInsuranceUpdate(tenantId: string, packet: { patientId: strin
   if (!planName || !memberId) return;
   const patient = await db.patient.findFirst({ where: { id: packet.patientId, tenantId }, select: { branchId: true } });
   if (!patient) return;
-  const active = await db.patientInsurancePolicy.findFirst({ where: { tenantId, patientId: packet.patientId, active: true } });
-  if (active && active.memberId === memberId) {
-    // Same policy → update details (idempotent, no duplicate policy).
-    await db.patientInsurancePolicy.update({ where: { id: active.id }, data: { planName, groupNumber: str(data.groupNumber) ?? active.groupNumber, verificationStatus: 'needs_review', verifiedAt: null } });
-  } else {
-    // New policy → supersede the old one.
-    if (active) await db.patientInsurancePolicy.updateMany({ where: { id: active.id }, data: { active: false } });
-    await db.patientInsurancePolicy.create({ data: { tenantId, branchId: patient.branchId, patientId: packet.patientId, planName, memberId, groupNumber: str(data.groupNumber), verificationStatus: 'needs_review' } });
-  }
-  await writeAudit(tenantId, actorUserId ?? null, 'intake.insurance.updated', packet.patientId, { planName });
+  await db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${packet.patientId!}))`;
+    const active = await tx.patientInsurancePolicy.findMany({
+      where: { tenantId, patientId: packet.patientId!, active: true },
+      orderBy: { coverageOrder: 'asc' },
+    });
+    const same = active.find(policy => policy.memberId === memberId);
+    if (same) {
+      await tx.patientInsurancePolicy.update({ where: { id: same.id }, data: { planName, groupNumber: str(data.groupNumber) ?? same.groupNumber, verificationStatus: 'needs_review', verifiedAt: null } });
+      return;
+    }
+    // Intake must not silently replace primary coverage. A newly supplied card
+    // becomes the next coordination order and remains pending human review.
+    const nextOrder = Math.max(0, ...active.map(policy => policy.coverageOrder)) + 1;
+    await tx.patientInsurancePolicy.create({ data: { tenantId, branchId: patient.branchId, patientId: packet.patientId!, planName, memberId, groupNumber: str(data.groupNumber), coverageOrder: nextOrder, verificationStatus: 'needs_review' } });
+  });
+  await writeAudit(tenantId, actorUserId ?? null, 'intake.insurance.updated', packet.patientId, { source: 'patient_intake' });
   await emitBusinessEvent(tenantId, { eventType: 'intake.insurance.updated', entityType: 'patient', entityId: packet.patientId, sourceModule: 'intake', payload: {} }).catch(() => {});
 }
 

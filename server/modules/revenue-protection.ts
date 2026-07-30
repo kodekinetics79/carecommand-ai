@@ -7,7 +7,8 @@ import { audit } from '../lib/audit';
 import { assertBranchAccess } from '../lib/scope';
 import { requireRoles } from '../plugins/roles';
 import { requireFeature } from '../lib/entitlements';
-import { runWithTenantContext } from '../lib/tenantContext';
+import { enterTenantContext, runWithTenantContext } from '../lib/tenantContext';
+import { resolveIngressTenant } from '../lib/tenantIngressResolvers';
 import { recordWorkflowEvent, emitBusinessEvent } from '../lib/intelligence';
 import { eligibilityProviderStatus, runDenialPreventionForAppointment } from '../lib/insuranceIntelligence';
 import { paymentProviderStatus } from '../lib/deposits';
@@ -271,9 +272,9 @@ export function toMinorUnits(amount: number): string {
 
 // Decrement a patient's outstanding balance by a collected amount, clamped at 0
 // (the column has a non-negative CHECK constraint). Tenant-scoped. Returns a
-// PrismaPromise so it can be composed inside a $transaction([...]) batch.
-function decrementOutstandingBalance(tenantId: string, patientId: string, amount: number) {
-  return db.$executeRaw`UPDATE "Patient" SET "outstandingBalance" = GREATEST(0, "outstandingBalance" - ${amount}::numeric) WHERE "id" = ${patientId}::uuid AND "tenantId" = ${tenantId}::uuid`;
+// Runs on the caller's transaction client when atomic with a collection.
+function decrementOutstandingBalance(tenantId: string, patientId: string, amount: number, client: Prisma.TransactionClient = db) {
+  return client.$executeRaw`UPDATE "Patient" SET "outstandingBalance" = GREATEST(0, "outstandingBalance" - ${amount}::numeric) WHERE "id" = ${patientId}::uuid AND "tenantId" = ${tenantId}::uuid`;
 }
 
 async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs = 6000) {
@@ -449,11 +450,16 @@ async function resolveBranchIdAndEntities(request: FastifyRequest, context: Reve
   return { branchId: resolvedBranchId, patient, appointment };
 }
 
-async function ensurePolicy(context: RevenueContext, entities: Awaited<ReturnType<typeof resolveBranchIdAndEntities>>, payerId?: string) {
+async function ensurePolicy(context: RevenueContext, entities: Awaited<ReturnType<typeof resolveBranchIdAndEntities>>, payerId?: string, policyId?: string) {
   if (!entities.patient) return null;
-
+  const now = new Date();
   const existing = await db.patientInsurancePolicy.findFirst({
-    where: { tenantId: context.tenantId, patientId: entities.patient.id, active: true },
+    where: {
+      tenantId: context.tenantId, branchId: entities.branchId, patientId: entities.patient.id, active: true,
+      effectiveFrom: { lte: now }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: now } }],
+      ...(policyId ? { id: policyId } : payerId ? { payerId } : { coverageOrder: 1 }),
+    },
+    orderBy: [{ coverageOrder: 'asc' }, { effectiveFrom: 'desc' }],
     include: { payer: { select: { id: true, name: true, tradingPartnerServiceId: true, sourceProvider: true } } },
   });
 
@@ -468,36 +474,7 @@ async function ensurePolicy(context: RevenueContext, entities: Awaited<ReturnTyp
     };
   }
 
-  const payer = payerId
-    ? await db.insurancePayer.findFirst({ where: { id: payerId, tenantId: context.tenantId, active: true } })
-    : await db.insurancePayer.findFirst({ where: { tenantId: context.tenantId, active: true }, orderBy: { sortOrder: 'asc' } });
-
-  const created = await db.patientInsurancePolicy.create({
-    data: {
-      tenantId: context.tenantId,
-      branchId: entities.branchId,
-      patientId: entities.patient.id,
-      payerId: payer?.id,
-      planName: payer?.name ? `${payer.name} Standard` : 'Demo Health Plan',
-      memberId: `TEST-${entities.patient.id.slice(0, 8).toUpperCase()}`,
-      groupNumber: 'GRP-TEST-001',
-      relationship: 'self',
-      subscriberName: `${entities.patient.firstName} ${entities.patient.lastName}`,
-      payerReference: payer?.tradingPartnerServiceId ?? `TEST-${randomUUID().slice(0, 8).toUpperCase()}`,
-      verificationStatus: 'pending',
-      active: true,
-    },
-    include: { payer: { select: { id: true, name: true, tradingPartnerServiceId: true, sourceProvider: true } } },
-  });
-
-  return {
-    id: created.id,
-    planName: created.planName,
-    memberId: created.memberId,
-    groupNumber: created.groupNumber,
-    subscriberName: created.subscriberName,
-    payer: created.payer,
-  };
+  return null;
 }
 
 function mapPayer(row: {
@@ -591,7 +568,7 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
 
   async runEligibilityCheck(context: EligibilityCheckContext): Promise<EligibilityOutcome> {
     if (!env.STEDI_API_KEY) {
-      return super.runEligibilityCheck(context);
+      throw new Error('Stedi eligibility is not configured');
     }
 
     try {
@@ -627,12 +604,12 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
         body: JSON.stringify(requestBody),
       });
       if (!response.ok) {
-        return super.runEligibilityCheck(context);
+        throw new Error(`Stedi eligibility request failed with status ${response.status}`);
       }
 
       return this.normalizeEligibilityResponse(payload, context);
-    } catch {
-      return super.runEligibilityCheck(context);
+    } catch (error) {
+      throw error instanceof Error ? error : new Error('Stedi eligibility request failed');
     }
   }
 
@@ -1762,6 +1739,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       patientId: uuid.optional(),
       appointmentId: uuid.optional(),
       payerId: uuid.optional(),
+      policyId: uuid.optional(),
       serviceType: z.string().trim().min(2).max(120).optional(),
     }).parse(request.body);
 
@@ -1783,7 +1761,10 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const payer = body.payerId
       ? await db.insurancePayer.findFirst({ where: { id: body.payerId, tenantId: request.auth.tenantId, active: true } })
       : await selectDefaultPayer({ tenantId: request.auth.tenantId, branchId: entities.branchId });
-    const policy = await ensurePolicy({ tenantId: request.auth.tenantId, branchId: entities.branchId }, entities, payer?.id);
+    const policy = await ensurePolicy({ tenantId: request.auth.tenantId, branchId: entities.branchId }, entities, payer?.id, body.policyId);
+    if (!policy || !policy.payer) throw app.httpErrors.badRequest('Select an active patient policy with a configured payer before checking eligibility');
+    if (payer && policy.payer.id !== payer.id) throw app.httpErrors.badRequest('Selected payer does not match the policy');
+    const selectedPayer = payer ?? policy.payer;
     const provider = createInsuranceProvider();
 
     const outcome = await provider.runEligibilityCheck({
@@ -1791,7 +1772,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       branchId: entities.branchId,
       patient: entities.patient ?? undefined,
       appointment: entities.appointment ?? undefined,
-      payer: payer ? { id: payer.id, name: payer.name, tradingPartnerServiceId: payer.tradingPartnerServiceId, sourceProvider: payer.sourceProvider } : undefined,
+      payer: { id: selectedPayer.id, name: selectedPayer.name, tradingPartnerServiceId: selectedPayer.tradingPartnerServiceId, sourceProvider: selectedPayer.sourceProvider },
       policy: policy ? {
         id: policy.id,
         planName: policy.planName,
@@ -1808,7 +1789,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         branchId: entities.branchId,
         patientId: entities.patient?.id ?? body.patientId!,
         appointmentId: entities.appointment?.id ?? body.appointmentId ?? undefined,
-        payerId: payer?.id ?? undefined,
+        payerId: selectedPayer.id,
         policyId: policy?.id ?? undefined,
         providerMode: outcome.providerMode,
         coverageStatus: outcome.coverageStatus,
@@ -2419,8 +2400,8 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     });
 
     if (isNewCollection) {
-      await db.$transaction([
-        db.paymentTransaction.create({
+      await db.$transaction(async tx => {
+        await tx.paymentTransaction.create({
           data: {
             tenantId: request.auth.tenantId,
             branchId: row.branchId,
@@ -2439,13 +2420,13 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
               actorUserId: request.auth.userId,
             },
           },
-        }),
+        });
         // AR reconciliation: a real collection reduces the patient's outstanding
         // balance (clamped at 0 — the column is non-negative by constraint).
-        ...(row.patientId
-          ? [decrementOutstandingBalance(request.auth.tenantId, row.patientId, collectedAmount)]
-          : []),
-      ]);
+        if (row.patientId) {
+          await decrementOutstandingBalance(request.auth.tenantId, row.patientId, collectedAmount, tx);
+        }
+      });
     }
 
     await audit(request, {
@@ -2708,12 +2689,11 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
         request.log.warn({ ip: request.ip }, 'Stripe webhook signature verification failed');
         return reply.code(400).send({ error: 'INVALID_SIGNATURE' });
       }
-    } else if (env.NODE_ENV === 'production') {
-      // Never accept unsigned payment webhooks in production.
-      request.log.error('Stripe webhook rejected: STRIPE_WEBHOOK_SECRET not configured in production');
-      return reply.code(503).send({ error: 'WEBHOOK_NOT_CONFIGURED' });
     } else {
-      request.log.warn('Stripe webhook accepted WITHOUT verification (non-production; set STRIPE_WEBHOOK_SECRET to enforce)');
+      // A webhook without a configured verifier cannot establish tenant
+      // authority in any environment.
+      request.log.error('Stripe webhook rejected: STRIPE_WEBHOOK_SECRET not configured');
+      return reply.code(503).send({ error: 'WEBHOOK_NOT_CONFIGURED' });
     }
 
     const event = z.object({
@@ -2723,32 +2703,38 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
     }).partial().parse(request.body ?? {});
     if (!event.id || !event.type) return reply.code(400).send({ error: 'INVALID_EVENT' });
 
+    const object = (event.data?.object ?? {}) as Record<string, unknown>;
+    const candidates = [...new Set([object.id, object.payment_intent, object.client_reference_id].filter(
+      (value): value is string => typeof value === 'string',
+    ))];
+    if (candidates.length === 0) {
+      return reply.code(200).send({ received: true });
+    }
+
+    // The Stripe signature is verified above. Only then may the opaque provider
+    // reference cross the narrow bootstrap resolver. Multiple distinct matches
+    // fail closed instead of selecting an arbitrary tenant.
+    const resolvedMatches = (await Promise.all(candidates.map(candidate =>
+      resolveIngressTenant('stripe_provider_reference', candidate),
+    ))).filter((row): row is NonNullable<typeof row> => row !== null);
+    const distinctMatches = [...new Map(resolvedMatches.map(row => [`${row.tenantId}:${row.resourceId}`, row])).values()];
+    if (distinctMatches.length !== 1) {
+      request.log.info({ eventId: event.id, type: event.type }, 'Stripe webhook: no matching payment request');
+      return reply.code(200).send({ received: true });
+    }
+    const resolved = distinctMatches[0];
+    enterTenantContext({ tenantId: resolved.tenantId, actorId: `webhook:stripe:${resolved.resourceId}`, actorRole: 'WEBHOOK', source: 'webhook', requestId: request.id });
+
     // Idempotent on the Stripe event id, but crash-safe: a claimed key is only a
     // true DUPLICATE once processing has COMPLETED (recorded a resultId). A
-    // claimed-but-not-completed key means a prior attempt threw before finishing —
-    // Stripe's retry MUST reprocess it, not be silently skipped (else money is
-    // collected while the DB is never reconciled). Completion is recorded atomically
-    // with the money movement below, so reprocessing can never double-record.
-    const claim = await claimIdempotency('stripe.webhook', event.id);
+    // claimed-but-not-completed key means a prior attempt threw before finishing.
+    const claim = await claimIdempotency('stripe.webhook', event.id, resolved.tenantId);
     if (!claim.claimed && claim.resultId) {
       return reply.code(200).send({ received: true, duplicate: true });
     }
 
-    const object = (event.data?.object ?? {}) as Record<string, unknown>;
-    const candidates = [object.id, object.payment_intent, object.client_reference_id].filter(
-      (value): value is string => typeof value === 'string',
-    );
-    if (candidates.length === 0) {
-      await recordIdempotencyResult('stripe.webhook', event.id, event.id);
-      return reply.code(200).send({ received: true });
-    }
-
-    const paymentRequest = await db.paymentRequest.findFirst({ where: { providerReference: { in: candidates } } });
-    if (!paymentRequest) {
-      request.log.info({ eventId: event.id, type: event.type }, 'Stripe webhook: no matching payment request');
-      await recordIdempotencyResult('stripe.webhook', event.id, event.id);
-      return reply.code(200).send({ received: true });
-    }
+    const paymentRequest = await db.paymentRequest.findFirst({ where: { id: resolved.resourceId, providerReference: { in: candidates } } });
+    if (!paymentRequest) return reply.code(200).send({ received: true, matched: false });
 
     // Audit receipt of the verified webhook (no PHI — ids + event type only).
     await db.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId: event.id, type: event.type } } }).catch(() => {});
@@ -2768,8 +2754,8 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
     const refundAmount = refundMinorUnits > 0 ? refundMinorUnits / 100 : toNumber(paymentRequest.amount);
 
     if (succeeded) {
-      await db.$transaction([
-        db.paymentTransaction.create({
+      await db.$transaction(async tx => {
+        await tx.paymentTransaction.create({
           data: {
             tenantId: paymentRequest.tenantId,
             branchId: paymentRequest.branchId,
@@ -2784,20 +2770,20 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             receivedAt: new Date(),
             rawResponse: { eventId: event.id, type: event.type, source: 'stripe-webhook', settledAmount },
           },
-        }),
-        db.paymentRequest.update({ where: { id: paymentRequest.id }, data: { status: 'collected' } }),
+        });
+        await tx.paymentRequest.update({ where: { id: paymentRequest.id }, data: { status: 'collected' } });
         // Appointment Checkout: settle the linked deposit requirement(s) at the
         // actually-settled amount.
-        db.depositRequirement.updateMany({
+        await tx.depositRequirement.updateMany({
           where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: { notIn: ['collected', 'waived'] } },
           data: { status: 'collected', collectedAmount: settledAmount, collectedAt: new Date() },
-        }),
+        });
         // AR reconciliation (#7): a real settlement reduces the patient's outstanding
         // balance (clamped at 0 — the column is non-negative by constraint).
-        ...(paymentRequest.patientId
-          ? [decrementOutstandingBalance(paymentRequest.tenantId, paymentRequest.patientId, settledAmount)]
-          : []),
-        db.integrationRunLog.create({
+        if (paymentRequest.patientId) {
+          await tx.$executeRaw`UPDATE "Patient" SET "outstandingBalance" = GREATEST(0, "outstandingBalance" - ${settledAmount}::numeric) WHERE "id" = ${paymentRequest.patientId}::uuid AND "tenantId" = ${paymentRequest.tenantId}::uuid`;
+        }
+        await tx.integrationRunLog.create({
           data: {
             tenantId: paymentRequest.tenantId,
             branchId: paymentRequest.branchId,
@@ -2808,19 +2794,19 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             requestSummary: { eventId: event.id, type: event.type },
             responseSummary: { paymentRequestId: paymentRequest.id, settledAmount },
           },
-        }),
+        });
         // Mark the webhook idempotency key COMPLETED atomically with the money
         // movement: only now is a redelivery a true duplicate. If any step above
         // fails, this update rolls back too, leaving the key reprocessable.
-        db.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } }),
-      ]);
+        await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
+      });
       await db.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.succeeded', resource: 'paymentRequest', resourceId: paymentRequest.id, metadata: { eventId: event.id, appointmentId: paymentRequest.appointmentId, settledAmount } } }).catch(() => {});
       await recordWorkflowEvent(paymentRequest.tenantId, { eventType: 'payment.succeeded', entityType: 'paymentRequest', entityId: paymentRequest.id, sourceModule: 'payments', payload: { appointmentId: paymentRequest.appointmentId } });
     } else if (refunded) {
       // Refund: record a `refunded` transaction (reduces net revenueProtected), reverse
       // the request/deposit collection state, and restore the patient's AR balance.
-      await db.$transaction([
-        db.paymentTransaction.create({
+      await db.$transaction(async tx => {
+        await tx.paymentTransaction.create({
           data: {
             tenantId: paymentRequest.tenantId,
             branchId: paymentRequest.branchId,
@@ -2835,17 +2821,17 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             receivedAt: new Date(),
             rawResponse: { eventId: event.id, type: event.type, source: 'stripe-webhook', refundAmount },
           },
-        }),
-        db.paymentRequest.update({ where: { id: paymentRequest.id }, data: { status: 'refunded' } }),
-        db.depositRequirement.updateMany({
+        });
+        await tx.paymentRequest.update({ where: { id: paymentRequest.id }, data: { status: 'refunded' } });
+        await tx.depositRequirement.updateMany({
           where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: 'collected' },
           data: { status: 'refunded', collectedAmount: 0 },
-        }),
+        });
         // AR reconciliation: a refund restores the previously-reduced outstanding balance.
-        ...(paymentRequest.patientId
-          ? [db.patient.updateMany({ where: { id: paymentRequest.patientId, tenantId: paymentRequest.tenantId }, data: { outstandingBalance: { increment: refundAmount } } })]
-          : []),
-        db.integrationRunLog.create({
+        if (paymentRequest.patientId) {
+          await tx.patient.updateMany({ where: { id: paymentRequest.patientId, tenantId: paymentRequest.tenantId }, data: { outstandingBalance: { increment: refundAmount } } });
+        }
+        await tx.integrationRunLog.create({
           data: {
             tenantId: paymentRequest.tenantId,
             branchId: paymentRequest.branchId,
@@ -2856,9 +2842,9 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             requestSummary: { eventId: event.id, type: event.type },
             responseSummary: { paymentRequestId: paymentRequest.id, refundAmount },
           },
-        }),
-        db.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } }),
-      ]);
+        });
+        await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
+      });
       await db.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.refunded', resource: 'paymentRequest', resourceId: paymentRequest.id, metadata: { eventId: event.id, appointmentId: paymentRequest.appointmentId, refundAmount } } }).catch(() => {});
     } else if (disputed) {
       // Dispute/chargeback: record it and raise a high-severity revenue protection alert

@@ -11,6 +11,8 @@ import {
   paymentProviderStatus, newPublicToken, toAmount,
 } from '../../lib/deposits';
 import { recordWorkflowEvent } from '../../lib/intelligence';
+import { enterTenantContext } from '../../lib/tenantContext';
+import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 
 // ===========================================================================
 // Appointment Checkout — appointment-linked deposit/payment status, payment
@@ -211,8 +213,11 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
 export const paymentsPublicRoutes: FastifyPluginAsync = async app => {
   app.get('/public/checkout/:token', async (request, reply) => {
     const { token } = z.object({ token: uuid }).parse(request.params);
+    const resolved = await resolveIngressTenant('payment_public_token', token);
+    if (!resolved) return reply.code(404).send({ error: 'not_found' });
+    enterTenantContext({ tenantId: resolved.tenantId, actorId: resolved.resourceId, actorRole: 'PUBLIC_PAYMENT', source: 'portal', requestId: request.id });
     const pr = await db.paymentRequest.findFirst({
-      where: { publicToken: token },
+      where: { id: resolved.resourceId, publicToken: token },
       include: { tenant: { select: { name: true } }, appointment: { select: { service: true, startsAt: true } } },
     });
     if (!pr) return reply.code(404).send({ error: 'not_found' });

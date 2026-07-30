@@ -3,6 +3,7 @@ const apiBaseUrl = import.meta.env.VITE_API_URL ?? (import.meta.env.PROD ? '' : 
 export const authEventName = 'carecommand-auth-change';
 
 let accessTokenMemory: string | null = null;
+let refreshInFlight: Promise<AuthSessionResponse> | null = null;
 const csrfCookieName = 'cc_csrf';
 
 export interface SessionUser {
@@ -54,7 +55,7 @@ function setSessionTokens(session: AuthSessionResponse) {
   dispatchAuthChange();
 }
 
-async function authRequest<T>(path: string, body?: unknown) {
+async function authRequest<T>(path: string, body?: unknown, acceptedErrorStatuses: number[] = []) {
   const csrfToken = readCookie(csrfCookieName);
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: 'POST',
@@ -65,7 +66,7 @@ async function authRequest<T>(path: string, body?: unknown) {
     },
     body: body != null ? JSON.stringify(body) : undefined,
   });
-  if (!response.ok) {
+  if (!response.ok && !acceptedErrorStatuses.includes(response.status)) {
     const payload = await response.json().catch(() => null) as { message?: string } | null;
     throw new Error(payload?.message ?? `Authentication request failed: ${response.status}`);
   }
@@ -75,6 +76,7 @@ async function authRequest<T>(path: string, body?: unknown) {
 
 export type LoginResult =
   | { kind: 'session'; user: SessionUser }
+  | { kind: 'tenant_required'; message: string }
   | { kind: 'mfa_required'; mfaToken: string }
   | { kind: 'mfa_setup_required'; mfaToken: string }
   | { kind: 'password_expired'; message: string };
@@ -87,12 +89,17 @@ interface RawLoginResponse {
   message?: string;
 }
 
-export async function login(email: string, password: string): Promise<LoginResult> {
-  const res = await authRequest<RawLoginResponse>('/v1/auth/login', { email, password });
+export async function login(email: string, password: string, tenantSlug?: string): Promise<LoginResult> {
+  const res = await authRequest<RawLoginResponse>(
+    '/v1/auth/login',
+    { email, password, ...(tenantSlug ? { tenantSlug } : {}) },
+    [409],
+  );
   if (res.accessToken && res.user) {
     setSessionTokens({ accessToken: res.accessToken, user: res.user });
     return { kind: 'session', user: res.user };
   }
+  if (res.status === 'tenant_required') return { kind: 'tenant_required', message: res.message ?? 'Enter your clinic workspace identifier.' };
   if (res.status === 'mfa_required' && res.mfaToken) return { kind: 'mfa_required', mfaToken: res.mfaToken };
   if (res.status === 'mfa_setup_required' && res.mfaToken) return { kind: 'mfa_setup_required', mfaToken: res.mfaToken };
   if (res.status === 'password_expired') return { kind: 'password_expired', message: res.message ?? 'Your password has expired.' };
@@ -134,14 +141,26 @@ export async function confirmPasswordReset(token: string, newPassword: string) {
 }
 
 export async function refreshSession() {
-  try {
-    const session = await authRequest<AuthSessionResponse>('/v1/auth/refresh');
-    setSessionTokens(session);
-    return session;
-  } catch (error) {
-    clearSession(false);
-    throw error;
-  }
+  // A page reload mounts several session/API consumers at once. Refresh tokens
+  // rotate on every use, so concurrent refresh calls would race: the first wins
+  // and every later request presents an already-revoked cookie. Share one
+  // module-wide operation so all callers observe the same success or failure.
+  if (refreshInFlight) return refreshInFlight;
+
+  refreshInFlight = (async () => {
+    try {
+      const session = await authRequest<AuthSessionResponse>('/v1/auth/refresh');
+      setSessionTokens(session);
+      return session;
+    } catch (error) {
+      clearSession(false);
+      throw error;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
 }
 
 export async function logout() {

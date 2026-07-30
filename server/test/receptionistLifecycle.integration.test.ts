@@ -1,7 +1,7 @@
 import 'dotenv/config';
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 
 // Inbound-call lifecycle over the PUBLIC Retell event webhook: a call_started
@@ -21,11 +21,14 @@ vi.mock('../workers/queues', () => ({
 }));
 
 const { buildApp } = await import('../app');
-const { db } = await import('../lib/db');
+const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
+const { env } = await import('../config/env');
 
 let app: FastifyInstance;
 const tenantIds: string[] = [];
+const RETELL_KEY = 'test-retell-lifecycle-signature-key';
+const originalRetellKey = env.RETELL_API_KEY;
 
 async function makeTenant() {
   const id = randomUUID();
@@ -33,31 +36,48 @@ async function makeTenant() {
   await db.tenant.create({ data: { id, name: `life-${id.slice(0, 6)}`, slug: `life-${id.slice(0, 8)}` } });
   const plan = await db.subscriptionPlan.findUnique({ where: { key: 'enterprise' } });
   await db.tenantSubscription.create({ data: { tenantId: id, planId: plan!.id, status: 'ACTIVE', startedAt: new Date() } });
-  await recomputeEntitlements(id);
+  await recomputeEntitlements(id, db);
   const user = await db.user.create({ data: { tenantId: id, role: 'OWNER', active: true, email: `owner-${id.slice(0, 8)}@life.test`, displayName: 'Owner' } });
   const clinic = await db.receptionistClinic.create({ data: { tenantId: id, name: 'Main clinic', phone: '+15550000000' }, select: { id: true } });
   return { id, userId: user.id, clinicId: clinic.id };
 }
 const authFor = (t: { id: string; userId: string }) => ({ authorization: `Bearer ${app.jwt.sign({ userId: t.userId, tenantId: t.id, role: 'OWNER', type: 'access' })}` });
 
-function webhook(clinicId: string, payload: unknown) {
-  return app.inject({ method: 'POST', url: `/v1/receptionist/webhooks/retell?clinicId=${clinicId}`, headers: { 'content-type': 'application/json' }, payload: JSON.stringify(payload) });
+async function registerCall(t: { id: string; clinicId: string }, callId: string, caller?: string) {
+  return db.receptionistCallLog.create({
+    data: { tenantId: t.id, clinicId: t.clinicId, retellCallId: callId, callerPhone: caller, direction: 'inbound', outcome: 'IN_PROGRESS' },
+  });
 }
 
-beforeAll(async () => { app = await buildApp(); }, 60_000);
+function webhook(clinicId: string, payload: unknown) {
+  const raw = JSON.stringify(payload);
+  return app.inject({
+    method: 'POST', url: `/v1/receptionist/webhooks/retell?clinicId=${clinicId}`,
+    headers: { 'content-type': 'application/json', 'x-retell-signature': createHmac('sha256', RETELL_KEY).update(raw).digest('hex') },
+    payload: raw,
+  });
+}
+
+beforeAll(async () => {
+  env.RETELL_API_KEY = RETELL_KEY;
+  app = await buildApp();
+}, 60_000);
 afterAll(async () => {
+  env.RETELL_API_KEY = originalRetellKey;
   for (const id of tenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await app?.close();
   await db.$disconnect();
 });
 
 describe('receptionist inbound-call lifecycle (event webhook)', () => {
-  it('call_started creates a log; call_analyzed updates it and books once; redelivery is idempotent', async () => {
+  it('a verified mapped call updates one log, books once, and remains idempotent on redelivery', async () => {
     const t = await makeTenant();
     const callId = `call-${randomUUID()}`;
     const caller = '+15551239000';
+    await registerCall(t, callId, caller);
 
-    // 1. call_started → one IN_PROGRESS log.
+    // The provider call id is mapped before accepting tenant-scoped events.
+    // call_started preserves the single canonical IN_PROGRESS log.
     expect((await webhook(t.clinicId, { event: 'call_started', call: { call_id: callId, from_number: caller, direction: 'inbound' } })).statusCode).toBe(200);
     let logs = await db.receptionistCallLog.findMany({ where: { tenantId: t.id, retellCallId: callId } });
     expect(logs).toHaveLength(1);
@@ -68,7 +88,7 @@ describe('receptionist inbound-call lifecycle (event webhook)', () => {
       event: 'call_analyzed',
       call: {
         call_id: callId, from_number: caller, direction: 'inbound', recording_url: 'https://recordings.test/abc', duration_ms: 125_000,
-        call_analysis: { call_summary: 'Patient booked a cleaning.', user_sentiment: 'Positive', custom_analysis_data: { outcome: 'BOOKED', first_name: 'Jane', appointment_date: '2030-02-02', appointment_time: '10:00' } },
+        call_analysis: { call_summary: 'Patient booked a cleaning.', user_sentiment: 'Positive', custom_analysis_data: { outcome: 'BOOKED', recording_consent: 'GRANTED', first_name: 'Jane', appointment_date: '2030-02-02', appointment_time: '10:00' } },
       },
     };
     expect((await webhook(t.clinicId, analyzed)).statusCode).toBe(200);
@@ -105,6 +125,7 @@ describe('receptionist inbound-call lifecycle (event webhook)', () => {
   it('OPTED_OUT files exactly one opt-out, idempotent across redelivery', async () => {
     const t = await makeTenant();
     const callId = `call-${randomUUID()}`;
+    await registerCall(t, callId, '+15551117777');
     const payload = { event: 'call_analyzed', call: { call_id: callId, from_number: '+15551117777', direction: 'inbound', call_analysis: { custom_analysis_data: { outcome: 'OPTED_OUT' } } } };
     await webhook(t.clinicId, payload);
     await webhook(t.clinicId, payload); // redelivery
@@ -117,23 +138,33 @@ describe('receptionist inbound-call lifecycle (event webhook)', () => {
   it('an unrecognized outcome degrades to IN_PROGRESS (never crashes)', async () => {
     const t = await makeTenant();
     const callId = `call-${randomUUID()}`;
+    await registerCall(t, callId, '+15550001234');
     const res = await webhook(t.clinicId, { event: 'call_analyzed', call: { call_id: callId, from_number: '+15550001234', direction: 'inbound', call_analysis: { custom_analysis_data: { outcome: 'ORDER_PIZZA' } } } });
     expect(res.statusCode).toBe(200);
     const log = await db.receptionistCallLog.findFirst({ where: { tenantId: t.id, retellCallId: callId } });
     expect(log?.outcome).toBe('IN_PROGRESS');
   });
 
-  it('a webhook can only write into the clinic-owning tenant (cross-tenant isolation)', async () => {
+  it('stored call authority cannot be redirected by a clinicId selector', async () => {
     const a = await makeTenant();
     const b = await makeTenant();
-    await webhook(a.clinicId, { event: 'call_analyzed', call: { call_id: `call-${randomUUID()}`, from_number: '+15558887777', direction: 'inbound', call_analysis: { custom_analysis_data: { outcome: 'BOOKED', first_name: 'Cross', appointment_date: '2030-03-03', appointment_time: '11:00' } } } });
-    // Data landed under A (the clinic owner); B is untouched.
+    const callId = `call-${randomUUID()}`;
+    await registerCall(a, callId, '+15558887777');
+    await webhook(a.clinicId, { event: 'call_analyzed', call: { call_id: callId, from_number: '+15558887777', direction: 'inbound', call_analysis: { custom_analysis_data: { outcome: 'BOOKED', first_name: 'Cross', appointment_date: '2030-03-03', appointment_time: '11:00' } } } });
+    // The stored opaque call mapping establishes A; the URL is only a selector.
     expect(await db.receptionistAppointmentRequest.count({ where: { tenantId: a.id } })).toBe(1);
     expect(await db.receptionistAppointmentRequest.count({ where: { tenantId: b.id } })).toBe(0);
     expect(await db.receptionistCallLog.count({ where: { tenantId: b.id } })).toBe(0);
 
-    // An unknown clinic id is ignored (202) and writes nothing.
-    const ghost = await webhook(randomUUID(), { event: 'call_analyzed', call: { call_id: `call-${randomUUID()}`, call_analysis: { custom_analysis_data: { outcome: 'BOOKED' } } } });
-    expect(ghost.statusCode).toBe(202);
+    const redirectedCall = `call-${randomUUID()}`;
+    await registerCall(a, redirectedCall, '+15558887778');
+    const redirected = await webhook(b.clinicId, { event: 'call_analyzed', call: { call_id: redirectedCall, call_analysis: { custom_analysis_data: { outcome: 'BOOKED' } } } });
+    expect(redirected.statusCode).toBe(202);
+    expect(await db.receptionistAppointmentRequest.count({ where: { tenantId: a.id } })).toBe(1);
+    expect(await db.receptionistAppointmentRequest.count({ where: { tenantId: b.id } })).toBe(0);
+
+    // Even a valid clinic selector cannot authorize an unknown provider call.
+    const unknown = await webhook(a.clinicId, { event: 'call_analyzed', call: { call_id: `unknown-${randomUUID()}`, call_analysis: { custom_analysis_data: { outcome: 'BOOKED' } } } });
+    expect(unknown.statusCode).toBe(202);
   });
 });

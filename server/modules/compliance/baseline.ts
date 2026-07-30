@@ -41,6 +41,8 @@ const COMPLIANCE_RETENTION = [
   { dataClass: 'audit', retentionDays: 2555, legalBasis: 'Audit-trail retention for accountability.' },
   { dataClass: 'evidence', retentionDays: 3650, legalBasis: 'Compliance evidence retention.' },
   { dataClass: 'security', retentionDays: 1095, legalBasis: 'Security telemetry retention.' },
+  { dataClass: 'receptionist_recording', retentionDays: 30, legalBasis: 'Configurable call-recording schedule; legal/privacy approval required.' },
+  { dataClass: 'receptionist_transcript', retentionDays: 90, legalBasis: 'Configurable call-transcript schedule; legal/privacy approval required.' },
 ] as const;
 
 export async function seedComplianceBaseline(db: PrismaClient, tenantId: string) {

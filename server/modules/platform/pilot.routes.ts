@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../../lib/db';
 import { buildPilotChecklist, createPilotShareToken } from '../../lib/pilotStatus';
 import { platformAuditEvent, requirePlatformAccess } from '../../lib/platformAuth';
+import { enterTenantContext } from '../../lib/tenantContext';
 import {
   analyzePilotImport,
   buildPreviewSample,
@@ -84,6 +85,24 @@ async function loadPresetMapping(tenantId: string, entityType: PilotEntityType) 
 
 export const pilotRoutes: FastifyPluginAsync = async app => {
   app.addHook('preHandler', pilotAdmin);
+  app.addHook('preHandler', async (request, reply) => {
+    const parsed = z.object({ tenantId: uuid }).safeParse(request.params);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_tenant', message: 'A valid tenant scope is required.' });
+    const actor = request.platformUser;
+    // Legacy static platform tokens are deliberately not database actors. A
+    // persisted, active platform identity is required before selecting a
+    // tenant scope for import/checklist operations.
+    if (!actor || actor.legacy) {
+      return reply.code(403).send({ error: 'platform_identity_required', message: 'A persisted platform identity is required.' });
+    }
+    enterTenantContext({
+      tenantId: parsed.data.tenantId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      source: 'platform',
+      requestId: request.id,
+    });
+  });
 
   app.get('/tenants/:tenantId/pilot-checklist', async (request, reply) => {
     const { tenantId } = z.object({ tenantId: uuid }).parse(request.params);
