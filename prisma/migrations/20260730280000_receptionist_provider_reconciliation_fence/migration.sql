@@ -9,6 +9,30 @@ ALTER TABLE "ReceptionistCallLog"
   ADD COLUMN "providerReconciledAt" TIMESTAMP(3),
   ADD COLUMN "providerReconciliationEvidence" JSONB;
 
+-- Fail-safe upgrade classification. Before this migration, provider-boundary
+-- uncertainty was represented by ESCALATED call state and/or a target marked
+-- RECONCILIATION_REQUIRED. Those rows must become authoritative launch fences
+-- before the application can stop consulting mutable task/signal statuses.
+UPDATE "ReceptionistCallLog" c
+SET "providerReconciliationStatus" = 'REQUIRED',
+    "providerReconciliationRequiredAt" = COALESCE(c."endedAt", c."updatedAt", statement_timestamp())
+WHERE c."providerReconciliationStatus" = 'NONE'
+  AND EXISTS (
+    SELECT 1
+    FROM "ReceptionistOutboundProviderIntent" i
+    WHERE i."tenantId" = c."tenantId" AND i."callLogId" = c.id
+  )
+  AND (
+    c.outcome = 'ESCALATED'
+    OR EXISTS (
+      SELECT 1
+      FROM "ReceptionistCallTarget" t
+      WHERE t."tenantId" = c."tenantId"
+        AND t."lastCallLogId" = c.id
+        AND t."lastOutcome" = 'RECONCILIATION_REQUIRED'
+    )
+  );
+
 ALTER TABLE "ReceptionistCallLog"
   ADD CONSTRAINT "ReceptionistCallLog_provider_reconciliation_state_check"
   CHECK (
