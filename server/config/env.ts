@@ -171,6 +171,11 @@ const baseEnvSchema = z.object({
   STEDI_API_KEY: z.string().optional(),
   STEDI_BASE_URL: z.string().url().default('https://healthcare.us.stedi.com'),
   STEDI_TEST_MODE: booleanString(true),
+  // Live 270 submissions require the actual billing provider identity. These
+  // values are deliberately optional at boot so sandbox/demo remains usable;
+  // the eligibility capability and request boundary fail closed when absent.
+  STEDI_PROVIDER_ORGANIZATION_NAME: z.string().trim().min(2).max(160).optional(),
+  STEDI_PROVIDER_NPI: z.string().regex(/^\d{10}$/).optional(),
   PAYMENT_PROVIDER: z.enum(['stripe', 'mock', 'square', 'authorize_net', 'clover', 'paypal']).default('mock'),
   STRIPE_SECRET_KEY: z.string().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().optional(),

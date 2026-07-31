@@ -73,7 +73,11 @@ export async function recordAutopilotDispatchQueued(input: {
 export async function reconcileAutopilotDispatchFailure(input: {
   approvalId: string;
   tenantId: string;
-  code: 'enqueue_failed' | 'worker_terminal_failure';
+  code:
+    | 'enqueue_failed'
+    | 'worker_terminal_failure'
+    | 'queue_job_missing'
+    | 'worker_completed_without_execution';
   jobId?: string;
   dispatchAttemptId?: string;
   attempts?: number;

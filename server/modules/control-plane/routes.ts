@@ -7,7 +7,7 @@ import { generatePasswordHash, validatePassword } from '../../lib/security';
 import { requireRoles } from '../../plugins/roles';
 import { setUserActiveSafely, setUserRoleSafely } from '../../lib/adminSafety';
 import { autopilotQueue } from '../../workers/queues';
-import { createPaymentProvider, createInsuranceProvider, type PaymentRequestContext } from '../revenue-protection';
+import { createPaymentProvider, type PaymentRequestContext } from '../revenue-protection';
 import { paymentProviderStatus } from '../../lib/deposits';
 import { eligibilityProviderStatus } from '../../lib/insuranceIntelligence';
 import { runWithTenantContext } from '../../lib/tenantContext';
@@ -303,7 +303,9 @@ async function buildInsuranceRails(tenantId: string) {
   ]);
 
   return insuranceProviders.map(provider => {
-    const configured = env.INSURANCE_PROVIDER === provider && Boolean(env.STEDI_API_KEY || provider !== 'stedi');
+    const runtime = eligibilityProviderStatus();
+    const configured = runtime.provider === provider && runtime.configured;
+    const implemented = provider === 'stedi';
     const providerPolicies = policies.filter(policy => policy.payer?.sourceProvider === provider || policy.payer?.name.toLowerCase().includes(provider));
     const providerVerifications = verifications.filter(verification => verification.payer?.sourceProvider === provider || verification.payerName.toLowerCase().includes(provider));
     const providerAuths = priorAuths.filter(item => item.payer?.sourceProvider === provider);
@@ -313,18 +315,18 @@ async function buildInsuranceRails(tenantId: string) {
       provider,
       name: provider === 'optum' ? 'Optum / Change Healthcare' : provider[0].toUpperCase() + provider.slice(1),
       configured,
-      mode: configured ? (provider === 'stedi' && env.STEDI_TEST_MODE ? 'sandbox' : 'sandbox') : 'mock',
-      modeLabel: configured ? 'Sandbox Ready' : 'Mock Mode',
-      eligibilitySupported: true,
-      benefitsSupported: true,
-      priorAuthSupported: provider !== 'pverify' || true,
-      claimStatusSupportedFuture: provider === 'stedi' || provider === 'optum',
+      mode: configured ? (runtime.mock ? 'sandbox' : 'live') : 'mock',
+      modeLabel: configured ? (runtime.mock ? 'Synthetic Sandbox' : 'Live Configured') : implemented ? 'Setup Required' : 'Adapter Not Implemented',
+      eligibilitySupported: implemented,
+      benefitsSupported: implemented,
+      priorAuthSupported: false,
+      claimStatusSupportedFuture: false,
       payerListStatus: payers.some(payer => payer.sourceProvider === provider) ? 'Loaded' : 'Not Loaded',
       lastEligibilityCheck: providerVerifications[0]?.checkedAt.toISOString() ?? null,
-      lastFailedCheck: providerVerifications.find(item => item.coverageStatus !== 'covered')?.checkedAt.toISOString() ?? null,
-      errorRate: providerVerifications.length > 0 ? Math.round((providerVerifications.filter(item => item.coverageStatus !== 'covered').length / providerVerifications.length) * 100) : 0,
-      workflows: ['Eligibility verification', 'Benefits verification', 'Prior authorization', 'Patient responsibility estimation', 'Denial risk alert'],
-      actions: ['Test eligibility check', 'View normalized response', 'View integration logs', 'Open Revenue Protection'],
+      lastFailedCheck: providerLogs.find(item => item.status === 'error')?.createdAt.toISOString() ?? null,
+      errorRate: providerLogs.length > 0 ? Math.round((providerLogs.filter(item => item.status === 'error').length / providerLogs.length) * 100) : 0,
+      workflows: implemented ? ['Eligibility verification', 'Benefits normalization'] : [],
+      actions: implemented ? ['Check connectivity/configuration', 'View normalized response', 'View integration logs', 'Open Revenue Protection'] : ['View integration logs'],
       logs: providerLogs.map(log => ({
         id: log.id,
         operation: log.operation,
@@ -1186,73 +1188,36 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
 
   app.post('/insurance-rails/:provider/test-eligibility', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { provider } = z.object({ provider: z.enum(insuranceProviders) }).parse(request.params);
-    const payers = await db.insurancePayer.findMany({ where: { tenantId: request.auth.tenantId, active: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], take: 20 });
-    const payer = payers.find(item => item.sourceProvider === provider) ?? payers[0];
-    const patient = await db.patient.findFirst({ where: { tenantId: request.auth.tenantId }, orderBy: { createdAt: 'asc' }, select: { id: true, branchId: true } });
-    const branchId = patient?.branchId ?? request.auth.branchId ?? null;
+    const branchId = request.auth.branchId ?? null;
 
-    // Honesty gate: only a genuinely configured, credentialed eligibility provider
-    // (the one the app actually uses) can make a REAL payer call. Never claim
-    // 'covered' from a synthesized response.
+    // Control Plane validates deployment capability only. It never chooses a
+    // tenant patient or submits a 270 as a side effect of a configuration test.
+    // A real eligibility transaction belongs to the patient-scoped workflow,
+    // where patient/policy/payer/service facts and authorization are validated.
     const status = eligibilityProviderStatus();
-    const canRunReal = status.provider === provider && status.configured && !status.mock;
-
-    if (!canRunReal) {
-      const simulated = status.provider === provider && status.mock; // mock/demo mode
-      const outcomeStatus = simulated ? 'simulated' : 'not_configured';
-      const note = simulated
-        ? `${provider} is in mock/demo mode — this is a simulated eligibility check, not a real payer (271) response.`
-        : `${provider} is not configured. Configure it (sandbox available) to run a real eligibility check.`;
-      await db.integrationRunLog.create({
-        data: {
-          tenantId: request.auth.tenantId, branchId, provider, providerMode: simulated ? 'mock' : 'unconfigured',
-          operation: 'test-eligibility', status: outcomeStatus,
-          requestSummary: { provider, patientId: patient?.id ?? null, payerId: payer?.id ?? null },
-          responseSummary: { status: outcomeStatus, note },
-        },
-      });
-      await audit(request, { action: 'controlPlane.insurance.tested', resource: 'insuranceRail', resourceId: provider, metadata: { status: outcomeStatus } });
-      return reply.send({
-        provider, providerName: payer?.sourceProvider ?? provider, status: outcomeStatus,
-        configured: false, coverageStatus: null, note, message: note,
-      });
-    }
-
-    // Real provider path: make an actual eligibility call and report the REAL result.
-    const providerImpl = createInsuranceProvider();
-    try {
-      const outcome = await providerImpl.runEligibilityCheck({
-        tenantId: request.auth.tenantId,
-        branchId: branchId ?? '',
-        payer: payer ? { id: payer.id, name: payer.name, tradingPartnerServiceId: payer.tradingPartnerServiceId, sourceProvider: payer.sourceProvider } : undefined,
-      });
-      await db.integrationRunLog.create({
-        data: {
-          tenantId: request.auth.tenantId, branchId, provider, providerMode: outcome.providerMode,
-          operation: 'test-eligibility', status: 'success',
-          requestSummary: { provider, patientId: patient?.id ?? null, payerId: payer?.id ?? null },
-          responseSummary: { coverageStatus: outcome.coverageStatus, coverageActive: outcome.coverageActive, providerMode: outcome.providerMode },
-        },
-      });
-      await audit(request, { action: 'controlPlane.insurance.tested', resource: 'insuranceRail', resourceId: provider, metadata: { status: 'success', coverageStatus: outcome.coverageStatus, mode: outcome.providerMode } });
-      return reply.send({
-        provider, providerName: outcome.providerName, providerMode: outcome.providerMode,
-        modeLabel: formatMode(outcome.providerMode, true), status: 'success', configured: true,
-        coverageStatus: outcome.coverageStatus, coverageActive: outcome.coverageActive,
-        message: 'Live eligibility check completed.',
-      });
-    } catch (error) {
-      await db.integrationRunLog.create({
-        data: {
-          tenantId: request.auth.tenantId, branchId, provider, providerMode: status.provider === 'stedi' ? (env.STEDI_TEST_MODE ? 'sandbox' : 'live') : 'live',
-          operation: 'test-eligibility', status: 'error',
-          requestSummary: { provider, patientId: patient?.id ?? null, payerId: payer?.id ?? null },
-          errorMessage: (error as Error).message?.slice(0, 500) ?? 'Eligibility call failed',
-        },
-      });
-      await audit(request, { action: 'controlPlane.insurance.tested', resource: 'insuranceRail', resourceId: provider, metadata: { status: 'error' } });
-      return reply.code(502).send({ provider, providerName: provider, status: 'error', configured: true, coverageStatus: null, message: 'Live eligibility provider call failed.' });
-    }
+    const selected = status.provider === provider;
+    const configured = selected && status.configured;
+    const outcomeStatus = configured ? 'configured' : selected && status.mock ? 'sandbox_ready' : 'not_configured';
+    const providerMode = configured ? (status.mock ? 'sandbox' : 'live') : 'unconfigured';
+    const note = configured
+      ? status.mock
+        ? `${provider} synthetic sandbox is ready. No patient 270 was submitted.`
+        : `${provider} live configuration prerequisites are present. No network request or patient 270 was submitted.`
+      : `${provider} is not ready. Missing or unavailable: ${status.missing.join(', ') || 'implemented adapter selection'}. No patient 270 was submitted.`;
+    await db.integrationRunLog.create({
+      data: {
+        tenantId: request.auth.tenantId, branchId, provider, providerMode,
+        operation: 'configuration-check', status: outcomeStatus,
+        requestSummary: { provider, patientTransaction: false },
+        responseSummary: { status: outcomeStatus, configured, networkProbe: false, note },
+      },
+    });
+    await audit(request, { action: 'controlPlane.insurance.configurationChecked', resource: 'insuranceRail', resourceId: provider, metadata: { status: outcomeStatus, networkProbe: false } });
+    return reply.send({
+      provider, providerName: provider, providerMode, status: outcomeStatus,
+      configured, verified: false, networkProbe: false, patientTransaction: false,
+      coverageStatus: null, coverageActive: null, note, message: note,
+    });
   });
 
   app.get('/insurance-rails/logs', { preHandler: ownerAdminRoles }, async request => {

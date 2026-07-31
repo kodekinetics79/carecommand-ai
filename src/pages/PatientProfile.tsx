@@ -77,7 +77,7 @@ export default function PatientProfile() {
           payerName: item.payer?.name ?? '—',
           policyId: null,
           memberId: item.policy?.memberId ?? null,
-          providerMode: item.providerMode === 'mock' ? 'mock' : 'sandbox',
+          providerMode: item.providerMode,
           coverageStatus: item.coverageStatus,
           planName: item.planName,
           copay: Number(item.copay),
@@ -163,7 +163,7 @@ export default function PatientProfile() {
       payerName: item.payer?.name ?? '—',
       policyId: null,
       memberId: item.policy?.memberId ?? null,
-      providerMode: item.providerMode === 'mock' ? 'mock' : 'sandbox',
+      providerMode: item.providerMode,
       coverageStatus: item.coverageStatus,
       planName: item.planName,
       copay: Number(item.copay),
@@ -284,15 +284,26 @@ export default function PatientProfile() {
   const visibleVisitHistory = liveVisitHistory;
   const totalSpend = visibleVisitHistory.reduce((s, v) => s + v.value, 0);
   const latestEligibility = eligibilityHistory[0] ?? null;
-  const coverageActive = latestEligibility?.coverageActive ?? policyRow?.verificationStatus === 'verified';
+  const eligibilityMode = latestEligibility?.providerMode?.toLowerCase() ?? null;
+  const simulatedEligibility = eligibilityMode === 'mock' || eligibilityMode === 'sandbox' || eligibilityMode === 'simulated';
+  const liveEligibility = eligibilityMode === 'live';
   const normalizedCoverage = (latestEligibility?.coverageStatus ?? policyRow?.verificationStatus ?? 'Not Verified').toUpperCase();
-  const coverageLabel = normalizedCoverage === 'ACTIVE'
-    ? 'Active'
+  const coverageActive = latestEligibility
+    ? liveEligibility && latestEligibility.coverageActive && (normalizedCoverage === 'ACTIVE' || normalizedCoverage === 'VERIFIED')
+    : policyRow?.verificationStatus.toLowerCase() === 'verified';
+  const coverageLabel = simulatedEligibility
+    ? `Synthetic sandbox — ${normalizedCoverage === 'ACTIVE' ? 'active scenario' : normalizedCoverage.toLowerCase()}`
+    : !liveEligibility && latestEligibility
+      ? 'Needs review — source unknown'
+      : normalizedCoverage === 'ACTIVE'
+        ? 'Active — payer confirmed'
     : normalizedCoverage === 'INACTIVE'
       ? 'Inactive'
       : normalizedCoverage === 'VERIFIED'
-        ? 'Active'
-        : normalizedCoverage;
+        ? 'Manually verified'
+        : normalizedCoverage === 'NEEDS_REVIEW' || normalizedCoverage === 'UNCERTAIN' || normalizedCoverage === 'ERROR' || normalizedCoverage === 'SETUP_REQUIRED'
+          ? 'Needs review — not verified'
+          : normalizedCoverage;
 
   return (
     <div className="space-y-6 pb-8">

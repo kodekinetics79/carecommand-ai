@@ -5,6 +5,7 @@ import type { Worker } from 'bullmq';
 import { fixtureDb as db } from './helpers/fixtureDb';
 import { reconcileAutopilotDispatchFailure, recordAutopilotDispatchQueued } from '../modules/autopilot/dispatch';
 import { createAutopilotWorker } from '../workers/autopilot.worker';
+import { reconcileStrandedAutopilotDispatches } from '../workers/autopilotRecovery';
 import { autopilotQueue, enqueueAutopilotExecution } from '../workers/queues';
 
 // Proves the background worker actually CONSUMES an enqueued job end-to-end
@@ -191,5 +192,86 @@ describe('worker runtime — queues are actually drained', () => {
     const recovered = await autopilotQueue.getJob(jobId);
     await waitFor(async () => (await recovered?.getState()) === 'completed' ? recovered ?? null : null);
     await recovered?.remove();
+  }, 20_000);
+
+  it('recovers a retained terminal job after both immediate reconciliation attempts fail', async () => {
+    const tenantId = randomUUID();
+    tenantIds.push(tenantId);
+    await db.tenant.create({ data: {
+      id: tenantId, name: `wr-${tenantId.slice(0, 6)}`, slug: `wr-${tenantId.slice(0, 8)}`,
+    } });
+    const reviewer = await db.user.create({ data: {
+      tenantId, email: `reviewer-${tenantId.slice(0, 8)}@recovery.test`, displayName: 'Reviewer', role: 'ADMIN', active: true,
+    } });
+    const playbook = await db.autopilotPlaybook.create({ data: {
+      tenantId, key: 'staff-task', name: 'Staff task', description: 'recovery test', config: {},
+    } });
+    const dispatchAttemptId = randomUUID();
+    const approval = await db.autopilotApproval.create({ data: {
+      tenantId, playbookId: playbook.id, title: 'Recover failed worker', reason: 'test', confidence: 90,
+      status: 'APPROVED', reviewedById: reviewer.id, reviewedAt: new Date(),
+      payload: {
+        actionType: 'CREATE_STAFF_TASK', task: { title: 'Recover failed worker', priority: 'HIGH' },
+        dispatch: { state: 'queued', attemptId: dispatchAttemptId, recordedAt: new Date().toISOString() },
+      },
+    } });
+    const jobId = `autopilot-approval-${approval.id}`;
+    const suffix = randomUUID().replaceAll('-', '');
+    const functionName = `test_worker_recovery_${suffix}`;
+    const triggerName = `${functionName}_trg`;
+    const sequenceName = `${functionName}_seq`;
+    await db.$executeRawUnsafe(`CREATE SEQUENCE public."${sequenceName}"`);
+    await db.$executeRawUnsafe(`GRANT USAGE, SELECT, UPDATE ON SEQUENCE public."${sequenceName}" TO app_rls`);
+    await db.$executeRawUnsafe(`
+      CREATE FUNCTION public."${functionName}"() RETURNS trigger LANGUAGE plpgsql AS $fn$
+      BEGIN
+        IF NEW."tenantId" = '${tenantId}'::uuid
+          AND NEW.action IN ('autopilot.approval.executed', 'autopilot.approval.dispatchFailed') THEN
+          PERFORM nextval('public."${sequenceName}"');
+          RAISE EXCEPTION 'injected correlated audit outage';
+        END IF;
+        RETURN NEW;
+      END $fn$
+    `);
+    await db.$executeRawUnsafe(`CREATE TRIGGER "${triggerName}" BEFORE INSERT ON public."AuditEvent" FOR EACH ROW EXECUTE FUNCTION public."${functionName}"()`);
+    const removeFault = async () => {
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}" ON public."AuditEvent"`);
+      await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS public."${functionName}"()`);
+      await db.$executeRawUnsafe(`DROP SEQUENCE IF EXISTS public."${sequenceName}"`);
+    };
+    cleanupFaults.push(removeFault);
+
+    const failedJob = await autopilotQueue.add(
+      'execute-approved-action',
+      { approvalId: approval.id, tenantId, dispatchAttemptId },
+      { jobId, attempts: 1, removeOnFail: false },
+    );
+    await waitFor(async () => (await failedJob.getState()) === 'failed' ? failedJob : null);
+    await waitFor(async () => {
+      const rows = await db.$queryRawUnsafe<Array<{ lastValue: bigint }>>(
+        `SELECT last_value AS "lastValue" FROM public."${sequenceName}"`,
+      );
+      return (rows[0]?.lastValue ?? 0n) >= 3n ? rows[0] ?? null : null;
+    });
+    const stranded = await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } });
+    expect(stranded).toMatchObject({ status: 'APPROVED', payload: {
+      dispatch: { state: 'queued', attemptId: dispatchAttemptId },
+    } });
+    expect(await db.auditEvent.count({ where: {
+      tenantId, action: 'autopilot.approval.dispatchFailed', resourceId: approval.id,
+    } })).toBe(0);
+
+    await removeFault(); cleanupFaults.pop();
+    const recovery = await reconcileStrandedAutopilotDispatches({ tenantIds: [tenantId] });
+    expect(recovery).toMatchObject({ scanned: 1, reconciled: 1, errors: 0 });
+    const reconciled = await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } });
+    expect(reconciled).toMatchObject({ status: 'APPROVED', payload: { dispatch: {
+      state: 'dispatch_failed', attemptId: dispatchAttemptId,
+      failureCode: 'worker_terminal_failure', jobId, attempts: 1,
+    } } });
+    expect(await db.auditEvent.count({ where: {
+      tenantId, action: 'autopilot.approval.dispatchFailed', resourceId: approval.id,
+    } })).toBe(1);
+    await failedJob.remove();
   }, 20_000);
 });

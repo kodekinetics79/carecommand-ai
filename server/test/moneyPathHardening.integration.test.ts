@@ -117,7 +117,7 @@ describe('#6 Stedi normalizer does not invent coverage when the 271 omits fields
   it('when the payer DOES return financials, they are used verbatim and marked complete', () => {
     const provider = new StediEligibilityProvider();
     const outcome = provider.normalizeEligibilityResponse(
-      { benefitsInformation: [{ coverageStatus: 'active', copay: 40, deductibleRemaining: 300, coinsurance: 0.1 }] },
+      { benefitsInformation: [{ coverageStatus: 'active', copay: 40, deductibleRemaining: 300, coinsurance: 0.1, authorizationRequired: false }] },
       { tenantId: randomUUID() },
     );
     expect(outcome.benefitDataIncomplete).toBe(false);

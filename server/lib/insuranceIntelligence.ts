@@ -3,6 +3,7 @@ import { env } from './../config/env';
 import { runWithTenantContext } from './tenantContext';
 import { emitBusinessEvent, upsertSignal, createRecommendation } from './intelligence';
 import type { Prisma } from '../generated/prisma/client';
+import { isValidNpi } from './insuranceValidation';
 
 // ===========================================================================
 // Insurance Command Center intelligence + AI denial-prevention foundation.
@@ -27,8 +28,16 @@ export function eligibilityProviderStatus(): EligibilityProviderStatus {
     return { provider, configured: allowed, mock: true, setupRequired: !allowed, missing: allowed ? [] : ['INSURANCE_PROVIDER'] };
   }
   if (provider === 'stedi') {
-    const configured = Boolean(env.STEDI_API_KEY);
-    return { provider, configured, mock: false, setupRequired: !configured, missing: configured ? [] : ['STEDI_API_KEY'] };
+    if (env.STEDI_TEST_MODE) {
+      return { provider, configured: true, mock: true, setupRequired: false, missing: [] };
+    }
+    const missing = [
+      !env.STEDI_API_KEY ? 'STEDI_API_KEY' : null,
+      !env.STEDI_PROVIDER_ORGANIZATION_NAME ? 'STEDI_PROVIDER_ORGANIZATION_NAME' : null,
+      !isValidNpi(env.STEDI_PROVIDER_NPI) ? 'STEDI_PROVIDER_NPI' : null,
+    ].filter((value): value is string => Boolean(value));
+    const configured = missing.length === 0;
+    return { provider, configured, mock: false, setupRequired: !configured, missing };
   }
   // availity / pverify / optum are placeholders — not really integrated.
   return { provider, configured: false, mock: false, setupRequired: true, missing: ['INSURANCE_PROVIDER'] };

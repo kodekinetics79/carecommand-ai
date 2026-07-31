@@ -7,7 +7,7 @@ import type { Worker } from 'bullmq';
 import { env } from '../config/env';
 import { db } from '../lib/db';
 import { assertRlsRuntimeRole } from '../lib/rlsGuard';
-import { registerSentry } from '../lib/observability';
+import { captureException, registerSentry } from '../lib/observability';
 import { sampleQueueDepths } from '../lib/metrics';
 import { startWorkerMetricsServer } from './metricsServer';
 import {
@@ -20,6 +20,7 @@ import {
   registerMonitoringSchedules,
 } from './queues';
 import { createAutopilotWorker } from './autopilot.worker';
+import { reconcileStrandedAutopilotDispatches } from './autopilotRecovery';
 import { createCampaignWorker } from './campaign.worker';
 import { createComplianceWorker } from './compliance.worker';
 import { createMonitoringWorker } from './monitoring.worker';
@@ -38,6 +39,28 @@ import { createMonitoringWorker } from './monitoring.worker';
 export interface WorkerRuntime {
   workers: Worker[];
   shutdown: () => Promise<void>;
+}
+
+const AUTOPILOT_RECOVERY_INTERVAL_MS = 60_000;
+let activeAutopilotRecoveryPass: Promise<void> | null = null;
+
+function runAutopilotRecoveryPass(): Promise<void> {
+  if (activeAutopilotRecoveryPass) return activeAutopilotRecoveryPass;
+  activeAutopilotRecoveryPass = (async () => {
+    try {
+      const summary = await reconcileStrandedAutopilotDispatches();
+      if (summary.reconciled > 0 || summary.errors > 0) {
+        console.info({ summary }, 'autopilot dispatch recovery pass completed');
+      }
+    } catch (error) {
+      captureException(error instanceof Error ? error : new Error(String(error)), {
+        route: 'worker:autopilot-dispatch-recovery-pass',
+      });
+    } finally {
+      activeAutopilotRecoveryPass = null;
+    }
+  })();
+  return activeAutopilotRecoveryPass;
 }
 
 /** Start all consumers and register schedules. Throws if queues are disabled. */
@@ -60,6 +83,12 @@ export async function startWorkers(): Promise<WorkerRuntime> {
   await registerCampaignSchedules();
   await registerMonitoringSchedules();
 
+  // Repair retained terminal or missing fixed-ID jobs on every boot and keep
+  // retrying after correlated database/audit outages recover.
+  await runAutopilotRecoveryPass();
+  const autopilotRecoveryTimer = setInterval(() => { void runAutopilotRecoveryPass(); }, AUTOPILOT_RECOVERY_INTERVAL_MS);
+  autopilotRecoveryTimer.unref?.();
+
   // Publish queue backlog to the metrics registry so alerts can fire on a
   // growing/stuck queue. The worker is the source of truth for depth; sampling
   // every 15s is negligible Redis load.
@@ -73,6 +102,7 @@ export async function startWorkers(): Promise<WorkerRuntime> {
   const metricsServer = startWorkerMetricsServer();
 
   const shutdown = async () => {
+    clearInterval(autopilotRecoveryTimer);
     clearInterval(depthTimer);
     await Promise.allSettled(workers.map(worker => worker.close()));
     await Promise.allSettled([autopilotQueue.close(), complianceQueue.close(), campaignQueue.close(), monitoringQueue.close()]);

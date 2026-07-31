@@ -12,7 +12,8 @@ import { encryptSecret } from '../../lib/security';
 import { INSURANCE_PROVIDERS, maskMemberId } from '../../lib/connectedCare/catalog';
 import { runStediEligibility, type NormalizedEligibility } from '../../lib/connectedCare/eligibilityService';
 import { env } from '../../config/env';
-import { createInsuranceProvider } from '../revenue-protection';
+import { createInsuranceProvider, EligibilityFactsError, ProviderOperationError } from '../revenue-protection';
+import { isValidNpi } from '../../lib/insuranceValidation';
 import { requirePermission } from '../../lib/permissions';
 
 function insStatus(def: { supportsSandbox: boolean }, mode: string, hasRequired: boolean): string {
@@ -24,8 +25,12 @@ function insStatus(def: { supportsSandbox: boolean }, mode: string, hasRequired:
 function providerRuntimeCapability(providerKey: string, mode: string) {
   if (providerKey !== 'stedi') return { enabled: false, simulated: false, reason: 'Adapter is not implemented' };
   if (mode === 'sandbox') return { enabled: true, simulated: true, reason: null };
-  const enabled = env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY) && !env.STEDI_TEST_MODE;
-  return { enabled, simulated: false, reason: enabled ? null : 'Live Stedi adapter credentials and live mode are not enabled on this deployment' };
+  const enabled = env.INSURANCE_PROVIDER === 'stedi'
+    && Boolean(env.STEDI_API_KEY)
+    && Boolean(env.STEDI_PROVIDER_ORGANIZATION_NAME?.trim())
+    && isValidNpi(env.STEDI_PROVIDER_NPI)
+    && !env.STEDI_TEST_MODE;
+  return { enabled, simulated: false, reason: enabled ? null : 'Live Stedi requires credentials, an enrolled provider organization, a valid NPI, and live mode' };
 }
 
 function isPolicyRangeConflict(error: unknown): boolean {
@@ -217,7 +222,7 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
             tenantId: request.auth.tenantId, branchId: patient.branchId, patientId: input.patientId,
             payerId: input.payerId, planName: input.planName, memberId: input.memberId,
             groupNumber: input.groupNumber, relationship: input.relationship,
-            subscriberName: input.subscriberName, payerReference: input.memberId,
+            subscriberName: input.subscriberName, payerReference: null,
             coverageOrder: input.coverageOrder, effectiveFrom: input.effectiveFrom,
             effectiveTo: input.effectiveTo, verificationStatus: 'pending', active: true,
           },
@@ -258,7 +263,7 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
           const payer = await tx.insurancePayer.findFirst({ where: { id: input.payerId, tenantId: request.auth.tenantId, active: true } });
           if (!payer) throw app.httpErrors.badRequest('Payer is not active for this practice');
         }
-        return tx.patientInsurancePolicy.update({ where: { id }, data: { ...input, effectiveFrom, effectiveTo, ...(input.memberId ? { payerReference: input.memberId, verificationStatus: 'pending', verifiedAt: null } : {}) }, include: { payer: { select: { name: true } } } });
+        return tx.patientInsurancePolicy.update({ where: { id }, data: { ...input, effectiveFrom, effectiveTo, ...(input.memberId ? { payerReference: null, verificationStatus: 'pending', verifiedAt: null } : {}) }, include: { payer: { select: { name: true } } } });
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
       if (isPolicyRangeConflict(error)) throw app.httpErrors.conflict('Coverage at this order overlaps an existing active policy; refresh and retry');
@@ -358,7 +363,10 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
     }
     const capability = providerRuntimeCapability(input.providerKey, provider.mode);
     if (!capability.enabled) throw app.httpErrors.serviceUnavailable(capability.reason ?? 'Eligibility adapter is unavailable');
-    const patient = await db.patient.findFirst({ where: { id: input.patientId, tenantId, deletedAt: null }, select: { id: true, branchId: true } });
+    const patient = await db.patient.findFirst({
+      where: { id: input.patientId, tenantId, deletedAt: null },
+      select: { id: true, branchId: true, firstName: true, lastName: true, dateOfBirth: true },
+    });
     if (!patient) throw app.httpErrors.notFound('Patient not found');
     assertBranchAccess(request, patient.branchId);
 
@@ -393,17 +401,35 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
 
     if (input.providerKey === 'stedi' && provider.mode === 'production' && liveConfigured) {
       // REAL path — identical adapter to revenue-protection's eligibility check.
-      const outcome = await createInsuranceProvider().runEligibilityCheck({
-        tenantId, branchId: patient.branchId,
-        payer: policyPayer,
-        policy: { id: policy.id, planName: policy.planName, memberId: policy.memberId },
-        serviceType: input.serviceType,
-      });
+      let outcome;
+      try {
+        outcome = await createInsuranceProvider().runEligibilityCheck({
+          tenantId, branchId: patient.branchId,
+          patient: {
+            id: patient.id, branchId: patient.branchId, firstName: patient.firstName, lastName: patient.lastName,
+            dateOfBirth: patient.dateOfBirth, lifecycleStage: 'ACTIVE', churnRisk: 0, outstandingBalance: 0, lifetimeValue: 0,
+          },
+          payer: policyPayer,
+          policy: { id: policy.id, planName: policy.planName, memberId: policy.memberId },
+          serviceType: input.serviceType,
+        });
+      } catch (error) {
+        if (error instanceof EligibilityFactsError) {
+          return reply.code(422).send({
+            status: 'input_incomplete', provider: input.providerKey, missing: error.missing,
+            message: 'Live eligibility was not submitted because required patient, payer, provider, or service facts are missing or invalid.',
+          });
+        }
+        if (error instanceof ProviderOperationError) {
+          return reply.code(503).send({ status: 'provider_unavailable', retryable: true, provider: input.providerKey, message: 'Eligibility provider is temporarily unavailable. No eligibility result was created.' });
+        }
+        throw error;
+      }
       providerMode = outcome.providerMode;
       // Only a genuine 'live' payer response is NOT a simulation.
       simulated = outcome.providerMode !== 'live';
       n = {
-        status: outcome.coverageActive ? (outcome.coverageStatus === 'uncertain' ? 'NEEDS_REVIEW' : 'ACTIVE') : 'INACTIVE',
+        status: outcome.coverageStatus === 'active' ? 'ACTIVE' : outcome.coverageStatus === 'inactive' ? 'INACTIVE' : 'NEEDS_REVIEW',
         coverageActive: outcome.coverageActive, planName: outcome.planName, payerName: outcome.payerName,
         copay: outcome.copay, deductibleRemaining: outcome.deductibleRemaining, coinsurance: outcome.coinsurance,
         message: outcome.eligibilityMessage, payerReference: outcome.payerReference, checkedAt: outcome.checkedAt,
@@ -431,9 +457,12 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
         eligibilityMessage: n.message, payerReference: n.payerReference,
         normalizedResponse: { ...n, simulated } as unknown as object, rawResponse: raw as object,
       }, select: { id: true, checkedAt: true } });
-      await tx.patientInsurancePolicy.update({ where: { id: policy.id }, data: { verificationStatus: n.coverageActive ? 'verified' : 'inactive', verifiedAt: new Date() } });
+      await tx.patientInsurancePolicy.update({
+        where: { id: policy.id },
+        data: { verificationStatus: n.status === 'ACTIVE' ? 'verified' : n.status === 'INACTIVE' ? 'inactive' : 'needs_review', verifiedAt: new Date() },
+      });
       if (policy.coverageOrder === 1) {
-        await tx.patient.update({ where: { id: patient.id }, data: { eligibilityStatus: n.coverageActive ? 'ACTIVE' : 'INACTIVE', eligibilityLastVerifiedAt: new Date() } });
+        await tx.patient.update({ where: { id: patient.id }, data: { eligibilityStatus: n.status, eligibilityLastVerifiedAt: new Date() } });
       }
       return created;
     });

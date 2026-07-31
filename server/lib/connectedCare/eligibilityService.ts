@@ -88,7 +88,7 @@ export function stediSandboxCheck(req: EligibilityRequest): EligibilityResult {
     });
   }
   if (lower.includes('review') || id.endsWith('99')) {
-    return base('NEEDS_REVIEW', true, 'Partial benefits returned — manual review recommended before billing.', {
+    return base('NEEDS_REVIEW', false, 'Partial benefits returned — coverage is not confirmed and requires manual review before billing.', {
       benefitsInformation: [{ code: 'A', name: 'Co-Insurance', percent: '20', serviceTypeCodes: ['30'] }],
       coinsurance: 20,
     });
@@ -116,12 +116,7 @@ export function stediSandboxCheck(req: EligibilityRequest): EligibilityResult {
  */
 export function runStediEligibility(req: EligibilityRequest, mode: 'sandbox' | 'production'): EligibilityResult {
   if (mode === 'production' && env.STEDI_API_KEY) {
-    // Real 270/271 call would go here (same return contract). Until wired, fall
-    // back to the sandbox simulator so the path stays honest and testable.
-    const result = stediSandboxCheck(req);
-    result.providerMode = 'production';
-    result.normalized.message += ' (production key present — live adapter not yet wired; sandbox response shown).';
-    return result;
+    throw new Error('Production Stedi eligibility must use the validated live adapter; synthetic fallback is disabled');
   }
   return stediSandboxCheck(req);
 }

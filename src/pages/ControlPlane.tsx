@@ -1089,7 +1089,7 @@ export default function ControlPlane() {
                     <p>Error rate: {provider.errorRate}%</p>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-1.5">{provider.workflows.map(workflow => <span key={workflow} className="badge badge-indigo">{workflow}</span>)}</div>
-                  <button type="button" onClick={() => void testInsurance(provider.provider)} disabled={!canManage} className="mt-3 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40">Test eligibility</button>
+                  <button type="button" onClick={() => void testInsurance(provider.provider)} disabled={!canManage} className="mt-3 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40">Check configuration</button>
                 </div>
               ))}
             </div>
