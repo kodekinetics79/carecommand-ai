@@ -36,6 +36,13 @@ import { validateProviderTerminalAttestation } from '../../lib/receptionist/prov
 import { stopTenantOutboundEmergency } from '../../lib/receptionist/outboundEmergencyStop';
 import { resolveReceptionistProviderCallOwner } from '../../lib/tenantIngressResolvers';
 import { promoteProviderIntentUncertainty } from '../../lib/receptionist/providerReconciliationFence';
+import { branchScope } from '../../lib/scope';
+import {
+  assertBookingRequestBranchAccess,
+  bookingRequestBranchEvidenceInclude,
+  lockBookingRequestLifecycle,
+  resolveBookingRequestBranch,
+} from '../../lib/receptionist/bookingRequestBranch';
 
 const uuid = z.string().uuid();
 const idParam = z.object({ id: uuid });
@@ -2270,19 +2277,49 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   // ----- Appointment request (booking) queue ------------------------------
   app.get('/booking-requests', { preHandler: callArtifactRead }, async request => {
     const query = z.object({ status: z.enum(['PENDING_REVIEW', 'BOOKED', 'REJECTED', 'MISSING_INFO', 'DUPLICATE']).optional() }).parse(request.query);
-    return db.appointmentRequest.findMany({
-      where: { tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}) },
-      orderBy: { createdAt: 'desc' },
-      take: 200,
-      include: {
-        bookedAppointment: {
-          select: {
-            id: true, service: true, startsAt: true,
-            branch: { select: { timezone: true, name: true, location: true } },
-            providerProfile: { select: { user: { select: { displayName: true } } } },
-          },
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const rows = await tx.appointmentRequest.findMany({
+        where: {
+          tenantId: request.auth.tenantId,
+          ...branchScope(request),
+          ...(query.status ? { status: query.status } : {}),
         },
-      },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+        include: bookingRequestBranchEvidenceInclude,
+      });
+      const visible = request.auth.branchId
+        ? (await Promise.all(rows.map(async row => ({
+          row,
+          resolution: await resolveBookingRequestBranch(tx, request.auth.tenantId, row),
+        })))).filter(({ resolution }) => resolution.ok && resolution.branchId === request.auth.branchId).map(({ row }) => row)
+        : rows;
+
+      return visible.map(row => {
+        const { patient: _patient, callLog: _callLog, bookedAppointment, ...requestRow } = row;
+        void _patient;
+        void _callLog;
+        if (!bookedAppointment) return { ...requestRow, bookedAppointment: null };
+        const {
+          branchId: _appointmentBranchId,
+          patientId: _appointmentPatientId,
+          receptionistCallLogId: _appointmentCallLogId,
+          patient: _appointmentPatient,
+          providerProfile,
+          ...appointmentRow
+        } = bookedAppointment;
+        void _appointmentBranchId;
+        void _appointmentPatientId;
+        void _appointmentCallLogId;
+        void _appointmentPatient;
+        return {
+          ...requestRow,
+          bookedAppointment: {
+            ...appointmentRow,
+            providerProfile: providerProfile ? { user: providerProfile.user } : null,
+          },
+        };
+      });
     });
   });
 
@@ -2294,18 +2331,13 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       status: z.literal('REJECTED'),
       outcomeReason: z.string().trim().min(1).max(1000).optional(),
     }).strict().parse(request.body);
-    const source = await db.appointmentRequest.findFirst({
-      where: { id, tenantId: request.auth.tenantId },
-      select: { callLogId: true, callLog: { select: { retellCallId: true } } },
-    });
-    if (!source) throw app.httpErrors.notFound('Request not found');
-    const lockKey = source.callLogId && source.callLog?.retellCallId
-      ? `receptionist-call-lifecycle:${request.auth.tenantId}:${source.callLog.retellCallId}`
-      : `receptionist-appointment-request:${request.auth.tenantId}:${id}`;
-    const row = await db.$transaction(async tx => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`;
-      const existing = await tx.appointmentRequest.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await lockBookingRequestLifecycle(tx, request.auth.tenantId, id);
       if (!existing) throw app.httpErrors.notFound('Request not found');
+      assertBookingRequestBranchAccess(
+        request,
+        await resolveBookingRequestBranch(tx, request.auth.tenantId, existing),
+      );
       if (existing.status === 'REJECTED') {
         if (input.outcomeReason && input.outcomeReason !== existing.outcomeReason) {
           throw app.httpErrors.conflict('A terminal appointment request decision cannot be changed');

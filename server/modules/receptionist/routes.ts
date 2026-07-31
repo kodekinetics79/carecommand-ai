@@ -57,6 +57,12 @@ import {
   type IntakeContractSnapshot,
   type IntakeFieldConfiguration,
 } from './intakeContract';
+import { assertBranchAccess } from '../../lib/scope';
+import {
+  assertBookingRequestBranchAccess,
+  lockBookingRequestLifecycle,
+  resolveBookingRequestBranch,
+} from '../../lib/receptionist/bookingRequestBranch';
 
 const uuid = z.string().uuid();
 const RECEPTIONIST_CALL_LEASE_MS = 4 * 60 * 60 * 1_000;
@@ -1332,31 +1338,56 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
     }).strict().parse(request.body);
 
     return runWithTenantContext(request.auth.tenantId, async tx => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-request-reconcile:${request.auth.tenantId}:${id}`})::bigint)`;
-      const existing = await tx.appointmentRequest.findFirst({
-        where: { id, tenantId: request.auth.tenantId },
-        include: { callLog: { select: { retellCallId: true } } },
-      });
+      const existing = await lockBookingRequestLifecycle(tx, request.auth.tenantId, id);
       if (!existing) throw app.httpErrors.notFound('Request not found');
+      const requestBranchId = assertBookingRequestBranchAccess(
+        request,
+        await resolveBookingRequestBranch(tx, request.auth.tenantId, existing),
+      );
+
+      await tx.$queryRaw`SELECT id FROM "Appointment" WHERE id = ${input.appointmentId}::uuid AND "tenantId" = ${request.auth.tenantId}::uuid FOR UPDATE`;
+      const appointment = await tx.appointment.findFirst({
+        where: {
+          id: input.appointmentId, tenantId: request.auth.tenantId, deletedAt: null,
+          status: { notIn: ['CANCELED', 'NO_SHOW'] },
+        },
+        select: {
+          id: true, branchId: true, patientId: true, providerProfileId: true,
+          receptionistCallLogId: true, service: true, startsAt: true,
+          branch: { select: { timezone: true, name: true, location: true } },
+          patient: { select: { branchId: true } },
+          providerProfile: {
+            select: {
+              branchId: true,
+              user: { select: { displayName: true } },
+            },
+          },
+        },
+      });
+      if (!appointment) throw app.httpErrors.badRequest('Select an active canonical appointment.');
+      assertBranchAccess(request, appointment.branchId);
+      if (appointment.branchId !== requestBranchId) {
+        throw app.httpErrors.conflict('The appointment belongs to a different branch than the request.');
+      }
+      if (appointment.patient.branchId !== appointment.branchId
+        || (appointment.providerProfile && appointment.providerProfile.branchId !== appointment.branchId)) {
+        throw app.httpErrors.conflict('The appointment has inconsistent branch ownership and cannot reconcile this request.');
+      }
+
       if (existing.status === 'BOOKED') {
         if (existing.bookedAppointmentId !== input.appointmentId) {
           throw app.httpErrors.conflict('This request is already linked to a different canonical appointment.');
         }
-        const replay = await tx.appointment.findFirst({
-          where: { id: input.appointmentId, tenantId: request.auth.tenantId, deletedAt: null },
-          select: {
-            id: true, service: true, startsAt: true,
-            branch: { select: { timezone: true, name: true, location: true } },
-            providerProfile: { select: { user: { select: { displayName: true } } } },
-          },
-        });
-        if (!replay) throw app.httpErrors.conflict('The linked canonical appointment is no longer available.');
+        if (existing.patientId !== appointment.patientId
+          || (existing.callLogId && appointment.receptionistCallLogId !== existing.callLogId)) {
+          throw app.httpErrors.conflict('The linked canonical appointment evidence is inconsistent.');
+        }
         return {
-          status: 'BOOKED' as const, requestId: existing.id, appointmentId: replay.id, duplicate: true,
+          status: 'BOOKED' as const, requestId: existing.id, appointmentId: appointment.id, duplicate: true,
           appointment: {
-            service: replay.service, startsAt: replay.startsAt, timezone: replay.branch.timezone,
-            locationName: replay.branch.name, locationAddress: replay.branch.location.trim() || null,
-            providerName: replay.providerProfile?.user.displayName ?? null,
+            service: appointment.service, startsAt: appointment.startsAt, timezone: appointment.branch.timezone,
+            locationName: appointment.branch.name, locationAddress: appointment.branch.location.trim() || null,
+            providerName: appointment.providerProfile?.user.displayName ?? null,
           },
         };
       }
@@ -1367,19 +1398,6 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
         throw app.httpErrors.conflict('The AI receptionist request has no trusted source call and cannot be marked booked.');
       }
 
-      const appointment = await tx.appointment.findFirst({
-        where: {
-          id: input.appointmentId, tenantId: request.auth.tenantId, deletedAt: null,
-          status: { notIn: ['CANCELED', 'NO_SHOW'] },
-        },
-        select: {
-          id: true, branchId: true, patientId: true, providerProfileId: true,
-          receptionistCallLogId: true, service: true, startsAt: true,
-          branch: { select: { timezone: true, name: true, location: true } },
-          providerProfile: { select: { user: { select: { displayName: true } } } },
-        },
-      });
-      if (!appointment) throw app.httpErrors.badRequest('Select an active canonical appointment.');
       if (!appointment.providerProfileId || !appointment.providerProfile?.user.displayName) {
         throw app.httpErrors.conflict('The appointment has no canonical provider and cannot reconcile this request.');
       }
@@ -1403,9 +1421,6 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       }
       if (!identityProof) {
         throw app.httpErrors.conflict('This request has no durable patient identity proof for the selected appointment. Verify identity or bind the canonical appointment to the exact source call before reconciling.');
-      }
-      if (existing.branchId && appointment.branchId !== existing.branchId) {
-        throw app.httpErrors.conflict('The appointment belongs to a different branch than the request.');
       }
       if (appointment.receptionistCallLogId && appointment.receptionistCallLogId !== existing.callLogId) {
         throw app.httpErrors.conflict('The appointment is already bound to another receptionist call.');

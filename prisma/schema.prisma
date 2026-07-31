@@ -380,6 +380,7 @@ model Patient {
 
   @@unique([tenantId, externalRef])
   @@unique([tenantId, id])
+  @@unique([tenantId, branchId, id])
   @@index([tenantId, branchId, deletedAt])
   @@index([tenantId, lifecycleStage, churnRisk])
 }
@@ -413,7 +414,7 @@ model Appointment {
   updatedAt                      DateTime                        @updatedAt
   tenant                         Tenant                          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch                         Branch                          @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  patient                        Patient                         @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  patient                        Patient                         @relation(fields: [tenantId, branchId, patientId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_patientId_fkey")
   eligibilityVerifications       EligibilityVerification[]
   priorAuthorizations            PriorAuthorization[]
   patientResponsibilityEstimates PatientResponsibilityEstimate[]
@@ -422,12 +423,13 @@ model Appointment {
   depositRequirements            DepositRequirement[]
   revenueProtectionAlerts        RevenueProtectionAlert[]
   serviceCatalogItem             ServiceCatalogItem?             @relation(fields: [serviceCatalogItemId], references: [id], onDelete: SetNull)
-  providerProfile                ProviderProfile?                @relation(fields: [providerProfileId], references: [id], onDelete: Restrict)
+  providerProfile                ProviderProfile?                @relation(fields: [tenantId, branchId, providerProfileId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_providerProfileId_fkey")
   sourceCallLog                  ReceptionistCallLog?             @relation("AppointmentSourceCall", fields: [tenantId, receptionistCallLogId], references: [tenantId, id], onDelete: Restrict)
   appointmentRequests            AppointmentRequest[]             @relation("AppointmentRequestBookedAppointment")
   notificationEvents             NotificationEvent[]
 
   @@unique([tenantId, id])
+  @@unique([tenantId, branchId, id])
   @@unique([tenantId, receptionistCallLogId])
   @@index([tenantId, branchId, startsAt])
   @@index([tenantId, patientId, startsAt])
@@ -687,6 +689,7 @@ model ProviderProfile {
   timeOff               ProviderTimeOff[]
   appointments          Appointment[]
 
+  @@unique([tenantId, branchId, id])
   @@index([tenantId, branchId, utilization])
   @@index([tenantId, revenueThisMonth])
 }
@@ -2545,10 +2548,10 @@ model AppointmentRequest {
   updatedAt           DateTime                 @updatedAt
   tenant              Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch              Branch?                  @relation(fields: [branchId], references: [id], onDelete: SetNull)
-  patient             Patient?                 @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  patient             Patient?                 @relation(fields: [tenantId, branchId, patientId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "AppointmentRequest_patientId_fkey")
   lead                Lead?                    @relation(fields: [leadId], references: [id], onDelete: SetNull)
   callLog             ReceptionistCallLog?     @relation("AppointmentRequestSourceCall", fields: [tenantId, callLogId], references: [tenantId, id], onDelete: Restrict)
-  bookedAppointment   Appointment?             @relation("AppointmentRequestBookedAppointment", fields: [tenantId, bookedAppointmentId], references: [tenantId, id], onDelete: Restrict)
+  bookedAppointment   Appointment?             @relation("AppointmentRequestBookedAppointment", fields: [tenantId, branchId, bookedAppointmentId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "AppointmentRequest_bookedAppointmentId_fkey")
 
   @@index([tenantId, status, createdAt])
   @@unique([tenantId, callLogId])

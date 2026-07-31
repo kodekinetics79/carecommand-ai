@@ -70,7 +70,20 @@ export async function runBookingHandoff(retellCallId: string, custom: Record<str
   const matchOr: Prisma.PatientWhereInput[] = [];
   if (collected.phone) matchOr.push({ phone: collected.phone });
   if (collected.email) matchOr.push({ email: collected.email });
-  const patient = matchOr.length ? await db.patient.findFirst({ where: { tenantId, deletedAt: null, OR: matchOr }, select: { id: true, branchId: true } }) : null;
+  const patientMatches = matchOr.length ? await db.patient.findMany({
+    where: {
+      tenantId,
+      deletedAt: null,
+      ...(campaign.defaultBranchId ? { branchId: campaign.defaultBranchId } : {}),
+      OR: matchOr,
+    },
+    select: { id: true, branchId: true },
+    take: 2,
+  }) : [];
+  // Contact similarity is not patient authority. Bind only one unambiguous
+  // match, and let the campaign default establish branch context independently.
+  const patient = patientMatches.length === 1 ? patientMatches[0] : null;
+  const branchId = campaign.defaultBranchId ?? patient?.branchId ?? null;
 
   const baseData = {
     tenantId,
@@ -88,7 +101,7 @@ export async function runBookingHandoff(retellCallId: string, custom: Record<str
   if (missingFields.length > 0) {
     const reason = `Missing required fields: ${missingFields.join(', ')}`;
     const request = await db.appointmentRequest.create({
-      data: { ...baseData, patientId: patient?.id, status: 'MISSING_INFO', missingFields, outcomeReason: reason },
+      data: { ...baseData, branchId, patientId: patient?.id, status: 'MISSING_INFO', missingFields, outcomeReason: reason },
     });
     await auditHandoff(tenantId, 'receptionist.appointmentRequest.created', request.id, { status: 'MISSING_INFO', missingFields });
     await recordWorkflowEvent(tenantId, { eventType: 'receptionist.appointmentRequest.created', entityType: 'appointmentRequest', entityId: request.id, sourceModule: 'receptionist', payload: { status: 'MISSING_INFO' } });
@@ -98,8 +111,6 @@ export async function runBookingHandoff(retellCallId: string, custom: Record<str
   // Parse requested time; resolve a branch for booking.
   const requestedDateTime = collected.preferredDateTime ? new Date(collected.preferredDateTime) : null;
   const validDateTime = requestedDateTime && !Number.isNaN(requestedDateTime.getTime()) ? requestedDateTime : null;
-  const branchId = campaign.defaultBranchId ?? patient?.branchId ?? null;
-
   const requestedLegacyDirect = campaign.bookingMode === 'DIRECT_BOOKING_IF_SLOT_AVAILABLE';
   // This legacy analysis handoff has no signed/version-attested inbound booking
   // campaign. It is therefore request-only even for pre-existing rows that
