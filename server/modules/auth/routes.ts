@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import { db } from '../../lib/db';
@@ -17,6 +17,7 @@ import {
 } from '../../lib/security';
 import { generateTotpSecret, verifyTotp, totpAuthUri } from '../../lib/totp';
 import { resolvePermissions } from '../../lib/permissions';
+import type { Prisma } from '../../generated/prisma/client';
 
 const loginSchema = z.object({
   email: z.string().email().trim().toLowerCase(),
@@ -112,6 +113,14 @@ async function tenantPolicy(tenantId: string) {
   return db.tenantSecurityPolicy.findUnique({ where: { tenantId } });
 }
 
+async function lockSecurityPolicy(tx: Prisma.TransactionClient, tenantId: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`security-policy:${tenantId}`}, 0))`;
+}
+
+async function lockAuthUser(tx: Prisma.TransactionClient, userId: string) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`auth-user:${userId}`}, 0))`;
+}
+
 // Access-token TTL honours the tenant's sessionTimeoutMinutes (clamped), while
 // the secure 30-day refresh token is unchanged.
 function accessTtlSeconds(sessionTimeoutMinutes?: number | null) {
@@ -127,8 +136,30 @@ function buildSession(app: FastifyInstance, user: SessionUserShape, ttlSeconds: 
   );
 }
 
-async function issueSession(app: FastifyInstance, user: SessionUserShape, ttlSeconds: number, revokedAt?: Date | null) {
-  const userRevocation = await db.auditEvent.findFirst({
+function buildMfaToken(
+  app: FastifyInstance,
+  user: Pick<SessionUserShape, 'id' | 'tenantId'>,
+  type: 'mfa-challenge' | 'mfa-setup',
+) {
+  return app.jwt.sign({
+    userId: user.id,
+    tenantId: user.tenantId,
+    type,
+    challengeId: randomUUID(),
+    challengeIssuedAtMs: Date.now(),
+  }, { expiresIn: type === 'mfa-challenge' ? '5m' : '10m' });
+}
+
+async function issueSession(
+  app: FastifyInstance,
+  user: SessionUserShape,
+  ttlSeconds: number,
+  revokedAt?: Date | null,
+  tx?: Prisma.TransactionClient,
+) {
+  const client = tx ?? db;
+  if (tx) await lockAuthUser(tx, user.id);
+  const userRevocation = await client.auditEvent.findFirst({
     where: { tenantId: user.tenantId, action: 'controlPlane.session.revoked', resource: 'session', resourceId: user.id },
     orderBy: { occurredAt: 'desc' },
     select: { occurredAt: true },
@@ -140,7 +171,7 @@ async function issueSession(app: FastifyInstance, user: SessionUserShape, ttlSec
   const csrfToken = createCsrfToken();
   const refreshTokenHash = hashRefreshToken(refreshToken);
   const refreshTokenExpiresAt = new Date(Date.now() + 1000 * refreshTokenTtlSeconds);
-  await db.user.update({
+  await client.user.update({
     where: { id: user.id },
     data: { refreshTokenHash, refreshTokenExpiresAt, lastLoginAt: new Date(), failedLoginCount: 0, lockedUntil: null },
   });
@@ -168,8 +199,16 @@ async function loginCandidates(email: string, tenantSlug?: string): Promise<Logi
   return resolveAuthLoginCandidates(email, tenantSlug);
 }
 
-async function auditAuth(request: FastifyRequest, tenantId: string, userId: string | null, action: string, metadata?: Record<string, unknown>) {
-  await db.auditEvent.create({
+async function auditAuth(
+  request: FastifyRequest,
+  tenantId: string,
+  userId: string | null,
+  action: string,
+  metadata?: Record<string, unknown>,
+  tx?: Prisma.TransactionClient,
+) {
+  const client = tx ?? db;
+  await client.auditEvent.create({
     data: {
       tenantId, actorUserId: userId ?? undefined, action, resource: 'session',
       requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
@@ -258,49 +297,109 @@ export const authRoutes: FastifyPluginAsync = async app => {
     if (!user || !passwordOk) {
       if (user) {
         const lockoutEnabled = policy?.failedLoginLockout ?? false;
-        const nextCount = user.failedLoginCount + 1;
-        const shouldLock = lockoutEnabled && nextCount >= env.AUTH_LOCKOUT_THRESHOLD;
-        await db.user.update({
-          where: { id: user.id },
-          data: shouldLock
-            ? { failedLoginCount: 0, lockedUntil: new Date(now.getTime() + env.AUTH_LOCKOUT_DURATION_MINUTES * 60000) }
-            : { failedLoginCount: nextCount },
+        await db.$transaction(async tx => {
+          await lockAuthUser(tx, user.id);
+          const fresh = await tx.user.findUnique({
+            where: { id: user.id },
+            select: { failedLoginCount: true, lockedUntil: true },
+          });
+          if (!fresh) return;
+          if (fresh.lockedUntil && fresh.lockedUntil > now) {
+            await auditAuth(request, user.tenantId, user.id, 'auth.login.failed', { reason: 'locked' }, tx);
+            return;
+          }
+          const nextCount = fresh.failedLoginCount + 1;
+          const shouldLock = lockoutEnabled && nextCount >= env.AUTH_LOCKOUT_THRESHOLD;
+          await tx.user.update({
+            where: { id: user.id },
+            data: shouldLock
+              ? { failedLoginCount: 0, lockedUntil: new Date(now.getTime() + env.AUTH_LOCKOUT_DURATION_MINUTES * 60000) }
+              : { failedLoginCount: nextCount },
+          });
+          await auditAuth(request, user.tenantId, user.id, 'auth.login.failed', { reason: 'invalid-credentials', attempt: nextCount }, tx);
+          if (shouldLock) {
+            await auditAuth(request, user.tenantId, user.id, 'auth.login.lockout', { threshold: env.AUTH_LOCKOUT_THRESHOLD, durationMinutes: env.AUTH_LOCKOUT_DURATION_MINUTES }, tx);
+          }
         });
-        await auditAuth(request, user.tenantId, user.id, 'auth.login.failed', { reason: 'invalid-credentials', attempt: nextCount });
-        if (shouldLock) await auditAuth(request, user.tenantId, user.id, 'auth.login.lockout', { threshold: env.AUTH_LOCKOUT_THRESHOLD, durationMinutes: env.AUTH_LOCKOUT_DURATION_MINUTES });
       }
       throw app.httpErrors.unauthorized(genericAuthError);
     }
-
-    // Password verified — clear failed counters.
-    await db.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null } });
 
     // Password expiry → require reset (no session issued).
     if (policy?.passwordExpiryDays && policy.passwordExpiryDays > 0 && user.passwordChangedAt) {
       const expiresAt = new Date(user.passwordChangedAt.getTime() + policy.passwordExpiryDays * 86400000);
       if (expiresAt < now) {
-        await auditAuth(request, user.tenantId, user.id, 'auth.password.expired');
+        await db.$transaction(async tx => {
+          await lockAuthUser(tx, user.id);
+          await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null } });
+          await auditAuth(request, user.tenantId, user.id, 'auth.password.expired', undefined, tx);
+        });
         return reply.send({ status: 'password_expired', message: 'Your password has expired. Please reset it before signing in.' });
       }
     }
 
     // MFA challenge (user has verified MFA).
     if (user.mfaEnabled) {
-      const mfaToken = app.jwt.sign({ userId: user.id, tenantId: user.tenantId, type: 'mfa-challenge' }, { expiresIn: '5m' });
-      await auditAuth(request, user.tenantId, user.id, 'auth.login.mfaChallenge');
+      const mfaToken = await db.$transaction(async tx => {
+        await lockAuthUser(tx, user.id);
+        const fresh = await tx.user.findUnique({ where: { id: user.id }, select: { passwordHash: true, lockedUntil: true } });
+        if ((fresh?.lockedUntil && fresh.lockedUntil > new Date())
+          || !fresh?.passwordHash || !(await verifyPassword(input.password, fresh.passwordHash))) {
+          throw app.httpErrors.unauthorized(genericAuthError);
+        }
+        await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null } });
+        await auditAuth(request, user.tenantId, user.id, 'auth.login.mfaChallenge', undefined, tx);
+        return buildMfaToken(app, user, 'mfa-challenge');
+      });
       return reply.send({ status: 'mfa_required', mfaToken });
     }
     // MFA required by policy but not yet set up.
     if (policy?.requireMfa && !user.mfaEnabled) {
-      const mfaToken = app.jwt.sign({ userId: user.id, tenantId: user.tenantId, type: 'mfa-setup' }, { expiresIn: '10m' });
-      await auditAuth(request, user.tenantId, user.id, 'auth.login.mfaSetupRequired');
+      const mfaToken = await db.$transaction(async tx => {
+        await lockAuthUser(tx, user.id);
+        const fresh = await tx.user.findUnique({ where: { id: user.id }, select: { passwordHash: true, lockedUntil: true } });
+        if ((fresh?.lockedUntil && fresh.lockedUntil > new Date())
+          || !fresh?.passwordHash || !(await verifyPassword(input.password, fresh.passwordHash))) {
+          throw app.httpErrors.unauthorized(genericAuthError);
+        }
+        await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null } });
+        await auditAuth(request, user.tenantId, user.id, 'auth.login.mfaSetupRequired', undefined, tx);
+        return buildMfaToken(app, user, 'mfa-setup');
+      });
       return reply.send({ status: 'mfa_setup_required', mfaToken });
     }
 
-    const session = await issueSession(app, user, accessTtlSeconds(policy?.sessionTimeoutMinutes), policy?.sessionsRevokedAt);
-    setAuthCookies(reply, session.refreshToken, session.csrfToken);
-    await auditAuth(request, user.tenantId, user.id, 'auth.login.success', { email: user.email });
-    return { accessToken: session.accessToken, csrfToken: session.csrfToken, user: serializeUser(user) };
+    const loginResult = await db.$transaction(async tx => {
+      await lockSecurityPolicy(tx, user.tenantId);
+      const freshPolicy = await tx.tenantSecurityPolicy.findUnique({ where: { tenantId: user.tenantId } });
+      await lockAuthUser(tx, user.id);
+      const freshUser = await tx.user.findUnique({ where: { id: user.id }, select: { mfaEnabled: true, passwordHash: true, lockedUntil: true } });
+      if ((freshUser?.lockedUntil && freshUser.lockedUntil > new Date())
+        || !freshUser?.passwordHash || !(await verifyPassword(input.password, freshUser.passwordHash))) {
+        throw app.httpErrors.unauthorized(genericAuthError);
+      }
+      if (freshUser.mfaEnabled) {
+        await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null } });
+        await auditAuth(request, user.tenantId, user.id, 'auth.login.mfaChallenge', undefined, tx);
+        return { kind: 'mfa_challenge' as const, mfaToken: buildMfaToken(app, user, 'mfa-challenge') };
+      }
+      if (freshPolicy?.requireMfa) {
+        await tx.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null } });
+        await auditAuth(request, user.tenantId, user.id, 'auth.login.mfaSetupRequired', undefined, tx);
+        return { kind: 'mfa_setup' as const, mfaToken: buildMfaToken(app, user, 'mfa-setup') };
+      }
+      const issued = await issueSession(app, user, accessTtlSeconds(freshPolicy?.sessionTimeoutMinutes), freshPolicy?.sessionsRevokedAt, tx);
+      await auditAuth(request, user.tenantId, user.id, 'auth.login.success', undefined, tx);
+      return { kind: 'session' as const, session: issued };
+    });
+    if (loginResult.kind === 'mfa_challenge') {
+      return reply.send({ status: 'mfa_required', mfaToken: loginResult.mfaToken });
+    }
+    if (loginResult.kind === 'mfa_setup') {
+      return reply.send({ status: 'mfa_setup_required', mfaToken: loginResult.mfaToken });
+    }
+    setAuthCookies(reply, loginResult.session.refreshToken, loginResult.session.csrfToken);
+    return { accessToken: loginResult.session.accessToken, csrfToken: loginResult.session.csrfToken, user: serializeUser(user) };
   });
 
   // ===== Refresh / logout / me / session-info =============================
@@ -325,21 +424,42 @@ export const authRoutes: FastifyPluginAsync = async app => {
       source: 'request',
       requestId: request.id,
     });
-    const user = await db.user.findFirst({
-      where: { id: resolved.resourceId, refreshTokenHash, refreshTokenExpiresAt: { gt: new Date() }, active: true },
-      include: { tenant: { select: { id: true, name: true, slug: true, status: true } }, branch: { select: { id: true, name: true, location: true } } },
+    const refreshResult = await db.$transaction(async tx => {
+      // Share the policy lock with every MFA-policy writer, then serialize on
+      // the refresh-token owner. A policy enable and a refresh can therefore
+      // never interleave to mint a post-revocation session from stale state.
+      await lockSecurityPolicy(tx, resolved.tenantId);
+      await lockAuthUser(tx, resolved.resourceId);
+      const user = await tx.user.findFirst({
+        where: { id: resolved.resourceId, refreshTokenHash, refreshTokenExpiresAt: { gt: new Date() }, active: true },
+        include: { tenant: { select: { id: true, name: true, slug: true, status: true } }, branch: { select: { id: true, name: true, location: true } } },
+      });
+      if (!user) throw app.httpErrors.unauthorized(authErrorMessage);
+      if (tenantBlocksSessions(user.tenant.status)) {
+        await tx.user.update({ where: { id: user.id }, data: { refreshTokenHash: null, refreshTokenExpiresAt: null } });
+        await auditAuth(request, user.tenantId, user.id, 'auth.refresh.denied', { reason: `${user.tenant.status}_tenant` }, tx);
+        return { kind: 'suspended' as const };
+      }
+      const policy = await tx.tenantSecurityPolicy.findUnique({ where: { tenantId: user.tenantId } });
+      if (policy?.requireMfa && !user.mfaEnabled) {
+        await tx.user.update({ where: { id: user.id }, data: { refreshTokenHash: null, refreshTokenExpiresAt: null } });
+        await auditAuth(request, user.tenantId, user.id, 'auth.refresh.denied', { reason: 'mfa_policy_enrollment_required' }, tx);
+        return { kind: 'mfa_setup' as const, mfaToken: buildMfaToken(app, user, 'mfa-setup') };
+      }
+      const issued = await issueSession(app, user, accessTtlSeconds(policy?.sessionTimeoutMinutes), policy?.sessionsRevokedAt, tx);
+      await auditAuth(request, user.tenantId, user.id, 'auth.refresh.success', undefined, tx);
+      return { kind: 'session' as const, user, session: issued };
     });
-    if (!user) throw app.httpErrors.unauthorized(authErrorMessage);
-    if (tenantBlocksSessions(user.tenant.status)) {
-      await db.user.update({ where: { id: user.id }, data: { refreshTokenHash: null, refreshTokenExpiresAt: null } });
-      await auditAuth(request, user.tenantId, user.id, 'auth.refresh.denied', { reason: `${user.tenant.status}_tenant` });
+    if (refreshResult.kind === 'suspended') {
       clearAuthCookies(reply);
       return reply.code(403).send({ status: 'suspended_tenant', message: 'This account is suspended. Please contact support.' });
     }
-    const policy = await tenantPolicy(user.tenantId);
-    const session = await issueSession(app, user, accessTtlSeconds(policy?.sessionTimeoutMinutes), policy?.sessionsRevokedAt);
-    setAuthCookies(reply, session.refreshToken, session.csrfToken);
-    return { accessToken: session.accessToken, csrfToken: session.csrfToken, user: serializeUser(user) };
+    if (refreshResult.kind === 'mfa_setup') {
+      clearAuthCookies(reply);
+      return reply.code(403).send({ status: 'mfa_setup_required', message: 'Multi-factor authentication enrollment is required.', mfaToken: refreshResult.mfaToken });
+    }
+    setAuthCookies(reply, refreshResult.session.refreshToken, refreshResult.session.csrfToken);
+    return { accessToken: refreshResult.session.accessToken, csrfToken: refreshResult.session.csrfToken, user: serializeUser(refreshResult.user) };
   });
 
   app.post('/logout', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
@@ -357,8 +477,15 @@ export const authRoutes: FastifyPluginAsync = async app => {
           requestId: request.id,
         });
         const user = await db.user.findFirst({ where: { id: resolved.resourceId, refreshTokenHash }, select: { id: true, tenantId: true } });
-        await db.user.updateMany({ where: { id: resolved.resourceId, refreshTokenHash }, data: { refreshTokenHash: null, refreshTokenExpiresAt: null } });
-        if (user) await auditAuth(request, user.tenantId, user.id, 'auth.logout', { reason: 'user-initiated' });
+        if (user) {
+          await db.$transaction(async tx => {
+            await lockAuthUser(tx, resolved.resourceId);
+            const revoked = await tx.user.updateMany({ where: { id: resolved.resourceId, refreshTokenHash }, data: { refreshTokenHash: null, refreshTokenExpiresAt: null } });
+            if (revoked.count === 1) {
+              await auditAuth(request, user.tenantId, user.id, 'auth.logout', { reason: 'user-initiated' }, tx);
+            }
+          });
+        }
       }
     }
     clearAuthCookies(reply);
@@ -412,10 +539,15 @@ export const authRoutes: FastifyPluginAsync = async app => {
     const rawToken = createResetToken();
     const tokenHash = hashResetToken(rawToken);
     const expiresAt = new Date(Date.now() + env.PASSWORD_RESET_TTL_MINUTES * 60000);
-    // Invalidate any prior unused tokens for this user, then issue one.
-    await db.passwordResetToken.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: new Date() } });
-    await db.passwordResetToken.create({ data: { tenantId: user.tenantId, userId: user.id, tokenHash, expiresAt } });
-    await auditAuth(request, user.tenantId, user.id, 'auth.password.reset.requested', { ttlMinutes: env.PASSWORD_RESET_TTL_MINUTES });
+    // Invalidate any prior unused tokens, issue the replacement, and append its
+    // mandatory receipt as one DB commit. If evidence persistence fails, no
+    // usable reset credential is created and the previous token remains valid.
+    await db.$transaction(async tx => {
+      await lockAuthUser(tx, user.id);
+      await tx.passwordResetToken.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: new Date() } });
+      await tx.passwordResetToken.create({ data: { tenantId: user.tenantId, userId: user.id, tokenHash, expiresAt } });
+      await auditAuth(request, user.tenantId, user.id, 'auth.password.reset.requested', { ttlMinutes: env.PASSWORD_RESET_TTL_MINUTES }, tx);
+    });
 
     // No email provider is integrated. In non-production we return the token so
     // the flow is testable; in production the raw token is NEVER exposed.
@@ -432,33 +564,44 @@ export const authRoutes: FastifyPluginAsync = async app => {
     if (!policyCheck.ok) throw app.httpErrors.badRequest(policyCheck.message ?? 'Password does not meet policy.');
 
     const tokenHash = hashResetToken(token);
-    const resolved = await resolveIngressTenant('password_reset_hash', tokenHash);
-    if (!resolved) throw app.httpErrors.badRequest('This reset link is invalid or has expired.');
-    enterTenantContext({
-      tenantId: resolved.tenantId,
-      actorId: resolved.resourceId,
-      actorRole: 'PASSWORD_RESET',
-      source: 'request',
-      requestId: request.id,
-    });
-    const record = await db.passwordResetToken.findFirst({ where: { id: resolved.resourceId, tokenHash, usedAt: null, expiresAt: { gt: new Date() } } });
-    if (!record) throw app.httpErrors.badRequest('This reset link is invalid or has expired.');
-
     const passwordHash = await generatePasswordHash(newPassword);
-    await db.$transaction(async tx => {
-      await tx.user.update({ where: { id: record.userId }, data: { passwordHash, passwordChangedAt: new Date(), failedLoginCount: 0, lockedUntil: null, refreshTokenHash: null, refreshTokenExpiresAt: null } });
-      await tx.passwordResetToken.update({ where: { id: record.id }, data: { usedAt: new Date() } });
-    });
-    await auditAuth(request, record.tenantId, record.userId, 'auth.password.reset.completed');
+    const userAgentHeader = request.headers['user-agent'];
+    const userAgent = (Array.isArray(userAgentHeader) ? userAgentHeader[0] : userAgentHeader) ?? '';
+    const rows = await db.$queryRaw<Array<{ consumed: boolean }>>`
+      SELECT public.app_consume_password_reset(
+        ${tokenHash},
+        ${passwordHash},
+        ${request.id.slice(0, 200)},
+        ${request.ip.slice(0, 128)},
+        ${userAgent.slice(0, 1000)}
+      ) AS consumed
+    `;
+    if (rows[0]?.consumed !== true) {
+      throw app.httpErrors.badRequest('This reset link is invalid or has expired.');
+    }
     return reply.send({ status: 'ok', message: 'Your password has been reset. Please sign in.' });
   });
 
   // ===== MFA (TOTP) =======================================================
   // Manual token resolution so these endpoints accept a full session token OR a
   // short-lived login-flow mfa token (setup/challenge).
-  async function resolveMfaActor(request: FastifyRequest): Promise<{ userId: string; tenantId: string; type: string }> {
-    const payload = await request.jwtVerify<{ userId: string; tenantId: string; type?: string }>();
-    const actor = { userId: payload.userId, tenantId: payload.tenantId, type: payload.type ?? 'access' };
+  type MfaActor = {
+    userId: string;
+    tenantId: string;
+    type: string;
+    challengeId?: string;
+    challengeIssuedAtMs?: number;
+  };
+
+  async function resolveMfaActor(request: FastifyRequest): Promise<MfaActor> {
+    const payload = await request.jwtVerify<MfaActor>();
+    const actor = {
+      userId: payload.userId,
+      tenantId: payload.tenantId,
+      type: payload.type ?? 'access',
+      challengeId: payload.challengeId,
+      challengeIssuedAtMs: payload.challengeIssuedAtMs,
+    };
     enterTenantContext({
       tenantId: actor.tenantId,
       actorId: actor.userId,
@@ -466,7 +609,54 @@ export const authRoutes: FastifyPluginAsync = async app => {
       source: 'request',
       requestId: request.id,
     });
+    if (actor.type === 'mfa-challenge' || actor.type === 'mfa-setup') {
+      if (!actor.challengeId || !Number.isFinite(actor.challengeIssuedAtMs)) {
+        throw app.httpErrors.unauthorized('This MFA challenge is invalid or expired.');
+      }
+      const current = await db.user.findFirst({
+        where: { id: actor.userId, tenantId: actor.tenantId, active: true },
+        select: { passwordChangedAt: true },
+      });
+      if (!current || (current.passwordChangedAt && actor.challengeIssuedAtMs! < current.passwordChangedAt.getTime())) {
+        throw app.httpErrors.unauthorized('This MFA challenge is invalid or expired.');
+      }
+    }
     return actor;
+  }
+
+  async function consumeMfaChallenge(tx: Prisma.TransactionClient, request: FastifyRequest, actor: MfaActor) {
+    if (actor.type !== 'mfa-challenge' && actor.type !== 'mfa-setup') return;
+    if (!actor.challengeId) throw app.httpErrors.unauthorized('This MFA challenge is invalid or expired.');
+    const current = await tx.user.findFirst({
+      where: { id: actor.userId, tenantId: actor.tenantId, active: true },
+      select: { passwordChangedAt: true },
+    });
+    if (!current || (current.passwordChangedAt && actor.challengeIssuedAtMs! < current.passwordChangedAt.getTime())) {
+      throw app.httpErrors.unauthorized('This MFA challenge is invalid or expired.');
+    }
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`mfa-challenge:${actor.challengeId}`}, 0))`;
+    const consumed = await tx.auditEvent.findFirst({
+      where: {
+        tenantId: actor.tenantId,
+        action: 'auth.mfa.challenge.consumed',
+        resource: 'mfaChallenge',
+        resourceId: actor.challengeId,
+      },
+      select: { id: true },
+    });
+    if (consumed) throw app.httpErrors.unauthorized('This MFA challenge has already been used.');
+    await tx.auditEvent.create({
+      data: {
+        tenantId: actor.tenantId,
+        actorUserId: actor.userId,
+        action: 'auth.mfa.challenge.consumed',
+        resource: 'mfaChallenge',
+        resourceId: actor.challengeId,
+        requestId: request.id,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+      },
+    });
   }
 
   app.get('/mfa/status', async request => {
@@ -487,8 +677,17 @@ export const authRoutes: FastifyPluginAsync = async app => {
     if (user.mfaEnabled) throw app.httpErrors.conflict('MFA is already enabled. Disable it first to re-enroll.');
 
     const secret = generateTotpSecret();
-    await db.user.update({ where: { id: user.id }, data: { mfaSecretEnc: encryptSecret(secret), mfaEnabled: false } });
-    await auditAuth(request, actor.tenantId, user.id, 'auth.mfa.setup');
+    await db.$transaction(async tx => {
+      await lockAuthUser(tx, user.id);
+      if (actor.type === 'mfa-setup') {
+        const current = await tx.user.findUnique({ where: { id: user.id }, select: { passwordChangedAt: true } });
+        if (!current || (current.passwordChangedAt && actor.challengeIssuedAtMs! < current.passwordChangedAt.getTime())) {
+          throw app.httpErrors.unauthorized('This MFA challenge is invalid or expired.');
+        }
+      }
+      await tx.user.update({ where: { id: user.id }, data: { mfaSecretEnc: encryptSecret(secret), mfaEnabled: false } });
+      await auditAuth(request, actor.tenantId, user.id, 'auth.mfa.setup', undefined, tx);
+    });
     // Secret + URI are shown once to the user for authenticator enrollment.
     return { secret, otpauthUri: totpAuthUri(secret, user.email), enabled: false };
   });
@@ -508,23 +707,44 @@ export const authRoutes: FastifyPluginAsync = async app => {
       throw app.httpErrors.unauthorized('Invalid verification code.');
     }
 
-    // First successful verify enables MFA.
+    // First successful verify enables MFA. State, session rotation, and every
+    // mandatory evidence row are committed together, so an audit outage cannot
+    // leave MFA or a login session partially enabled.
     const justEnabled = !user.mfaEnabled;
-    if (justEnabled) {
-      await db.user.update({ where: { id: user.id }, data: { mfaEnabled: true, mfaEnrolledAt: new Date() } });
-      await auditAuth(request, actor.tenantId, user.id, 'auth.mfa.enabled');
-    } else {
-      await auditAuth(request, actor.tenantId, user.id, 'auth.mfa.verify.success');
-    }
+    const enrolledAt = justEnabled ? new Date() : user.mfaEnrolledAt;
 
     // Login-flow tokens complete the sign-in by issuing a real session.
     if (actor.type === 'mfa-challenge' || actor.type === 'mfa-setup') {
-      const policy = await tenantPolicy(user.tenantId);
-      const session = await issueSession(app, user, accessTtlSeconds(policy?.sessionTimeoutMinutes), policy?.sessionsRevokedAt);
+      const session = await db.$transaction(async tx => {
+        await lockSecurityPolicy(tx, user.tenantId);
+        await lockAuthUser(tx, user.id);
+        await consumeMfaChallenge(tx, request, actor);
+        const policy = await tx.tenantSecurityPolicy.findUnique({ where: { tenantId: user.tenantId } });
+        if (justEnabled) {
+          await tx.user.update({ where: { id: user.id }, data: { mfaEnabled: true, mfaEnrolledAt: enrolledAt } });
+          await auditAuth(request, actor.tenantId, user.id, 'auth.mfa.enabled', undefined, tx);
+        } else {
+          await auditAuth(request, actor.tenantId, user.id, 'auth.mfa.verify.success', undefined, tx);
+        }
+        const issued = await issueSession(app, user, accessTtlSeconds(policy?.sessionTimeoutMinutes), policy?.sessionsRevokedAt, tx);
+        await auditAuth(request, user.tenantId, user.id, 'auth.login.success', { mfa: true }, tx);
+        return issued;
+      });
       setAuthCookies(reply, session.refreshToken, session.csrfToken);
-      await auditAuth(request, user.tenantId, user.id, 'auth.login.success', { email: user.email, mfa: true });
-      return { status: 'ok', accessToken: session.accessToken, csrfToken: session.csrfToken, user: serializeUser(user) };
+      return {
+        status: 'ok', accessToken: session.accessToken, csrfToken: session.csrfToken,
+        user: serializeUser({ ...user, mfaEnabled: true, mfaEnrolledAt: enrolledAt }),
+      };
     }
+    await db.$transaction(async tx => {
+      await lockAuthUser(tx, user.id);
+      if (justEnabled) {
+        await tx.user.update({ where: { id: user.id }, data: { mfaEnabled: true, mfaEnrolledAt: enrolledAt } });
+        await auditAuth(request, actor.tenantId, user.id, 'auth.mfa.enabled', undefined, tx);
+      } else {
+        await auditAuth(request, actor.tenantId, user.id, 'auth.mfa.verify.success', undefined, tx);
+      }
+    });
     return { status: 'ok', enabled: true };
   });
 
@@ -535,8 +755,16 @@ export const authRoutes: FastifyPluginAsync = async app => {
     if (!user.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
       throw app.httpErrors.unauthorized('Password confirmation failed.');
     }
-    await db.user.update({ where: { id: user.id }, data: { mfaEnabled: false, mfaSecretEnc: null, mfaEnrolledAt: null } });
-    await auditAuth(request, request.auth.tenantId, user.id, 'auth.mfa.disabled');
+    await db.$transaction(async tx => {
+      await lockSecurityPolicy(tx, request.auth.tenantId);
+      await lockAuthUser(tx, user.id);
+      const policy = await tx.tenantSecurityPolicy.findUnique({ where: { tenantId: request.auth.tenantId } });
+      if (policy?.requireMfa) {
+        throw app.httpErrors.conflict('MFA is required by your organization and cannot be disabled.');
+      }
+      await tx.user.update({ where: { id: user.id }, data: { mfaEnabled: false, mfaSecretEnc: null, mfaEnrolledAt: null } });
+      await auditAuth(request, request.auth.tenantId, user.id, 'auth.mfa.disabled', undefined, tx);
+    });
     return { status: 'ok', enabled: false };
   });
 };

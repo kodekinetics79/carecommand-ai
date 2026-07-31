@@ -14,9 +14,29 @@ afterAll(async () => {
 });
 
 /** A fake query client that returns a fixed pg_roles row. */
-function roleClient(role: string, isSuper: boolean, bypass: boolean) {
+function roleClient(role: string, isSuper: boolean, bypass: boolean, overrides: Partial<{
+  create_role: boolean;
+  create_db: boolean;
+  replicate: boolean;
+  create_in_public: boolean;
+  public_schema_owner: string;
+  owns_public_objects: bigint;
+  unsafe_role_memberships: bigint;
+}> = {}) {
   return {
-    $queryRaw: async <T>() => [{ role, super: isSuper, bypass }] as T,
+    $queryRaw: async <T>() => [{
+      role,
+      super: isSuper,
+      bypass,
+      create_role: false,
+      create_db: false,
+      replicate: false,
+      create_in_public: false,
+      public_schema_owner: 'postgres',
+      owns_public_objects: 0n,
+      unsafe_role_memberships: 0n,
+      ...overrides,
+    }] as T,
   };
 }
 
@@ -37,12 +57,34 @@ describe('RLS runtime-role guard', () => {
   it('classifies a NOSUPERUSER NOBYPASSRLS role as NOT bypassing RLS', async () => {
     const status = await checkRlsRuntimeRole(roleClient('app_rls', false, false));
     expect(status.bypassesRls).toBe(false);
+    expect(status.unsafeRuntimeRole).toBe(false);
+  });
+
+  it.each([
+    ['CREATEROLE', { create_role: true }],
+    ['CREATEDB', { create_db: true }],
+    ['REPLICATION', { replicate: true }],
+    ['schema CREATE', { create_in_public: true }],
+    ['schema ownership', { public_schema_owner: 'app_rls' }],
+    ['public object ownership', { owns_public_objects: 1n }],
+    ['unsafe inherited role', { unsafe_role_memberships: 1n }],
+  ])('fails closed for %s even without SUPERUSER or BYPASSRLS', async (_label, override) => {
+    const status = await checkRlsRuntimeRole(roleClient('app_rls', false, false, override));
+    expect(status.bypassesRls).toBe(false);
+    expect(status.unsafeRuntimeRole).toBe(true);
+    await expect(assertRlsRuntimeRole({ enforce: true, client: roleClient('app_rls', false, false, override) }))
+      .rejects.toThrow(/unsafe runtime posture/);
+  });
+
+  it('fails closed when the authenticated role is not exactly app_rls', async () => {
+    const client = roleClient('application_user', false, false);
+    await expect(assertRlsRuntimeRole({ enforce: true, client })).rejects.toThrow(/not exactly app_rls/);
   });
 
   it('throws (fails closed) when enforcing and the role can bypass RLS', async () => {
     await expect(
       assertRlsRuntimeRole({ enforce: true, client: roleClient('postgres', true, false) }),
-    ).rejects.toThrow(/BYPASSES row-level security/);
+    ).rejects.toThrow(/unsafe runtime posture/);
   });
 
   it('in production, unsafe roles always throw even if enforcement is disabled', async () => {
@@ -52,7 +94,7 @@ describe('RLS runtime-role guard', () => {
       isProduction: true,
       logger,
       client: roleClient('owner', false, true),
-    })).rejects.toThrow(/BYPASSES row-level security/);
+    })).rejects.toThrow(/unsafe runtime posture/);
   });
 
   it('a restricted role is silent and never throws, even when enforced', async () => {
@@ -75,7 +117,12 @@ describe('RLS runtime-role guard', () => {
   });
 
   it('produces an actionable message naming app_rls and the enforce flag', () => {
-    const message = rlsRoleMessage({ role: 'owner', isSuperuser: false, hasBypassRls: true, bypassesRls: true });
+    const message = rlsRoleMessage({
+      role: 'owner', isSuperuser: false, hasBypassRls: true, canCreateRole: false,
+      canCreateDb: false, canReplicate: false, canCreateInPublic: false,
+      publicSchemaOwner: 'postgres', ownsPublicObjects: 0, unsafeRoleMemberships: 0, isExpectedRole: false,
+      bypassesRls: true, unsafeRuntimeRole: true,
+    });
     expect(message).toContain('app_rls');
     expect(message).toContain('RLS_ENFORCE_RUNTIME_ROLE');
   });

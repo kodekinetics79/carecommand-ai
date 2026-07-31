@@ -582,11 +582,42 @@ export const platformRoutes: FastifyPluginAsync = async app => {
   app.patch('/tenants/:tenantId/security', { preHandler: tenantManage }, async request => {
     const { tenantId } = z.object({ tenantId: uuid }).parse(request.params);
     const body = z.object({ forceMfa: z.boolean().optional(), passwordExpiryDays: z.number().int().min(0).max(3650).nullable().optional(), sessionTimeoutMinutes: z.number().int().min(5).max(1440).optional(), failedLoginLockout: z.boolean().optional(), ipAllowlist: z.array(z.string().trim().max(64)).max(50).optional(), reason: reasonSchema }).parse(request.body);
-    await runPlatformAuditedMutation(request, (s: Awaited<ReturnType<typeof ensureSecurity>>) => ({
-      action: 'security.policy.updated', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { reason: body.reason, forceMfa: s.requireMfa, sessionTimeoutMinutes: s.sessionTimeoutMinutes },
+    await runPlatformAuditedMutation(request, (result: {
+      policy: Awaited<ReturnType<typeof ensureSecurity>>;
+      enablingMfa: boolean;
+      sessionsInvalidated: number;
+    }) => ({
+      action: 'security.policy.updated',
+      target: { type: 'tenant', id: tenantId, tenantId },
+      metadata: {
+        reason: body.reason,
+        forceMfa: result.policy.requireMfa,
+        sessionTimeoutMinutes: result.policy.sessionTimeoutMinutes,
+        mfaPolicyEnabled: result.enablingMfa,
+        sessionsInvalidated: result.sessionsInvalidated,
+        sessionsRevokedAt: result.enablingMfa ? result.policy.sessionsRevokedAt?.toISOString() ?? null : null,
+      },
     }), async tx => {
-      await ensureSecurity(tenantId, tx);
-      return tx.tenantSecurityPolicy.update({ where: { tenantId }, data: { requireMfa: body.forceMfa, passwordExpiryDays: body.passwordExpiryDays, sessionTimeoutMinutes: body.sessionTimeoutMinutes, failedLoginLockout: body.failedLoginLockout, allowedIpRanges: body.ipAllowlist } });
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`security-policy:${tenantId}`}, 0))`;
+      const existing = await ensureSecurity(tenantId, tx);
+      const enablingMfa = body.forceMfa === true && existing.requireMfa !== true;
+      const policy = await tx.tenantSecurityPolicy.update({
+        where: { tenantId },
+        data: {
+          requireMfa: body.forceMfa,
+          passwordExpiryDays: body.passwordExpiryDays,
+          sessionTimeoutMinutes: body.sessionTimeoutMinutes,
+          failedLoginLockout: body.failedLoginLockout,
+          allowedIpRanges: body.ipAllowlist,
+          ...(enablingMfa ? { sessionsRevokedAt: new Date() } : {}),
+        },
+      });
+      const revoked = enablingMfa
+        ? await tx.$queryRaw<Array<{ invalidated: bigint }>>`
+            SELECT public.app_platform_revoke_tenant_refresh_tokens(${tenantId}::uuid) AS invalidated
+          `
+        : [{ invalidated: 0n }];
+      return { policy, enablingMfa, sessionsInvalidated: Number(revoked[0]?.invalidated ?? 0n) };
     });
     return { ok: true };
   });
@@ -594,11 +625,18 @@ export const platformRoutes: FastifyPluginAsync = async app => {
     const { tenantId } = z.object({ tenantId: uuid }).parse(request.params);
     const body = z.object({ reason: reasonSchema }).parse(request.body);
     const now = new Date();
-    await runPlatformAuditedMutation(request, {
-      action: 'security.sessions.revoked', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { reason: body.reason, revokedAt: now.toISOString() },
-    }, async tx => {
+    await runPlatformAuditedMutation(request, (result: { sessionsInvalidated: number }) => ({
+      action: 'security.sessions.revoked',
+      target: { type: 'tenant', id: tenantId, tenantId },
+      metadata: { reason: body.reason, revokedAt: now.toISOString(), sessionsInvalidated: result.sessionsInvalidated },
+    }), async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`security-policy:${tenantId}`}, 0))`;
       await ensureSecurity(tenantId, tx);
       await tx.tenantSecurityPolicy.update({ where: { tenantId }, data: { sessionsRevokedAt: now } });
+      const revoked = await tx.$queryRaw<Array<{ invalidated: bigint }>>`
+        SELECT public.app_platform_revoke_tenant_refresh_tokens(${tenantId}::uuid) AS invalidated
+      `;
+      return { sessionsInvalidated: Number(revoked[0]?.invalidated ?? 0n) };
     });
     return { revokedAt: now.toISOString() };
   });

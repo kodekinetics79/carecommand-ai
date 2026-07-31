@@ -437,7 +437,7 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
 
   app.get('/reports/login-activity', { preHandler: complianceRead }, async request => {
     const rows = await db.auditEvent.findMany({
-      where: { tenantId: tenant(request), action: { in: ['auth.login.success', 'auth.login.failed', 'auth.logout', 'auth.session.revoked'] } },
+      where: { tenantId: tenant(request), action: { in: ['auth.login.success', 'auth.login.failed', 'auth.logout', 'auth.session.revoked', 'controlPlane.session.revoked'] } },
       orderBy: { occurredAt: 'desc' }, take: 100,
       include: { actorUser: { select: { displayName: true, email: true } } },
     });
@@ -499,8 +499,44 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
       evidenceReviewFrequency: z.string().trim().max(40).optional(),
     }).parse(request.body);
     const tenantId = tenant(request);
-    const row = await db.tenantSecurityPolicy.upsert({ where: { tenantId }, update: input, create: { tenantId, ...input } });
-    await audit(request, { action: 'compliance.securityPolicy.updated', resource: 'tenantSecurityPolicy', resourceId: row.id, metadata: input as Prisma.InputJsonObject });
+    const row = await db.$transaction(async tx => {
+      // Serialize policy changes so two admins cannot both observe the old MFA
+      // state and publish a policy without the matching session revocation.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`security-policy:${tenantId}`}, 0))`;
+      const existing = await tx.tenantSecurityPolicy.findUnique({ where: { tenantId } });
+      const enablingMfa = input.requireMfa === true && existing?.requireMfa !== true;
+      const revokedAt = enablingMfa ? new Date() : existing?.sessionsRevokedAt;
+      const updated = await tx.tenantSecurityPolicy.upsert({
+        where: { tenantId },
+        update: { ...input, ...(enablingMfa ? { sessionsRevokedAt: revokedAt } : {}) },
+        create: { tenantId, ...input, ...(enablingMfa ? { sessionsRevokedAt: revokedAt } : {}) },
+      });
+      const invalidated = enablingMfa
+        ? await tx.user.updateMany({
+            where: { tenantId, refreshTokenHash: { not: null } },
+            data: { refreshTokenHash: null, refreshTokenExpiresAt: null },
+          })
+        : { count: 0 };
+      await tx.auditEvent.create({
+        data: {
+          tenantId,
+          actorUserId: request.auth.userId,
+          action: 'compliance.securityPolicy.updated',
+          resource: 'tenantSecurityPolicy',
+          resourceId: updated.id,
+          requestId: request.id,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+          metadata: {
+            ...input,
+            mfaPolicyEnabled: enablingMfa,
+            sessionsInvalidated: invalidated.count,
+            sessionsRevokedAt: enablingMfa ? revokedAt?.toISOString() : null,
+          } as Prisma.InputJsonObject,
+        },
+      });
+      return updated;
+    });
     return row;
   });
 

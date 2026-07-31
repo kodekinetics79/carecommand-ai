@@ -41,28 +41,31 @@ export const healthRoutes: FastifyPluginAsync = async app => {
     time: new Date().toISOString(),
   }));
 
-  // Truthful integration posture — the effective mode of every integration in
-  // THIS environment, so an "enterprise validation" run can never silently sit
-  // on mocks (docs/INTEGRATION_MODE_REGISTER.md). Same exposure policy as
-  // /health/slo: unauthenticated, config identifiers only — provider names and
-  // configured/not_configured flags, NEVER credentials or secret values.
-  app.get('/health/integrations', async () => ({
-    profile: env.DEPLOYMENT_PROFILE,
-    integrations: {
-      // Provider-mode integrations report their effective provider id.
-      payments: env.PAYMENT_PROVIDER,
-      insurance: env.INSURANCE_PROVIDER,
-      ai: env.AI_PROVIDER,
-      // Channel integrations are presence-derived: 'configured' only means the
-      // relevant env credentials are set, not that delivery has been proven.
-      email: env.EMAIL_HTTP_API_URL || env.SMTP_HOST ? 'configured' : 'not_configured',
-      sms: env.TWILIO_ACCOUNT_SID ? 'configured' : 'not_configured',
-      voice: env.RETELL_API_KEY ? 'configured' : 'not_configured',
-    },
-    // Mocks this profile has explicitly acknowledged (empty under 'demo' by
-    // convention — the gate ignores it there but boot validates the tokens).
-    acknowledgedMockIntegrations: parseAllowedMockIntegrations(env.ALLOWED_MOCK_INTEGRATIONS),
-  }));
+  // This route is deliberately unauthenticated for infrastructure probes, so
+  // expose only aggregate readiness. Provider identities and a channel-by-
+  // channel configuration inventory are operational reconnaissance and belong
+  // on authenticated admin surfaces, not a public health endpoint.
+  app.get('/health/integrations', async () => {
+    const providerModes = [env.PAYMENT_PROVIDER, env.INSURANCE_PROVIDER, env.AI_PROVIDER];
+    const channelConfigured = [
+      Boolean(env.EMAIL_HTTP_API_URL || env.SMTP_HOST),
+      Boolean(env.TWILIO_ACCOUNT_SID),
+      Boolean(env.RETELL_API_KEY),
+    ];
+    const mockCount = providerModes.filter(mode => mode === 'mock').length;
+    const selectedRealProviderCount = providerModes.length - mockCount;
+    return {
+      profile: env.DEPLOYMENT_PROFILE,
+      summary: {
+        total: providerModes.length + channelConfigured.length,
+        selectedRealProviders: selectedRealProviderCount,
+        mockProviders: mockCount,
+        configuredChannels: channelConfigured.filter(Boolean).length,
+        unconfiguredChannels: channelConfigured.filter(value => !value).length,
+        acknowledgedMockCount: parseAllowedMockIntegrations(env.ALLOWED_MOCK_INTEGRATIONS).length,
+      },
+    };
+  });
 
   // Published SLO targets — the measurable commitments the alerts fire against.
   app.get('/health/slo', async () => ({

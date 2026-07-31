@@ -63,7 +63,7 @@ describe('slo — objectives are well-formed and discoverable', () => {
     expect(json.objectives.find((o: { id: string }) => o.id === 'availability')).toBeTruthy();
   });
 
-  it('serves the truthful integration posture at /health/integrations — modes only, never secrets', async () => {
+  it('serves only aggregate integration posture at the public /health/integrations endpoint', async () => {
     const app = Fastify({ logger: false });
     await app.register(healthRoutes);
     const res = await app.inject({ method: 'GET', url: '/health/integrations' });
@@ -74,22 +74,22 @@ describe('slo — objectives are well-formed and discoverable', () => {
     // Effective deployment profile is always reported.
     expect(['demo', 'pilot', 'enterprise']).toContain(json.profile);
 
-    // Provider-mode integrations report the effective provider id.
-    expect(typeof json.integrations.payments).toBe('string');
-    expect(typeof json.integrations.insurance).toBe('string');
-    expect(typeof json.integrations.ai).toBe('string');
-
-    // Channel integrations are presence-derived flags only.
-    for (const channel of ['email', 'sms', 'voice'] as const) {
-      expect(['configured', 'not_configured']).toContain(json.integrations[channel]);
-    }
-
-    expect(Array.isArray(json.acknowledgedMockIntegrations)).toBe(true);
-
-    // No secret material: the response is exactly the documented id/flag shape.
-    expect(Object.keys(json).sort()).toEqual(['acknowledgedMockIntegrations', 'integrations', 'profile']);
-    expect(Object.keys(json.integrations).sort()).toEqual(['ai', 'email', 'insurance', 'payments', 'sms', 'voice']);
+    // No provider or channel inventory: only bounded aggregate counts.
+    expect(Object.keys(json).sort()).toEqual(['profile', 'summary']);
+    expect(Object.keys(json.summary).sort()).toEqual([
+      'acknowledgedMockCount', 'configuredChannels', 'mockProviders',
+      'selectedRealProviders', 'total', 'unconfiguredChannels',
+    ]);
+    expect(json.summary.total).toBe(6);
+    expect(
+      json.summary.selectedRealProviders + json.summary.mockProviders
+      + json.summary.configuredChannels + json.summary.unconfiguredChannels,
+    ).toBe(json.summary.total);
+    expect(json.summary.acknowledgedMockCount).toBeGreaterThanOrEqual(0);
     const body = res.body;
+    for (const provider of [process.env.PAYMENT_PROVIDER, process.env.INSURANCE_PROVIDER, process.env.AI_PROVIDER]) {
+      if (provider && provider !== json.profile) expect(body).not.toContain(`"${provider}"`);
+    }
     for (const secret of [process.env.JWT_SECRET, process.env.STRIPE_SECRET_KEY, process.env.RETELL_API_KEY, process.env.TWILIO_AUTH_TOKEN]) {
       if (secret) expect(body).not.toContain(secret);
     }

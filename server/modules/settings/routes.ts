@@ -192,6 +192,26 @@ function safeEmail(metadata: unknown) {
   return typeof email === 'string' ? email : null;
 }
 
+async function writeSecurityAudit(
+  tx: Prisma.TransactionClient,
+  request: FastifyRequest,
+  input: { action: string; resource: string; resourceId?: string; metadata?: Prisma.InputJsonObject },
+) {
+  await tx.auditEvent.create({
+    data: {
+      tenantId: request.auth.tenantId,
+      actorUserId: request.auth.userId,
+      action: input.action,
+      resource: input.resource,
+      resourceId: input.resourceId,
+      requestId: request.id,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'],
+      metadata: input.metadata,
+    },
+  });
+}
+
 async function loadAdminData(tenantId: string): Promise<AdminData> {
   const [tenant, branches, users, roles, auditEvents, accessRows] = await Promise.all([
     db.tenant.findUnique({
@@ -574,13 +594,20 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
     const roleKey = input.roleKey ?? ROLE_NAME_TO_KEY[input.name];
     let row;
     try {
-      row = await db.roleDefinition.create({
-        data: {
-          tenantId: request.auth.tenantId,
-          ...input,
-          roleKey,
-          ...(permissions !== undefined ? { permissions: sanitizePermissions(permissions) } : {}),
-        },
+      row = await db.$transaction(async tx => {
+        const created = await tx.roleDefinition.create({
+          data: {
+            tenantId: request.auth.tenantId,
+            ...input,
+            roleKey,
+            ...(permissions !== undefined ? { permissions: sanitizePermissions(permissions) } : {}),
+          },
+        });
+        await writeSecurityAudit(tx, request, {
+          action: 'role.created', resource: 'roleDefinition', resourceId: created.id,
+          metadata: { roleKey: created.roleKey, permissions: permissions === undefined ? null : sanitizePermissions(permissions) },
+        });
+        return created;
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -588,36 +615,40 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
       }
       throw error;
     }
-    await audit(request, {
-      action: 'role.created', resource: 'roleDefinition', resourceId: row.id,
-      metadata: { roleKey: row.roleKey, permissions: permissions === undefined ? null : sanitizePermissions(permissions) },
-    });
     return reply.code(201).send(row);
   });
 
   app.patch('/roles/:id', { preHandler: ownerAdminRoles }, async request => {
     const { id } = idParam.parse(request.params);
     const { permissions, ...input } = roleUpdate.parse(request.body);
-    const existing = await db.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Role not found');
-    const row = await db.roleDefinition.update({
-      where: { id },
-      data: {
-        ...input,
-        ...(permissions !== undefined ? { permissions: sanitizePermissions(permissions) } : {}),
-      },
+    const row = await db.$transaction(async tx => {
+      const existing = await tx.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Role not found');
+      const updated = await tx.roleDefinition.update({
+        where: { id },
+        data: {
+          ...input,
+          ...(permissions !== undefined ? { permissions: sanitizePermissions(permissions) } : {}),
+        },
+      });
+      await writeSecurityAudit(tx, request, {
+        action: 'role.updated', resource: 'roleDefinition', resourceId: id,
+        metadata: permissions !== undefined ? { permissions: sanitizePermissions(permissions) } : undefined,
+      });
+      return updated;
     });
-    await audit(request, { action: 'role.updated', resource: 'roleDefinition', resourceId: id, metadata: permissions !== undefined ? { permissions: sanitizePermissions(permissions) } : undefined });
     return row;
   });
 
   app.delete('/roles/:id', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
-    const existing = await db.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Role not found');
-    if (existing.roleKey) throw app.httpErrors.conflict('A role bound to an active UserRole cannot be deleted; set an explicit permission override instead.');
-    await db.roleDefinition.delete({ where: { id } });
-    await audit(request, { action: 'role.deleted', resource: 'roleDefinition', resourceId: id });
+    await db.$transaction(async tx => {
+      const existing = await tx.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Role not found');
+      if (existing.roleKey) throw app.httpErrors.conflict('A role bound to an active UserRole cannot be deleted; set an explicit permission override instead.');
+      await tx.roleDefinition.delete({ where: { id } });
+      await writeSecurityAudit(tx, request, { action: 'role.deleted', resource: 'roleDefinition', resourceId: id });
+    });
     return reply.code(204).send();
   });
 
@@ -823,11 +854,11 @@ export const securityRoutes: FastifyPluginAsync = async app => {
     ]);
 
     const alerts = [
-      rlsRole.bypassesRls
+      rlsRole.unsafeRuntimeRole
         ? {
             severity: env.NODE_ENV === 'production' ? 'high' : 'low',
-            title: 'Database role bypasses row-level security',
-            message: `Runtime role "${rlsRole.role}" can bypass RLS (${rlsRole.isSuperuser ? 'superuser' : 'rolbypassrls'}); tenant RLS policies are not enforced at the DB. Use the restricted app_rls role for the runtime DATABASE_URL.`,
+            title: 'Database runtime role is not least-privilege',
+            message: `Runtime role "${rlsRole.role}" does not satisfy the exact app_rls production posture. Use app_rls with no elevated role/database/replication/schema privileges or object ownership.`,
           }
         : null,
       env.NODE_ENV === 'production'
@@ -918,7 +949,14 @@ export const securityRoutes: FastifyPluginAsync = async app => {
       rlsRuntimeRole: {
         role: rlsRole.role,
         bypassesRls: rlsRole.bypassesRls,
-        enforced: !rlsRole.bypassesRls,
+        exactRole: rlsRole.isExpectedRole,
+        canCreateRole: rlsRole.canCreateRole,
+        canCreateDb: rlsRole.canCreateDb,
+        canReplicate: rlsRole.canReplicate,
+        canCreateInPublic: rlsRole.canCreateInPublic,
+        ownsPublicObjects: rlsRole.ownsPublicObjects,
+        unsafeRoleMemberships: rlsRole.unsafeRoleMemberships,
+        enforced: !rlsRole.unsafeRuntimeRole,
       },
       auditLoggingEnabled: true,
       rateLimitingEnabled: true,
@@ -1010,20 +1048,25 @@ export const securityRoutes: FastifyPluginAsync = async app => {
 
   app.post('/sessions/:userId/revoke', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { userId } = z.object({ userId: uuid }).parse(request.params);
-    const existing = await db.user.findFirst({ where: { id: userId, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Session not found');
-    await db.user.update({
-      where: { id: userId },
-      data: {
-        refreshTokenHash: null,
-        refreshTokenExpiresAt: null,
-      },
-    });
-    await audit(request, {
-      action: 'auth.session.revoked',
-      resource: 'session',
-      resourceId: userId,
-      metadata: { reason: 'admin-revoked' },
+    await db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`auth-user:${userId}`}, 0))`;
+      const existing = await tx.user.findFirst({ where: { id: userId, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Session not found');
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          refreshTokenHash: null,
+          refreshTokenExpiresAt: null,
+        },
+      });
+      await writeSecurityAudit(tx, request, {
+        // This is the canonical action read by the authentication guard as a
+        // user-specific access-token revocation epoch.
+        action: 'controlPlane.session.revoked',
+        resource: 'session',
+        resourceId: userId,
+        metadata: { reason: 'admin-revoked' },
+      });
     });
     return reply.code(204).send();
   });
@@ -1033,7 +1076,7 @@ export const securityRoutes: FastifyPluginAsync = async app => {
     const logs = await db.auditEvent.findMany({
       where: {
         tenantId: request.auth.tenantId,
-        action: { in: ['auth.login.success', 'auth.login.failed', 'auth.logout', 'auth.session.revoked'] },
+        action: { in: ['auth.login.success', 'auth.login.failed', 'auth.logout', 'auth.session.revoked', 'controlPlane.session.revoked'] },
         ...(query.userId ? { actorUserId: query.userId } : {}),
       },
       orderBy: { occurredAt: 'desc' },
