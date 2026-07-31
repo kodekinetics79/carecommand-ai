@@ -4,7 +4,6 @@ import { env } from '../../config/env';
 import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
-import { requireRoles } from '../../plugins/roles';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { requireFeature } from '../../lib/entitlements';
 import { sendMessage, type SendResult } from '../../lib/commsProvider';
@@ -14,9 +13,27 @@ import { getRequestPermissions, requirePermission } from '../../lib/permissions'
 const channel = z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']);
 const uuid = z.string().uuid();
 const listLimit = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) });
-const writeRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER', 'FRONT_DESK');
-const adminRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER');
+// Route guards are classified by data class + action. Avoid a shared "staff"
+// role list: it previously made unrelated PHI, revenue, integration, and
+// clinical-review surfaces available to every authenticated tenant role.
+const operationsRead = requirePermission('operations:read');
+const operationsWrite = requirePermission('operations:write');
+const crmRead = requirePermission('crm:read');
+const crmWrite = requirePermission('crm:write');
+const campaignRead = requirePermission('campaign:read');
+const campaignManage = requirePermission('campaign:manage');
+const revenueRead = requirePermission('revenue:read');
+const revenueWrite = requirePermission('revenue:write');
+const inventoryRead = requirePermission('inventory:read');
+const inventoryWrite = requirePermission('inventory:write');
+const inventoryManage = requirePermission('inventory:manage');
+const integrationsRead = requirePermission('integrations:read');
+const integrationsManage = requirePermission('integrations:manage');
+const partnerReportRead = requirePermission('partner-report:read');
+const partnerReportWrite = requirePermission('partner-report:write');
+const partnerReportReview = requirePermission('partner-report:review');
 const staffTaskRead = requirePermission('staff:read');
+const staffTaskWrite = requirePermission('staff:write');
 
 type IntegrationCatalogEntry = {
   key: string;
@@ -206,6 +223,33 @@ function scopedBranch(request: FastifyRequest, branchId?: string) {
   return request.auth.branchId ?? branchId;
 }
 
+async function requireTenantBranch(request: FastifyRequest, branchId: string) {
+  assertBranchAccess(request, branchId);
+  const branch = await db.branch.findFirst({
+    where: { id: branchId, tenantId: request.auth.tenantId },
+    select: { id: true },
+  });
+  if (!branch) throw request.server.httpErrors.badRequest('Branch must belong to the authenticated tenant');
+}
+
+async function requireTenantPatient(request: FastifyRequest, patientId: string, branchId?: string) {
+  const patient = await db.patient.findFirst({
+    where: { id: patientId, tenantId: request.auth.tenantId, deletedAt: null, ...branchScope(request) },
+    select: { id: true, branchId: true },
+  });
+  if (!patient || (branchId && patient.branchId !== branchId)) {
+    throw request.server.httpErrors.badRequest('Patient must belong to the authenticated tenant and branch');
+  }
+}
+
+async function requireTenantAssignee(request: FastifyRequest, assignedToId: string) {
+  const user = await db.user.findFirst({
+    where: { id: assignedToId, tenantId: request.auth.tenantId, active: true },
+    select: { id: true },
+  });
+  if (!user) throw request.server.httpErrors.badRequest('Assignee must be an active user in the authenticated tenant');
+}
+
 // Map a conversation channel + patient contact to a real outbound send target.
 // Returns null when no concrete sender/destination exists (PUSH/VIDEO, or a
 // missing phone/email) — the caller then records the reply truthfully as
@@ -359,7 +403,7 @@ async function buildIntegrationStatuses(tenantId: string) {
 }
 
 export const operationsRoutes: FastifyPluginAsync = async app => {
-  app.get('/competitors/radar', async request => {
+  app.get('/competitors/radar', { preHandler: operationsRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     return db.competitor.findMany({
       where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) },
@@ -369,7 +413,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     });
   });
 
-  app.get('/reputation', async request => {
+  app.get('/reputation', { preHandler: crmRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     const branchId = scopedBranch(request, query.branchId);
     const [cases, reviewRequests, unresolvedCount, averageRisk] = await Promise.all([
@@ -405,7 +449,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   });
 
   // RLS (B-3): RevenueLeak is tenant-isolated — reads/writes run under context.
-  app.get('/revenue-leaks', async request => {
+  app.get('/revenue-leaks', { preHandler: revenueRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     return runWithTenantContext(request.auth.tenantId, tx => tx.revenueLeak.findMany({
       where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) },
@@ -415,7 +459,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     }));
   });
 
-  app.patch('/revenue-leaks/:id', { preHandler: writeRoles }, async request => {
+  app.patch('/revenue-leaks/:id', { preHandler: revenueWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({
       status: z.string().min(2).max(40).optional(),
@@ -431,7 +475,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return row;
   });
 
-  app.get('/opportunities', async request => {
+  app.get('/opportunities', { preHandler: revenueRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     return db.opportunity.findMany({
       where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) },
@@ -440,7 +484,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       include: { branch: { select: { name: true } }, ownerUser: { select: { displayName: true } }, patient: { select: { firstName: true, lastName: true } } },
     });
   });
-  app.patch('/opportunities/:id', { preHandler: writeRoles }, async request => {
+  app.patch('/opportunities/:id', { preHandler: revenueWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({
       status: z.string().min(2).max(40).optional(),
@@ -455,21 +499,22 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return row;
   });
 
-  app.get('/leads', async request => {
+  app.get('/leads', { preHandler: crmRead }, async request => {
     const { limit } = listLimit.parse(request.query);
     return db.lead.findMany({ where: { tenantId: request.auth.tenantId }, take: limit, orderBy: { createdAt: 'desc' } });
   });
-  app.post('/leads', { preHandler: writeRoles }, async (request, reply) => {
+  app.post('/leads', { preHandler: crmWrite }, async (request, reply) => {
     const input = z.object({
       patientId: uuid.optional(), name: z.string().min(2).max(160), phone: z.string().max(40).optional(),
       email: z.string().email().optional(), channel, service: z.string().min(2).max(160),
       stage: z.string().min(2).max(40), source: z.string().min(2).max(120), estimatedValue: z.coerce.number().min(0).default(0),
     }).parse(request.body);
+    if (input.patientId) await requireTenantPatient(request, input.patientId);
     const row = await db.lead.create({ data: { tenantId: request.auth.tenantId, ...input } });
     await audit(request, { action: 'lead.created', resource: 'lead', resourceId: row.id });
     return reply.code(201).send(row);
   });
-  app.patch('/leads/:id', { preHandler: writeRoles }, async request => {
+  app.patch('/leads/:id', { preHandler: crmWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({
       stage: z.string().min(2).max(40).optional(),
@@ -484,11 +529,14 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
 
   // Campaign automation is feature-gated (campaign_automation entitlement).
   const campaignFeature = requireFeature('campaign_automation');
-  app.get('/campaigns', { preHandler: campaignFeature }, async request => {
+  // Before → after: legacy campaign reads were authenticated-only and mutations
+  // were OWNER/ADMIN/MANAGER. Dedicated grants now close reads without expanding
+  // mutation authority to FRONT_DESK through crm:write.
+  app.get('/campaigns', { preHandler: [campaignRead, campaignFeature] }, async request => {
     const { limit } = listLimit.parse(request.query);
     return db.campaign.findMany({ where: { tenantId: request.auth.tenantId }, take: limit, orderBy: { createdAt: 'desc' } });
   });
-  app.post('/campaigns', { preHandler: [adminRoles, campaignFeature] }, async (request, reply) => {
+  app.post('/campaigns', { preHandler: [campaignManage, campaignFeature] }, async (request, reply) => {
     const input = z.object({
       name: z.string().min(2).max(160), goal: z.string().min(2).max(300),
       status: z.enum(['DRAFT', 'ACTIVE', 'PAUSED', 'COMPLETED', 'SCHEDULED']).default('DRAFT'),
@@ -499,7 +547,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     await audit(request, { action: 'campaign.created', resource: 'campaign', resourceId: row.id });
     return reply.code(201).send(row);
   });
-  app.patch('/campaigns/:id', { preHandler: [adminRoles, campaignFeature] }, async request => {
+  app.patch('/campaigns/:id', { preHandler: [campaignManage, campaignFeature] }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({
       status: z.enum(['DRAFT', 'ACTIVE', 'PAUSED', 'COMPLETED', 'SCHEDULED']).optional(),
@@ -513,21 +561,22 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return row;
   });
 
-  app.get('/reviews', async request => {
+  app.get('/reviews', { preHandler: crmRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     return db.review.findMany({ where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) }, take: query.limit, orderBy: { createdAt: 'desc' } });
   });
-  app.post('/reviews', { preHandler: writeRoles }, async (request, reply) => {
+  app.post('/reviews', { preHandler: crmWrite }, async (request, reply) => {
     const input = z.object({
       patientId: uuid.optional(), branchId: uuid.optional(), rating: z.coerce.number().int().min(1).max(5),
       text: z.string().min(1).max(4000), platform: z.string().min(2).max(80), sentiment: z.string().min(2).max(40),
     }).parse(request.body);
-    if (input.branchId) assertBranchAccess(request, input.branchId);
+    if (input.branchId) await requireTenantBranch(request, input.branchId);
+    if (input.patientId) await requireTenantPatient(request, input.patientId, input.branchId);
     const row = await db.review.create({ data: { tenantId: request.auth.tenantId, ...input } });
     await audit(request, { action: 'review.created', resource: 'review', resourceId: row.id });
     return reply.code(201).send(row);
   });
-  app.patch('/reviews/:id/respond', { preHandler: writeRoles }, async request => {
+  app.patch('/reviews/:id/respond', { preHandler: crmWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({ response: z.string().min(1).max(4000) }).parse(request.body);
     const existing = await db.review.findFirst({ where: { id, tenantId: request.auth.tenantId } });
@@ -541,22 +590,24 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return row;
   });
 
-  app.get('/inventory', async request => {
+  app.get('/inventory', { preHandler: inventoryRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     return db.inventoryItem.findMany({ where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) }, take: query.limit, orderBy: { name: 'asc' } });
   });
-  app.post('/inventory', { preHandler: adminRoles }, async (request, reply) => {
+  // Inventory creation preserves the former OWNER/ADMIN/MANAGER gate; stock
+  // updates preserve the former FRONT_DESK operational membership separately.
+  app.post('/inventory', { preHandler: inventoryManage }, async (request, reply) => {
     const input = z.object({
       branchId: uuid, name: z.string().min(2).max(160), category: z.string().min(2).max(100),
       currentStock: z.coerce.number().int().min(0), unit: z.string().min(1).max(40), reorderLevel: z.coerce.number().int().min(0),
       expiryDate: z.coerce.date().optional(), unitCost: z.coerce.number().min(0), usagePerWeek: z.coerce.number().int().min(0), supplier: z.string().min(2).max(160),
     }).parse(request.body);
-    assertBranchAccess(request, input.branchId);
+    await requireTenantBranch(request, input.branchId);
     const row = await db.inventoryItem.create({ data: { tenantId: request.auth.tenantId, ...input } });
     await audit(request, { action: 'inventory.created', resource: 'inventoryItem', resourceId: row.id });
     return reply.code(201).send(row);
   });
-  app.patch('/inventory/:id', { preHandler: writeRoles }, async request => {
+  app.patch('/inventory/:id', { preHandler: inventoryWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     // Either set an absolute stock level or add a restock amount.
     const input = z.object({
@@ -576,7 +627,10 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return row;
   });
 
-  app.get('/partner-reports', async request => {
+  // Partner-report policy: read OWNER/ADMIN/MANAGER/PROVIDER; create preserves
+  // OWNER/ADMIN/MANAGER/FRONT_DESK; clinical review is OWNER/ADMIN/PROVIDER only.
+  // operations:write does not satisfy any of these clinical guards.
+  app.get('/partner-reports', { preHandler: partnerReportRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     return db.partnerReport.findMany({
       where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) },
@@ -589,19 +643,20 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       },
     });
   });
-  app.post('/partner-reports', { preHandler: writeRoles }, async (request, reply) => {
+  app.post('/partner-reports', { preHandler: partnerReportWrite }, async (request, reply) => {
     const input = z.object({
       branchId: uuid, patientId: uuid.optional(), providerRef: z.string().max(120).optional(),
       reportType: z.string().min(2).max(160), partner: z.string().min(2).max(160),
       urgency: z.string().min(2).max(40), status: z.string().min(2).max(60), summary: z.string().max(4000).optional(),
     }).parse(request.body);
-    assertBranchAccess(request, input.branchId);
+    await requireTenantBranch(request, input.branchId);
+    if (input.patientId) await requireTenantPatient(request, input.patientId, input.branchId);
     const row = await db.partnerReport.create({ data: { tenantId: request.auth.tenantId, ...input } });
     await audit(request, { action: 'partnerReport.created', resource: 'partnerReport', resourceId: row.id });
     return reply.code(201).send(row);
   });
 
-  app.patch('/partner-reports/:id/review', { preHandler: writeRoles }, async request => {
+  app.patch('/partner-reports/:id/review', { preHandler: partnerReportReview }, async request => {
     const params = z.object({ id: uuid }).parse(request.params);
     const body = z.object({
       status: z.enum(['ordered', 'sample-collected', 'pending-result', 'result-received', 'doctor-reviewed']).default('doctor-reviewed'),
@@ -628,10 +683,10 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return updated;
   });
 
-  app.get('/integrations', async request => {
+  app.get('/integrations', { preHandler: integrationsRead }, async request => {
     return db.integration.findMany({ where: { tenantId: request.auth.tenantId }, orderBy: { name: 'asc' } });
   });
-  app.patch('/integrations/:id', { preHandler: adminRoles }, async request => {
+  app.patch('/integrations/:id', { preHandler: integrationsManage }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({
       status: z.enum(['CONNECTED', 'DISCONNECTED', 'ERROR', 'COMING_SOON']),
@@ -646,11 +701,11 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return row;
   });
 
-  app.get('/integrations/status', async request => {
+  app.get('/integrations/status', { preHandler: integrationsRead }, async request => {
     return buildIntegrationStatuses(request.auth.tenantId);
   });
 
-  app.post('/integrations/:provider/test', { preHandler: adminRoles }, async (request, reply) => {
+  app.post('/integrations/:provider/test', { preHandler: integrationsManage }, async (request, reply) => {
     const { provider } = z.object({ provider: z.string().trim().min(1).max(80) }).parse(request.params);
     const statuses = await buildIntegrationStatuses(request.auth.tenantId);
     const selected = statuses.find(entry => entry.key === provider);
@@ -744,23 +799,24 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       };
     });
   });
-  app.post('/tasks', { preHandler: adminRoles }, async (request, reply) => {
+  app.post('/tasks', { preHandler: staffTaskWrite }, async (request, reply) => {
     const input = z.object({
       branchId: uuid.optional(), assignedToId: uuid.optional(), title: z.string().min(2).max(240),
       priority: z.string().min(2).max(40), dueAt: z.coerce.date().optional(),
     }).parse(request.body);
-    if (input.branchId) assertBranchAccess(request, input.branchId);
+    if (input.branchId) await requireTenantBranch(request, input.branchId);
+    if (input.assignedToId) await requireTenantAssignee(request, input.assignedToId);
     const row = await db.staffTask.create({ data: { tenantId: request.auth.tenantId, ...input } });
     await audit(request, { action: 'task.created', resource: 'staffTask', resourceId: row.id });
     return reply.code(201).send(row);
   });
 
-  app.get('/revenue-snapshots', async request => {
+  app.get('/revenue-snapshots', { preHandler: revenueRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     return db.revenueSnapshot.findMany({ where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) }, take: query.limit, orderBy: { period: 'desc' } });
   });
 
-  app.get('/conversations', async request => {
+  app.get('/conversations', { preHandler: crmRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     return db.conversation.findMany({
       where: { tenantId: request.auth.tenantId, ...branchScope(request), branchId: scopedBranch(request, query.branchId) },
@@ -784,7 +840,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     patient: { select: { firstName: true, lastName: true } },
   } as const;
 
-  app.post('/conversations/:id/reply', { preHandler: writeRoles }, async (request, reply) => {
+  app.post('/conversations/:id/reply', { preHandler: crmWrite }, async (request, reply) => {
     const params = z.object({ id: uuid }).parse(request.params);
     const body = z.object({
       message: z.string().min(1).max(2000),
@@ -853,7 +909,10 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   // ===== AI-ready operational briefing (RULE-BASED — no LLM) ===============
   // Real data only: pending requests, unpaid deposits, failed/expired payments,
   // receptionist handoffs, revenue alerts/tasks, and top rule-based recs.
-  app.get('/briefing', async request => {
+  // Aggregate-sensitive grant: this response intentionally combines counts from
+  // appointments, payments, receptionist, insurance, CRM, and intake. It is not
+  // available merely because a caller has one narrower read permission.
+  app.get('/briefing', { preHandler: operationsRead }, async request => {
     const tenantId = request.auth.tenantId;
     const [
       appointmentRequestsPending, receptionistHandoffPending, unpaidDeposits,
@@ -950,17 +1009,17 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   });
 
   // ===== Operational signals + AI recommendations (read + triage) =========
-  app.get('/signals', async request => {
+  app.get('/signals', { preHandler: operationsRead }, async request => {
     const query = z.object({ status: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
     return db.operationalSignal.findMany({ where: { tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}) }, orderBy: [{ severity: 'desc' }, { createdAt: 'desc' }], take: query.limit });
   });
 
-  app.get('/recommendations', async request => {
+  app.get('/recommendations', { preHandler: operationsRead }, async request => {
     const query = z.object({ status: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
     return db.aIRecommendation.findMany({ where: { tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}) }, orderBy: [{ confidence: 'desc' }, { createdAt: 'desc' }], take: query.limit });
   });
 
-  app.patch('/recommendations/:id', { preHandler: writeRoles }, async request => {
+  app.patch('/recommendations/:id', { preHandler: operationsWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({ status: z.enum(['pending', 'accepted', 'rejected', 'executed', 'dismissed']) }).parse(request.body);
     const existing = await db.aIRecommendation.findFirst({ where: { id, tenantId: request.auth.tenantId } });
@@ -970,7 +1029,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return row;
   });
 
-  app.patch('/signals/:id', { preHandler: writeRoles }, async request => {
+  app.patch('/signals/:id', { preHandler: operationsWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({ status: z.enum(['open', 'acknowledged', 'resolved', 'dismissed']) }).parse(request.body);
     const existing = await db.operationalSignal.findFirst({ where: { id, tenantId: request.auth.tenantId } });
