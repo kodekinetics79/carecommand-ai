@@ -19,7 +19,16 @@ ON CONFLICT ("key") DO UPDATE SET
   "description" = EXCLUDED."description",
   "tier" = EXCLUDED."tier",
   "active" = EXCLUDED."active",
-  "updatedAt" = CURRENT_TIMESTAMP;
+  "updatedAt" = CURRENT_TIMESTAMP
+WHERE ("SubscriptionPlan"."name", "SubscriptionPlan"."description", "SubscriptionPlan"."tier", "SubscriptionPlan"."active")
+  IS DISTINCT FROM (EXCLUDED."name", EXCLUDED."description", EXCLUDED."tier", EXCLUDED."active");
+
+-- Preserve legacy plan IDs and TenantSubscription foreign keys, but remove
+-- non-canonical plans from every active commercial surface.
+UPDATE "SubscriptionPlan"
+SET "active" = false, "updatedAt" = CURRENT_TIMESTAMP
+WHERE "active"
+  AND "key" NOT IN ('starter', 'growth', 'command', 'enterprise');
 
 WITH canonical_features (plan_key, feature_key, limit_value, note) AS (
   VALUES
@@ -78,7 +87,37 @@ JOIN "SubscriptionPlan" AS plans ON plans."key" = canonical_features.plan_key
 ON CONFLICT ("planId", "featureKey") DO UPDATE SET
   "included" = EXCLUDED."included",
   "limitValue" = EXCLUDED."limitValue",
-  "note" = EXCLUDED."note";
+  "note" = EXCLUDED."note"
+WHERE ("SubscriptionPlanFeature"."included", "SubscriptionPlanFeature"."limitValue", "SubscriptionPlanFeature"."note")
+  IS DISTINCT FROM (EXCLUDED."included", EXCLUDED."limitValue", EXCLUDED."note");
+
+-- Plan-feature rows are not referenced by tenant records. Remove drift from
+-- canonical active plans so catalog APIs cannot expose an invented feature.
+WITH canonical_features (plan_key, feature_key) AS (
+  VALUES
+    ('starter', 'appointments'), ('starter', 'patient_crm'), ('starter', 'basic_reports'),
+    ('growth', 'appointments'), ('growth', 'patient_crm'), ('growth', 'basic_reports'),
+    ('growth', 'payments_deposits'), ('growth', 'revenue_protection'), ('growth', 'campaign_automation'), ('growth', 'multi_location'),
+    ('command', 'appointments'), ('command', 'patient_crm'), ('command', 'basic_reports'),
+    ('command', 'payments_deposits'), ('command', 'revenue_protection'), ('command', 'campaign_automation'),
+    ('command', 'multi_location'), ('command', 'ai_receptionist'), ('command', 'advanced_reports'),
+    ('command', 'staff_kpis'), ('command', 'compliance_readiness'),
+    ('enterprise', 'appointments'), ('enterprise', 'patient_crm'), ('enterprise', 'basic_reports'),
+    ('enterprise', 'payments_deposits'), ('enterprise', 'revenue_protection'), ('enterprise', 'campaign_automation'),
+    ('enterprise', 'ai_receptionist'), ('enterprise', 'advanced_reports'), ('enterprise', 'staff_kpis'),
+    ('enterprise', 'compliance_readiness'), ('enterprise', 'multi_location'), ('enterprise', 'device_integration'),
+    ('enterprise', 'insurance_eligibility'), ('enterprise', 'api_access'), ('enterprise', 'custom_integrations')
+)
+DELETE FROM "SubscriptionPlanFeature" AS feature
+USING "SubscriptionPlan" AS plan
+WHERE feature."planId" = plan."id"
+  AND plan."key" IN ('starter', 'growth', 'command', 'enterprise')
+  AND NOT EXISTS (
+    SELECT 1
+    FROM canonical_features
+    WHERE canonical_features.plan_key = plan."key"
+      AND canonical_features.feature_key = feature."featureKey"
+  );
 
 INSERT INTO "SubscriptionAddon" (
   "id", "key", "name", "description", "featureKey", "active", "createdAt", "updatedAt"
@@ -97,4 +136,16 @@ ON CONFLICT ("key") DO UPDATE SET
   "description" = EXCLUDED."description",
   "featureKey" = EXCLUDED."featureKey",
   "active" = EXCLUDED."active",
-  "updatedAt" = CURRENT_TIMESTAMP;
+  "updatedAt" = CURRENT_TIMESTAMP
+WHERE ("SubscriptionAddon"."name", "SubscriptionAddon"."description", "SubscriptionAddon"."featureKey", "SubscriptionAddon"."active")
+  IS DISTINCT FROM (EXCLUDED."name", EXCLUDED."description", EXCLUDED."featureKey", EXCLUDED."active");
+
+-- TenantSubscriptionAddon references remain valid while legacy add-ons stop
+-- appearing as available commercial options.
+UPDATE "SubscriptionAddon"
+SET "active" = false, "updatedAt" = CURRENT_TIMESTAMP
+WHERE "active"
+  AND "key" NOT IN (
+    'ai_receptionist', 'device_integration', 'insurance_eligibility', 'advanced_reports',
+    'extra_location', 'extra_users', 'campaign_automation', 'compliance_readiness'
+  );

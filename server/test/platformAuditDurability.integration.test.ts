@@ -20,6 +20,11 @@ vi.mock('../workers/queues', () => ({
   registerCampaignSchedules: async () => undefined,
 }));
 
+const previousIngressMode = process.env.INGRESS_MODE;
+const previousTrustedProxyCidrs = process.env.TRUSTED_PROXY_CIDRS;
+process.env.INGRESS_MODE = 'trusted_proxy';
+process.env.TRUSTED_PROXY_CIDRS = '127.0.0.1/32';
+
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { ensurePlatformOwnerSeed, hashV, signPlatformToken } = await import('../lib/platformAuth');
@@ -32,9 +37,16 @@ const cleanup: Array<() => Promise<void>> = [];
 
 beforeAll(async () => { app = await buildApp(); }, 60_000);
 afterAll(async () => {
-  for (const fn of cleanup.reverse()) await fn().catch(() => {});
-  await app?.close();
-  await db.$disconnect();
+  try {
+    for (const fn of cleanup.reverse()) await fn();
+  } finally {
+    await app?.close();
+    await db.$disconnect();
+    if (previousIngressMode === undefined) delete process.env.INGRESS_MODE;
+    else process.env.INGRESS_MODE = previousIngressMode;
+    if (previousTrustedProxyCidrs === undefined) delete process.env.TRUSTED_PROXY_CIDRS;
+    else process.env.TRUSTED_PROXY_CIDRS = previousTrustedProxyCidrs;
+  }
 });
 
 describe('platform privileged audit durability', () => {

@@ -78,7 +78,7 @@ async function applySubscriptionChange(
   const existing = await client.tenantSubscription.findUnique({ where: { tenantId }, include: { plan: true } });
   let planId = existing?.planId;
   if (change.planKey) {
-    const plan = await client.subscriptionPlan.findUnique({ where: { key: change.planKey } });
+    const plan = await client.subscriptionPlan.findFirst({ where: { key: change.planKey, active: true } });
     if (!plan) throw new Error('unknown_plan');
     planId = plan.id;
   }
@@ -169,7 +169,11 @@ export const platformRoutes: FastifyPluginAsync = async app => {
   });
 
   app.get('/subscriptions/plans', async () => {
-    const plans = await db.subscriptionPlan.findMany({ orderBy: { monthlyPrice: 'asc' }, include: { features: true } });
+    const plans = await db.subscriptionPlan.findMany({
+      where: { active: true },
+      orderBy: { monthlyPrice: 'asc' },
+      include: { features: { where: { included: true } } },
+    });
     return plans.map(p => ({ key: p.key, name: p.name, monthlyPrice: Number(p.monthlyPrice ?? 0), features: p.features.map(f => f.featureKey) }));
   });
 
@@ -755,7 +759,7 @@ export const platformRoutes: FastifyPluginAsync = async app => {
       defaultTrialDays: z.number().int().min(0).max(365).optional(),
       defaultPlanKey: z.string().trim().max(40).optional(),
     }).parse(request.body);
-    if (body.defaultPlanKey && !(await db.subscriptionPlan.findUnique({ where: { key: body.defaultPlanKey } }))) throw app.httpErrors.badRequest('Unknown plan');
+    if (body.defaultPlanKey && !(await db.subscriptionPlan.findFirst({ where: { key: body.defaultPlanKey, active: true } }))) throw app.httpErrors.badRequest('Unknown plan');
     const c = await runPlatformAuditedMutation(request, {
       action: 'settings.updated', target: { type: 'platform', id: 'config' }, metadata: body,
     }, async tx => {

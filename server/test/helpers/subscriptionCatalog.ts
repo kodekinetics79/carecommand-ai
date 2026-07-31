@@ -53,16 +53,25 @@ export async function assertMigrationProvisionedSubscriptionCatalog(connectionSt
                f."featureKey" AS feature_key, f."included", f."limitValue" AS limit_value, f."note"
         FROM "SubscriptionPlan" p
         LEFT JOIN "SubscriptionPlanFeature" f ON f."planId" = p."id"
-        WHERE p."key" = ANY($1::text[])
+        WHERE p."active" = true
         ORDER BY p."key", f."featureKey"
-      `, [expectedPlanKeys]),
+      `),
       pool.query<AddonRow>(`
         SELECT "key", "name", "description", "featureKey" AS feature_key, "active"
         FROM "SubscriptionAddon"
-        WHERE "key" = ANY($1::text[])
+        WHERE "active" = true
         ORDER BY "key"
-      `, [expectedAddonKeys]),
+      `),
     ]);
+
+    const actualPlanKeys = [...new Set(planResult.rows.map(row => row.key))];
+    if (JSON.stringify(actualPlanKeys) !== JSON.stringify([...expectedPlanKeys].sort())) {
+      fail(`active plan keys differ from the canonical catalog: ${actualPlanKeys.join(', ') || 'none'}`);
+    }
+    const actualAddonKeys = addonResult.rows.map(row => row.key);
+    if (JSON.stringify(actualAddonKeys) !== JSON.stringify([...expectedAddonKeys].sort())) {
+      fail(`active add-on keys differ from the canonical catalog: ${actualAddonKeys.join(', ') || 'none'}`);
+    }
 
     for (const definition of PLANS) {
       const rows = planResult.rows.filter(row => row.key === definition.key);

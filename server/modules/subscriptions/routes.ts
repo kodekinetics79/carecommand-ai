@@ -29,7 +29,7 @@ export const subscriptionRoutes: FastifyPluginAsync = async app => {
     const plans = await db.subscriptionPlan.findMany({
       where: { active: true },
       orderBy: { tier: 'asc' },
-      include: { features: { orderBy: { featureKey: 'asc' } } },
+      include: { features: { where: { included: true }, orderBy: { featureKey: 'asc' } } },
     });
     return plans.map(plan => ({
       key: plan.key, name: plan.name, description: plan.description, tier: plan.tier,
@@ -73,7 +73,7 @@ export const subscriptionRoutes: FastifyPluginAsync = async app => {
   app.get('/admin/overview', { preHandler: ownerAdminRoles }, async request => {
     const [current, plans, addons, entitlements] = await Promise.all([
       loadCurrent(request.auth.tenantId),
-      db.subscriptionPlan.findMany({ where: { active: true }, orderBy: { tier: 'asc' }, include: { features: true } }),
+      db.subscriptionPlan.findMany({ where: { active: true }, orderBy: { tier: 'asc' }, include: { features: { where: { included: true } } } }),
       db.subscriptionAddon.findMany({ where: { active: true }, orderBy: { name: 'asc' } }),
       db.tenantFeatureEntitlement.findMany({ where: { tenantId: request.auth.tenantId }, orderBy: { featureKey: 'asc' } }),
     ]);
@@ -95,7 +95,7 @@ export const subscriptionRoutes: FastifyPluginAsync = async app => {
     let requestedPlanId: string | null = null;
     let type = body.requestType;
     if (body.planKey) {
-      const plan = await db.subscriptionPlan.findUnique({ where: { key: body.planKey } });
+      const plan = await db.subscriptionPlan.findFirst({ where: { key: body.planKey, active: true } });
       if (!plan) throw app.httpErrors.badRequest('Unknown plan');
       requestedPlanId = plan.id;
       if (!type) type = current && plan.tier < current.plan.tier ? 'DOWNGRADE' : 'UPGRADE';

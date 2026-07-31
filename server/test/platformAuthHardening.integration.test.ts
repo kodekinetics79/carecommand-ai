@@ -15,8 +15,14 @@ vi.mock('../workers/queues', () => ({
   registerCampaignSchedules: async () => undefined,
 }));
 
+const previousIngressMode = process.env.INGRESS_MODE;
+const previousTrustedProxyCidrs = process.env.TRUSTED_PROXY_CIDRS;
+process.env.INGRESS_MODE = 'trusted_proxy';
+process.env.TRUSTED_PROXY_CIDRS = '127.0.0.1/32';
+
 const { buildApp } = await import('../app');
 const { platformDb } = await import('../lib/platformDb');
+const { fixtureDb } = await import('./helpers/fixtureDb');
 const { encryptSecret, generatePasswordHash } = await import('../lib/security');
 const { generateTotp, generateTotpSecret } = await import('../lib/totp');
 const { hashV, signPlatformToken, platformSessionIdHash } = await import('../lib/platformAuth');
@@ -35,9 +41,22 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
-  if (userIds.length) await platformDb.platformUser.deleteMany({ where: { id: { in: userIds } } }).catch(() => undefined);
-  await app?.close();
-  await platformDb.$disconnect();
+  try {
+    if (userIds.length) {
+      await fixtureDb.platformAuditEvent.deleteMany({ where: { platformUserId: { in: userIds } } });
+      await fixtureDb.platformUser.deleteMany({ where: { id: { in: userIds } } });
+      const remaining = await fixtureDb.platformUser.count({ where: { id: { in: userIds } } });
+      if (remaining !== 0) throw new Error('Platform auth hardening fixture cleanup was incomplete');
+    }
+  } finally {
+    await app?.close();
+    await platformDb.$disconnect();
+    await fixtureDb.$disconnect();
+    if (previousIngressMode === undefined) delete process.env.INGRESS_MODE;
+    else process.env.INGRESS_MODE = previousIngressMode;
+    if (previousTrustedProxyCidrs === undefined) delete process.env.TRUSTED_PROXY_CIDRS;
+    else process.env.TRUSTED_PROXY_CIDRS = previousTrustedProxyCidrs;
+  }
 });
 
 async function platformUser(input: { email: string; password: string; status?: string; failedLoginCount?: number; lockedUntil?: Date | null; mfaEnabled?: boolean; mfaSecretEnc?: string }) {

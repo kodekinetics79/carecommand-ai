@@ -25,8 +25,13 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await fixtureDb.platformUser.delete({ where: { id: platformActor.id } }).catch(() => undefined);
-  await fixtureDb.$disconnect();
+  try {
+    await fixtureDb.platformUser.delete({ where: { id: platformActor.id } });
+    const remaining = await fixtureDb.platformUser.count({ where: { id: platformActor.id } });
+    if (remaining !== 0) throw new Error('Platform database-plane actor cleanup did not remove its fixture');
+  } finally {
+    await fixtureDb.$disconnect();
+  }
 });
 
 describe('dedicated platform database plane', () => {
