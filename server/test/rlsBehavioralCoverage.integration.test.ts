@@ -6,13 +6,14 @@ const IMMUTABLE_DENIALS = ['42501', '23514', '55000', 'P0001'];
 const REASSIGNMENT_DENIALS = ['42501', '23503', '23505', '23514', '55000', 'P0001'];
 const STRICT_APPEND_ONLY_RLS = new Set([
   'NotificationDeliveryAttempt', 'ReceptionistVoiceConsentEvent', 'ReceptionistOutboundProviderIntent',
+  'CampaignConsentEvidenceEvent', 'CampaignInboundEvent',
 ]);
 
 if (!process.env.RLS_DISPOSABLE_DB) {
   describe('RLS behavioral evidence execution guard', () => {
     it('requires the explicit disposable-database lifecycle', () => {
       expect(process.env.RLS_DISPOSABLE_DB).toBeUndefined();
-      expect(RLS_TABLE_ADAPTERS).toHaveLength(122);
+      expect(RLS_TABLE_ADAPTERS).toHaveLength(127);
     });
   });
 } else {
@@ -27,9 +28,9 @@ if (!process.env.RLS_DISPOSABLE_DB) {
   });
 
   describe('RLS behavioral adapter inventory', () => {
-    it('contains exactly one adapter for all 122 deployed protected tables', () => {
-      expect(RLS_TABLE_ADAPTERS).toHaveLength(122);
-      expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(122);
+    it('contains exactly one adapter for all 127 deployed protected tables', () => {
+      expect(RLS_TABLE_ADAPTERS).toHaveLength(127);
+      expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(127);
     });
   });
 
@@ -94,7 +95,7 @@ if (!process.env.RLS_DISPOSABLE_DB) {
       const own = harness.provisionedMutationEvidence(adapter.table).delete;
       const cross = await harness.deleteFixture(adapter.table, 'B');
       const none = await harness.deleteFixture(adapter.table, 'NONE');
-      if (adapter.mode === 'READ_ONLY' || adapter.table === 'AuditEvent') {
+      if (adapter.mode === 'READ_ONLY' || adapter.mode === 'MUTABLE_NO_DELETE' || adapter.table === 'AuditEvent') {
         expect(own.errorCode).toBe('42501');
         expect(cross.errorCode).toBe('42501');
         expect(none.errorCode).toBe('42501');
@@ -118,7 +119,7 @@ if (!process.env.RLS_DISPOSABLE_DB) {
       const own = harness.provisionedMutationEvidence(adapter.table).upsert;
       const cross = await harness.upsertFixture(adapter.table, 'B');
       const none = await harness.upsertFixture(adapter.table, 'NONE');
-      if (adapter.mode === 'MUTABLE') expect(own).toEqual({ count: 1 });
+      if (adapter.mode === 'MUTABLE' || adapter.mode === 'MUTABLE_NO_DELETE') expect(own).toEqual({ count: 1 });
       else expect(IMMUTABLE_DENIALS).toContain(own.errorCode);
       expect(REASSIGNMENT_DENIALS).toContain(cross.errorCode);
       expect(REASSIGNMENT_DENIALS).toContain(none.errorCode);
@@ -135,6 +136,14 @@ if (!process.env.RLS_DISPOSABLE_DB) {
         expect(evidence.bulkDelete.errorCode).toBe('42501');
         expect(crossUpdate.errorCode).toBe('42501');
         expect(noneUpdate.errorCode).toBe('42501');
+        expect(crossDelete.errorCode).toBe('42501');
+        expect(noneDelete.errorCode).toBe('42501');
+      } else if (adapter.mode === 'MUTABLE_NO_DELETE') {
+        expect(evidence.bulkUpdate.count).toBeGreaterThan(0);
+        expect(evidence.bulkUpdate.changed).toBe(true);
+        expect(evidence.bulkDelete.errorCode).toBe('42501');
+        expect(crossUpdate).toEqual({ count: 0, changed: false });
+        expect(noneUpdate).toEqual({ count: 0, changed: false });
         expect(crossDelete.errorCode).toBe('42501');
         expect(noneDelete.errorCode).toBe('42501');
       } else if (adapter.mode === 'APPEND_ONLY' || adapter.table === 'ReceptionistOptOut') {

@@ -116,7 +116,7 @@ async function main() {
   const ce = await ownerDb.consentEvent.findFirst({ where: { tenantId: tenantA, patientId: patientA.id, purpose: 'MARKETING', granted: false }, orderBy: { occurredAt: 'desc' } });
   check('preferences opt-out records ConsentEvent(granted=false)', !!ce);
   const { isSuppressed } = await import('../../lib/campaigns');
-  check('marketing opt-out suppresses campaigns', await isSuppressed(tenantA, { patientId: patientA.id }, 'email'));
+  check('marketing opt-out suppresses campaigns', await isSuppressed(tenantA, { patientId: patientA.id }, 'email', 'marketing_campaign'));
 
   // 15b) Voice preference is truly persisted in CommunicationConsent.
   const voiceOn = JSON.parse((await patch('/v1/portal/preferences', { voice: true }, session)).body);

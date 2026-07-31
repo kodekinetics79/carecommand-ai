@@ -33,8 +33,15 @@ async function makeTenant() {
   const id = randomUUID();
   await db.tenant.create({ data: { id, name: `ops-${id.slice(0, 6)}`, slug: `ops-${id.slice(0, 8)}` } });
   tenants.push(id);
-  const plan = await db.subscriptionPlan.findUnique({ where: { key: 'enterprise' } });
-  await db.tenantSubscription.create({ data: { tenantId: id, planId: plan!.id, status: 'ACTIVE', startedAt: new Date() } });
+  const plan = await db.subscriptionPlan.upsert({
+    where: { key: 'enterprise' }, update: {},
+    create: { key: 'enterprise', name: 'Enterprise', description: 'Synthetic test plan', tier: 3, active: true },
+  });
+  await db.subscriptionPlanFeature.upsert({
+    where: { planId_featureKey: { planId: plan.id, featureKey: 'campaign_automation' } },
+    update: { included: true }, create: { planId: plan.id, featureKey: 'campaign_automation', included: true },
+  });
+  await db.tenantSubscription.create({ data: { tenantId: id, planId: plan.id, status: 'ACTIVE', startedAt: new Date() } });
   await recomputeEntitlements(id, db);
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
   const patient = await db.patient.create({ data: { tenantId: id, branchId: branch.id, firstName: 'Pat', lastName: 'Ient', phone: '+15551230000', email: 'p@x.test', lifecycleStage: 'NEW' } });
@@ -47,7 +54,7 @@ async function makeConversation(t: { id: string; branchId: string; patientId: st
 }
 
 const tok = (tenantId: string, userId: string) => app.jwt.sign({ userId, tenantId, role: 'OWNER', type: 'access' });
-const auth = (t: string) => ({ authorization: `Bearer ${t}`, 'x-forwarded-for': '203.0.113.9' });
+const auth = (t: string) => ({ authorization: `Bearer ${t}`, 'x-forwarded-for': '203.0.113.9', 'idempotency-key': `reply-${randomUUID()}` });
 
 beforeAll(async () => { app = await buildApp(); }, 60_000);
 afterAll(async () => {
@@ -78,7 +85,7 @@ describe('POST /v1/conversations/:id/reply — honest send (no fabricated recove
     expect(callArgs[0]).toBe('sms'); // CALL recovery → SMS follow-up
     expect(callArgs[1]).toBe('+15551230000');
     expect(callArgs[3]).toContain('Sorry we missed your call');
-    expect(callArgs[5]).toMatchObject({ tenantId: t.id, patientId: t.patientId });
+    expect(callArgs[5]).toMatchObject({ tenantId: t.id, purpose: 'care_operations', patientId: t.patientId });
 
     const after = await db.conversation.findUnique({ where: { id: conv.id } });
     expect(after?.aiHandled).toBe(true);

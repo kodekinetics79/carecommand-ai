@@ -1,6 +1,20 @@
+import { createHash } from 'node:crypto';
 import { env } from '../config/env';
 import { db } from './db';
-import { channelStatus, isSuppressed, toE164, isValidE164, isValidEmail, type CommChannel } from './campaigns';
+import {
+  campaignDestinationFenceKey,
+  campaignDestinationHash,
+  campaignChannelBlockReason,
+  channelStatus,
+  isSuppressedInTransaction,
+  toE164,
+  isValidE164,
+  isValidEmail,
+  marketingSmsComplianceReason,
+  type CommChannel, type CommunicationPurpose,
+} from './campaigns';
+import { runWithTenantContext } from './tenantContext';
+import { campaignApprovalIsCurrent } from './campaignLifecycle';
 
 // ===========================================================================
 // Real communications send abstraction. Dependency-free (raw HTTP, matching the
@@ -22,13 +36,24 @@ export interface SendResult { ok: boolean; status: 'sent' | 'pending' | 'failed'
 // Who a message is for, so the send-time gate can resolve suppression. tenantId
 // is required — a send with no tenant can never be safely consent-checked, and
 // making it required forces every call site to be explicit (fail-closed).
-export interface SendContext { tenantId: string; patientId?: string | null; leadId?: string | null }
+export interface SendContext {
+  tenantId: string;
+  purpose: CommunicationPurpose;
+  patientId?: string | null;
+  leadId?: string | null;
+  campaignDeliveryId?: string | null;
+}
 
 type ConfirmationAuthorization = {
   tenantId: string;
   eventId: string;
   attemptNumber: number;
 };
+
+let beforeMarketingCampaignLockHook: (() => Promise<void>) | null = null;
+export function setMarketingIntentBoundaryTestHookForTests(hook: (() => Promise<void>) | null): void {
+  beforeMarketingCampaignLockHook = hook;
+}
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 8000): Promise<Response> {
   const controller = new AbortController();
@@ -72,21 +97,126 @@ async function sendEmailHttp(to: string, subject: string, body: string): Promise
 // retry produces the same providerMessageId. `context` (required) carries the
 // tenant + recipient identity used by the consent/suppression gate below.
 export async function sendMessage(channel: CommChannel, destination: string, subject: string, body: string, idempotencyKey: string, context: SendContext): Promise<SendResult> {
+  if (!context.purpose) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'communication_purpose_required' };
+  if (context.purpose === 'marketing_campaign' || context.purpose === 'crm_manual') {
+    const channelBlock = campaignChannelBlockReason(channel);
+    if (channelBlock) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: channelBlock };
+    const complianceBlock = marketingSmsComplianceReason(body);
+    if (complianceBlock) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: complianceBlock };
+  }
   const status = channelStatus(channel);
   if (status.setupRequired) return { ok: false, status: 'setup_required', mode: 'setup_required' };
 
-  // ---- Shared suppression gate (runs for EVERY path, incl. the dev mock) ----
-  // Honors CommunicationConsent / CampaignSuppression / ConsentEvent (patient or
-  // lead identity) AND ReceptionistOptOut (destination, channel ALL) — the last
-  // one is what makes an opt-out captured during an AI receptionist call suppress
-  // SMS campaigns, CRM sends, and appointment-confirmation texts alike. Tenant-
-  // scoped. When suppressed we return WITHOUT contacting any provider or minting
-  // a (mock or live) providerMessageId.
-  if (await isSuppressed(context.tenantId, { patientId: context.patientId ?? null, leadId: context.leadId ?? null, destination }, channel)) {
-    return { ok: false, status: 'suppressed', mode: 'suppressed', failureReason: 'suppressed_or_opted_out' };
+  const destinationHash = campaignDestinationHash(destination, channel);
+  const contentHash = createHash('sha256').update(`${context.purpose}\n${subject}\n${body}`).digest('hex');
+  const fenceKey = campaignDestinationFenceKey(context.tenantId, channel, destinationHash);
+  const claim = await runWithTenantContext(context.tenantId, async tx => {
+    let campaignId: string | null = null;
+    if (context.purpose === 'marketing_campaign') {
+      if (!context.campaignDeliveryId) return { ownsSubmission: false, intent: null, idempotencyConflict: false, authorityInvalid: true } as const;
+      const initialDelivery = await tx.campaignDelivery.findFirst({
+        where: { id: context.campaignDeliveryId, tenantId: context.tenantId }, select: { campaignId: true },
+      });
+      if (!initialDelivery) return { ownsSubmission: false, intent: null, idempotencyConflict: false, authorityInvalid: true } as const;
+      campaignId = initialDelivery.campaignId;
+      if (beforeMarketingCampaignLockHook) await beforeMarketingCampaignLockHook();
+      // Global order for campaign sends: campaign authority, then destination
+      // STOP fence. Pause/cancel takes only the first; inbound STOP takes only
+      // the second, so there is no lock inversion.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + campaignId}, 0))`;
+    }
+    // STOP and send-intent transactions take the same lock. STOP-before-intent
+    // therefore returns suppressed with zero provider calls; intent-before-STOP
+    // owns exactly one provider submission attempt.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${fenceKey}, 0))`;
+    const existing = await tx.campaignProviderIntent.findUnique({
+      where: { tenantId_idempotencyKey: { tenantId: context.tenantId, idempotencyKey } },
+    });
+    if (existing) {
+      const bindingMatches = existing.channel === channel
+        && existing.destinationHash === destinationHash
+        && existing.purpose === context.purpose
+        && existing.contentHash === contentHash
+        && existing.campaignDeliveryId === (context.campaignDeliveryId ?? null);
+      if (!bindingMatches || ['SUBMITTED', 'FAILED', 'SUPPRESSED', 'PENDING_PROVIDER'].includes(existing.state)) {
+        return { ownsSubmission: false, intent: existing, idempotencyConflict: !bindingMatches, authorityInvalid: false } as const;
+      }
+    }
+
+    if (campaignId) {
+      const delivery = await tx.campaignDelivery.findFirst({
+        where: { id: context.campaignDeliveryId!, tenantId: context.tenantId, campaignId },
+        include: { campaign: true },
+      });
+      if (!delivery || delivery.campaign.status !== 'ACTIVE' || !campaignApprovalIsCurrent(delivery.campaign)) {
+        return { ownsSubmission: false, intent: existing, idempotencyConflict: false, authorityInvalid: true } as const;
+      }
+    }
+    if (existing) {
+      return { ownsSubmission: false, intent: existing, idempotencyConflict: false, authorityInvalid: false } as const;
+    }
+
+    const suppressed = await isSuppressedInTransaction(
+      tx,
+      context.tenantId,
+      { patientId: context.patientId ?? null, leadId: context.leadId ?? null, destination },
+      channel,
+      context.purpose,
+    );
+    const intent = await tx.campaignProviderIntent.create({ data: {
+      tenantId: context.tenantId,
+      campaignDeliveryId: context.campaignDeliveryId ?? null,
+      channel,
+      destinationHash,
+      purpose: context.purpose,
+      contentHash,
+      idempotencyKey,
+      provider: status.provider,
+      state: suppressed ? 'SUPPRESSED' : 'CLAIMED',
+      resultStatus: suppressed ? 'suppressed' : null,
+      failureReason: suppressed ? 'suppressed_or_opted_out' : null,
+      completedAt: suppressed ? new Date() : null,
+    } });
+    return { ownsSubmission: !suppressed, intent, idempotencyConflict: false, authorityInvalid: false } as const;
+  });
+
+  if (!claim.ownsSubmission) {
+    if (claim.authorityInvalid || !claim.intent) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'campaign_execution_authority_invalid' };
+    if (claim.idempotencyConflict) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'idempotency_conflict' };
+    const intent = claim.intent;
+    if (intent.state === 'SUPPRESSED') return { ok: false, status: 'suppressed', mode: 'suppressed', failureReason: intent.failureReason ?? 'suppressed_or_opted_out' };
+    if (intent.state === 'SUBMITTED') {
+      const resultStatus = intent.resultStatus === 'pending' ? 'pending' : 'sent';
+      return {
+        ok: resultStatus === 'sent', status: resultStatus,
+        mode: intent.providerMessageId?.startsWith('mock_') ? 'mock_dev' : resultStatus === 'sent' ? 'live' : 'configured_pending_provider',
+        providerMessageId: intent.providerMessageId ?? undefined,
+      };
+    }
+    if (intent.state === 'FAILED') return { ok: false, status: 'failed', mode: 'live', failureReason: intent.failureReason ?? 'provider_submission_failed' };
+    if (intent.state === 'PENDING_PROVIDER') return { ok: false, status: 'pending', mode: 'configured_pending_provider', failureReason: intent.failureReason ?? undefined };
+    // A committed CLAIMED intent may be in flight or may have crashed at an
+    // ambiguous boundary. Never issue a second provider call automatically.
+    return { ok: false, status: 'pending', mode: 'configured_pending_provider', failureReason: 'provider_submission_in_progress_or_ambiguous' };
   }
 
-  return sendToConfiguredProvider(channel, destination, subject, body, idempotencyKey, status);
+  // The provider call is deliberately outside the transaction/lock.
+  const result = await sendToConfiguredProvider(channel, destination, subject, body, idempotencyKey, status);
+  const intentState = result.status === 'sent' ? 'SUBMITTED'
+    : result.status === 'pending' ? 'PENDING_PROVIDER'
+      : result.status === 'suppressed' ? 'SUPPRESSED' : 'FAILED';
+  await runWithTenantContext(context.tenantId, tx => tx.campaignProviderIntent.update({
+    where: { id: claim.intent.id },
+    data: {
+      state: intentState,
+      resultStatus: result.status,
+      providerMessageId: result.providerMessageId ?? null,
+      failureReason: result.failureReason?.slice(0, 500) ?? null,
+      submittedAt: result.mode === 'live' || result.mode === 'mock_dev' ? new Date() : null,
+      completedAt: result.status === 'pending' ? null : new Date(),
+    },
+  }));
+  return result;
 }
 
 /**

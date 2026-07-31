@@ -14,11 +14,18 @@ const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { env } = await import('../config/env');
 const { sendMessage: sendMessageUnscoped } = await import('../lib/commsProvider');
 const { dispatchCampaign: dispatchCampaignUnscoped } = await import('../lib/campaignDispatch');
-const { isDestinationOptedOut: isDestinationOptedOutUnscoped, generateDraft } = await import('../lib/campaigns');
-const { runWithJobTenantContext } = await import('../lib/tenantContext');
+const { isDestinationOptedOut: isDestinationOptedOutUnscoped, generateDraft, campaignApprovalContentHash } = await import('../lib/campaigns');
+const { runInTenantContext, runWithJobTenantContext } = await import('../lib/tenantContext');
 
-const sendMessage = (...args: Parameters<typeof sendMessageUnscoped>) =>
-  runWithJobTenantContext(args[5].tenantId, () => sendMessageUnscoped(...args), 'worker:test-comms');
+type SendArgs = Parameters<typeof sendMessageUnscoped>;
+const sendMessage = (
+  channel: SendArgs[0], destination: SendArgs[1], subject: SendArgs[2], body: SendArgs[3], idempotencyKey: SendArgs[4],
+  context: Omit<SendArgs[5], 'purpose'> & { purpose?: SendArgs[5]['purpose'] },
+) => {
+  const boundContext: SendArgs[5] = { purpose: 'care_operations', ...context };
+  return runInTenantContext({ tenantId: boundContext.tenantId, actorId: 'worker:test-comms', actorRole: 'WORKER', source: 'worker' },
+    () => sendMessageUnscoped(channel, destination, subject, body, idempotencyKey, boundContext));
+};
 const dispatchCampaign = (tenantId: string, ...args: Parameters<typeof dispatchCampaignUnscoped> extends [string, ...infer Rest] ? Rest : never) =>
   runWithJobTenantContext(tenantId, () => dispatchCampaignUnscoped(tenantId, ...args), 'worker:test-comms');
 const isDestinationOptedOut = (tenantId: string, ...args: Parameters<typeof isDestinationOptedOutUnscoped> extends [string, ...infer Rest] ? Rest : never) =>
@@ -72,23 +79,36 @@ async function makeTenant() {
 // Patient is RLS-enrolled (app_rls); insert inside a tenant transaction so the
 // GUC is set on the same connection — otherwise the write is rejected.
 async function makeInactivePatient(tenantId: string, branchId: string, opts: { phone?: string | null; email?: string | null } = {}) {
-  return runWithJobTenantContext(tenantId, tx => tx.patient.create({
-    data: {
+  return runWithJobTenantContext(tenantId, async tx => {
+    const patient = await tx.patient.create({ data: {
       tenantId, branchId, firstName: 'Inactive', lastName: 'Patient',
       phone: opts.phone ?? '+1 555 010 2030', email: opts.email ?? null,
       lifecycleStage: 'ACTIVE', lastVisitAt: new Date('2020-01-01T00:00:00Z'),
-    },
-    select: { id: true, phone: true, email: true },
-  }), 'worker:test-comms');
+    }, select: { id: true, phone: true, email: true } });
+    await tx.campaignConsentEvidenceEvent.create({ data: {
+      tenantId, patientId: patient.id, channel: 'sms', purpose: 'MARKETING', granted: true,
+      policyVersion: 'test-v1', disclosureTextHash: 'b'.repeat(64), evidenceReference: `synthetic-${patient.id}`,
+      captureMethod: 'written', source: 'patient_written', jurisdiction: 'US-NY',
+    } });
+    await tx.communicationConsent.create({ data: {
+      tenantId, patientId: patient.id, channel: 'sms', status: 'opted_in', source: 'patient_written',
+      metadata: { evidenceComplete: true },
+    } });
+    return patient;
+  }, 'worker:test-comms');
 }
 
 async function makeInactiveCampaign(tenantId: string) {
+  const approvalContent = {
+    campaignType: 'inactive_patient_reactivation', audienceType: 'inactive_patients', campaignChannel: 'sms',
+    messageSubject: null, messageTemplate: 'Message from {{clinicName}}. Hi {{firstName}}, it has been a while since your visit.\nReply STOP to opt out.',
+    scheduledAt: null, quietHours: undefined, contentRevision: 1,
+  };
   return db.campaign.create({
     data: {
-      tenantId, name: 'Reactivation', goal: 'inactive_patient_reactivation', status: 'SCHEDULED', channels: [],
-      campaignType: 'inactive_patient_reactivation', audienceType: 'inactive_patients', campaignChannel: 'sms',
-      messageTemplate: 'Hi {{firstName}}, it has been a while since your visit to {{clinicName}}.',
-      requiresApproval: true, approvedAt: new Date(), draftSource: 'rule_based',
+      tenantId, name: 'Reactivation', goal: 'inactive_patient_reactivation', status: 'ACTIVE', channels: [],
+      ...approvalContent, requiresApproval: true, approvedByUserId: randomUUID(), approvedAt: new Date(),
+      approvedRevision: 1, approvedContentHash: campaignApprovalContentHash(approvalContent), draftSource: 'rule_based',
     },
     select: { id: true },
   });
@@ -185,6 +205,20 @@ describe('commsProvider.sendMessage — truthful delivery', () => {
     expect(typeof res.failureReason).toBe('string');
     (env as typeof env).TWILIO_BASE_URL = twilioBase;
   });
+
+  it('concurrent retries make exactly one live provider call and content-changing key reuse fails closed', async () => {
+    const t = await makeTenant();
+    setLiveCreds();
+    stubResponder = () => ({ code: 201, body: { sid: 'SM_exactly_once' } });
+    const key = `concurrent-${randomUUID()}`;
+    const before = stubHits;
+    const results = await Promise.all(Array.from({ length: 10 }, () => sendMessage('sms', '+15551239991', 'S', 'same body', key, { tenantId: t.id })));
+    expect(stubHits).toBe(before + 1);
+    expect(results.filter(result => result.providerMessageId === 'SM_exactly_once').length).toBeGreaterThanOrEqual(1);
+    const conflict = await sendMessage('sms', '+15551239991', 'S', 'changed body', key, { tenantId: t.id });
+    expect(conflict.failureReason).toBe('idempotency_conflict');
+    expect(stubHits).toBe(before + 1);
+  });
 });
 
 // ===========================================================================
@@ -197,7 +231,7 @@ describe('campaign engine — consent/suppression is enforced before send', () =
     setMockCreds();
     const optedOut = await makeInactivePatient(t.id, t.branchId, { phone: '+15551110001' });
     const sendable = await makeInactivePatient(t.id, t.branchId, { phone: '+15551110002' });
-    await db.communicationConsent.create({ data: { tenantId: t.id, patientId: optedOut.id, channel: 'sms', status: 'opted_out' } });
+    await db.communicationConsent.updateMany({ where: { tenantId: t.id, patientId: optedOut.id, channel: 'sms' }, data: { status: 'opted_out', revokedAt: new Date() } });
 
     const campaign = await makeInactiveCampaign(t.id);
     const summary = await dispatchCampaign(t.id, campaign.id, {});
@@ -256,13 +290,14 @@ describe('cross-module: AI receptionist opt-out (ReceptionistOptOut, channel ALL
   it('(c) GAP: receptionist OUTBOUND targets are NOT filtered by ReceptionistOptOut (receptionist-owned; reported, not fixed here)', async () => {
     const t = await makeTenant();
     const phone = '+15552220004';
+    const patient = await makeInactivePatient(t.id, t.branchId, { phone });
     await db.receptionistOptOut.create({ data: { tenantId: t.id, contactPhone: phone, channel: 'ALL', reason: 'AI call' } });
     const clinic = await db.receptionistClinic.create({ data: { tenantId: t.id, name: 'Main clinic', phone: phoneFor(t.id) }, select: { id: true } });
     const campaign = await db.receptionistOutboundCampaign.create({ data: { tenantId: t.id, clinicId: clinic.id, name: 'Outbound', script: 'Call the patient.', requiredFields: ['firstName', 'lastName', 'phone'] }, select: { id: true } });
     // outbound.ts adds targets with no suppression filter — the opted-out contact
     // lands in the call queue. This documents the gap (fix belongs in the
     // receptionist module's target selection / call-launch path).
-    const target = await db.receptionistCallTarget.create({ data: { tenantId: t.id, campaignId: campaign.id, phone, firstName: 'Opted', lastName: 'Out' }, select: { id: true, status: true } });
+    const target = await db.receptionistCallTarget.create({ data: { tenantId: t.id, campaignId: campaign.id, patientId: patient.id, phone, firstName: 'Opted', lastName: 'Out' }, select: { id: true, status: true } });
     expect(target.status).toBe('PENDING'); // queued to be called despite the opt-out
     expect(await isDestinationOptedOut(t.id, phone, 'voice')).toBe(true); // the data to suppress it exists and is queryable
   });

@@ -20,6 +20,7 @@ export type IngressTenantLookupKind =
   | 'retell_call_id'
   | 'retell_provider_intent'
   | 'retell_destination_phone'
+  | 'campaign_provider_ingress'
   | 'campaign_provider_message';
 
 interface IngressTenantRow {

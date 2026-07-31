@@ -1,4 +1,5 @@
 import { appendFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 
 import { env } from '../config/env';
 import { sendMessage, type SendResult } from './commsProvider';
@@ -37,13 +38,14 @@ export async function deliverPortalToken(input: PortalTokenDelivery): Promise<Se
     return { ok: false, status: 'setup_required', mode: 'setup_required', failureReason: 'portal_destination_missing' };
   }
   try {
+    const tokenDeliveryId = createHash('sha256').update(input.token).digest('hex');
     return await sendMessage(
       channel,
       destination,
       'Your CareCommand patient portal sign-in code',
       `Your one-time CareCommand sign-in code is: ${input.token}\n\nIt expires in 15 minutes. Do not share this code.`,
-      `portal-${input.purpose}-${input.accountId}`,
-      { tenantId: input.tenantId, patientId: input.patientId },
+      `portal-${input.purpose}-${input.accountId}-${tokenDeliveryId}`,
+      { tenantId: input.tenantId, purpose: 'portal_authentication', patientId: input.patientId },
     );
   } catch {
     // Provider adapters are expected to return SendResult failures, but this

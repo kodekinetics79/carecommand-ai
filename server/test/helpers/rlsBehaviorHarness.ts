@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Pool, type PoolClient } from 'pg';
 
-export type RlsBehaviorMode = 'MUTABLE' | 'APPEND_ONLY' | 'READ_ONLY';
+export type RlsBehaviorMode = 'MUTABLE' | 'MUTABLE_NO_DELETE' | 'APPEND_ONLY' | 'READ_ONLY';
 
 export type RlsTableAdapter = {
   table: string;
@@ -62,8 +62,15 @@ const APPEND_ONLY = new Set([
   'NotificationDeliveryAttempt',
   'ReceptionistVoiceConsentEvent',
   'ReceptionistOutboundProviderIntent',
+  'CampaignConsentEvidenceEvent',
+  'CampaignInboundEvent',
 ]);
 const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
+const MUTABLE_NO_DELETE = new Set([
+  'CampaignDestinationSuppression',
+  'CampaignProviderIngressMapping',
+  'CampaignProviderIntent',
+]);
 
 function schemaProtectedTables(): string[] {
   const schema = readFileSync(new URL('../../../prisma/schema.prisma', import.meta.url), 'utf8');
@@ -83,7 +90,13 @@ function schemaProtectedTables(): string[] {
 export const RLS_TABLE_ADAPTERS: readonly RlsTableAdapter[] = schemaProtectedTables().map(table => ({
   table,
   ownershipColumn: table === 'Tenant' ? 'id' : 'tenantId',
-  mode: table === 'Tenant' ? 'READ_ONLY' : APPEND_ONLY.has(table) ? 'APPEND_ONLY' : 'MUTABLE',
+  mode: table === 'Tenant'
+    ? 'READ_ONLY'
+    : APPEND_ONLY.has(table)
+      ? 'APPEND_ONLY'
+      : MUTABLE_NO_DELETE.has(table)
+        ? 'MUTABLE_NO_DELETE'
+        : 'MUTABLE',
 }));
 
 function quoteIdentifier(value: string): string {
@@ -696,11 +709,43 @@ export class RlsBehaviorHarness {
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver
     // cannot infer this table-level XOR contract.
-    if (table === 'ReceptionistCallTarget' || table === 'CommunicationConsent' || table === 'ReceptionistVoiceConsentEvent') {
+    if (
+      table === 'ReceptionistCallTarget'
+      || table === 'CommunicationConsent'
+      || table === 'CampaignSuppression'
+      || table === 'CampaignDelivery'
+      || table === 'ReceptionistVoiceConsentEvent'
+      || table === 'CampaignConsentEvidenceEvent'
+    ) {
       const patient = this.fixtures.get(key('Patient', tenantId));
       if (!patient) return null;
       values.set('patientId', patient.row.id);
       values.delete('leadId');
+    }
+    if (table === 'CampaignConsentEvidenceEvent') {
+      values.set('channel', 'sms');
+      values.set('purpose', 'MARKETING');
+      values.set('granted', false);
+      values.set('captureMethod', 'revocation_request');
+      values.set('source', 'patient_request');
+    }
+    if (table === 'CampaignProviderIngressMapping') {
+      values.set('provider', 'internal_hmac_gateway');
+      values.set('providerAccountId', `rls-${tenantId.slice(0, 8)}`);
+      values.set('inboundDestinationCanonical', syntheticE164Phone(`campaign-ingress:${tenantId}`));
+      values.set('lookupKey', createHash('sha256').update(`campaign-ingress:${tenantId}`).digest('hex'));
+    }
+    if (table === 'CampaignInboundEvent') {
+      values.set('provider', 'test_gateway');
+      values.set('outcome', 'review_only');
+    }
+    if (table === 'CampaignDestinationSuppression') {
+      values.set('channel', 'sms');
+    }
+    if (table === 'CampaignProviderIntent') {
+      values.set('channel', 'sms');
+      values.set('purpose', 'care_operations');
+      values.set('provider', 'test_gateway');
     }
     if (table === 'ReceptionistVoiceConsentEvent') {
       values.set('purpose', 'PATIENT_REACTIVATION');

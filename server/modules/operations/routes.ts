@@ -904,13 +904,16 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     const target = resolveReplyTarget(row.channel, row.patient);
     let send: SendResult | null = null;
     if (target) {
+      const idempotencyRaw = request.headers['idempotency-key'];
+      const idempotencyHeader = z.string().trim().min(8).max(160).regex(/^[A-Za-z0-9._:-]+$/).safeParse(Array.isArray(idempotencyRaw) ? idempotencyRaw[0] : idempotencyRaw);
+      if (!idempotencyHeader.success) throw request.server.httpErrors.badRequest('A valid Idempotency-Key header is required for outbound replies');
       send = await sendMessage(
         target.channel,
         target.destination,
         'Reply from your care team',
         body.message,
-        `conv-reply-${row.id}-${Date.now()}`,
-        { tenantId: request.auth.tenantId, patientId: row.patientId ?? undefined },
+        `conv-reply-${row.id}-${idempotencyHeader.data}`,
+        { tenantId: request.auth.tenantId, purpose: 'care_operations', patientId: row.patientId ?? undefined },
       );
     }
 

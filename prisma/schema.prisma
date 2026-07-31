@@ -195,6 +195,11 @@ model Tenant {
   communicationConsents               CommunicationConsent[]
   campaignSuppressions                CampaignSuppression[]
   campaignDeliveries                  CampaignDelivery[]
+  campaignProviderIngressMappings     CampaignProviderIngressMapping[]
+  campaignInboundEvents               CampaignInboundEvent[]
+  campaignDestinationSuppressions     CampaignDestinationSuppression[]
+  campaignProviderIntents             CampaignProviderIntent[]
+  campaignConsentEvidenceEvents       CampaignConsentEvidenceEvent[]
   intakePackets                       PatientIntakePacket[]
   intakeSections                      PatientIntakeSection[]
   intakeDocuments                     PatientIntakeDocument[]
@@ -256,6 +261,7 @@ model User {
   approvedOutboundCampaigns ReceptionistOutboundCampaign[] @relation("OutboundAuthorityApprover")
   receptionistOptOutRevocations ReceptionistOptOut[] @relation("ReceptionistOptOutRevoker")
   receptionistVoiceConsentEvents ReceptionistVoiceConsentEvent[] @relation("ReceptionistVoiceConsentActor")
+  campaignConsentEvidenceEvents CampaignConsentEvidenceEvent[] @relation("CampaignConsentEvidenceActor")
 
   @@unique([tenantId, email])
   @@unique([tenantId, id])
@@ -359,6 +365,8 @@ model Patient {
   communicationConsents CommunicationConsent[]
   receptionistVoiceConsentEvents ReceptionistVoiceConsentEvent[]
   campaignSuppressions  CampaignSuppression[]
+  campaignDeliveries   CampaignDelivery[]
+  campaignConsentEvidenceEvents CampaignConsentEvidenceEvent[]
   intakePackets         PatientIntakePacket[]
   patientConsentRecords PatientConsentRecord[]
   notificationEvents    NotificationEvent[]
@@ -514,6 +522,10 @@ model Lead {
   receptionistCallTargets ReceptionistCallTarget[]
   receptionistVoiceConsentEvents ReceptionistVoiceConsentEvent[]
   receptionistOutboundProviderIntents ReceptionistOutboundProviderIntent[]
+  communicationConsents CommunicationConsent[]
+  campaignSuppressions  CampaignSuppression[]
+  campaignDeliveries   CampaignDelivery[]
+  campaignConsentEvidenceEvents CampaignConsentEvidenceEvent[]
 
   @@unique([tenantId, id])
   @@index([tenantId, stage, createdAt])
@@ -546,6 +558,11 @@ model Campaign {
   requiresApproval Boolean            @default(true)
   approvedByUserId String?            @db.Uuid
   approvedAt       DateTime?
+  // Approval is bound to an exact outbound-content revision. Any content
+  // mutation clears the approval and advances contentRevision.
+  contentRevision  Int                @default(1)
+  approvedRevision Int?
+  approvedContentHash String?
   scheduledAt      DateTime?
   quietHours       Json?
   createdByUserId  String?            @db.Uuid
@@ -554,6 +571,7 @@ model Campaign {
   tenant           Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   deliveries       CampaignDelivery[]
 
+  @@unique([tenantId, id])
   @@index([tenantId, status, createdAt])
 }
 
@@ -2638,7 +2656,8 @@ model CommunicationConsent {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   tenant     Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  patient    Patient?  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  patient    Patient?  @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Cascade, map: "CommunicationConsent_patientId_fkey")
+  lead       Lead?     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade, map: "CommunicationConsent_leadId_fkey")
 
   @@unique([tenantId, patientId, leadId, channel])
   @@index([tenantId, channel, status])
@@ -2655,7 +2674,8 @@ model CampaignSuppression {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  patient   Patient? @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  patient   Patient? @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Cascade, map: "CampaignSuppression_patientId_fkey")
+  lead      Lead?    @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade, map: "CampaignSuppression_leadId_fkey")
 
   @@index([tenantId, channel, active])
 }
@@ -2672,15 +2692,144 @@ model CampaignDelivery {
   provider          String?
   providerMessageId String?
   idempotencyKey    String?
+  destinationHash   String?
   failureReason     String?
   sentAt            DateTime?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
   tenant            Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  campaign          Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  campaign          Campaign  @relation(fields: [tenantId, campaignId], references: [tenantId, id], onDelete: Cascade, map: "CampaignDelivery_campaignId_fkey")
+  patient           Patient?  @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict, map: "CampaignDelivery_patientId_fkey")
+  lead              Lead?     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict, map: "CampaignDelivery_leadId_fkey")
+  providerIntents   CampaignProviderIntent[]
 
   @@unique([campaignId, patientId, leadId, channel])
+  @@unique([tenantId, id])
   @@index([tenantId, status, createdAt])
+  @@index([tenantId, channel, destinationHash, status])
+}
+
+// Active provider account + inbound destination ownership. The lookup key is
+// a SHA-256 digest of provider/account/canonical destination, so public ingress
+// can resolve an exact signed tuple without tenant guessing.
+model CampaignProviderIngressMapping {
+  id                          String   @id @default(uuid()) @db.Uuid
+  tenantId                    String   @db.Uuid
+  provider                    String
+  providerAccountId           String
+  inboundDestinationCanonical String
+  lookupKey                   String   @unique
+  active                      Boolean  @default(true)
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+  tenant                      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  inboundEvents               CampaignInboundEvent[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, provider, active])
+}
+
+// Immutable, bounded evidence for an inbound provider event. Raw message
+// bodies and destinations are never persisted; only fixed-length hashes and a
+// normalized exact opt-out keyword are retained.
+model CampaignInboundEvent {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @db.Uuid
+  ingressMappingId   String   @db.Uuid
+  provider           String
+  providerAccountId  String
+  providerEventId    String
+  destinationHash    String
+  senderHash         String
+  payloadHash        String
+  normalizedKeyword String?
+  identityMatchCount Int      @default(0)
+  outcome            String
+  occurredAt         DateTime?
+  receivedAt         DateTime @default(now())
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  ingressMapping     CampaignProviderIngressMapping @relation(fields: [tenantId, ingressMappingId], references: [tenantId, id], onDelete: Restrict, map: "CampaignInboundEvent_mapping_fkey")
+  destinationSuppressions CampaignDestinationSuppression[]
+
+  @@unique([provider, providerAccountId, providerEventId], map: "CampaignInboundEvent_provider_providerAccountId_providerEventId")
+  @@unique([tenantId, id])
+  @@index([tenantId, receivedAt])
+}
+
+// Destination-level DNC is the authoritative send-time fence. Only a digest
+// of the canonical patient destination is stored.
+model CampaignDestinationSuppression {
+  id                   String   @id @default(uuid()) @db.Uuid
+  tenantId             String   @db.Uuid
+  channel              String
+  destinationHash      String
+  reason               String
+  sourceInboundEventId String?  @db.Uuid
+  active               Boolean  @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  tenant               Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sourceInboundEvent   CampaignInboundEvent? @relation(fields: [tenantId, sourceInboundEventId], references: [tenantId, id], onDelete: Restrict, map: "CampaignDestinationSuppression_sourceInboundEventId_fkey")
+
+  @@unique([tenantId, channel, destinationHash], map: "CampaignDestinationSuppression_tenantId_channel_destinationHash")
+  @@index([tenantId, active, channel])
+}
+
+// Durable at-most-once provider submission boundary. A unique tenant-scoped
+// intent is committed under the same destination advisory fence used by STOP,
+// then the provider call occurs only after the transaction has closed.
+model CampaignProviderIntent {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @db.Uuid
+  campaignDeliveryId String?   @db.Uuid
+  channel            String
+  destinationHash    String
+  purpose            String
+  contentHash        String
+  idempotencyKey     String
+  provider           String
+  state              String    @default("CLAIMED")
+  providerMessageId  String?
+  resultStatus       String?
+  failureReason      String?
+  claimedAt          DateTime  @default(now())
+  submittedAt        DateTime?
+  completedAt        DateTime?
+  updatedAt          DateTime  @updatedAt
+  tenant             Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  campaignDelivery   CampaignDelivery? @relation(fields: [tenantId, campaignDeliveryId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_campaignDeliveryId_fkey")
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, channel, destinationHash, state], map: "CampaignProviderIntent_tenantId_channel_destinationHash_state_i")
+  @@index([campaignDeliveryId])
+}
+
+model CampaignConsentEvidenceEvent {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @db.Uuid
+  patientId          String?   @db.Uuid
+  leadId             String?   @db.Uuid
+  channel            String
+  purpose            String
+  granted            Boolean
+  policyVersion      String?
+  disclosureTextHash String?
+  evidenceReference  String?
+  captureMethod      String
+  source             String
+  actorUserId        String?   @db.Uuid
+  jurisdiction       String?
+  occurredAt         DateTime  @default(now())
+  expiresAt          DateTime?
+  createdAt          DateTime  @default(now())
+  tenant             Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "CampaignConsentEvidenceEvent_tenant_fkey")
+  patient            Patient?  @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict, map: "CampaignConsentEvidenceEvent_patient_scope_fkey")
+  lead               Lead?     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict, map: "CampaignConsentEvidenceEvent_lead_scope_fkey")
+  actorUser          User?     @relation("CampaignConsentEvidenceActor", fields: [tenantId, actorUserId], references: [tenantId, id], onDelete: Restrict, map: "CampaignConsentEvidenceEvent_actor_scope_fkey")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, patientId, channel, purpose, occurredAt(sort: Desc)], map: "CampaignConsentEvidenceEvent_patient_lookup_idx")
+  @@index([tenantId, leadId, channel, purpose, occurredAt(sort: Desc)], map: "CampaignConsentEvidenceEvent_lead_lookup_idx")
 }
 
 // ===========================================================================

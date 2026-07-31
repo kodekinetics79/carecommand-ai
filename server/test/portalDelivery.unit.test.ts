@@ -39,4 +39,15 @@ describe('portal credential delivery is truthful and fail-closed', () => {
     await expect(deliverPortalToken({ ...input, email: null, phone: null })).resolves.toEqual(expect.objectContaining({ ok: false, status: 'setup_required', failureReason: 'portal_destination_missing' }));
     expect(sendMessage).not.toHaveBeenCalled();
   });
+
+  it('binds each newly issued token to a distinct hashed delivery key and authentication purpose', async () => {
+    vi.mocked(sendMessage).mockResolvedValue({ ok: true, status: 'sent', mode: 'mock_dev', providerMessageId: 'synthetic' });
+    await deliverPortalToken(input);
+    await deliverPortalToken({ ...input, token: 'different-synthetic-token' });
+    const first = vi.mocked(sendMessage).mock.calls[0];
+    const second = vi.mocked(sendMessage).mock.calls[1];
+    expect(first[4]).not.toBe(second[4]);
+    expect(first[4]).not.toContain(input.token);
+    expect(first[5]).toMatchObject({ purpose: 'portal_authentication' });
+  });
 });

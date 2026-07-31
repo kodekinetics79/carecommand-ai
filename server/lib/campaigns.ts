@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { db } from './db';
 import { env } from '../config/env';
 import { runWithTenantContext } from './tenantContext';
-import type { ReceptionistOptOutChannel } from '../generated/prisma/client';
+import type { Prisma, ReceptionistOptOutChannel } from '../generated/prisma/client';
 import { canonicalDncDestination } from './receptionist/dncFence';
 
 // ===========================================================================
@@ -29,7 +30,71 @@ export type AudienceType = typeof AUDIENCE_TYPES[number];
 export const STAFF_FACING_AUDIENCES = new Set(['prior_auth_followup']);
 
 export type CommChannel = 'sms' | 'email' | 'voice' | 'whatsapp';
+export type CommunicationPurpose = 'marketing_campaign' | 'crm_manual' | 'care_operations' | 'portal_authentication';
 const INACTIVE_DAYS_DEFAULT = 180;
+export const DEFAULT_MARKETING_QUIET_HOURS = Object.freeze({ start: '21:00', end: '08:00' });
+
+export function effectiveCampaignQuietHours(value: unknown): { start: string; end: string } {
+  if (value && typeof value === 'object') {
+    const candidate = value as { start?: unknown; end?: unknown };
+    if (typeof candidate.start === 'string' && typeof candidate.end === 'string') {
+      return { start: candidate.start, end: candidate.end };
+    }
+  }
+  return { ...DEFAULT_MARKETING_QUIET_HOURS };
+}
+
+export type CampaignApprovalContent = {
+  campaignType: string | null;
+  audienceType: string | null;
+  campaignChannel: string | null;
+  messageSubject: string | null;
+  messageTemplate: string | null;
+  scheduledAt: Date | null;
+  quietHours: unknown;
+  contentRevision: number;
+};
+
+// Fixed-field serialization makes the human approval cryptographically bound
+// to the exact content/configuration that can cross the provider boundary.
+export function campaignApprovalContentHash(campaign: CampaignApprovalContent): string {
+  return createHash('sha256').update(JSON.stringify({
+    campaignType: campaign.campaignType,
+    audienceType: campaign.audienceType,
+    campaignChannel: campaign.campaignChannel,
+    messageSubject: campaign.messageSubject,
+    messageTemplate: campaign.messageTemplate,
+    scheduledAt: campaign.scheduledAt?.toISOString() ?? null,
+    quietHours: effectiveCampaignQuietHours(campaign.quietHours),
+    contentRevision: campaign.contentRevision,
+  })).digest('hex');
+}
+
+// Autonomous marketing campaigns are intentionally narrower than the shared
+// transactional communications abstraction. Email requires a governed
+// preference-center + one-click unsubscribe contract; WhatsApp requires its
+// own addressing/template/opt-out contract; voice requires governed Retell
+// campaign integration. Until then, only native SMS is executable.
+export function campaignChannelBlockReason(channel: CommChannel): string | null {
+  if (channel === 'sms') return null;
+  if (channel === 'email') return 'campaign_email_requires_unsubscribe_and_preference_center';
+  if (channel === 'whatsapp') return 'campaign_whatsapp_requires_template_addressing_and_opt_out_contract';
+  return 'campaign_voice_requires_governed_provider_integration';
+}
+
+const STOP_FOOTER = 'Reply STOP to opt out.';
+export function normalizeMarketingSmsTemplate(template: string): string {
+  let normalized = template.trim();
+  if (!normalized.includes('{{clinicName}}')) normalized = `Message from {{clinicName}}. ${normalized}`;
+  if (!/reply\s+stop\s+to\s+opt\s+out\.?\s*$/i.test(normalized)) normalized = `${normalized}\n${STOP_FOOTER}`;
+  return normalized;
+}
+
+export function marketingSmsComplianceReason(message: string): string | null {
+  if (!message.includes('{{clinicName}}') && !/\bmessage\s+from\s+[^.\n]{2,}/i.test(message)) return 'campaign_sms_sender_identity_required';
+  if (!/reply\s+stop\s+to\s+opt\s+out\.?\s*$/i.test(message)) return 'campaign_sms_stop_instruction_required';
+  return null;
+}
 
 export function maskDestination(value?: string | null): string | null {
   if (!value) return null;
@@ -82,31 +147,49 @@ export interface ProviderReadiness {
   emailConfigured: boolean;
   voiceConfigured: boolean;
   providerMode: Record<CommChannel, ProviderMode>;
+  campaignLaunchBlockedReason: Record<CommChannel, string | null>;
   missingEnvKeys: string[];
   supportedChannels: CommChannel[];
   unsupportedChannels: CommChannel[];
   schedulerEnforced: boolean;
   liveSendingSupported: boolean;
+  inboundMessaging: {
+    mode: 'native_twilio_and_internal_gateway';
+    nativeTwilioEndpoint: string;
+    internalGatewayEndpoint: string;
+    directTwilioSupported: true;
+    activationReady: boolean;
+  };
 }
 
 export function providerReadiness(): ProviderReadiness {
   const channels: CommChannel[] = ['sms', 'email', 'voice', 'whatsapp'];
   const statuses = Object.fromEntries(channels.map(c => [c, channelStatus(c)])) as Record<CommChannel, ChannelStatus>;
   const modes = Object.fromEntries(channels.map(c => [c, providerModeFor(c)])) as Record<CommChannel, ProviderMode>;
-  const missingEnvKeys = [...new Set(channels.flatMap(c => statuses[c].missing))];
-  // "Supported" = can produce a real (mock_dev) or queued delivery; never a
-  // live-sent claim, since no concrete provider sender is wired.
-  const supportedChannels = channels.filter(c => modes[c] === 'mock_dev' || modes[c] === 'configured_pending_provider' || modes[c] === 'live_supported');
+  // Only SMS is a launchable marketing channel, so readiness must not suggest
+  // that configuring SMTP/Retell alone would unlock the blocked contracts.
+  const missingEnvKeys = [...statuses.sms.missing];
+  // Campaign launch eligibility is deliberately narrower than shared
+  // transactional delivery support. Only governed SMS can launch autonomously.
+  const supportedChannels = channels.filter(c => !campaignChannelBlockReason(c) && (modes[c] === 'mock_dev' || modes[c] === 'live_supported'));
   return {
     smsConfigured: statuses.sms.configured,
     emailConfigured: statuses.email.configured,
     voiceConfigured: statuses.voice.configured,
     providerMode: modes,
+    campaignLaunchBlockedReason: Object.fromEntries(channels.map(channel => [channel, campaignChannelBlockReason(channel)])) as Record<CommChannel, string | null>,
     missingEnvKeys,
     supportedChannels,
     unsupportedChannels: channels.filter(c => !supportedChannels.includes(c)),
     schedulerEnforced: true,   // approved SCHEDULED campaigns run via the campaign-scheduler worker
-    liveSendingSupported: true, // real Twilio SMS (+ optional HTTP email) senders are wired
+    liveSendingSupported: modes.sms === 'live_supported',
+    inboundMessaging: {
+      mode: 'native_twilio_and_internal_gateway',
+      nativeTwilioEndpoint: '/v1/crm/webhooks/inbound/twilio',
+      internalGatewayEndpoint: '/v1/crm/webhooks/inbound-gateway',
+      directTwilioSupported: true,
+      activationReady: Boolean(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.PUBLIC_API_URL && !env.TWILIO_ACCOUNT_SID.startsWith('mock')),
+    },
   };
 }
 
@@ -164,6 +247,31 @@ export function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((email ?? '').trim());
 }
 
+export function canonicalCampaignDestination(destination: string, channel: CommChannel): string {
+  return channel === 'email'
+    ? destination.trim().toLowerCase()
+    : toE164(destination);
+}
+
+export function campaignDestinationHash(destination: string, channel: CommChannel): string {
+  return createHash('sha256').update(canonicalCampaignDestination(destination, channel)).digest('hex');
+}
+
+export function campaignProviderIngressLookupKey(provider: string, providerAccountId: string, inboundDestination: string): string {
+  const canonicalProvider = provider.trim().toLowerCase();
+  const canonicalAccount = providerAccountId.trim();
+  const canonicalDestination = inboundDestination.includes('@')
+    ? inboundDestination.trim().toLowerCase()
+    : toE164(inboundDestination);
+  return createHash('sha256').update(`${canonicalProvider}\n${canonicalAccount}\n${canonicalDestination}`).digest('hex');
+}
+
+export function campaignDestinationFenceKey(tenantId: string, channel: CommChannel, destinationHash: string): string {
+  // SMS and WhatsApp share a phone-addressable STOP fence.
+  const fenceChannel = channel === 'whatsapp' ? 'sms' : channel;
+  return `crm-destination:${tenantId}:${fenceChannel}:${destinationHash}`;
+}
+
 // A comm channel maps to the ReceptionistOptOut channels that suppress it.
 // ALL suppresses everything; SMS/WHATSAPP -> SMS; EMAIL -> EMAIL; VOICE -> VOICE.
 const RECEPTIONIST_OPTOUT_CHANNELS: Record<CommChannel, ReceptionistOptOutChannel[]> = {
@@ -190,44 +298,93 @@ export async function isDestinationOptedOut(tenantId: string, destination: strin
   return rows.some(r => canonicalDncDestination(r.contactPhone ?? '') === canonicalDncDestination(value));
 }
 
-export async function isSuppressed(tenantId: string, target: { patientId?: string | null; leadId?: string | null; destination?: string | null }, channel: CommChannel): Promise<boolean> {
+export async function isSuppressedInTransaction(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  target: { patientId?: string | null; leadId?: string | null; destination?: string | null },
+  channel: CommChannel,
+  purpose: CommunicationPurpose,
+): Promise<boolean> {
+  const where = { tenantId, patientId: target.patientId ?? null, leadId: target.leadId ?? null };
+  const destinationHash = target.destination ? campaignDestinationHash(target.destination, channel) : null;
+  const destinationChannels = channel === 'sms' || channel === 'whatsapp' ? ['sms', 'whatsapp'] : [channel];
+  const identityGatesApply = purpose !== 'portal_authentication';
+  const [optedOut, suppressed, destinationSuppressed] = await Promise.all([
+    identityGatesApply ? tx.communicationConsent.count({ where: { ...where, channel, status: 'opted_out' } }) : Promise.resolve(0),
+    identityGatesApply ? tx.campaignSuppression.count({ where: { ...where, channel, active: true } }) : Promise.resolve(0),
+    destinationHash
+      ? tx.campaignDestinationSuppression.count({ where: { tenantId, destinationHash, channel: { in: destinationChannels }, active: true } })
+      : Promise.resolve(0),
+  ]);
+  if (optedOut > 0 || suppressed > 0 || destinationSuppressed > 0) return true;
+
+  const marketingLike = purpose === 'marketing_campaign' || purpose === 'crm_manual';
+  if (marketingLike) {
+    if (!target.patientId && !target.leadId) return true;
+    const evidence = await tx.campaignConsentEvidenceEvent.findFirst({
+      where: {
+        tenantId, patientId: target.patientId ?? null, leadId: target.leadId ?? null,
+        channel, purpose: 'MARKETING',
+      },
+      orderBy: [{ occurredAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+    });
+    const evidenceComplete = evidence?.granted === true
+      && Boolean(evidence.policyVersion && evidence.disclosureTextHash?.match(/^[0-9a-f]{64}$/)
+        && evidence.evidenceReference && evidence.jurisdiction)
+      && ((evidence.captureMethod === 'written' && evidence.source === 'patient_written')
+        || (evidence.captureMethod === 'import_verified' && evidence.source === 'verified_import'))
+      && (!evidence.expiresAt || evidence.expiresAt > new Date());
+    if (!evidence || !evidenceComplete) return true;
+
+    // A legacy revocation captured after the retained written/import evidence
+    // still wins. Legacy grants never authorize marketing because they lack the
+    // disclosure/evidence contract required for proof of consent.
+    if (target.patientId) {
+      const purposeForChannel = CONSENT_PURPOSE[channel];
+      const legacyPurposes = purposeForChannel ? [purposeForChannel, 'MARKETING' as const] : ['MARKETING' as const];
+      const laterRevocation = await tx.consentEvent.count({ where: {
+        tenantId, patientId: target.patientId, purpose: { in: legacyPurposes }, granted: false,
+        occurredAt: { gte: evidence.occurredAt },
+      } });
+      if (laterRevocation > 0) return true;
+    }
+  }
+
+  if (identityGatesApply && !marketingLike && target.patientId) {
+    const purpose = CONSENT_PURPOSE[channel];
+    const purposes = purpose ? [purpose, 'MARKETING' as const] : ['MARKETING' as const];
+    const events = await tx.consentEvent.findMany({ where: { tenantId, patientId: target.patientId, purpose: { in: purposes } }, orderBy: { occurredAt: 'desc' } });
+    const seen = new Set<string>();
+    for (const event of events) {
+      if (seen.has(event.purpose)) continue;
+      seen.add(event.purpose);
+      if (event.granted === false) return true;
+    }
+  }
+
+  const destination = (target.destination ?? '').trim();
+  if (!destination) return false;
+  const isEmail = destination.includes('@');
+  const rows = await tx.receptionistOptOut.findMany({
+    where: {
+      tenantId,
+      revokedAt: null,
+      channel: { in: RECEPTIONIST_OPTOUT_CHANNELS[channel] },
+      ...(isEmail ? { contactEmail: { not: null } } : { contactPhone: { not: null } }),
+    },
+    select: { contactPhone: true, contactEmail: true },
+  });
+  const canonical = canonicalDncDestination(destination);
+  return rows.some(row => canonicalDncDestination(isEmail ? row.contactEmail ?? '' : row.contactPhone ?? '') === canonical);
+}
+
+export async function isSuppressed(tenantId: string, target: { patientId?: string | null; leadId?: string | null; destination?: string | null }, channel: CommChannel, purpose: CommunicationPurpose): Promise<boolean> {
   // ConsentEvent is RLS-enrolled, so the consent reads run inside a tenant
   // transaction (GUC set on the same connection). Without it the legacy
   // ConsentEvent opt-out check would silently see zero rows under app_rls and
   // fail OPEN (a real opt-out would be missed). CommunicationConsent /
   // CampaignSuppression are not enrolled but are read here for a single context.
-  const identitySuppressed = await runWithTenantContext(tenantId, async tx => {
-    const where = { tenantId, patientId: target.patientId ?? null, leadId: target.leadId ?? null };
-    const [optedOut, suppressed] = await Promise.all([
-      tx.communicationConsent.count({ where: { ...where, channel, status: 'opted_out' } }),
-      tx.campaignSuppression.count({ where: { ...where, channel, active: true } }),
-    ]);
-    if (optedOut > 0 || suppressed > 0) return true;
-
-    // Honor an explicit legacy ConsentEvent opt-out (latest event per purpose).
-    // Never fabricates opt-in — only an explicit granted=false suppresses.
-    // A MARKETING opt-out suppresses ALL channels (cross-channel marketing consent);
-    // SMS/EMAIL/WHATSAPP opt-outs suppress their mapped channel.
-    if (target.patientId) {
-      const purpose = CONSENT_PURPOSE[channel];
-      const purposes = purpose ? [purpose, 'MARKETING' as const] : ['MARKETING' as const];
-      const events = await tx.consentEvent.findMany({ where: { tenantId, patientId: target.patientId, purpose: { in: purposes } }, orderBy: { occurredAt: 'desc' } });
-      const seen = new Set<string>();
-      for (const e of events) {
-        if (seen.has(e.purpose)) continue; // latest per purpose only
-        seen.add(e.purpose);
-        if (e.granted === false) return true;
-      }
-    }
-    return false;
-  });
-  if (identitySuppressed) return true;
-
-  // Cross-module: a receptionist-call opt-out (destination-keyed) suppresses too.
-  // ReceptionistOptOut is not RLS-enrolled, so it is read on the global client.
-  if (target.destination && await isDestinationOptedOut(tenantId, target.destination, channel)) return true;
-
-  return false;
+  return runWithTenantContext(tenantId, tx => isSuppressedInTransaction(tx, tenantId, target, channel, purpose));
 }
 
 // --- Audience candidates ---------------------------------------------------
@@ -307,7 +464,7 @@ export async function previewAudience(tenantId: string, audienceType: AudienceTy
   for (const c of candidates) {
     const contact = field === 'email' ? c.email : c.phone;
     if (!contact) { missingContact++; continue; }
-    if (await isSuppressed(tenantId, { patientId: c.patientId, leadId: c.leadId, destination: contact }, channel)) { suppressed++; continue; }
+    if (await isSuppressed(tenantId, { patientId: c.patientId, leadId: c.leadId, destination: contact }, channel, 'marketing_campaign')) { suppressed++; continue; }
     eligible++;
     if (sample.length < 5) sample.push({ name: c.name, reason: c.reason, destinationMasked: maskDestination(contact) });
   }

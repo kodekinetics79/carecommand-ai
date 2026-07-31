@@ -12,7 +12,10 @@ import type { Campaign } from '../../generated/prisma/client';
 import {
   CAMPAIGN_TYPES, AUDIENCE_TYPES, STAFF_FACING_AUDIENCES,
   buildAudience, previewAudience, generateDraft, providerReadiness, countOpenSlots,
-  channelStatus, maskDestination, isSuppressed,
+  campaignProviderIngressLookupKey, channelStatus, maskDestination, isSuppressed,
+  campaignApprovalContentHash, campaignChannelBlockReason, effectiveCampaignQuietHours,
+  marketingSmsComplianceReason, normalizeMarketingSmsTemplate,
+  isValidE164, toE164,
   type AudienceType, type CommChannel, type CampaignType,
 } from '../../lib/campaigns';
 import { dispatchCampaign } from '../../lib/campaignDispatch';
@@ -20,7 +23,11 @@ import { sendMessage } from '../../lib/commsProvider';
 import { aiProviderConfigured, draftWithAI } from '../../lib/campaignAI';
 import { RULE_CATALOG, evaluateRule, executeRule } from '../../lib/automationRules';
 import { enterTenantContext } from '../../lib/tenantContext';
+import { runWithTenantContext } from '../../lib/tenantContext';
 import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
+import { hashInboundPayload, processCampaignInboundEvent } from './inbound';
+import { campaignApprovalIsCurrent, claimCampaignExecution } from '../../lib/campaignLifecycle';
+import { campaignTenantTimezone, isWithinQuietHours } from './jobs';
 
 // ===========================================================================
 // CRM Campaign / Reactivation engine routes (mounted at /v1/crm — distinct from
@@ -33,7 +40,12 @@ const uuid = z.string().uuid();
 const campaignFeature = requireFeature('campaign_automation');
 const writeRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER', 'BILLING', 'FRONT_DESK');
 const launchRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER', 'BILLING');
+const providerConfigRoles = requireRoles('OWNER', 'ADMIN');
 const channelEnum = z.enum(['sms', 'email', 'voice', 'whatsapp']);
+const quietHoursSchema = z.object({
+  start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+  end: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+}).refine(value => value.start !== value.end, 'Quiet-hour start and end must differ');
 const voicePurpose = z.enum(['CARE_COORDINATION', 'APPOINTMENT_REMINDER', 'PATIENT_REACTIVATION']);
 const voiceCaptureMethod = z.enum(['verbal_recorded', 'written', 'staff_attestation', 'import_verified']);
 const voiceEvidenceSource = z.enum(['patient_verbal', 'patient_written', 'staff_attested', 'verified_import']);
@@ -57,6 +69,8 @@ function mapCampaign(c: Campaign) {
     id: c.id, name: c.name, campaignType: c.campaignType, audienceType: c.audienceType,
     channel: c.campaignChannel, status: c.status, requiresApproval: c.requiresApproval,
     approvedByUserId: c.approvedByUserId, approvedAt: c.approvedAt?.toISOString() ?? null,
+    contentRevision: c.contentRevision, approvedRevision: c.approvedRevision,
+    approvalCurrent: campaignApprovalIsCurrent(c),
     scheduledAt: c.scheduledAt?.toISOString() ?? null, messageSubject: c.messageSubject,
     messageTemplate: c.messageTemplate, draftSource: c.draftSource, audienceSize: c.audienceSize,
     createdAt: c.createdAt.toISOString(),
@@ -69,7 +83,7 @@ function mapCampaign(c: Campaign) {
 function campaignActions(c: Campaign): string[] {
   const a: string[] = [];
   if (c.status === 'APPROVAL_REQUIRED') a.push('edit', 'generate_draft', 'approve');
-  if (c.status === 'DRAFT') a.push('edit', 'generate_draft', 'launch');
+  if (c.status === 'DRAFT') a.push('edit', 'generate_draft');
   if (c.status === 'SCHEDULED') a.push('launch');
   if (c.status === 'ACTIVE') a.push('pause');
   if (c.status === 'PAUSED') a.push('launch');
@@ -82,6 +96,70 @@ export const crmRoutes: FastifyPluginAsync = async app => {
 
   // ----- Communications provider readiness (truthful; no secret values) ---
   app.get('/provider-status', async () => providerReadiness());
+
+  // Explicit provider-account + inbound-destination ownership. These mappings
+  // are the only tenant authority accepted by the public inbound webhook.
+  app.get('/provider-ingress-mappings', { preHandler: providerConfigRoles }, async request => {
+    return db.campaignProviderIngressMapping.findMany({
+      where: { tenantId: request.auth.tenantId },
+      select: { id: true, provider: true, providerAccountId: true, inboundDestinationCanonical: true, active: true, createdAt: true, updatedAt: true },
+      orderBy: { createdAt: 'desc' }, take: 100,
+    });
+  });
+
+  app.post('/provider-ingress-mappings', { preHandler: providerConfigRoles }, async (request, reply) => {
+    const input = z.object({
+      provider: z.enum(['internal_hmac_gateway', 'twilio']),
+      providerAccountId: z.string().trim().min(1).max(160),
+      inboundDestination: z.string().trim().min(3).max(320),
+    }).parse(request.body);
+    const inboundDestinationCanonical = toE164(input.inboundDestination);
+    if (!isValidE164(inboundDestinationCanonical)) throw app.httpErrors.badRequest('Inbound destination must be a valid E.164 number');
+    if (input.provider === 'twilio' && (!env.TWILIO_ACCOUNT_SID || input.providerAccountId !== env.TWILIO_ACCOUNT_SID)) {
+      throw app.httpErrors.badRequest('Twilio mappings must use the configured TWILIO_ACCOUNT_SID');
+    }
+    const lookupKey = campaignProviderIngressLookupKey(input.provider, input.providerAccountId, inboundDestinationCanonical);
+    try {
+      const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+        const created = await tx.campaignProviderIngressMapping.create({ data: {
+          tenantId: request.auth.tenantId,
+          provider: input.provider,
+          providerAccountId: input.providerAccountId,
+          inboundDestinationCanonical,
+          lookupKey,
+        } });
+        await tx.auditEvent.create({ data: {
+          tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+          action: 'crm.provider_ingress_mapping.created', resource: 'campaignProviderIngressMapping', resourceId: created.id,
+          requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { provider: created.provider },
+        } });
+        return created;
+      });
+      return reply.code(201).send({ id: row.id, provider: row.provider, providerAccountId: row.providerAccountId, inboundDestinationCanonical, active: row.active });
+    } catch (error) {
+      if ((error as { code?: string }).code === 'P2002') throw app.httpErrors.conflict('This active provider account and inbound destination are already mapped');
+      throw error;
+    }
+  });
+
+  app.patch('/provider-ingress-mappings/:id', { preHandler: providerConfigRoles }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const { active } = z.object({ active: z.boolean() }).parse(request.body);
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-provider-mapping:' + id}, 0))`;
+      const existing = await tx.campaignProviderIngressMapping.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Provider ingress mapping not found');
+      const updated = await tx.campaignProviderIngressMapping.update({ where: { id }, data: { active } });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: active ? 'crm.provider_ingress_mapping.activated' : 'crm.provider_ingress_mapping.deactivated',
+        resource: 'campaignProviderIngressMapping', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { provider: updated.provider },
+      } });
+      return updated;
+    });
+    return { id: row.id, provider: row.provider, providerAccountId: row.providerAccountId, inboundDestinationCanonical: row.inboundDestinationCanonical, active: row.active };
+  });
 
   // ----- Campaigns CRUD ---------------------------------------------------
   app.get('/campaigns', async request => {
@@ -106,28 +184,72 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       messageSubject: z.string().max(200).optional(),
       messageTemplate: z.string().max(2000).optional(),
       scheduledAt: z.coerce.date().optional(),
+      quietHours: quietHoursSchema.optional(),
     }).parse(request.body);
-    const row = await db.campaign.create({
-      data: {
+    const channelBlock = campaignChannelBlockReason(input.channel);
+    if (channelBlock) throw app.httpErrors.badRequest(channelBlock);
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const created = await tx.campaign.create({ data: {
         tenantId: request.auth.tenantId, name: input.name, goal: input.campaignType, status: 'APPROVAL_REQUIRED', channels: [],
         campaignType: input.campaignType, audienceType: input.audienceType, campaignChannel: input.channel,
-        messageSubject: input.messageSubject, messageTemplate: input.messageTemplate,
-        requiresApproval: true, scheduledAt: input.scheduledAt, createdByUserId: request.auth.userId, draftSource: 'rule_based',
-      },
+        messageSubject: input.messageSubject,
+        messageTemplate: input.messageTemplate ? normalizeMarketingSmsTemplate(input.messageTemplate) : undefined,
+        requiresApproval: true, scheduledAt: input.scheduledAt, quietHours: effectiveCampaignQuietHours(input.quietHours),
+        createdByUserId: request.auth.userId, draftSource: 'rule_based',
+      } });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'campaign.created', resource: 'campaign', resourceId: created.id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { campaignType: input.campaignType },
+      } });
+      return created;
     });
-    await audit(request, { action: 'campaign.created', resource: 'campaign', resourceId: row.id, metadata: { campaignType: input.campaignType } });
     await emitBusinessEvent(request.auth.tenantId, { eventType: 'campaign.created', entityType: 'campaign', entityId: row.id, sourceModule: 'crm', payload: { campaignType: input.campaignType } }).catch(() => {});
     return reply.code(201).send(mapCampaign(row));
   });
 
   app.patch('/campaigns/:id', { preHandler: writeRoles }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const input = z.object({ name: z.string().trim().min(2).max(160).optional(), messageSubject: z.string().max(200).optional(), messageTemplate: z.string().max(2000).optional(), channel: channelEnum.optional(), scheduledAt: z.coerce.date().optional() }).parse(request.body);
-    const existing = await db.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Campaign not found');
-    if (!['DRAFT', 'APPROVAL_REQUIRED'].includes(existing.status)) throw app.httpErrors.conflict('Only draft/approval-required campaigns can be edited');
-    const row = await db.campaign.update({ where: { id }, data: { name: input.name, messageSubject: input.messageSubject, messageTemplate: input.messageTemplate, campaignChannel: input.channel, scheduledAt: input.scheduledAt } });
-    await audit(request, { action: 'campaign.updated', resource: 'campaign', resourceId: id });
+    const input = z.object({
+      name: z.string().trim().min(2).max(160).optional(),
+      messageSubject: z.string().max(200).optional(),
+      messageTemplate: z.string().max(2000).optional(),
+      channel: channelEnum.optional(),
+      scheduledAt: z.coerce.date().optional(),
+      quietHours: quietHoursSchema.optional(),
+    }).parse(request.body);
+    if (input.channel) {
+      const channelBlock = campaignChannelBlockReason(input.channel);
+      if (channelBlock) throw app.httpErrors.badRequest(channelBlock);
+    }
+    const contentChanged = input.messageSubject !== undefined || input.messageTemplate !== undefined
+      || input.channel !== undefined || input.scheduledAt !== undefined || input.quietHours !== undefined;
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
+      const existing = await tx.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Campaign not found');
+      if (!['DRAFT', 'APPROVAL_REQUIRED'].includes(existing.status)) throw app.httpErrors.conflict('Only draft/approval-required campaigns can be edited');
+      const updated = await tx.campaign.update({ where: { id }, data: {
+        name: input.name,
+        messageSubject: input.messageSubject,
+        messageTemplate: input.messageTemplate === undefined ? undefined : normalizeMarketingSmsTemplate(input.messageTemplate),
+        campaignChannel: input.channel,
+        scheduledAt: input.scheduledAt,
+        quietHours: input.quietHours,
+        ...(contentChanged ? {
+          contentRevision: { increment: 1 }, status: 'APPROVAL_REQUIRED' as const,
+          approvedByUserId: null, approvedAt: null, approvedRevision: null, approvedContentHash: null,
+        } : {}),
+      } });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'campaign.updated', resource: 'campaign', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { contentRevision: updated.contentRevision, approvalCleared: contentChanged },
+      } });
+      return updated;
+    });
     return mapCampaign(row);
   });
 
@@ -136,6 +258,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const c = await db.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!c) throw app.httpErrors.notFound('Campaign not found');
+    if (!['DRAFT', 'APPROVAL_REQUIRED'].includes(c.status)) throw app.httpErrors.conflict('Draft generation is allowed only before approval');
     const campaignType = (c.campaignType ?? 'custom') as CampaignType;
     const channel = (c.campaignChannel ?? 'sms') as CommChannel;
     const draft = generateDraft(campaignType, channel, (c.audienceType ?? 'inactive_patients') as AudienceType);
@@ -151,8 +274,27 @@ export const crmRoutes: FastifyPluginAsync = async app => {
         await db.integrationRunLog.create({ data: { tenantId: request.auth.tenantId, provider: ai.provider, providerMode: 'live', operation: 'campaign.ai_draft', status: 'success', requestSummary: { campaignType, channel }, responseSummary: { model: ai.model } } }).catch(() => {});
       }
     }
-    await db.campaign.update({ where: { id }, data: { messageSubject: draft.subject, messageTemplate: draft.body, draftSource: draft.draftSource, requiresApproval: true } });
-    return { ...draft, campaignId: id };
+    const updated = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
+      const current = await tx.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!current) throw app.httpErrors.notFound('Campaign not found');
+      if (!['DRAFT', 'APPROVAL_REQUIRED'].includes(current.status) || current.contentRevision !== c.contentRevision) {
+        throw app.httpErrors.conflict('Campaign changed while the draft was generated; review the latest revision');
+      }
+      const drafted = await tx.campaign.update({ where: { id }, data: {
+        messageSubject: draft.subject, messageTemplate: normalizeMarketingSmsTemplate(draft.body), draftSource: draft.draftSource,
+        requiresApproval: true, status: 'APPROVAL_REQUIRED', contentRevision: { increment: 1 },
+        approvedByUserId: null, approvedAt: null, approvedRevision: null, approvedContentHash: null,
+      } });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'campaign.draft_generated', resource: 'campaign', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { contentRevision: drafted.contentRevision, draftSource: draft.draftSource },
+      } });
+      return drafted;
+    });
+    return { ...draft, campaignId: id, contentRevision: updated.contentRevision };
   });
 
   // ----- Audience preview (deterministic, consent-gated) ------------------
@@ -168,10 +310,31 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   // ----- Approve ----------------------------------------------------------
   app.post('/campaigns/:id/approve', { preHandler: launchRoles }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const c = await db.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!c) throw app.httpErrors.notFound('Campaign not found');
-    const row = await db.campaign.update({ where: { id }, data: { approvedByUserId: request.auth.userId, approvedAt: new Date(), status: c.status === 'APPROVAL_REQUIRED' ? 'SCHEDULED' : c.status } });
-    await audit(request, { action: 'campaign.approved', resource: 'campaign', resourceId: id });
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
+      const c = await tx.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!c) throw app.httpErrors.notFound('Campaign not found');
+      if (c.status !== 'APPROVAL_REQUIRED') throw app.httpErrors.conflict(`Campaign cannot be approved from ${c.status}`);
+      if (!c.audienceType || !c.messageTemplate?.trim()) throw app.httpErrors.conflict('Campaign audience and message content are required before approval');
+      const channelBlock = campaignChannelBlockReason((c.campaignChannel ?? 'sms') as CommChannel);
+      if (channelBlock) throw app.httpErrors.conflict(channelBlock);
+      const smsCompliance = marketingSmsComplianceReason(c.messageTemplate);
+      if (smsCompliance) throw app.httpErrors.conflict(smsCompliance);
+      const approved = await tx.campaign.update({ where: { id }, data: {
+        approvedByUserId: request.auth.userId,
+        approvedAt: new Date(),
+        approvedRevision: c.contentRevision,
+        approvedContentHash: campaignApprovalContentHash(c),
+        status: 'SCHEDULED',
+      } });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'campaign.approved', resource: 'campaign', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { contentRevision: c.contentRevision },
+      } });
+      return approved;
+    });
     await emitBusinessEvent(request.auth.tenantId, { eventType: 'campaign.approved', entityType: 'campaign', entityId: id, sourceModule: 'crm', payload: {} }).catch(() => {});
     return mapCampaign(row);
   });
@@ -179,11 +342,12 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   // ----- Launch (build audience → idempotent deliveries) ------------------
   app.post('/campaigns/:id/launch', { preHandler: launchRoles }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const body = z.object({ force: z.boolean().default(false) }).parse(request.body ?? {});
+    z.object({}).parse(request.body ?? {}); // legacy `force` is intentionally ignored
     const c = await db.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!c) throw app.httpErrors.notFound('Campaign not found');
+    if (!['SCHEDULED', 'PAUSED'].includes(c.status)) throw app.httpErrors.conflict(`Campaign cannot launch from ${c.status}`);
     if (!c.audienceType) throw app.httpErrors.badRequest('Campaign has no audience type');
-    if (c.requiresApproval && !c.approvedByUserId) throw app.httpErrors.conflict('Campaign requires approval before launch');
+    if (!campaignApprovalIsCurrent(c)) throw app.httpErrors.conflict('Campaign approval is stale or missing');
 
     const audienceType = c.audienceType as AudienceType;
     if (!(await isFeatureEnabled(request.auth.tenantId, AUDIENCE_FEATURE[audienceType]))) {
@@ -191,15 +355,54 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     }
     if (STAFF_FACING_AUDIENCES.has(audienceType)) throw app.httpErrors.badRequest('This audience is staff-facing and cannot be used for patient outreach');
 
+    const channel = (c.campaignChannel ?? 'sms') as CommChannel;
+    const channelBlock = campaignChannelBlockReason(channel);
+    if (channelBlock) throw app.httpErrors.conflict(channelBlock);
+    const provider = channelStatus(channel);
+    if (provider.setupRequired) {
+      return reply.code(409).send({ error: 'provider_setup_required', channel, missing: provider.missing });
+    }
+    const campaignTimezone = await campaignTenantTimezone(request.auth.tenantId);
+    if (!campaignTimezone) throw app.httpErrors.conflict('Campaign launch requires one unambiguous active-branch timezone');
+    if (isWithinQuietHours(effectiveCampaignQuietHours(c.quietHours), new Date(), campaignTimezone)) {
+      throw app.httpErrors.conflict('Campaign launch is blocked by quiet hours or an ambiguous clinic timezone');
+    }
+
+    const claim = await claimCampaignExecution(request.auth.tenantId, id, ['SCHEDULED', 'PAUSED'], {
+      action: 'campaign.launched', actorUserId: request.auth.userId, requestId: request.id,
+      ipAddress: request.ip, userAgent: request.headers['user-agent'],
+    });
+    if (!claim.ok) {
+      if (claim.reason === 'not_found') throw app.httpErrors.notFound('Campaign not found');
+      throw app.httpErrors.conflict(claim.detail ?? (claim.reason === 'approval_stale' ? 'Campaign approval is stale or missing' : 'Campaign launch authority has already changed'));
+    }
+
     // Real send via the provider abstraction (dev mock / live / setup_required).
     // Per-recipient delivery events are emitted inside dispatchCampaign.
-    const result = await dispatchCampaign(request.auth.tenantId, id, { force: body.force });
-    const newStatus = result.sent > 0 ? 'ACTIVE' : 'SCHEDULED';
-    await audit(request, { action: 'campaign.launched', resource: 'campaign', resourceId: id, metadata: { sent: result.sent, suppressed: result.suppressed, skipped: result.skipped, setupRequired: result.setupRequired, failed: result.failed } });
+    let result: Awaited<ReturnType<typeof dispatchCampaign>>;
+    try {
+      result = await dispatchCampaign(request.auth.tenantId, id);
+    } catch (error) {
+      await runWithTenantContext(request.auth.tenantId, async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
+        const changed = await tx.campaign.updateMany({
+          where: { id, tenantId: request.auth.tenantId, status: 'ACTIVE' }, data: { status: 'FAILED' },
+        });
+        if (changed.count !== 1) throw new Error('campaign_launch_failure_reconciliation_conflict');
+        await tx.auditEvent.create({ data: {
+          tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+          action: 'campaign.launch_failed', resource: 'campaign', resourceId: id,
+          requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+          metadata: { reason: error instanceof Error ? error.message.slice(0, 160) : 'dispatch_failed' },
+        } });
+      });
+      throw error;
+    }
     await emitBusinessEvent(request.auth.tenantId, { eventType: 'campaign.launched', entityType: 'campaign', entityId: id, sourceModule: 'crm', payload: { sent: result.sent, suppressed: result.suppressed } }).catch(() => {});
+    const finalCampaign = await db.campaign.findFirstOrThrow({ where: { id, tenantId: request.auth.tenantId }, select: { status: true } });
 
     return reply.send({
-      campaignId: id, status: newStatus, setupRequired: result.setupRequired > 0 && result.sent === 0,
+      campaignId: id, status: finalCampaign.status, setupRequired: false,
       summary: { total: result.total, sent: result.sent, suppressed: result.suppressed, skipped: result.skipped, setupRequired: result.setupRequired, pending: result.pending, failed: result.failed },
       provider: { channel: result.channel, configured: result.provider.configured, setupRequired: result.provider.setupRequired, missing: result.provider.missing, mode: result.provider.mock ? 'mock_dev' : result.provider.configured ? 'configured_pending_provider' : 'unconfigured' },
       deepLinkTarget: `campaign/${id}`,
@@ -208,30 +411,60 @@ export const crmRoutes: FastifyPluginAsync = async app => {
 
   app.post('/campaigns/:id/pause', { preHandler: launchRoles }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const c = await db.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!c) throw app.httpErrors.notFound('Campaign not found');
-    const row = await db.campaign.update({ where: { id }, data: { status: 'PAUSED' } });
-    await audit(request, { action: 'campaign.paused', resource: 'campaign', resourceId: id });
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
+      const c = await tx.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!c) throw app.httpErrors.notFound('Campaign not found');
+      if (c.status !== 'ACTIVE') throw app.httpErrors.conflict(`Campaign cannot pause from ${c.status}`);
+      const paused = await tx.campaign.update({ where: { id }, data: { status: 'PAUSED' } });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'campaign.paused', resource: 'campaign', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+      } });
+      return paused;
+    });
     return mapCampaign(row);
   });
 
   app.post('/campaigns/:id/cancel', { preHandler: launchRoles }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const c = await db.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!c) throw app.httpErrors.notFound('Campaign not found');
-    const row = await db.campaign.update({ where: { id }, data: { status: 'CANCELLED' } });
-    await audit(request, { action: 'campaign.cancelled', resource: 'campaign', resourceId: id });
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
+      const c = await tx.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!c) throw app.httpErrors.notFound('Campaign not found');
+      if (!['DRAFT', 'APPROVAL_REQUIRED', 'SCHEDULED', 'ACTIVE', 'PAUSED', 'FAILED'].includes(c.status)) {
+        throw app.httpErrors.conflict(`Campaign cannot cancel from ${c.status}`);
+      }
+      const cancelled = await tx.campaign.update({ where: { id }, data: { status: 'CANCELLED' } });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'campaign.cancelled', resource: 'campaign', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+      } });
+      return cancelled;
+    });
     return mapCampaign(row);
   });
 
   // ----- Delete (hard-remove a campaign + its delivery rows cascade) -------
   app.delete('/campaigns/:id', { preHandler: launchRoles }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const c = await db.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!c) throw app.httpErrors.notFound('Campaign not found');
-    // CampaignDelivery has onDelete: Cascade, so deliveries are removed with it.
-    await db.campaign.delete({ where: { id } });
-    await audit(request, { action: 'campaign.deleted', resource: 'campaign', resourceId: id, metadata: { campaignType: c.campaignType, status: c.status } });
+    await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
+      const c = await tx.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!c) throw app.httpErrors.notFound('Campaign not found');
+      if (!['DRAFT', 'CANCELLED'].includes(c.status)) throw app.httpErrors.conflict('Campaign must be cancelled before deletion');
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'campaign.deleted', resource: 'campaign', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { campaignType: c.campaignType, status: c.status },
+      } });
+      // CampaignDelivery has onDelete: Cascade, so deliveries are removed in
+      // the same transaction as the durable deletion evidence.
+      await tx.campaign.delete({ where: { id } });
+    });
     return reply.code(204).send();
   });
 
@@ -267,13 +500,15 @@ export const crmRoutes: FastifyPluginAsync = async app => {
 
     const channel = body.channel ?? channelFor(lead.channel, !!lead.phone, !!lead.email);
     if (!channel) return reply.code(400).send({ status: 'no_destination', message: 'Lead has no phone or email on file.' });
+    const channelBlock = campaignChannelBlockReason(channel);
+    if (channelBlock) return reply.code(409).send({ status: 'blocked', channel, reason: channelBlock });
 
     const destination = channel === 'email' ? lead.email : lead.phone;
     if (!destination) return reply.code(400).send({ status: 'no_destination', message: `Lead has no ${channel === 'email' ? 'email' : 'phone'} on file.` });
 
     // Consent / suppression gate — never message a suppressed/opted-out contact.
     // Passing the destination also honors an AI-receptionist opt-out (ReceptionistOptOut).
-    if (await isSuppressed(request.auth.tenantId, { leadId: id, destination }, channel)) {
+    if (await isSuppressed(request.auth.tenantId, { leadId: id, destination }, channel, 'crm_manual')) {
       await audit(request, { action: 'crm.lead.send.blocked', resource: 'lead', resourceId: id, metadata: { cta: body.cta, channel, reason: 'consent_or_suppression' } });
       return reply.code(409).send({ status: 'blocked', reason: 'consent_or_suppression', message: 'This contact is suppressed or has opted out for this channel.' });
     }
@@ -287,13 +522,22 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     const tenant = await db.tenant.findUnique({ where: { id: request.auth.tenantId }, select: { name: true } });
     const tpl = SEND_TEMPLATE[body.cta];
     const subject = tpl.subject;
-    const message = tpl.body(lead.name.split(' ')[0], lead.service, tenant?.name ?? 'your clinic');
+    const sender = tenant?.name ?? 'your clinic';
+    const message = `Message from ${sender}. ${tpl.body(lead.name.split(' ')[0], lead.service, sender)}\nReply STOP to opt out.`;
     const idempotencyKey = `lead-send:${id}:${body.cta}:${new Date().toISOString().slice(0, 10)}`;
 
-    const result = await sendMessage(channel, destination, subject, message, idempotencyKey, { tenantId: request.auth.tenantId, leadId: id });
-    await audit(request, { action: 'crm.lead.message_sent', resource: 'lead', resourceId: id, metadata: { cta: body.cta, channel, status: result.status, mode: result.mode } });
+    // This actor-attributed authorization evidence commits before the provider
+    // intent boundary. Failure is fail-closed: no provider request is possible.
+    await runWithTenantContext(request.auth.tenantId, tx => tx.auditEvent.create({ data: {
+      tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+      action: 'crm.lead.send_requested', resource: 'lead', resourceId: id,
+      requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+      metadata: { cta: body.cta, channel },
+    } }));
 
-    return reply.code(result.ok ? 200 : 502).send({
+    const result = await sendMessage(channel, destination, subject, message, idempotencyKey, { tenantId: request.auth.tenantId, purpose: 'crm_manual', leadId: id });
+
+    return reply.code(result.status === 'suppressed' ? 409 : result.ok ? 200 : 502).send({
       status: result.status, channel, destinationMasked: maskDestination(destination),
       mode: result.mode, providerMessageId: result.providerMessageId ?? null, failureReason: result.failureReason ?? null,
     });
@@ -413,7 +657,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     const input = z.object({
       patientId: uuid.optional(), leadId: uuid.optional(), channel: channelEnum,
       status: z.enum(['opted_in', 'opted_out', 'unknown']), source: z.string().trim().max(80).default('staff'),
-      purpose: voicePurpose.optional(), policyVersion: z.string().trim().min(1).max(100).optional(),
+      purpose: z.union([voicePurpose, z.literal('MARKETING')]).optional(), policyVersion: z.string().trim().min(1).max(100).optional(),
       disclosureTextHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
       evidenceReference: z.string().trim().min(3).max(200).optional(),
       captureMethod: voiceCaptureMethod.optional(), evidenceSource: voiceEvidenceSource.optional(),
@@ -423,15 +667,70 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     if (Boolean(input.patientId) === Boolean(input.leadId)) throw app.httpErrors.badRequest('Exactly one patientId or leadId is required');
 
     if (input.channel !== 'voice') {
-      const existing = await db.communicationConsent.findFirst({ where: { tenantId: request.auth.tenantId, patientId: input.patientId ?? null, leadId: input.leadId ?? null, channel: input.channel } });
-      const row = existing
-        ? await db.communicationConsent.update({ where: { id: existing.id }, data: { status: input.status, source: input.source, capturedAt: new Date(), revokedAt: input.status === 'opted_out' ? new Date() : null } })
-        : await db.communicationConsent.create({ data: { tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId, channel: input.channel, status: input.status, source: input.source, revokedAt: input.status === 'opted_out' ? new Date() : null } });
-      await audit(request, { action: 'consent.updated', resource: 'communicationConsent', resourceId: row.id, metadata: { channel: input.channel, status: input.status } });
-      return reply.code(201).send(row);
+      if (input.status === 'unknown') throw app.httpErrors.badRequest('Marketing consent must be an explicit grant or revocation');
+      const granting = input.status === 'opted_in';
+      if (granting && (input.purpose !== 'MARKETING' || !input.policyVersion || !input.disclosureTextHash
+        || !input.evidenceReference || !input.captureMethod || !input.evidenceSource || !input.jurisdiction)) {
+        throw app.httpErrors.badRequest('Marketing opt-in requires purpose, policyVersion, disclosureTextHash, evidenceReference, captureMethod, evidenceSource, and jurisdiction');
+      }
+      if (granting && !['written', 'import_verified'].includes(input.captureMethod!)) {
+        throw app.httpErrors.badRequest('Marketing opt-in must be written or a verified import');
+      }
+      if (granting && VOICE_SOURCE_BY_METHOD[input.captureMethod!] !== input.evidenceSource) {
+        throw app.httpErrors.badRequest('Marketing evidence source is incompatible with captureMethod');
+      }
+      if (granting && input.captureMethod === 'import_verified' && !['OWNER', 'ADMIN'].includes(request.auth.role)) {
+        throw app.httpErrors.forbidden('Verified consent imports require OWNER or ADMIN review');
+      }
+      const occurredAt = input.occurredAt ?? new Date();
+      if (occurredAt > new Date(Date.now() + 5 * 60_000) || (input.expiresAt && input.expiresAt <= occurredAt)) {
+        throw app.httpErrors.badRequest('Marketing evidence timestamps are invalid');
+      }
+      const result = await runWithTenantContext(request.auth.tenantId, async tx => {
+        const identityExists = input.patientId
+          ? await tx.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null } })
+          : await tx.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId } });
+        if (identityExists !== 1) throw app.httpErrors.notFound('Consent identity not found in this tenant');
+        const evidence = await tx.campaignConsentEvidenceEvent.create({ data: {
+          tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
+          channel: input.channel, purpose: 'MARKETING', granted: granting,
+          policyVersion: granting ? input.policyVersion : null,
+          disclosureTextHash: granting ? input.disclosureTextHash : null,
+          evidenceReference: granting ? input.evidenceReference : null,
+          captureMethod: granting ? input.captureMethod! : 'revocation_request',
+          source: granting ? input.evidenceSource! : 'patient_request',
+          actorUserId: request.auth.userId, jurisdiction: granting ? input.jurisdiction : null,
+          occurredAt, expiresAt: granting ? input.expiresAt : null,
+        } });
+        const existing = await tx.communicationConsent.findFirst({ where: {
+          tenantId: request.auth.tenantId, patientId: input.patientId ?? null,
+          leadId: input.leadId ?? null, channel: input.channel,
+        } });
+        const consentData = {
+          status: input.status, source: evidence.source, capturedAt: occurredAt,
+          revokedAt: granting ? null : occurredAt,
+          metadata: { evidenceEventId: evidence.id, purpose: 'MARKETING', policyVersion: evidence.policyVersion },
+        };
+        const row = existing
+          ? await tx.communicationConsent.update({ where: { id: existing.id }, data: consentData })
+          : await tx.communicationConsent.create({ data: {
+            tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
+            channel: input.channel, ...consentData,
+          } });
+        await tx.auditEvent.create({ data: {
+          tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+          action: granting ? 'consent.marketing_granted' : 'consent.marketing_revoked',
+          resource: 'campaignConsentEvidenceEvent', resourceId: evidence.id,
+          requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+          metadata: { channel: input.channel, policyVersion: evidence.policyVersion, captureMethod: evidence.captureMethod },
+        } });
+        return { consent: row, evidenceId: evidence.id };
+      });
+      return reply.code(201).send(result);
     }
 
     if (input.status === 'unknown') throw app.httpErrors.badRequest('Voice evidence must be an explicit grant or revocation');
+    if (!voicePurpose.safeParse(input.purpose).success) throw app.httpErrors.badRequest('Voice evidence requires a supported voice purpose');
     if (!input.purpose || !input.policyVersion || !input.disclosureTextHash || !input.evidenceReference || !input.captureMethod || !input.evidenceSource || !input.jurisdiction) {
       throw app.httpErrors.badRequest('Voice evidence requires purpose, policyVersion, disclosureTextHash, evidenceReference, captureMethod, evidenceSource, and jurisdiction');
     }
@@ -485,9 +784,24 @@ export const crmRoutes: FastifyPluginAsync = async app => {
 
   app.post('/suppressions', { preHandler: writeRoles }, async (request, reply) => {
     const input = z.object({ patientId: uuid.optional(), leadId: uuid.optional(), channel: channelEnum, reason: z.string().min(2).max(240) }).parse(request.body);
-    if (!input.patientId && !input.leadId) throw app.httpErrors.badRequest('patientId or leadId required');
-    const row = await db.campaignSuppression.create({ data: { tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId, channel: input.channel, reason: input.reason, active: true } });
-    await audit(request, { action: 'suppression.created', resource: 'campaignSuppression', resourceId: row.id, metadata: { channel: input.channel } });
+    if (Boolean(input.patientId) === Boolean(input.leadId)) throw app.httpErrors.badRequest('Exactly one patientId or leadId is required');
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const identityExists = input.patientId
+        ? await tx.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null } })
+        : await tx.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId } });
+      if (identityExists !== 1) throw app.httpErrors.notFound('Suppression identity not found in this tenant');
+      const suppression = await tx.campaignSuppression.create({ data: {
+        tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
+        channel: input.channel, reason: input.reason, active: true,
+      } });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'suppression.created', resource: 'campaignSuppression', resourceId: suppression.id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { channel: input.channel },
+      } });
+      return suppression;
+    });
     return reply.code(201).send(row);
   });
 };
@@ -504,7 +818,146 @@ function verifyCampaignSignature(rawBody: Buffer | undefined, header: string | u
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+const CAMPAIGN_INBOUND_SIGNATURE_TOLERANCE_SECONDS = 5 * 60;
+
+function verifyCampaignInboundSignature(rawBody: Buffer | undefined, timestampHeader: string | undefined, signatureHeader: string | undefined, secret: string): boolean {
+  if (!rawBody || !timestampHeader || !signatureHeader || !/^\d{10}$/.test(timestampHeader) || !/^[0-9a-f]{64}$/i.test(signatureHeader)) return false;
+  const timestamp = Number(timestampHeader);
+  if (!Number.isSafeInteger(timestamp) || Math.abs(Date.now() / 1000 - timestamp) > CAMPAIGN_INBOUND_SIGNATURE_TOLERANCE_SECONDS) return false;
+  const expected = createHmac('sha256', secret).update(`${timestampHeader}.`).update(rawBody).digest('hex');
+  const actualBuffer = Buffer.from(signatureHeader.toLowerCase());
+  const expectedBuffer = Buffer.from(expected);
+  return actualBuffer.length === expectedBuffer.length && timingSafeEqual(actualBuffer, expectedBuffer);
+}
+
+function verifyTwilioSignature(params: Record<string, string>, signatureHeader: string | undefined): boolean {
+  if (!signatureHeader || !env.TWILIO_AUTH_TOKEN || !env.PUBLIC_API_URL) return false;
+  const webhookUrl = new URL('/v1/crm/webhooks/inbound/twilio', env.PUBLIC_API_URL).toString();
+  const signed = Object.keys(params).sort().reduce((value, key) => `${value}${key}${params[key]}`, webhookUrl);
+  const expected = createHmac('sha1', env.TWILIO_AUTH_TOKEN).update(signed).digest('base64');
+  const expectedBuffer = Buffer.from(expected);
+  const actualBuffer = Buffer.from(signatureHeader);
+  return expectedBuffer.length === actualBuffer.length && timingSafeEqual(expectedBuffer, actualBuffer);
+}
+
 export const crmWebhookRoutes: FastifyPluginAsync = async app => {
+  app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'buffer' }, (request, body, done) => {
+    const raw = body as Buffer;
+    request.rawBody = raw;
+    try {
+      const params = new URLSearchParams(raw.toString('utf8'));
+      const parsed: Record<string, string> = Object.create(null) as Record<string, string>;
+      for (const [key, value] of params.entries()) {
+        if (Object.hasOwn(parsed, key)) return done(app.httpErrors.badRequest('Duplicate form field'), undefined);
+        parsed[key] = value;
+      }
+      done(null, parsed);
+    } catch {
+      done(app.httpErrors.badRequest('Invalid form body'), undefined);
+    }
+  });
+
+  // Ambiguous legacy ingress is intentionally blocked. Integrators must choose
+  // the native Twilio contract or the explicitly controlled gateway contract.
+  app.post('/webhooks/inbound', async (_request, reply) => reply.code(501).send({
+    error: 'DIRECT_PROVIDER_INBOUND_NOT_SUPPORTED',
+    supportedIngress: ['/v1/crm/webhooks/inbound/twilio', '/v1/crm/webhooks/inbound-gateway'],
+  }));
+
+  // Native Twilio Messaging webhook: classic URL + sorted form-parameter
+  // HMAC-SHA1 contract, using a configured canonical public URL (never Host or
+  // forwarded headers). MessageSid supplies provider-scoped replay protection.
+  app.post('/webhooks/inbound/twilio', async (request, reply) => {
+    const fields = z.object({
+      AccountSid: z.string().regex(/^AC[a-zA-Z0-9]{16,64}$/),
+      MessageSid: z.string().regex(/^SM[a-zA-Z0-9]{16,64}$/),
+      To: z.string().trim().min(3).max(320),
+      From: z.string().trim().min(3).max(320),
+      Body: z.string().max(4000),
+      OptOutType: z.enum(['STOP', 'START', 'HELP']).optional(),
+    }).passthrough().safeParse(request.body ?? {});
+    const signatureRaw = request.headers['x-twilio-signature'];
+    const signature = Array.isArray(signatureRaw) ? signatureRaw[0] : signatureRaw;
+    if (!fields.success || !verifyTwilioSignature(request.body as Record<string, string>, signature)) {
+      request.log.warn({ ip: request.ip }, 'Twilio inbound webhook signature verification failed');
+      return reply.code(401).send({ error: 'INVALID_TWILIO_SIGNATURE' });
+    }
+    if (!env.TWILIO_ACCOUNT_SID || fields.data.AccountSid !== env.TWILIO_ACCOUNT_SID) {
+      return reply.code(401).send({ error: 'TWILIO_ACCOUNT_MISMATCH' });
+    }
+    const inboundDestination = toE164(fields.data.To);
+    const sender = toE164(fields.data.From);
+    if (!isValidE164(inboundDestination) || !isValidE164(sender)) return reply.code(400).send({ error: 'INVALID_DESTINATION' });
+    const lookupKey = campaignProviderIngressLookupKey('twilio', fields.data.AccountSid, inboundDestination);
+    const resolved = await resolveIngressTenant('campaign_provider_ingress', lookupKey);
+    if (!resolved) return reply.code(200).type('text/xml; charset=utf-8').header('cache-control', 'no-store')
+      .send('<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
+    enterTenantContext({ tenantId: resolved.tenantId, actorId: `webhook:campaign-inbound:${resolved.resourceId}`, actorRole: 'WEBHOOK', source: 'webhook', requestId: request.id });
+    await processCampaignInboundEvent({
+      tenantId: resolved.tenantId,
+      ingressMappingId: resolved.resourceId,
+      payload: {
+        provider: 'twilio', providerAccountId: fields.data.AccountSid, eventId: fields.data.MessageSid,
+        to: inboundDestination, from: sender, body: fields.data.Body, providerOptOutType: fields.data.OptOutType,
+      },
+      payloadHash: hashInboundPayload(request.rawBody!),
+      requestId: request.id,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'],
+    });
+    return reply.code(200).type('text/xml; charset=utf-8').header('cache-control', 'no-store')
+      .send('<?xml version="1.0" encoding="UTF-8"?><Response></Response>');
+  });
+
+  app.post('/webhooks/inbound-gateway', async (request, reply) => {
+    if (!env.CAMPAIGN_WEBHOOK_SECRET) {
+      return reply.code(env.NODE_ENV === 'production' ? 503 : 501).send({ error: 'WEBHOOK_NOT_CONFIGURED' });
+    }
+    const signatureRaw = request.headers['x-provider-signature'];
+    const timestampRaw = request.headers['x-provider-timestamp'];
+    const signature = Array.isArray(signatureRaw) ? signatureRaw[0] : signatureRaw;
+    const timestamp = Array.isArray(timestampRaw) ? timestampRaw[0] : timestampRaw;
+    // Authentication precedes parsing, mapping lookup, and tenant context.
+    if (!verifyCampaignInboundSignature(request.rawBody, timestamp, signature, env.CAMPAIGN_WEBHOOK_SECRET)) {
+      request.log.warn({ ip: request.ip }, 'Campaign inbound webhook signature verification failed');
+      return reply.code(401).send({ error: 'INVALID_SIGNATURE' });
+    }
+    const event = z.object({
+      provider: z.literal('internal_hmac_gateway'),
+      providerAccountId: z.string().trim().min(1).max(160),
+      eventId: z.string().trim().min(1).max(200),
+      to: z.string().trim().min(3).max(320),
+      from: z.string().trim().min(3).max(320),
+      body: z.string().max(4000),
+      occurredAt: z.coerce.date().optional(),
+    }).safeParse(request.body ?? {});
+    if (!event.success) return reply.code(400).send({ error: 'INVALID_EVENT' });
+    const inboundDestination = toE164(event.data.to);
+    const sender = toE164(event.data.from);
+    if (!isValidE164(inboundDestination) || !isValidE164(sender)) return reply.code(400).send({ error: 'INVALID_DESTINATION' });
+    const lookupKey = campaignProviderIngressLookupKey(event.data.provider, event.data.providerAccountId, inboundDestination);
+    const resolved = await resolveIngressTenant('campaign_provider_ingress', lookupKey);
+    if (!resolved) return reply.code(202).send({ received: true, matched: false });
+    enterTenantContext({ tenantId: resolved.tenantId, actorId: `webhook:campaign-inbound:${resolved.resourceId}`, actorRole: 'WEBHOOK', source: 'webhook', requestId: request.id });
+    try {
+      const result = await processCampaignInboundEvent({
+        tenantId: resolved.tenantId,
+        ingressMappingId: resolved.resourceId,
+        payload: { ...event.data, to: inboundDestination, from: sender },
+        payloadHash: hashInboundPayload(request.rawBody!),
+        requestId: request.id,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+      });
+      return reply.code(200).send({ received: true, ...result });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'campaign_inbound_mapping_mismatch') {
+        return reply.code(202).send({ received: true, matched: false });
+      }
+      throw error;
+    }
+  });
+
   app.post('/webhooks/delivery', async (request, reply) => {
     // No provider integrated → acknowledge without mutating any state.
     if (!env.CAMPAIGN_WEBHOOK_SECRET) {
