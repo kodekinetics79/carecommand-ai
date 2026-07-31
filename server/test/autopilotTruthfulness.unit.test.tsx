@@ -21,7 +21,7 @@ const capability = (executable: boolean) => ({
 });
 
 const dispatch = (
-  state: 'not_approved' | 'pending_dispatch' | 'queued' | 'executed' | 'failed' = 'not_approved',
+  state: 'not_approved' | 'pending_dispatch' | 'queued' | 'dispatch_failed' | 'executed' | 'failed' = 'not_approved',
   available = true,
 ) => ({
   state,
@@ -32,7 +32,7 @@ const dispatch = (
         mode: 'manual_retry_required' as const,
         reason: 'Background execution is disabled. The approved action is retained for later dispatch.',
       },
-  canRetry: state === 'pending_dispatch' || state === 'queued' ? available : false,
+  canRetry: state === 'pending_dispatch' || state === 'queued' || state === 'dispatch_failed' ? available : false,
 });
 
 const playbook = {
@@ -52,9 +52,14 @@ const unsupported = {
   reviewedAt: null, playbook: { key: 'recall', name: 'Recall' }, executionCapability: capability(false), dispatch: dispatch(),
 };
 
-function mockReads(options?: { approveFailsAfterCommit?: boolean; initialApproved?: boolean; dispatchAvailable?: boolean }) {
+function mockReads(options?: {
+  approveFailsAfterCommit?: boolean;
+  initialApproved?: boolean;
+  initialDispatchState?: 'pending_dispatch' | 'queued' | 'dispatch_failed';
+  dispatchAvailable?: boolean;
+}) {
   let approved = options?.initialApproved ?? false;
-  let dispatchState: 'pending_dispatch' | 'queued' = 'pending_dispatch';
+  let dispatchState: 'pending_dispatch' | 'queued' | 'dispatch_failed' = options?.initialDispatchState ?? 'pending_dispatch';
   const dispatchAvailable = options?.dispatchAvailable ?? true;
   apiMock.mockImplementation(async (url: string) => {
     if (url === '/v1/autopilot/playbooks') return [playbook];
@@ -139,6 +144,15 @@ describe('rendered Autopilot truthfulness and execution controls', () => {
     expect(await screen.findByText('Approved · Pending dispatch')).toBeTruthy();
     expect(screen.getByText(/background execution is disabled/i)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Retry dispatch/i })).toBeNull();
+    expect(screen.queryByText('Queued')).toBeNull();
+  });
+
+  it('renders a reconciled terminal dispatch failure as retry required, never queued', async () => {
+    mockReads({ initialApproved: true, initialDispatchState: 'dispatch_failed' });
+    render(<MemoryRouter><Autopilot /></MemoryRouter>);
+
+    expect(await screen.findByText('Retry required')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Retry dispatch/i })).toBeTruthy();
     expect(screen.queryByText('Queued')).toBeNull();
   });
 

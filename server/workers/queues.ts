@@ -7,6 +7,7 @@ import { getAutopilotDispatchCapability } from '../modules/autopilot/dispatch';
 export interface AutopilotExecutionJob {
   approvalId: string;
   tenantId: string;
+  dispatchAttemptId?: string;
   // W3C trace context captured at enqueue so the worker's span is a child of
   // the request that triggered it (one trace_id spans request → job → worker).
   _otel?: TraceCarrier;
@@ -65,17 +66,18 @@ export async function enqueueAutopilotExecution(data: AutopilotExecutionJob) {
       // BullMQ add() alone returns a retained terminal job without re-running
       // it. Explicit retry is safe because the database handler is locked and
       // idempotent, and /dispatch accepts only still-APPROVED rows.
+      await existing.updateData({ ...data, _otel: data._otel ?? currentTraceCarrier() });
       await existing.retry(existingState);
-      return { state: 'queued' as const, jobId, retriedFrom: existingState };
+      return { state: 'queued' as const, jobId, dispatchAttemptId: data.dispatchAttemptId, retriedFrom: existingState };
     }
-    return { state: 'queued' as const, jobId, existingState };
+    return { state: 'queued' as const, jobId, dispatchAttemptId: existing.data.dispatchAttemptId, existingState };
   }
   await autopilotQueue.add(
     'execute-approved-action',
     { ...data, _otel: data._otel ?? currentTraceCarrier() },
     { jobId },
   );
-  return { state: 'queued' as const, jobId };
+  return { state: 'queued' as const, jobId, dispatchAttemptId: data.dispatchAttemptId };
 }
 
 // ---- Compliance maintenance queue -----------------------------------------

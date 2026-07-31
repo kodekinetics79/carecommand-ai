@@ -2,10 +2,10 @@ import 'dotenv/config';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { Worker } from 'bullmq';
-import { Worker as BullWorker } from 'bullmq';
 import { fixtureDb as db } from './helpers/fixtureDb';
+import { reconcileAutopilotDispatchFailure, recordAutopilotDispatchQueued } from '../modules/autopilot/dispatch';
 import { createAutopilotWorker } from '../workers/autopilot.worker';
-import { autopilotQueue, enqueueAutopilotExecution, redisConnection } from '../workers/queues';
+import { autopilotQueue, enqueueAutopilotExecution } from '../workers/queues';
 
 // Proves the background worker actually CONSUMES an enqueued job end-to-end
 // (real Redis + Postgres, no queue mock): an allowlisted APPROVED action creates
@@ -13,6 +13,7 @@ import { autopilotQueue, enqueueAutopilotExecution, redisConnection } from '../w
 
 let worker: Worker;
 const tenantIds: string[] = [];
+const cleanupFaults: Array<() => Promise<void>> = [];
 
 beforeAll(() => {
   worker = createAutopilotWorker();
@@ -20,6 +21,7 @@ beforeAll(() => {
 
 afterAll(async () => {
   await worker.close();
+  for (const remove of cleanupFaults.splice(0)) await remove().catch(() => {});
   for (const id of tenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await db.$disconnect();
 });
@@ -69,32 +71,125 @@ describe('worker runtime — queues are actually drained', () => {
     expect(audit?.metadata).toMatchObject({ domainResource: 'staffTask', domainResourceId: task?.id });
   }, 20_000);
 
-  it('explicitly retries a retained terminal failed BullMQ job with the stable approval job ID', async () => {
-    await worker.close();
-    const approvalId = randomUUID();
+  it('reconciles a terminal worker failure, retries it, and protects later execution evidence', async () => {
     const tenantId = randomUUID();
-    const jobId = `autopilot-approval-${approvalId}`;
+    tenantIds.push(tenantId);
+    await db.tenant.create({ data: { id: tenantId, name: `wf-${tenantId.slice(0, 6)}`, slug: `wf-${tenantId.slice(0, 8)}` } });
+    const reviewer = await db.user.create({ data: {
+      tenantId, email: `reviewer-${tenantId.slice(0, 8)}@failure.test`, displayName: 'Reviewer', role: 'ADMIN', active: true,
+    } });
+    const playbook = await db.autopilotPlaybook.create({ data: {
+      tenantId, key: 'staff-task', name: 'Staff task', description: 'failure test', config: {},
+    } });
+    const approval = await db.autopilotApproval.create({ data: {
+      tenantId, playbookId: playbook.id, title: 'Terminal failure task', reason: 'test', confidence: 90,
+      status: 'APPROVED', reviewedById: reviewer.id, reviewedAt: new Date(),
+      payload: {
+        actionType: 'CREATE_STAFF_TASK', task: { title: 'Retry terminal failure', priority: 'HIGH' },
+        dispatch: { state: 'queued', recordedAt: new Date().toISOString() },
+      },
+    } });
+    const approvalId = approval.id;
+    const jobId = `autopilot-approval-${approval.id}`;
+    const failedAttemptId = randomUUID();
+    await db.autopilotApproval.update({
+      where: { id: approval.id },
+      data: { payload: {
+        actionType: 'CREATE_STAFF_TASK', task: { title: 'Retry terminal failure', priority: 'HIGH' },
+        dispatch: { state: 'queued', attemptId: failedAttemptId, recordedAt: new Date().toISOString() },
+      } },
+    });
+    const suffix = randomUUID().replaceAll('-', '');
+    const functionName = `test_worker_terminal_${suffix}`;
+    const triggerName = `${functionName}_trg`;
+    await db.$executeRawUnsafe(`
+      CREATE FUNCTION public."${functionName}"() RETURNS trigger LANGUAGE plpgsql AS $fn$
+      BEGIN
+        IF NEW."tenantId" = '${tenantId}'::uuid AND NEW.action = 'autopilot.approval.executed' THEN
+          RAISE EXCEPTION 'injected terminal execution failure';
+        END IF;
+        RETURN NEW;
+      END $fn$
+    `);
+    await db.$executeRawUnsafe(`CREATE TRIGGER "${triggerName}" BEFORE INSERT ON public."AuditEvent" FOR EACH ROW EXECUTE FUNCTION public."${functionName}"()`);
+    const removeFault = async () => {
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}" ON public."AuditEvent"`);
+      await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS public."${functionName}"()`);
+    };
+    cleanupFaults.push(removeFault);
+
     const failedJob = await autopilotQueue.add(
       'execute-approved-action',
-      { approvalId, tenantId },
+      { approvalId, tenantId, dispatchAttemptId: failedAttemptId },
       { jobId, attempts: 1, removeOnFail: false },
     );
-    const failingWorker = new BullWorker(
-      'autopilot-execution',
-      async () => { throw new Error('injected terminal queue failure'); },
-      { connection: redisConnection },
-    );
-    try {
-      await waitFor(async () => (await failedJob.getState()) === 'failed' ? failedJob : null);
-    } finally {
-      await failingWorker.close();
-    }
+    await waitFor(async () => (await failedJob.getState()) === 'failed' ? failedJob : null);
+    const reconciled = await waitFor(async () => {
+      const row = await db.autopilotApproval.findUnique({ where: { id: approval.id } });
+      const payload = row?.payload as { dispatch?: { state?: string } } | null;
+      return payload?.dispatch?.state === 'dispatch_failed' ? row : null;
+    });
+    expect(reconciled.status).toBe('APPROVED');
+    expect(reconciled.payload).toMatchObject({
+      dispatch: {
+        state: 'dispatch_failed', attemptId: failedAttemptId,
+        failureCode: 'worker_terminal_failure', jobId, attempts: 1,
+      },
+    });
+    expect(await db.staffTask.count({ where: { tenantId } })).toBe(0);
+    expect(await db.auditEvent.count({ where: {
+      tenantId, action: 'autopilot.approval.dispatchFailed', resourceId: approval.id,
+    } })).toBe(1);
+    await removeFault(); cleanupFaults.pop();
 
-    const result = await enqueueAutopilotExecution({ approvalId, tenantId });
-    expect(result).toMatchObject({ state: 'queued', jobId, retriedFrom: 'failed' });
-    const recovered = await autopilotQueue.getJob(jobId);
-    expect(await recovered?.getState()).toBe('waiting');
-    await recovered?.remove();
+    // Pause consumption so a delayed failure callback from the old generation
+    // can be raced deterministically against a newer queued generation.
+    await worker.close();
+    const retryAttemptId = randomUUID();
+    await db.autopilotApproval.update({
+      where: { id: approval.id },
+      data: { payload: {
+        actionType: 'CREATE_STAFF_TASK', task: { title: 'Retry terminal failure', priority: 'HIGH' },
+        dispatch: { state: 'pending_dispatch', attemptId: retryAttemptId, recordedAt: new Date().toISOString() },
+      } },
+    });
+    const result = await enqueueAutopilotExecution({ approvalId, tenantId, dispatchAttemptId: retryAttemptId });
+    expect(result).toMatchObject({
+      state: 'queued', jobId, dispatchAttemptId: retryAttemptId, retriedFrom: 'failed',
+    });
+    expect(await recordAutopilotDispatchQueued({
+      approvalId, tenantId, jobId, dispatchAttemptId: retryAttemptId,
+    })).toMatchObject({ outcome: 'recorded' });
+    expect(await reconcileAutopilotDispatchFailure({
+      approvalId, tenantId, code: 'worker_terminal_failure', jobId,
+      dispatchAttemptId: failedAttemptId, attempts: 1,
+    })).toMatchObject({ outcome: 'stale' });
+    const stillQueued = await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } });
+    expect(stillQueued).toMatchObject({ status: 'APPROVED', payload: {
+      dispatch: { state: 'queued', attemptId: retryAttemptId },
+    } });
+
     worker = createAutopilotWorker();
+    await waitFor(async () => {
+      const row = await db.autopilotApproval.findUnique({ where: { id: approval.id }, select: { status: true } });
+      return row?.status === 'EXECUTED' ? row : null;
+    });
+    expect(await db.staffTask.count({ where: { tenantId } })).toBe(1);
+    expect(await db.auditEvent.count({ where: {
+      tenantId, action: 'autopilot.approval.executed', resourceId: approval.id,
+    } })).toBe(1);
+
+    // A late terminal event must never regress committed execution evidence.
+    expect(await reconcileAutopilotDispatchFailure({
+      approvalId, tenantId, code: 'worker_terminal_failure', jobId,
+      dispatchAttemptId: retryAttemptId, attempts: 1,
+    })).toMatchObject({ outcome: 'noop' });
+    expect((await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } })).status).toBe('EXECUTED');
+    expect(await db.auditEvent.count({ where: {
+      tenantId, action: 'autopilot.approval.dispatchFailed', resourceId: approval.id,
+    } })).toBe(1);
+    const recovered = await autopilotQueue.getJob(jobId);
+    await waitFor(async () => (await recovered?.getState()) === 'completed' ? recovered ?? null : null);
+    await recovered?.remove();
   }, 20_000);
 });

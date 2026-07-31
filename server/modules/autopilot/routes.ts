@@ -1,16 +1,28 @@
 import type { FastifyPluginAsync } from 'fastify';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
 import { requireRoles } from '../../plugins/roles';
 import { enqueueAutopilotExecution } from '../../workers/queues';
-import { getAutopilotDispatchCapability } from './dispatch';
+import {
+  getAutopilotDispatchCapability,
+  reconcileAutopilotDispatchFailure,
+  recordAutopilotDispatchQueued,
+} from './dispatch';
 import { authorizeAutopilotStaffTask, inspectAutopilotAction, parseAutopilotStaffTaskAction } from './execution';
 
 function payloadRecord(payload: Prisma.JsonValue): Record<string, Prisma.JsonValue> {
   return payload && typeof payload === 'object' && !Array.isArray(payload)
     ? payload as Record<string, Prisma.JsonValue>
+    : {};
+}
+
+function dispatchRecord(payload: Prisma.JsonValue): Record<string, Prisma.JsonValue> {
+  const dispatch = payloadRecord(payload).dispatch;
+  return dispatch && typeof dispatch === 'object' && !Array.isArray(dispatch)
+    ? dispatch as Record<string, Prisma.JsonValue>
     : {};
 }
 
@@ -28,6 +40,7 @@ function presentApproval<T extends { status: string; payload: Prisma.JsonValue }
     : null;
   const state = row.status === 'EXECUTED' ? 'executed'
     : row.status === 'FAILED' ? 'failed'
+      : row.status === 'APPROVED' && persistedState === 'dispatch_failed' ? 'dispatch_failed'
       : row.status === 'APPROVED' && persistedState === 'queued' ? 'queued'
         : row.status === 'APPROVED' ? 'pending_dispatch'
           : row.status === 'PENDING' ? 'not_approved'
@@ -38,30 +51,55 @@ function presentApproval<T extends { status: string; payload: Prisma.JsonValue }
     dispatch: {
       state,
       capability,
-      canRetry: row.status === 'APPROVED' && capability.available,
+      canRetry: row.status === 'APPROVED' && state !== 'queued' && capability.available,
     },
   };
 }
 
 async function dispatchApprovedAction(approval: { id: string; tenantId: string; payload: Prisma.JsonValue }) {
+  const dispatch = payloadRecord(approval.payload).dispatch;
+  const dispatchAttemptId = dispatch && typeof dispatch === 'object' && !Array.isArray(dispatch)
+    ? (dispatch as Record<string, Prisma.JsonValue>).attemptId
+    : undefined;
+  const boundAttemptId = typeof dispatchAttemptId === 'string' ? dispatchAttemptId : undefined;
   try {
-    const result = await enqueueAutopilotExecution({ approvalId: approval.id, tenantId: approval.tenantId });
+    const result = await enqueueAutopilotExecution({
+      approvalId: approval.id, tenantId: approval.tenantId, dispatchAttemptId: boundAttemptId,
+    });
     if (result.state === 'disabled') return result;
     try {
       // The APPROVED row is the durable outbox. This marker is evidence that
       // BullMQ accepted the fixed-ID job, but failure to persist it does not
       // undo approval or turn an otherwise successful request into an error.
-      await db.autopilotApproval.updateMany({
-        where: { id: approval.id, tenantId: approval.tenantId, status: 'APPROVED' },
-        data: { payload: withDispatchState(approval.payload, 'queued', { jobId: result.jobId }) },
+      const marker = await recordAutopilotDispatchQueued({
+        approvalId: approval.id,
+        tenantId: approval.tenantId,
+        jobId: result.jobId,
+        dispatchAttemptId: result.dispatchAttemptId,
       });
+      if (marker.outcome === 'stale') return { ...result, markerPersisted: false as const };
     } catch {
       return { ...result, markerPersisted: false as const };
     }
     return { ...result, markerPersisted: true as const };
   } catch {
+    let failurePersisted = false;
+    try {
+      const reconciliation = await reconcileAutopilotDispatchFailure({
+        approvalId: approval.id,
+        tenantId: approval.tenantId,
+        code: 'enqueue_failed',
+        dispatchAttemptId: boundAttemptId,
+      });
+      failurePersisted = reconciliation.outcome === 'reconciled' || reconciliation.outcome === 'already_reconciled';
+    } catch {
+      // The response below still overrides a stale queued presentation. A
+      // later authorized retry can reconcile once the database is available.
+    }
     return {
       state: 'failed' as const,
+      failureCode: 'enqueue_failed' as const,
+      failurePersisted,
       reason: 'Background dispatch could not be confirmed. The approved action remains available for retry.',
     };
   }
@@ -92,6 +130,7 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
 
   app.post('/approvals/:id/approve', { preHandler: requireRoles('OWNER', 'ADMIN', 'MANAGER') }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const dispatchAttemptId = randomUUID();
     const approval = await db.$transaction(async transaction => {
       const existing = await transaction.autopilotApproval.findFirst({
         where: { id, tenantId: request.auth.tenantId, status: 'PENDING' },
@@ -117,7 +156,7 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
         where: { id, tenantId: request.auth.tenantId, status: 'PENDING' },
         data: {
           status: 'APPROVED', reviewedById: request.auth.userId, reviewedAt,
-          payload: withDispatchState(existing.payload, 'pending_dispatch'),
+          payload: withDispatchState(existing.payload, 'pending_dispatch', { attemptId: dispatchAttemptId }),
         },
       });
       if (updated.count === 0) throw app.httpErrors.conflict('Approval is no longer pending');
@@ -132,7 +171,7 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
         requestId: request.id,
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'],
-        metadata: { dispatchState: 'pending_dispatch' },
+        metadata: { dispatchState: 'pending_dispatch', dispatchAttemptId },
       } });
       return transaction.autopilotApproval.findUniqueOrThrow({ where: { id } });
     });
@@ -141,23 +180,39 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
       where: { id: approval.id, tenantId: request.auth.tenantId },
     }).catch(() => null) ?? approval;
     const presented = presentApproval(refreshed);
-    return reply.code(dispatchAttempt.state === 'queued' ? 200 : 202).send({
+    return reply.code(dispatchAttempt.state === 'queued' && presented.dispatch.state !== 'dispatch_failed' ? 200 : 202).send({
       ...presented,
-      dispatch: dispatchAttempt.state === 'queued'
+      dispatch: presented.status !== 'APPROVED' || presented.dispatch.state === 'dispatch_failed' ? presented.dispatch
+        : dispatchAttempt.state === 'queued'
         ? { ...presented.dispatch, state: 'queued' as const }
-        : presented.dispatch,
+        : dispatchAttempt.state === 'failed'
+          ? { ...presented.dispatch, state: 'dispatch_failed' as const, canRetry: presented.dispatch.capability.available }
+          : presented.dispatch,
       dispatchAttempt,
     });
   });
 
   app.post('/approvals/:id/dispatch', { preHandler: requireRoles('OWNER', 'ADMIN', 'MANAGER') }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const requestedDispatchAttemptId = randomUUID();
     const approval = await db.$transaction(async transaction => {
+      await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'autopilot:' + id}, 0))`;
       const existing = await transaction.autopilotApproval.findFirst({
         where: { id, tenantId: request.auth.tenantId, status: 'APPROVED' },
         include: { playbook: { select: { key: true } } },
       });
       if (!existing) throw app.httpErrors.conflict('Only an approved, unexecuted action can be dispatched');
+      const priorDispatch = dispatchRecord(existing.payload);
+      if (priorDispatch.state === 'queued') {
+        throw app.httpErrors.conflict('This approved action is already queued for execution');
+      }
+      // A missing queued marker can leave the durable row pending while the
+      // fixed-ID Bull job is already waiting or active. Reuse that generation
+      // so the existing job and all late failure events remain reconcilable.
+      const persistedAttemptId = priorDispatch.state === 'pending_dispatch' && typeof priorDispatch.attemptId === 'string'
+        ? priorDispatch.attemptId
+        : null;
+      const dispatchAttemptId = persistedAttemptId ?? requestedDispatchAttemptId;
       const capability = inspectAutopilotAction(existing.playbook.key, existing.payload);
       const action = parseAutopilotStaffTaskAction(existing.payload);
       if (!capability.executable || !action) throw app.httpErrors.badRequest(capability.reason ?? 'This action cannot be dispatched');
@@ -183,9 +238,21 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
         requestId: request.id,
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'],
-        metadata: { priorDispatchState: payloadRecord(existing.payload).dispatch ?? null },
+        metadata: {
+          priorDispatchState: payloadRecord(existing.payload).dispatch ?? null,
+          dispatchAttemptId,
+          reusedPendingDispatchAttempt: persistedAttemptId !== null,
+        },
       } });
-      return existing;
+      const rebound = await transaction.autopilotApproval.updateMany({
+        where: { id: existing.id, tenantId: request.auth.tenantId, status: 'APPROVED' },
+        data: { payload: withDispatchState(existing.payload, 'pending_dispatch', { attemptId: dispatchAttemptId }) },
+      });
+      if (rebound.count === 0) throw app.httpErrors.conflict('Approval changed while dispatch was requested');
+      return transaction.autopilotApproval.findFirstOrThrow({
+        where: { id: existing.id, tenantId: request.auth.tenantId, status: 'APPROVED' },
+        include: { playbook: { select: { key: true } } },
+      });
     });
     const dispatchAttempt = await dispatchApprovedAction(approval);
     const refreshed = await db.autopilotApproval.findFirst({
@@ -196,11 +263,14 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
       ...refreshed,
       executionCapability: inspectAutopilotAction(refreshed.playbook.key, refreshed.payload),
     });
-    return reply.code(dispatchAttempt.state === 'queued' ? 200 : 202).send({
+    return reply.code(dispatchAttempt.state === 'queued' && presented.dispatch.state !== 'dispatch_failed' ? 200 : 202).send({
       ...presented,
-      dispatch: dispatchAttempt.state === 'queued'
+      dispatch: presented.status !== 'APPROVED' || presented.dispatch.state === 'dispatch_failed' ? presented.dispatch
+        : dispatchAttempt.state === 'queued'
         ? { ...presented.dispatch, state: 'queued' as const }
-        : presented.dispatch,
+        : dispatchAttempt.state === 'failed'
+          ? { ...presented.dispatch, state: 'dispatch_failed' as const, canRetry: presented.dispatch.capability.available }
+          : presented.dispatch,
       dispatchAttempt,
     });
   });

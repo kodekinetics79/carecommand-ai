@@ -4,7 +4,9 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const queueMocks = vi.hoisted(() => ({
-  enqueue: vi.fn(async () => ({ state: 'queued' as const, jobId: 'autopilot-test-job' })),
+  enqueue: vi.fn(async (data: { dispatchAttemptId?: string }) => ({
+    state: 'queued' as const, jobId: 'autopilot-test-job', dispatchAttemptId: data.dispatchAttemptId,
+  })),
   available: true,
 }));
 vi.mock('../workers/queues', () => ({
@@ -16,14 +18,19 @@ vi.mock('../workers/queues', () => ({
   campaignQueue: { add: async () => undefined },
   registerCampaignSchedules: async () => undefined,
 }));
-vi.mock('../modules/autopilot/dispatch', () => ({
-  getAutopilotDispatchCapability: () => queueMocks.available
-    ? { available: true, mode: 'background_queue', reason: null }
-    : { available: false, mode: 'manual_retry_required', reason: 'Background execution is disabled for this deployment.' },
-}));
+vi.mock('../modules/autopilot/dispatch', async () => {
+  const actual = await vi.importActual<typeof import('../modules/autopilot/dispatch')>('../modules/autopilot/dispatch');
+  return {
+    ...actual,
+    getAutopilotDispatchCapability: () => queueMocks.available
+      ? { available: true, mode: 'background_queue', reason: null }
+      : { available: false, mode: 'manual_retry_required', reason: 'Background execution is disabled for this deployment.' },
+  };
+});
 
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
+const { reconcileAutopilotDispatchFailure } = await import('../modules/autopilot/dispatch');
 
 let app: FastifyInstance;
 const tenantIds: string[] = [];
@@ -77,7 +84,9 @@ beforeAll(async () => { app = await buildApp(); }, 60_000);
 beforeEach(() => {
   queueMocks.available = true;
   queueMocks.enqueue.mockReset();
-  queueMocks.enqueue.mockResolvedValue({ state: 'queued', jobId: 'autopilot-test-job' });
+  queueMocks.enqueue.mockImplementation(async data => ({
+    state: 'queued', jobId: 'autopilot-test-job', dispatchAttemptId: data.dispatchAttemptId,
+  }));
 });
 afterAll(async () => {
   for (const remove of cleanupFaults.splice(0)) await remove().catch(() => {});
@@ -115,16 +124,18 @@ describe('Autopilot approval API execution truthfulness', () => {
     expect(approved.json()).toMatchObject({
       id: t.executableApproval.id,
       status: 'APPROVED',
-      dispatch: { state: 'queued', capability: { available: true }, canRetry: true },
+      dispatch: { state: 'queued', capability: { available: true }, canRetry: false },
       dispatchAttempt: { state: 'queued', jobId: 'autopilot-test-job' },
     });
-    expect(queueMocks.enqueue).toHaveBeenCalledWith({ approvalId: t.executableApproval.id, tenantId: t.tenantId });
+    expect(queueMocks.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      approvalId: t.executableApproval.id, tenantId: t.tenantId, dispatchAttemptId: expect.any(String),
+    }));
     expect(await db.staffTask.count({ where: { tenantId: t.tenantId } })).toBe(0);
     expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'autopilot.approval.executed' } })).toBe(0);
     expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'autopilot.approval.approved', resourceId: t.executableApproval.id } })).toBe(1);
   });
 
-  it('retains a durable approved pending-dispatch row when enqueue fails', async () => {
+  it('reconciles enqueue failure to durable retry-required state', async () => {
     queueMocks.enqueue.mockRejectedValueOnce(new Error('injected redis outage'));
     const t = await fixture();
     const response = await app.inject({
@@ -134,14 +145,17 @@ describe('Autopilot approval API execution truthfulness', () => {
     expect(response.statusCode).toBe(202);
     expect(response.json()).toMatchObject({
       status: 'APPROVED',
-      dispatch: { state: 'pending_dispatch', canRetry: true },
-      dispatchAttempt: { state: 'failed' },
+      dispatch: { state: 'dispatch_failed', canRetry: true },
+      dispatchAttempt: { state: 'failed', failureCode: 'enqueue_failed', failurePersisted: true },
     });
     const stored = await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.executableApproval.id } });
     expect(stored.status).toBe('APPROVED');
-    expect(stored.payload).toMatchObject({ dispatch: { state: 'pending_dispatch' } });
+    expect(stored.payload).toMatchObject({ dispatch: { state: 'dispatch_failed', failureCode: 'enqueue_failed' } });
     expect(await db.auditEvent.count({ where: {
       tenantId: t.tenantId, action: 'autopilot.approval.approved', resourceId: t.executableApproval.id,
+    } })).toBe(1);
+    expect(await db.auditEvent.count({ where: {
+      tenantId: t.tenantId, action: 'autopilot.approval.dispatchFailed', resourceId: t.executableApproval.id,
     } })).toBe(1);
   });
 
@@ -179,7 +193,46 @@ describe('Autopilot approval API execution truthfulness', () => {
     expect(await db.auditEvent.count({ where: {
       tenantId: t.tenantId, action: 'autopilot.approval.approved', resourceId: t.executableApproval.id,
     } })).toBe(1);
+    const pendingAttemptId = response.json().dispatchAttempt.dispatchAttemptId;
+    expect(pendingAttemptId).toEqual(expect.any(String));
     await removeFault(); cleanupFaults.pop();
+
+    const recovered = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/dispatch`, headers: t.headers,
+    });
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.json()).toMatchObject({ status: 'APPROVED', dispatch: { state: 'queued', canRetry: false } });
+    expect(queueMocks.enqueue).toHaveBeenNthCalledWith(2, expect.objectContaining({ dispatchAttemptId: pendingAttemptId }));
+    expect((await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.executableApproval.id } })).payload)
+      .toMatchObject({ dispatch: { state: 'queued', attemptId: pendingAttemptId } });
+  });
+
+  it('does not overwrite terminal failure when it races ahead of the queued marker', async () => {
+    const t = await fixture();
+    queueMocks.enqueue.mockImplementationOnce(async data => {
+      await reconcileAutopilotDispatchFailure({
+        approvalId: t.executableApproval.id,
+        tenantId: t.tenantId,
+        code: 'worker_terminal_failure',
+        jobId: 'autopilot-raced-job',
+        dispatchAttemptId: data.dispatchAttemptId,
+        attempts: 1,
+      });
+      return { state: 'queued', jobId: 'autopilot-raced-job', dispatchAttemptId: data.dispatchAttemptId };
+    });
+
+    const response = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/approve`, headers: t.headers,
+    });
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({
+      status: 'APPROVED', dispatch: { state: 'dispatch_failed', canRetry: true },
+      dispatchAttempt: { state: 'queued', markerPersisted: false },
+    });
+    const stored = await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.executableApproval.id } });
+    expect(stored.payload).toMatchObject({
+      dispatch: { state: 'dispatch_failed', failureCode: 'worker_terminal_failure' },
+    });
   });
 
   it('never reports Queued when background dispatch is disabled', async () => {
@@ -237,7 +290,7 @@ describe('Autopilot approval API execution truthfulness', () => {
     await removeFault(); cleanupFaults.pop();
   });
 
-  it('safely re-dispatches an approved row with the same deterministic job identity', async () => {
+  it('retries a terminal dispatch once and rejects a duplicate while the fixed-ID job is queued', async () => {
     queueMocks.enqueue.mockRejectedValueOnce(new Error('initial outage'));
     const t = await fixture();
     const approved = await app.inject({
@@ -245,7 +298,9 @@ describe('Autopilot approval API execution truthfulness', () => {
     });
     expect(approved.statusCode).toBe(202);
     queueMocks.enqueue.mockReset();
-    queueMocks.enqueue.mockResolvedValue({ state: 'queued', jobId: `autopilot-approval-${t.executableApproval.id}` });
+    queueMocks.enqueue.mockImplementation(async data => ({
+      state: 'queued', jobId: `autopilot-approval-${t.executableApproval.id}`, dispatchAttemptId: data.dispatchAttemptId,
+    }));
 
     const first = await app.inject({
       method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/dispatch`, headers: t.headers,
@@ -254,14 +309,38 @@ describe('Autopilot approval API execution truthfulness', () => {
       method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/dispatch`, headers: t.headers,
     });
     expect(first.statusCode).toBe(200);
-    expect(replay.statusCode).toBe(200);
+    expect(replay.statusCode).toBe(409);
+    expect(replay.json().message).toMatch(/already queued/i);
     expect(first.json()).toMatchObject({ status: 'APPROVED', dispatch: { state: 'queued' } });
-    expect(queueMocks.enqueue).toHaveBeenCalledTimes(2);
-    expect(queueMocks.enqueue).toHaveBeenNthCalledWith(1, { approvalId: t.executableApproval.id, tenantId: t.tenantId });
-    expect(queueMocks.enqueue).toHaveBeenNthCalledWith(2, { approvalId: t.executableApproval.id, tenantId: t.tenantId });
+    expect(queueMocks.enqueue).toHaveBeenCalledTimes(1);
+    expect(queueMocks.enqueue).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      approvalId: t.executableApproval.id, tenantId: t.tenantId, dispatchAttemptId: expect.any(String),
+    }));
     expect(await db.auditEvent.count({ where: {
       tenantId: t.tenantId, action: 'autopilot.approval.redispatchRequested', resourceId: t.executableApproval.id,
-    } })).toBe(2);
+    } })).toBe(1);
+  });
+
+  it('reconciles a direct terminal re-dispatch enqueue failure', async () => {
+    queueMocks.enqueue.mockRejectedValueOnce(new Error('initial redis outage'));
+    const t = await fixture();
+    const approved = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/approve`, headers: t.headers,
+    });
+    expect(approved.json()).toMatchObject({ dispatch: { state: 'dispatch_failed' } });
+    queueMocks.enqueue.mockRejectedValueOnce(new Error('redis unavailable during retry'));
+
+    const response = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/dispatch`, headers: t.headers,
+    });
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({
+      status: 'APPROVED',
+      dispatch: { state: 'dispatch_failed', canRetry: true },
+      dispatchAttempt: { state: 'failed', failurePersisted: true },
+    });
+    const stored = await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.executableApproval.id } });
+    expect(stored.payload).toMatchObject({ dispatch: { state: 'dispatch_failed', failureCode: 'enqueue_failed' } });
   });
 
   it('refuses re-dispatch after execution and preserves executed audit evidence', async () => {

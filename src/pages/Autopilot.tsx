@@ -35,7 +35,7 @@ interface ApiApproval {
     reason: string | null;
   };
   dispatch: {
-    state: 'not_approved' | 'pending_dispatch' | 'queued' | 'executed' | 'failed' | 'not_applicable';
+    state: 'not_approved' | 'pending_dispatch' | 'queued' | 'dispatch_failed' | 'executed' | 'failed' | 'not_applicable';
     capability: { available: boolean; mode: 'background_queue' | 'manual_retry_required'; reason: string | null };
     canRetry: boolean;
   };
@@ -292,9 +292,10 @@ export default function Autopilot() {
           <BentoCard title="Execution Evidence" subtitle="Executed, queued, and failed states stay distinct" headerRight={<Activity className="w-4 h-4 text-indigo" />}>
             <div className="space-y-3">
               {trail.map(item => {
-                const kind = item.status === 'EXECUTED' ? 'success' : item.status === 'FAILED' ? 'guardrail' : item.dispatch.state === 'queued' ? 'queued' : 'pending';
+                const kind = item.status === 'EXECUTED' ? 'success' : item.status === 'FAILED' || item.dispatch.state === 'dispatch_failed' ? 'guardrail' : item.dispatch.state === 'queued' ? 'queued' : 'pending';
                 const stateLabel = item.status === 'EXECUTED' ? 'Executed'
                   : item.status === 'FAILED' ? 'Failed safely'
+                    : item.dispatch.state === 'dispatch_failed' ? 'Retry required'
                     : item.dispatch.state === 'queued' ? 'Queued'
                       : 'Approved · Pending dispatch';
                 return (
