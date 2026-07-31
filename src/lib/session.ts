@@ -16,6 +16,7 @@ export interface SessionUser {
   branch?: { id: string; name: string; location: string } | null;
   tenant: { id: string; name: string; slug: string };
   active: boolean;
+  permissions?: string[];
 }
 
 export interface AuthSessionResponse {
@@ -30,6 +31,7 @@ export interface AuthMeResponse {
     tenantId: string;
     branchId?: string | null;
     role: string;
+    permissions: string[];
   };
 }
 

@@ -62,6 +62,7 @@ function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }
 }
 
 export default function ReceptionistStudio() {
+  const { user } = useSession();
   const [clinics, setClinics] = useState<Clinic[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -73,6 +74,7 @@ export default function ReceptionistStudio() {
 
   const activeClinic = clinics.find(c => c.id === activeClinicId) ?? null;
   const activeCampaign = campaigns.find(c => c.id === activeCampaignId) ?? null;
+  const canManageReceptionist = user?.permissions?.includes('receptionist:manage') === true;
 
   const loadClinics = useCallback(async () => {
     const [rows, ov] = await Promise.all([api.listClinics(), api.overview().catch(() => null)]);
@@ -218,7 +220,7 @@ export default function ReceptionistStudio() {
             <div className="cc-card p-3 space-y-2">
               <div className="flex items-center justify-between px-1">
                 <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Campaigns</p>
-                <button type="button" aria-label="Add campaign" title="Add campaign" onClick={handleCreateCampaign} className="text-t3 hover:text-indigo"><Plus className="w-3.5 h-3.5" /></button>
+                {canManageReceptionist && <button type="button" aria-label="Add campaign" title="Add campaign" onClick={handleCreateCampaign} className="text-t3 hover:text-indigo"><Plus className="w-3.5 h-3.5" /></button>}
               </div>
               {campaigns.length === 0 && <p className="px-1 text-[11px] text-t3">No campaigns yet.</p>}
               {campaigns.map(campaign => (
@@ -261,8 +263,8 @@ export default function ReceptionistStudio() {
             )}
             {tab === 'campaign' && activeClinic && (
               activeCampaign ? (
-                <CampaignPanel key={activeCampaign.id} clinic={activeClinic} campaign={activeCampaign} onChanged={() => loadCampaigns(activeClinicId)} />
-              ) : <EmptyState text="No campaign selected. Create one to configure the agent and offer." onAction={handleCreateCampaign} actionLabel="New Campaign" />
+                <CampaignPanel key={activeCampaign.id} clinic={activeClinic} campaign={activeCampaign} canManage={canManageReceptionist} onChanged={() => loadCampaigns(activeClinicId)} />
+              ) : <EmptyState text={canManageReceptionist ? 'No campaign selected. Create one to configure the agent and offer.' : 'No campaign selected.'} onAction={canManageReceptionist ? handleCreateCampaign : undefined} actionLabel={canManageReceptionist ? 'New Campaign' : undefined} />
             )}
             {tab === 'intake' && (
               activeCampaign ? <IntakeBuilder key={activeCampaign.id} campaign={activeCampaign} clinic={activeClinic!} onChanged={() => loadCampaigns(activeClinicId)} />
@@ -275,7 +277,7 @@ export default function ReceptionistStudio() {
               activeCampaign ? <RetellPanel key={activeCampaign.id} campaignId={activeCampaign.id} /> : <EmptyState text="Select a campaign to export its RetellAI configuration." />
             )}
             {tab === 'outbound' && (
-              activeClinic ? <OutboundPanel key={activeClinic.id} clinic={activeClinic} />
+              activeClinic ? <OutboundPanel key={activeClinic.id} clinic={activeClinic} canManage={canManageReceptionist} canStop={user ? ['OWNER', 'ADMIN'].includes(user.role) : false} />
                 : <EmptyState text="Create a clinic profile first to configure outbound calling." />
             )}
             {tab === 'activity' && activeClinic && (
@@ -514,7 +516,7 @@ function LocationsEditor({ clinic, onChanged }: { clinic: Clinic; onChanged: () 
 
 // ===== Campaign Panel (agent + campaign) ===================================
 
-function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic; campaign: Campaign; onChanged: () => Promise<unknown> }) {
+function CampaignPanel({ clinic, campaign, canManage, onChanged }: { clinic: Clinic; campaign: Campaign; canManage: boolean; onChanged: () => Promise<unknown> }) {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [draft, setDraft] = useState<Campaign>(campaign);
   const [busy, setBusy] = useState(false);
@@ -602,13 +604,14 @@ function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic; campai
           <AgentEditor
             key={`${activeAgent.id}:${activeAgent.providerLastAttemptAt ?? 'never'}:${activeAgent.providerStatus}:${activeAgent.providerVersion ?? 'unbound'}`}
             agent={activeAgent}
+            canManage={canManage}
             onSave={saveAgent}
             onVerify={verifyAgent}
           />
         ) : (
           <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
             <TextInput aria-label="New agent name" placeholder="Enter a receptionist name" value={newAgentName} onChange={e => setNewAgentName(e.target.value)} />
-            <button type="button" disabled={!newAgentName.trim() || busy} onClick={createNamedAgent} className="rounded-xl bg-indigo px-3 py-2 text-sm font-semibold text-white disabled:opacity-40">Create agent</button>
+            {canManage && <button type="button" disabled={!newAgentName.trim() || busy} onClick={createNamedAgent} className="rounded-xl bg-indigo px-3 py-2 text-sm font-semibold text-white disabled:opacity-40">Create agent</button>}
           </div>
         )}
       </div>
@@ -617,9 +620,9 @@ function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic; campai
       <div className="cc-card p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Megaphone className="w-4 h-4 text-indigo" /> Campaign</h3>
-          <button type="button" onClick={deleteCampaign} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-red-v hover:bg-[var(--red-soft)]">
+          {canManage && <button type="button" onClick={deleteCampaign} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-red-v hover:bg-[var(--red-soft)]">
             <Trash2 className="w-3 h-3" /> Delete
-          </button>
+          </button>}
         </div>
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="Campaign name" required><TextInput value={draft.name} onChange={e => set('name', e.target.value)} /></Field>
@@ -676,13 +679,13 @@ function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic; campai
           <Toggle checked={draft.emailConfirmation} onChange={v => set('emailConfirmation', v)} label="Email confirmation" />
         </div>
 
-        <SaveBar dirty={dirty} busy={busy} onSave={ensureAgentAndSave} savedAt={savedAt} />
+        {canManage ? <SaveBar dirty={dirty} busy={busy} onSave={ensureAgentAndSave} savedAt={savedAt} /> : <p className="text-xs text-t3">Read-only: receptionist management permission is required to change this campaign.</p>}
       </div>
     </div>
   );
 }
 
-function AgentEditor({ agent, onSave, onVerify }: { agent: Agent; onSave: (patch: Partial<Agent>) => Promise<void>; onVerify: () => Promise<void> }) {
+function AgentEditor({ agent, canManage, onSave, onVerify }: { agent: Agent; canManage: boolean; onSave: (patch: Partial<Agent>) => Promise<void>; onVerify: () => Promise<void> }) {
   const [draft, setDraft] = useState<Agent>(agent);
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
@@ -752,13 +755,13 @@ function AgentEditor({ agent, onSave, onVerify }: { agent: Agent; onSave: (patch
         {agent.providerLastErrorCode && <p role="alert" className="text-xs font-semibold text-red-v">Provider check: {agent.providerLastErrorCode.replaceAll('_', ' ')}</p>}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Toggle checked={draft.active} onChange={value => set('active', value)} label="Agent active" />
-          <button type="button" disabled={busy || dirty || !agent.providerAgentId} onClick={verify} className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-40">
+          {canManage && <button type="button" disabled={busy || dirty || !agent.providerAgentId} onClick={verify} className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-40">
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />} Verify provider deployment
-          </button>
+          </button>}
         </div>
       </div>
       {error && <p role="alert" className="text-xs font-semibold text-red-v">{error}</p>}
-      <SaveBar dirty={dirty} busy={busy} onSave={save} savedAt={savedAt} />
+      {canManage && <SaveBar dirty={dirty} busy={busy} onSave={save} savedAt={savedAt} />}
     </div>
   );
 }
@@ -1214,8 +1217,7 @@ const EMPTY_CAMPAIGN: OutboundCampaignInput = {
   defaultBranchId: '', defaultService: '', quietHoursStart: '', quietHoursEnd: '', maxRetryAttempts: 1,
 };
 
-function OutboundPanel({ clinic }: { clinic: Clinic }) {
-  const { user } = useSession();
+function OutboundPanel({ clinic, canManage, canStop }: { clinic: Clinic; canManage: boolean; canStop: boolean }) {
   const [status, setStatus] = useState<RetellStatus | null>(null);
   const [control, setControl] = useState<OutboundControlStatus | null>(null);
   const [stopResult, setStopResult] = useState<OutboundStopResult | null>(null);
@@ -1260,8 +1262,6 @@ function OutboundPanel({ clinic }: { clinic: Clinic }) {
   }, [reload]);
 
   const selected = campaigns.find(c => c.id === selectedId) ?? null;
-  const canStop = user ? ['OWNER', 'ADMIN'].includes(user.role) : false;
-
   async function stopOutbound() {
     const reason = window.prompt('Emergency stop reason (recorded in audit evidence):')?.trim();
     if (!reason) return;
@@ -1304,7 +1304,7 @@ function OutboundPanel({ clinic }: { clinic: Clinic }) {
         <div className="cc-card p-3 space-y-1.5 h-max">
           <div className="flex items-center justify-between px-1 pb-1">
             <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Campaigns</span>
-            <button type="button" aria-label="New outbound campaign" title="New outbound campaign" onClick={() => { setCreating(true); setSelectedId(''); }} className="text-indigo hover:opacity-80"><Plus className="w-4 h-4" /></button>
+            {canManage && <button type="button" aria-label="New outbound campaign" title="New outbound campaign" onClick={() => { setCreating(true); setSelectedId(''); }} className="text-indigo hover:opacity-80"><Plus className="w-4 h-4" /></button>}
           </div>
           {campaigns.length === 0 && !creating && loadErrors.length === 0 && <p className="px-1 py-3 text-xs text-t3">No outbound campaigns yet.</p>}
           {campaigns.map(c => (
@@ -1322,7 +1322,7 @@ function OutboundPanel({ clinic }: { clinic: Clinic }) {
 
         {/* Builder / detail */}
         <div className="space-y-5">
-          {creating && (
+          {creating && canManage && (
             <CampaignBuilder
               clinicId={clinic.id}
               bookingAuthorities={bookingAuthorities}
@@ -1333,7 +1333,7 @@ function OutboundPanel({ clinic }: { clinic: Clinic }) {
             />
           )}
           {!creating && selected && (
-            <CampaignDetail key={selected.id} campaign={selected} status={status} outboundStopped={control?.stopped !== false} canResolveReconciliation={canStop} onChanged={reload} />
+            <CampaignDetail key={selected.id} campaign={selected} status={status} outboundStopped={control?.stopped !== false} canManage={canManage} canResolveReconciliation={canStop} onChanged={reload} />
           )}
           {!creating && !selected && (
             <div className="cc-card p-10 text-center text-sm text-t3">Select a campaign or create one to configure outbound calls.</div>
@@ -1573,7 +1573,7 @@ function CampaignBuilder({ clinicId, bookingAuthorities, locations, timezone, on
   );
 }
 
-function CampaignDetail({ campaign, status, outboundStopped, canResolveReconciliation, onChanged }: { campaign: OutboundCampaign; status: RetellStatus | null; outboundStopped: boolean; canResolveReconciliation: boolean; onChanged: () => void }) {
+export function CampaignDetail({ campaign, status, outboundStopped, canManage, canResolveReconciliation, onChanged }: { campaign: OutboundCampaign; status: RetellStatus | null; outboundStopped: boolean; canManage: boolean; canResolveReconciliation: boolean; onChanged: () => void }) {
   const transportAmbiguityKey = transportAmbiguityStorageKey(campaign.id);
   const [targets, setTargets] = useState<CallTarget[]>([]);
   const [logs, setLogs] = useState<CallLog[]>([]);
@@ -1770,9 +1770,9 @@ function CampaignDetail({ campaign, status, outboundStopped, canResolveReconcili
           <h3 className="text-sm font-bold text-t1">{campaign.name}</h3>
           <div className="flex items-center gap-2">
             <span className="badge badge-blue">{campaign.status}</span>
-            {campaign.status === 'RUNNING'
+            {canManage && (campaign.status === 'RUNNING'
               ? <button type="button" disabled={campaignActionPending} onClick={pauseCampaign} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-xs font-semibold text-t2">Pause</button>
-              : <button type="button" disabled={campaignActionPending || !campaign.policyVersion} onClick={approveAndRun} className="rounded-lg bg-indigo px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50">Approve & run</button>}
+              : <button type="button" disabled={campaignActionPending || !campaign.policyVersion} onClick={approveAndRun} className="rounded-lg bg-indigo px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50">Approve & run</button>)}
           </div>
         </div>
         <p className="text-[11px] text-t3">
@@ -1787,7 +1787,7 @@ function CampaignDetail({ campaign, status, outboundStopped, canResolveReconcili
       </div>
 
       {/* Launch test call */}
-      <div className="cc-card p-5 space-y-3">
+      {canManage && <div className="cc-card p-5 space-y-3">
         <h4 className="text-sm font-bold text-t1 flex items-center gap-2"><PhoneCall className="w-4 h-4 text-indigo" /> Launch a call</h4>
         {outboundStopped && (
           <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-v/40 bg-[var(--red-soft)] px-3 py-2 text-xs font-semibold text-red-v">
@@ -1813,10 +1813,10 @@ function CampaignDetail({ campaign, status, outboundStopped, canResolveReconcili
         {launchMsg && (
           <p role={launchMsg.kind === 'err' ? 'alert' : 'status'} aria-live={launchMsg.kind === 'err' ? 'assertive' : 'polite'} className={`text-xs ${launchMsg.kind === 'ok' ? 'text-emerald-v' : launchMsg.kind === 'warn' ? 'text-amber-v' : 'text-red-v'}`}>{launchMsg.text}</p>
         )}
-      </div>
+      </div>}
 
       {/* Targets */}
-      <TargetList campaign={campaign} targets={targets} onAdded={reloadDetail} onCall={(t) => launch(t.id, t.phone)} canCall={!launching && !outboundStopped && !reconciliationBlocksLaunch && configured && campaign.status === 'RUNNING'} />
+      <TargetList campaign={campaign} targets={targets} canManage={canManage} onAdded={reloadDetail} onCall={(t) => launch(t.id, t.phone)} canCall={!launching && !outboundStopped && !reconciliationBlocksLaunch && configured && campaign.status === 'RUNNING'} />
 
       {/* Call logs */}
       <div className="cc-card p-5">
@@ -1839,21 +1839,23 @@ function CampaignDetail({ campaign, status, outboundStopped, canResolveReconcili
   );
 }
 
-function TargetList({ campaign, targets, onAdded, onCall, canCall }: { campaign: OutboundCampaign; targets: CallTarget[]; onAdded: () => void; onCall: (t: CallTarget) => void; canCall: boolean }) {
+function TargetList({ campaign, targets, canManage, onAdded, onCall, canCall }: { campaign: OutboundCampaign; targets: CallTarget[]; canManage: boolean; onAdded: () => void; onCall: (t: CallTarget) => void; canCall: boolean }) {
   const [candidates, setCandidates] = useState<OutboundTargetCandidate[]>([]);
   const [selectedCandidate, setSelectedCandidate] = useState('');
   const [busy, setBusy] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [candidateError, setCandidateError] = useState<string | null>(null);
   const loadCandidates = useCallback(async () => {
+    if (!canManage) return;
     try {
       const rows = await api.listOutboundTargetCandidates(campaign.id);
       setCandidates(rows); setCandidateError(null);
     } catch {
       setCandidateError('Authorized target candidates could not be loaded. Existing rows are preserved; do not infer that no candidates exist.');
     }
-  }, [campaign.id]);
+  }, [campaign.id, canManage]);
   useEffect(() => {
+    if (!canManage) return;
     let active = true;
     void api.listOutboundTargetCandidates(campaign.id).then(rows => {
       if (!active) return;
@@ -1862,7 +1864,7 @@ function TargetList({ campaign, targets, onAdded, onCall, canCall }: { campaign:
       if (active) setCandidateError('Authorized target candidates could not be loaded. Existing rows are preserved; do not infer that no candidates exist.');
     });
     return () => { active = false; };
-  }, [campaign.id]);
+  }, [campaign.id, canManage]);
 
   async function add() {
     const candidate = candidates.find(item => `${item.type}:${item.id}` === selectedCandidate);
@@ -1895,7 +1897,7 @@ function TargetList({ campaign, targets, onAdded, onCall, canCall }: { campaign:
     <div className="cc-card p-5 space-y-3">
       <h4 className="text-sm font-bold text-t1 flex items-center gap-2"><Phone className="w-4 h-4 text-indigo" /> Target list ({targets.length})</h4>
       {candidateError && <div role="alert" className="rounded-lg border border-red-v/40 bg-[var(--red-soft)] p-2 text-xs text-red-v">{candidateError} <button type="button" onClick={() => void loadCandidates()} className="ml-2 underline font-semibold">Retry</button></div>}
-      <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
+      {canManage && <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
         <Field label="Authorized patient or lead">
           <Select aria-label="Authorized outbound target" value={selectedCandidate} onChange={e => setSelectedCandidate(e.target.value)}>
             <option value="">Select an identity with a canonical phone</option>
@@ -1903,7 +1905,7 @@ function TargetList({ campaign, targets, onAdded, onCall, canCall }: { campaign:
           </Select>
         </Field>
         <button type="button" disabled={busy || !selectedCandidate} onClick={add} className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50 h-[38px]"><Plus className="w-4 h-4" /> Add</button>
-      </div>
+      </div>}
       {targets.length > 0 && (
         <div className="space-y-1.5">
               {targets.map(t => (
@@ -1917,7 +1919,7 @@ function TargetList({ campaign, targets, onAdded, onCall, canCall }: { campaign:
                     <span className="text-t2">{[t.firstName, t.lastName].filter(Boolean).join(' ') || t.phone}</span>
                     <span className="text-t3">{t.phone}</span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  {canManage && <div className="flex items-center gap-2">
                     <button type="button" disabled={!canCall || t.status !== 'PENDING' || !consentReady} title={!consentReady ? `Target is not authorized for this exact campaign (${candidate?.voiceAuthorizationReason ?? 'authorization evidence unavailable'})` : !canCall ? 'Campaign must be running, provider-ready, and not emergency-stopped' : t.status !== 'PENDING' ? `Target is ${t.status}` : 'Call target'} onClick={() => onCall(t)} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 font-semibold text-indigo hover:bg-[var(--s2)] disabled:opacity-50">
                       <PhoneOutgoing className="w-3 h-3" /> Call
                     </button>
@@ -1929,7 +1931,7 @@ function TargetList({ campaign, targets, onAdded, onCall, canCall }: { campaign:
                     >
                       {deletingId === t.id ? 'Removing…' : 'Remove'}
                     </button>
-                  </div>
+                  </div>}
                 </div>
                   );
                 })()

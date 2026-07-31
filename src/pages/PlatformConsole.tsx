@@ -10,6 +10,7 @@ import {
   platformAdmin, setPlatformToken, downloadAuditCsv, TENANT_STATUS_BADGE, SUB_STATUS_BADGE, FEATURE_LABELS,
   type PlatformMe, type TenantSummary, type SystemHealth, type TenantBilling, type AiUsageView, type SecurityView, type IntegrationView,
   type PlatformKillSwitchResult,
+  type PlatformActiveCancellation,
 } from '../lib/platformAdmin';
 import { healthScore } from '../lib/platformServices';
 import PlatformPilot from './PlatformPilot';
@@ -668,14 +669,95 @@ function BillingTab({ tid, canManage }: { tid: string; canManage: boolean }) {
   );
 }
 
-function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
+export function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
   const [a, setA] = useState<AiUsageView | null>(null);
   const [lastKillResult, setLastKillResult] = useState<PlatformKillSwitchResult | null>(null);
   const [busy, setBusy] = useState(false);
-  const load = useCallback(async () => setA(await platformAdmin.getAiUsage(tid)), [tid]);
-  useEffect(() => { let a = true; void (async () => { const r = await platformAdmin.getAiUsage(tid); if (a) setA(r); })(); return () => { a = false; }; }, [tid]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [killAmbiguity, setKillAmbiguity] = useState<{ killSwitch: boolean | null; message: string } | null>(null);
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await platformAdmin.getAiUsage(tid);
+      setA(result);
+      setLoadError(null);
+    } catch (error) {
+      setA(null);
+      setLoadError(error instanceof Error ? error.message : 'AI safety status could not be loaded.');
+    } finally {
+      setLoading(false);
+    }
+  }, [tid]);
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const result = await platformAdmin.getAiUsage(tid);
+        if (!active) return;
+        setA(result);
+        setLoadError(null);
+      } catch (error) {
+        if (!active) return;
+        setA(null);
+        setLoadError(error instanceof Error ? error.message : 'AI safety status could not be loaded.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [tid]);
   async function patch(body: { modelTier?: string; overageAllowed?: boolean }) { setBusy(true); try { await platformAdmin.updateAiUsage(tid, body); await load(); } finally { setBusy(false); } }
-  if (!a) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
+
+  async function setKillSwitch(on: boolean, reason: string) {
+    setKillAmbiguity(null);
+    try {
+      const result = await platformAdmin.aiKillSwitch(tid, on, reason);
+      setLastKillResult(result);
+      await load();
+    } catch (error) {
+      const failure = error instanceof Error ? error.message : 'The kill-switch response was not received.';
+      try {
+        const current = await platformAdmin.getAiUsage(tid);
+        setA(current);
+        setLoadError(null);
+        setKillAmbiguity({
+          killSwitch: current.killSwitch,
+          message: current.killSwitch
+            ? `The change response was lost or rejected (${failure}). A fresh status read confirms new AI work is blocked, but the active-provider cancellation receipt is unknown.`
+            : `The change response was lost or rejected (${failure}). A fresh status read does not confirm the emergency stop.`,
+        });
+      } catch {
+        setA(null);
+        setLoadError('AI safety status could not be verified after the kill-switch request.');
+        setKillAmbiguity({
+          killSwitch: null,
+          message: `The change response was lost or rejected (${failure}), and the immediate status read also failed. Safety state is unknown.`,
+        });
+      }
+    }
+  }
+
+  if (loading && !a && !loadError) return <div className="py-6 text-center"><Loader2 aria-label="Loading AI safety status" className="inline w-5 h-5 animate-spin text-indigo" /></div>;
+  if (!a) return (
+    <div className="space-y-3">
+      <div role="alert" aria-live="assertive" className="rounded-xl border border-red-v/40 bg-red-soft p-4 text-red-v">
+        <p className="text-sm font-bold">Critical: AI safety status is unknown</p>
+        <p className="mt-1 text-xs">{loadError ?? 'The current kill-switch state could not be verified.'} Do not assume new work or active provider calls are stopped.</p>
+        <button type="button" disabled={loading} onClick={() => void load()} className="mt-2 rounded-lg border border-red-v/40 px-3 py-1.5 text-xs font-semibold disabled:opacity-50">{loading ? 'Checking…' : 'Retry status'}</button>
+      </div>
+      {killAmbiguity && <KillSwitchAmbiguityAlert ambiguity={killAmbiguity} onRetry={load} loading={loading} />}
+      {canManage && (
+        <ReasonAction
+          label="Emergency AI kill switch"
+          desc="Status is unknown. This action can only enable the stop and is safe to repeat; disabling is unavailable until a fresh status read succeeds."
+          action="Enable kill switch"
+          onConfirm={reason => setKillSwitch(true, reason)}
+        />
+      )}
+      {lastKillResult?.activeCancellation && <CancellationReceipt cancellation={lastKillResult.activeCancellation} />}
+    </div>
+  );
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
@@ -693,32 +775,47 @@ function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
             <Toggle on={a.overageAllowed} onToggle={() => patch({ overageAllowed: !a.overageAllowed })} label="Allow overage" />
           </label>
           <ReasonAction
-            label={a.killSwitch ? 'AI kill switch is ON' : 'Emergency AI kill switch'}
-            desc={a.killSwitch
+            label={killAmbiguity ? 'AI kill switch is ON; cancellation receipt unknown' : a.killSwitch ? 'AI kill switch is ON' : 'Emergency AI kill switch'}
+            desc={killAmbiguity
+              ? 'New work is blocked, but active-provider cancellation is unresolved. Only an idempotent enable is available until a complete cancellation receipt is obtained.'
+              : a.killSwitch
               ? 'New AI work is blocked. Active outbound provider calls are safe only when cancellation is confirmed; review the cancellation receipt below.'
               : 'Blocks new AI work and attempts to cancel active outbound receptionist calls. Provider cancellation may require reconciliation.'}
-            action={a.killSwitch ? 'Disable kill switch' : 'Enable kill switch'}
-            tone={a.killSwitch ? 'amber' : 'red'}
-            onConfirm={async (reason) => {
-              const result = await platformAdmin.aiKillSwitch(tid, !a.killSwitch, reason);
-              setLastKillResult(result);
-              await load();
-            }}
+            action={killAmbiguity ? 'Enable kill switch' : a.killSwitch ? 'Disable kill switch' : 'Enable kill switch'}
+            tone={killAmbiguity ? 'red' : a.killSwitch ? 'amber' : 'red'}
+            onConfirm={reason => setKillSwitch(killAmbiguity ? true : !a.killSwitch, reason)}
           />
-          {lastKillResult?.activeCancellation && (() => {
-            const c = lastKillResult.activeCancellation;
-            const unsafe = c.reconciliationRequired > 0;
-            return (
-              <div role={unsafe ? 'alert' : 'status'} className={`rounded-xl border p-3 text-xs ${unsafe ? 'border-red-v/40 bg-red-soft text-red-v' : 'border-emerald-v/30 bg-emerald-soft text-t2'}`}>
-                <p className="font-bold">Outbound provider cancellation receipt</p>
-                <p className="mt-1">Active {c.activeCalls}; requested {c.requested}; confirmed {c.confirmed}; failed {c.failed}; unconfirmed {c.unconfirmed}; reconciliation required {c.reconciliationRequired}.</p>
-                <p className="mt-1">Unbound intents quarantined {c.unboundIntentsQuarantined}; pre-submission reservations cancelled {c.preIntentReservationsCancelled}; signals {c.signalRecorded}; review tasks {c.reviewRecorded}; tenant audit {c.auditRecorded ? 'recorded' : 'degraded'}; business event {c.businessEventRecorded ? 'recorded' : 'degraded'}.</p>
-                {unsafe && <p className="mt-1 font-semibold">Do not represent active calls as stopped until provider confirmation or reconciliation closes every uncertain call.</p>}
-              </div>
-            );
-          })()}
+          {killAmbiguity && <KillSwitchAmbiguityAlert ambiguity={killAmbiguity} onRetry={load} loading={loading} />}
+          {lastKillResult?.activeCancellation && <CancellationReceipt cancellation={lastKillResult.activeCancellation} />}
         </div>
       )}
+    </div>
+  );
+}
+
+function KillSwitchAmbiguityAlert({ ambiguity, onRetry, loading }: {
+  ambiguity: { killSwitch: boolean | null; message: string };
+  onRetry: () => Promise<void>;
+  loading: boolean;
+}) {
+  return (
+    <div role="alert" aria-live="assertive" className="rounded-xl border border-red-v/40 bg-red-soft p-3 text-xs text-red-v">
+      <p className="font-bold">Kill-switch response requires operator review</p>
+      <p className="mt-1">{ambiguity.message}</p>
+      <p className="mt-1 font-semibold">Retry status, review the platform audit trail, and reconcile every active receptionist call with provider evidence. Do not claim active calls are stopped without a cancellation receipt or terminal provider evidence.</p>
+      <button type="button" disabled={loading} onClick={() => void onRetry()} className="mt-2 rounded-lg border border-red-v/40 px-2.5 py-1 font-semibold disabled:opacity-50">{loading ? 'Checking…' : 'Retry status'}</button>
+    </div>
+  );
+}
+
+function CancellationReceipt({ cancellation: c }: { cancellation: PlatformActiveCancellation }) {
+  const unsafe = c.reconciliationRequired > 0;
+  return (
+    <div role={unsafe ? 'alert' : 'status'} className={`rounded-xl border p-3 text-xs ${unsafe ? 'border-red-v/40 bg-red-soft text-red-v' : 'border-emerald-v/30 bg-emerald-soft text-t2'}`}>
+      <p className="font-bold">Outbound provider cancellation receipt</p>
+      <p className="mt-1">Active {c.activeCalls}; requested {c.requested}; confirmed {c.confirmed}; failed {c.failed}; unconfirmed {c.unconfirmed}; reconciliation required {c.reconciliationRequired}.</p>
+      <p className="mt-1">Unbound intents quarantined {c.unboundIntentsQuarantined}; pre-submission reservations cancelled {c.preIntentReservationsCancelled}; signals {c.signalRecorded}; review tasks {c.reviewRecorded}; tenant audit {c.auditRecorded ? 'recorded' : 'degraded'}; business event {c.businessEventRecorded ? 'recorded' : 'degraded'}.</p>
+      {unsafe && <p className="mt-1 font-semibold">Do not represent active calls as stopped until provider confirmation or reconciliation closes every uncertain call.</p>}
     </div>
   );
 }

@@ -66,6 +66,22 @@ afterAll(async () => {
 });
 
 describe('tenant authentication session lifecycle', () => {
+  it('returns the current tenant-resolved permission set from /me', async () => {
+    const account = await makeLoginUser();
+    await db.roleDefinition.create({
+      data: { tenantId: account.tenantId, name: 'Admin', description: 'Restricted pilot admin', permissions: ['settings:read'] },
+    });
+    const login = await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: account.email, password: account.password } });
+    const response = await app.inject({
+      method: 'GET', url: '/v1/auth/me',
+      headers: { authorization: `Bearer ${login.json().accessToken as string}` },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().user.permissions).toEqual(['settings:read']);
+    expect(response.json().access.permissions).toEqual(['settings:read']);
+    expect(response.json().user.permissions).not.toContain('receptionist:manage');
+  });
+
   it('invalidates a selected access token immediately and permits a fresh login after revocation', async () => {
     const account = await makeLoginUser();
     const login = await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: account.email, password: account.password } });

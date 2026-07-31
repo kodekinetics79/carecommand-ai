@@ -16,6 +16,7 @@ import {
   encryptSecret, decryptSecret,
 } from '../../lib/security';
 import { generateTotpSecret, verifyTotp, totpAuthUri } from '../../lib/totp';
+import { resolvePermissions } from '../../lib/permissions';
 
 const loginSchema = z.object({
   email: z.string().email().trim().toLowerCase(),
@@ -367,7 +368,11 @@ export const authRoutes: FastifyPluginAsync = async app => {
   app.get('/me', { preHandler: app.authenticate }, async request => {
     const user = await resolveSessionUser(request.auth.userId);
     if (!user) throw app.httpErrors.unauthorized(authErrorMessage);
-    return { user: serializeUser(user), access: { tenantId: user.tenantId, branchId: user.branchId, role: user.role } };
+    const permissions = [...await resolvePermissions(user.tenantId, user.role)];
+    return {
+      user: { ...serializeUser(user), permissions },
+      access: { tenantId: user.tenantId, branchId: user.branchId, role: user.role, permissions },
+    };
   });
 
   app.get('/session-info', { preHandler: app.authenticate }, async request => {
