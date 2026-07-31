@@ -17,6 +17,8 @@ export type CampaignType = typeof CAMPAIGN_TYPES[number];
 
 export type CommChannel = 'sms' | 'email' | 'voice' | 'whatsapp';
 
+export type CampaignAction = 'edit' | 'generate_draft' | 'approve' | 'launch' | 'pause' | 'cancel';
+
 export interface Campaign {
   id: string;
   name: string;
@@ -31,7 +33,12 @@ export interface Campaign {
   messageTemplate: string | null;
   draftSource: string | null;
   audienceSize: number;
-  allowedActions: string[];
+  contentRevision: number;
+  approvedRevision: number | null;
+  approvalCurrent: boolean;
+  scheduledAt: string | null;
+  createdAt: string;
+  allowedActions: CampaignAction[];
   deepLinkTarget: string;
   requiresApprovalPending: boolean;
   deliveryCounts?: Record<string, number>;
@@ -61,8 +68,14 @@ export interface LaunchResult {
   campaignId: string;
   status: string;
   setupRequired: boolean;
-  summary: { total: number; sent: number; suppressed: number; skipped: number; setupRequired: number; pending: number };
-  provider: { channel: string; configured: boolean; setupRequired: boolean; missing: string[] };
+  summary: { total: number; sent: number; suppressed: number; skipped: number; setupRequired: number; pending: number; failed: number };
+  provider: {
+    channel: string;
+    configured: boolean;
+    setupRequired: boolean;
+    missing: string[];
+    mode: 'unconfigured' | 'mock_dev' | 'configured_pending_provider' | 'live_supported';
+  };
 }
 
 export interface CampaignDelivery {
@@ -120,7 +133,7 @@ export const crmApi = {
   generateDraft: (id: string) => apiRequest<CampaignDraft & { campaignId: string }>(`${base}/campaigns/${id}/draft`, { method: 'POST' }),
   previewAudience: (type: AudienceType, channel: CommChannel) => apiRequest<AudiencePreview>(`${base}/audiences/${type}/preview?channel=${channel}`),
   approve: (id: string) => apiRequest<Campaign>(`${base}/campaigns/${id}/approve`, { method: 'POST' }),
-  launch: (id: string, force = false) => apiRequest<LaunchResult>(`${base}/campaigns/${id}/launch`, { method: 'POST', body: JSON.stringify({ force }) }),
+  launch: (id: string) => apiRequest<LaunchResult>(`${base}/campaigns/${id}/launch`, { method: 'POST', body: JSON.stringify({}) }),
   pause: (id: string) => apiRequest<Campaign>(`${base}/campaigns/${id}/pause`, { method: 'POST' }),
   cancel: (id: string) => apiRequest<Campaign>(`${base}/campaigns/${id}/cancel`, { method: 'POST' }),
   updateCampaign: (id: string, body: { name?: string; messageSubject?: string; messageTemplate?: string; channel?: CommChannel; scheduledAt?: string }) =>
