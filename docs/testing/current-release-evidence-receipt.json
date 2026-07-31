@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "evidenceBaseCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+  "capturedAt": "2026-07-31",
+  "generator": {
+    "path": "server/scripts/captureCurrentReleaseEvidence.ts",
+    "sha256": "64b09a6cb4a024811f5abc14f34a0ffb421e0d74da7651b614ff7be988b2baa2"
+  },
+  "commands": {
+    "catalog": "RLS_DISPOSABLE_DB_ACK=<required> DATABASE_MIGRATION_URL=<local-owner-url> npx tsx server/scripts/withDisposableRlsDatabase.ts -- npm run rls:verify",
+    "behavior": "RLS_DISPOSABLE_DB_ACK=<required> DATABASE_MIGRATION_URL=<local-owner-url> npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run server/test/rlsBehavioralCoverage.integration.test.ts --reporter=json",
+    "regression": "RLS_DISPOSABLE_DB_ACK=<required> DATABASE_MIGRATION_URL=<local-owner-url> REDIS_URL=<local-url> npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run --no-file-parallelism --reporter=json",
+    "audit": "npm audit --omit=dev --audit-level=high --json",
+    "signatures": "npm audit signatures"
+  },
+  "results": {
+    "catalog": {
+      "applicationTables": 139,
+      "metadataTables": 1,
+      "protectedTables": 131,
+      "exemptApplicationTables": 8,
+      "policies": 544,
+      "rlsEnabled": 131,
+      "rlsForced": 131,
+      "runtimeRole": "app_rls",
+      "runtimeRoleSuperuser": false,
+      "runtimeRoleBypassesRls": false,
+      "protectedTablesOwnedByRuntime": 0
+    },
+    "behavior": {
+      "files": 1,
+      "passedFiles": 1,
+      "tests": 1052,
+      "passedTests": 1052
+    },
+    "regression": {
+      "files": 118,
+      "passedFiles": 118,
+      "tests": 2165,
+      "passedTests": 2165
+    },
+    "supplyChain": {
+      "productionVulnerabilities": 0,
+      "signedPackages": 624,
+      "attestations": 209
+    },
+    "git": {
+      "tagsAtBase": [],
+      "remoteBranchesContainingBase": []
+    }
+  },
+  "rawOutputSha256": {
+    "catalog": "bcc7d8338447fa7b7d80b2f2980ba24c5d82ec244f4879521308ad1249dd309e",
+    "behavior": "fe6d120142caf1cc1f566ff3e3d84085ae01c5a7bdd6f5b8e1e2860fa3d4393d",
+    "regression": "20388221f3427a1d71a781ca8769de97dd06718902804c8e50107c2594801a23",
+    "audit": "7fff0530fe1caaaaaf71f202b4f440b80c1edf2acf87e12922dc2741c0fafd04",
+    "signatures": "086f7ce592e362220f6023acd4f3663443fcf1593efcab5277807d29faeff7e6"
+  },
+  "payloadSha256": "f7d21f66c7f9ccb25afb5ed9cd179907cde1399ce34ebb036eb8bafdaae95e02"
+}

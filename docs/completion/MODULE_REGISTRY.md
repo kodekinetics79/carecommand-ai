@@ -1,5 +1,19 @@
 # CareCommand AI Authoritative Module Registry
 
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=fb73854db5d7ec61c603ab656cc918f2b04bcbe8; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2165; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+
+## Current registry delta — 2026-07-31
+
+The current candidate lineage has **88 migrations**, **139 application tables**, **131
+protected tables**, eight application-table exemptions, 544 RLS policies, 130 direct
+behavioral adapters, one function-only protected table, and 1,052 behavioral assertions.
+M23 is COMPLETE for this local repository/disposable-database scope; managed deployment
+activation remains external. The detailed registry below is the preserved, hash-bound
+`e3dad8d574b6050072000b442c2276caf19d0792` discovery baseline and must not be read as
+the current numeric release checkpoint.
+
+<!-- ARCHIVED_EVIDENCE_BEGIN evidence_commit=e3dad8d574b6050072000b442c2276caf19d0792; as_of=2026-07-30 -->
+
 Generated from commit `e3dad8d574b6050072000b442c2276caf19d0792` (`rc/pilot-convergence-2026-07-30`) by inspecting the React router/navigation, Fastify registrations and route handlers, Prisma schema, workers/schedulers, feature catalog, integration configuration, tests, migrations, and release evidence. This is an ownership registry, not a claim that every discovered feature satisfies the production Definition of Done.
 
 ## Registry rules
@@ -212,3 +226,5 @@ Validation was repeated after all inventories and the master ledger were written
 | Master-ledger feature rows matching inventories | 202/202 |
 
 The 461 lexical `app.get/post/put/patch/delete` occurrences found under `server/modules` include all handlers in the 39 route-bearing source files; ownership is by registered namespace and the explicitly split endpoint groups in `operations/routes.ts` and `settings/routes.ts`. The registry does not claim that each handler has endpoint-specific Definition-of-Done evidence.
+
+<!-- ARCHIVED_EVIDENCE_END -->

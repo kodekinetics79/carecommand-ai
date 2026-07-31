@@ -4,7 +4,7 @@ Date: 2026-07-31
 Environment: local macOS workspace; Node 24; PostgreSQL 17 and Redis 7 local
 containers; synthetic data only. No production system or real PHI was accessed.
 
-<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=843d083bab302447f7d0bad5bb9374276a917edb; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2154; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=fb73854db5d7ec61c603ab656cc918f2b04bcbe8; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2165; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
 
 ## Current candidate-lineage evidence
 
@@ -31,9 +31,13 @@ pointing to the candidate, and no remote push or deployment is claimed.
 The following row is retained verbatim in substance as historical evidence. It must not be
 used as the current catalog, migration, or regression count.
 
+<!-- ARCHIVED_EVIDENCE_BEGIN evidence_commit=499809aa3fbf0b55a7e51e73d70648be89550726; as_of=2026-07-30 -->
+
 | Historical checkpoint | Archived result |
 |---|---|
 | M09-F02 immutable provider-agent readiness | INDEPENDENT PASS at exact `499809aa3fbf0b55a7e51e73d70648be89550726`: detached fresh 71-migration database and 47/47 focused tests; pod 117/117 receptionist and 962/962 RLS. Exact Retell GET/auth/tag and outbound request/response ID/version contract, stop success/failure, durable INVALID/PAUSED/FAILED circuit, isolated and simultaneous OperationalSignal/StaffTask/AuditEvent outage truthfulness, all same-agent runnable campaign pause, visible retry error, no second dial, V0, tenant/clinic/branch scope, drift attempt/audit, activation/dial freshness and concurrency pass; typecheck, targeted lint, production build and diff check pass |
+
+<!-- ARCHIVED_EVIDENCE_END -->
 
 No mock/contract test is represented as a live Retell, Twilio, Stripe, Stedi, email, or
 device-provider transaction. The earlier in-app browser bootstrap failure remains a truthful

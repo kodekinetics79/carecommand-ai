@@ -2,7 +2,7 @@
 
 Current evidence date: 2026-07-31.
 
-<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=843d083bab302447f7d0bad5bb9374276a917edb; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2154; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=fb73854db5d7ec61c603ab656cc918f2b04bcbe8; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2165; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
 
 This log summarizes accepted module-level decisions. Feature-level status remains in
 `MASTER_COMPLETION_LEDGER.md`; a module with any internally actionable P0/P1/P2 or

@@ -32,6 +32,8 @@
     "verify:clean-clone": "bash scripts/verify-clean-clone.sh",
     "verify:production-engineering": "vitest run server/test/productionEngineering.test.ts server/test/envSchema.test.ts",
     "verify:release-evidence": "tsx server/scripts/verifyCurrentReleaseEvidence.ts",
+    "capture:release-evidence": "tsx server/scripts/captureCurrentReleaseEvidence.ts",
+    "docs:release-registry": "tsx server/scripts/generateReleaseEvidenceDocumentRegistry.ts",
     "release:migrate": "bash scripts/deploy-migrations.sh",
     "build": "NODE_ENV=production tsc -b && NODE_ENV=production vite build",
     "lint": "eslint .",

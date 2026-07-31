@@ -1,8 +1,8 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "evidenceDate": "2026-07-31",
   "candidateLineage": {
-    "evidenceParentCommit": "843d083bab302447f7d0bad5bb9374276a917edb",
+    "evidenceBaseCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
     "state": "untagged_local_candidate",
     "tagAtCandidate": null,
     "remotePushOrDeployment": false
@@ -32,7 +32,7 @@
   },
   "regression": {
     "testFiles": 118,
-    "tests": 2154
+    "tests": 2165
   },
   "supplyChain": {
     "productionVulnerabilities": 0,

@@ -1,5 +1,7 @@
 # Backend Architecture & Extensibility Roadmap
 
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=fb73854db5d7ec61c603ab656cc918f2b04bcbe8; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2165; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+
 Prepared by the principal backend architect + DB architect + security/InfoSec lead +
 DevOps/SRE. This is the forward plan: the **extensibility model** that lets the
 platform absorb new modules, roles, devices, payers, billing models, and AI
@@ -92,7 +94,7 @@ validated.
 
 | Debt | Risk | Plan |
 |---|---|---|
-| RLS enrolled on 6 of ~105 tenant tables | Medium (app-level scoping is primary) | Wave rollout: route access through `runWithTenantContext` → enable RLS in reversible migration → extend `rls.test.ts` |
+| Managed RLS deployment evidence external | High activation dependency | Local 131/131 ENABLE+FORCE and 1,052 assertions pass; repeat role/catalog/behavior checks against the managed topology before PHI |
 | ~60 routes still gate by `requireRoles` (role label) | Low | Migrate to `requirePermission` per module as touched |
 | Multi-branch-per-user access thin | Medium for multi-site | Wire `UserClinicAccess` into scoping + reporting |
 | Observability reporter not wired (Sentry) | Medium | `setErrorReporter` at boot once DSN provisioned; add frontend + alerting |
@@ -140,7 +142,7 @@ validated.
 - Behavioral-health/Part 2 PHI segmentation (legal + clinical gated).
 
 **Continuous — reliability/compliance hardening**
-- Expand RLS waves; finish `requireRoles → requirePermission` migration; wire
+- Preserve complete RLS coverage as schema evolves; finish `requireRoles → requirePermission` migration; wire
   Sentry + alerting; deploy the worker; Neon pooled URL + connection-limit review;
   backups + restore drill; runbooks (incident, rollback, on-call, DSR).
 

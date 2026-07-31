@@ -86,7 +86,7 @@ const READ_ONLY_EVIDENCE = new Set([
   'CampaignLegacyApprovalSnapshot',
   'CampaignDeliveryCallbackEvent',
 ]);
-const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
+export const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
 const MUTABLE_NO_DELETE = new Set([
   'CampaignDelivery',
   'CampaignDestinationSuppression',

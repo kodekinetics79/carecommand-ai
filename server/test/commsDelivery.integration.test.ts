@@ -78,6 +78,16 @@ async function makeTenant() {
   return { id, branchId: branch.id };
 }
 
+function quietWindowOutsideNow(): { start: string; end: string } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date());
+  const now = Number(parts.find(part => part.type === 'hour')?.value) * 60
+    + Number(parts.find(part => part.type === 'minute')?.value);
+  const format = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+  return { start: format((now + 60) % 1440), end: format((now + 61) % 1440) };
+}
+
 // Patient is RLS-enrolled (app_rls); insert inside a tenant transaction so the
 // GUC is set on the same connection — otherwise the write is rejected.
 async function makeInactivePatient(tenantId: string, branchId: string, opts: { phone?: string | null; email?: string | null } = {}) {
@@ -104,7 +114,7 @@ async function makeInactiveCampaign(tenantId: string) {
   const approvalContent = {
     campaignType: 'inactive_patient_reactivation', audienceType: 'inactive_patients', campaignChannel: 'sms',
     messageSubject: null, messageTemplate: 'Message from {{clinicName}}. Hi {{firstName}}, it has been a while since your visit.\nReply STOP to opt out.',
-    scheduledAt: null, quietHours: undefined, contentRevision: 1,
+    scheduledAt: null, quietHours: quietWindowOutsideNow(), contentRevision: 1,
   };
   return db.campaign.create({
     data: {
