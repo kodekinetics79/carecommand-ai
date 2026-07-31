@@ -86,8 +86,8 @@ describe('pilot import flow', () => {
 
     const appointmentCsv = [
       'patient_external_ref,service,starts_at,ends_at,status,channel,branch_name',
-      'PAT-1,Annual exam,2026-07-10T09:00:00.000Z,2026-07-10T09:30:00.000Z,CONFIRMED,EMAIL,Main',
-      'PAT-2,Blood pressure follow-up,2026-07-10T10:00:00.000Z,2026-07-10T10:30:00.000Z,CONFIRMED,SMS,Main',
+      'PAT-1,Annual exam,2026-07-10T09:00:00.000Z,2026-07-10T09:30:00.000Z,WAITLIST,EMAIL,Main',
+      'PAT-2,Blood pressure follow-up,2026-07-10T10:00:00.000Z,2026-07-10T10:30:00.000Z,WAITLIST,SMS,Main',
     ].join('\n');
 
     const appointmentPreview = await app.inject({
@@ -107,6 +107,24 @@ describe('pilot import flow', () => {
     });
     expect(appointmentCommit.statusCode).toBe(200);
     expect(await db.appointment.count({ where: { tenantId } })).toBe(2);
+    expect(await db.appointment.count({ where: { tenantId, status: 'CONFIRMED', providerProfileId: null } })).toBe(0);
+
+    const unsafeConfirmedCsv = [
+      'patient_external_ref,service,starts_at,ends_at,status,channel,branch_name,provider_ref',
+      'PAT-1,Unsafe import,2026-07-11T09:00:00.000Z,2026-07-11T09:30:00.000Z,CONFIRMED,EMAIL,Main,DR-LEGACY',
+    ].join('\n');
+    const unsafePreview = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/tenants/${tenantId}/pilot-import/appointments/preview`,
+      headers,
+      payload: JSON.stringify({ csvText: unsafeConfirmedCsv, mapping: {} }),
+    });
+    expect(unsafePreview.statusCode).toBe(200);
+    expect(unsafePreview.json()).toMatchObject({
+      canCommit: false,
+      summary: { invalid: 1, valid: 0 },
+      rows: [{ status: 'error' }],
+    });
 
     const insuranceCsv = [
       'patient_external_ref,payer_name,plan_name,member_id,group_number,relationship,subscriber_name,verification_status,active,branch_name',

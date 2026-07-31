@@ -242,12 +242,34 @@ async function requireTenantPatient(request: FastifyRequest, patientId: string, 
   }
 }
 
-async function requireTenantAssignee(request: FastifyRequest, assignedToId: string) {
+async function requireTenantAssignee(request: FastifyRequest, assignedToId: string, branchId?: string) {
   const user = await db.user.findFirst({
-    where: { id: assignedToId, tenantId: request.auth.tenantId, active: true },
+    where: {
+      id: assignedToId,
+      tenantId: request.auth.tenantId,
+      active: true,
+      ...(branchId ? {
+        OR: [
+          { branchId },
+          { clinicAccesses: { some: { tenantId: request.auth.tenantId, branchId } } },
+        ],
+      } : {}),
+    },
     select: { id: true },
   });
-  if (!user) throw request.server.httpErrors.badRequest('Assignee must be an active user in the authenticated tenant');
+  if (!user) {
+    throw request.server.httpErrors.badRequest(
+      branchId
+        ? 'Assignee must be an active user with access to the task branch in the authenticated tenant'
+        : 'Assignee must be an active user in the authenticated tenant',
+    );
+  }
+}
+
+async function requireTenantWideOperationsScope(request: FastifyRequest) {
+  if (request.auth.branchId) {
+    throw request.server.httpErrors.forbidden('Tenant-wide operational intelligence requires tenant-wide access');
+  }
 }
 
 // Map a conversation channel + patient contact to a real outbound send target.
@@ -607,7 +629,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     await audit(request, { action: 'inventory.created', resource: 'inventoryItem', resourceId: row.id });
     return reply.code(201).send(row);
   });
-  app.patch('/inventory/:id', { preHandler: inventoryWrite }, async request => {
+  app.patch('/inventory/:id', { preHandler: inventoryWrite }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     // Either set an absolute stock level or add a restock amount.
     const input = z.object({
@@ -615,6 +637,16 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       restockBy: z.coerce.number().int().min(1).optional(),
       reorderLevel: z.coerce.number().int().min(0).optional(),
     }).parse(request.body);
+    if (input.currentStock !== undefined || input.reorderLevel !== undefined) {
+      const permissions = await getRequestPermissions(request);
+      if (!permissions.has('inventory:manage')) {
+        return reply.code(403).send({
+          error: 'insufficient_permission',
+          permission: 'inventory:manage',
+          message: 'Changing absolute stock or reorder policy requires inventory:manage.',
+        });
+      }
+    }
     const existing = await db.inventoryItem.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!existing) throw app.httpErrors.notFound('Inventory item not found');
     assertBranchAccess(request, existing.branchId);
@@ -805,8 +837,12 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       priority: z.string().min(2).max(40), dueAt: z.coerce.date().optional(),
     }).parse(request.body);
     if (input.branchId) await requireTenantBranch(request, input.branchId);
-    if (input.assignedToId) await requireTenantAssignee(request, input.assignedToId);
-    const row = await db.staffTask.create({ data: { tenantId: request.auth.tenantId, ...input } });
+    const branchId = scopedBranch(request, input.branchId);
+    if (branchId && !input.branchId) await requireTenantBranch(request, branchId);
+    if (input.assignedToId) await requireTenantAssignee(request, input.assignedToId, branchId);
+    const row = await db.staffTask.create({
+      data: { tenantId: request.auth.tenantId, ...input, ...(branchId ? { branchId } : {}) },
+    });
     await audit(request, { action: 'task.created', resource: 'staffTask', resourceId: row.id });
     return reply.code(201).send(row);
   });
@@ -912,7 +948,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   // Aggregate-sensitive grant: this response intentionally combines counts from
   // appointments, payments, receptionist, insurance, CRM, and intake. It is not
   // available merely because a caller has one narrower read permission.
-  app.get('/briefing', { preHandler: operationsRead }, async request => {
+  app.get('/briefing', { preHandler: [operationsRead, requireTenantWideOperationsScope] }, async request => {
     const tenantId = request.auth.tenantId;
     const [
       appointmentRequestsPending, receptionistHandoffPending, unpaidDeposits,
@@ -1009,17 +1045,17 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   });
 
   // ===== Operational signals + AI recommendations (read + triage) =========
-  app.get('/signals', { preHandler: operationsRead }, async request => {
+  app.get('/signals', { preHandler: [operationsRead, requireTenantWideOperationsScope] }, async request => {
     const query = z.object({ status: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
     return db.operationalSignal.findMany({ where: { tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}) }, orderBy: [{ severity: 'desc' }, { createdAt: 'desc' }], take: query.limit });
   });
 
-  app.get('/recommendations', { preHandler: operationsRead }, async request => {
+  app.get('/recommendations', { preHandler: [operationsRead, requireTenantWideOperationsScope] }, async request => {
     const query = z.object({ status: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
     return db.aIRecommendation.findMany({ where: { tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}) }, orderBy: [{ confidence: 'desc' }, { createdAt: 'desc' }], take: query.limit });
   });
 
-  app.patch('/recommendations/:id', { preHandler: operationsWrite }, async request => {
+  app.patch('/recommendations/:id', { preHandler: [operationsWrite, requireTenantWideOperationsScope] }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({ status: z.enum(['pending', 'accepted', 'rejected', 'executed', 'dismissed']) }).parse(request.body);
     const existing = await db.aIRecommendation.findFirst({ where: { id, tenantId: request.auth.tenantId } });
@@ -1029,7 +1065,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return row;
   });
 
-  app.patch('/signals/:id', { preHandler: operationsWrite }, async request => {
+  app.patch('/signals/:id', { preHandler: [operationsWrite, requireTenantWideOperationsScope] }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({ status: z.enum(['open', 'acknowledged', 'resolved', 'dismissed']) }).parse(request.body);
     const existing = await db.operationalSignal.findFirst({ where: { id, tenantId: request.auth.tenantId } });

@@ -519,7 +519,7 @@ export interface ApiTelehealthSession {
   status: 'CONFIRMED' | 'RISKY' | 'ARRIVED' | 'NO_SHOW' | 'CANCELED' | 'COMPLETED' | 'WAITLIST';
   provider: string;
   branchName: string;
-  value: string;
+  value: string | null;
   noShowRisk: number;
   intakeComplete: boolean;
 }
@@ -533,7 +533,7 @@ export interface TelehealthSession {
   time: string;
   status: 'Confirmed' | 'Pending';
   provider: string;
-  value: number;
+  value: number | null;
   intakeComplete: boolean;
 }
 
@@ -549,7 +549,7 @@ export function mapTelehealthSession(row: ApiTelehealthSession): TelehealthSessi
     time: startsAt.toTimeString().slice(0, 5),
     status: row.status === 'CONFIRMED' || row.status === 'ARRIVED' || row.status === 'COMPLETED' ? 'Confirmed' : 'Pending',
     provider: row.provider,
-    value: Number(row.value),
+    value: row.value == null ? null : Number(row.value),
     intakeComplete: row.intakeComplete,
   };
 }

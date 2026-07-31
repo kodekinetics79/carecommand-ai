@@ -261,9 +261,61 @@ describe('cross-module endpoint authorization', () => {
     }
   });
 
+  it('redacts telehealth financial values unless the caller also has a financial read grant', async () => {
+    const tenant = await makeTenant();
+    const patient = await db.patient.create({
+      data: { tenantId: tenant.id, branchId: tenant.branchA, firstName: 'Financial', lastName: 'Boundary' },
+    });
+    await db.appointment.create({
+      data: {
+        tenantId: tenant.id,
+        branchId: tenant.branchA,
+        patientId: patient.id,
+        service: 'Private value visit',
+        startsAt: new Date(Date.now() + 3_600_000),
+        endsAt: new Date(Date.now() + 5_400_000),
+        channel: 'VIDEO',
+        value: 275,
+      },
+    });
+
+    const provider = await app.inject({ method: 'GET', url: '/v1/telehealth/sessions', headers: headers(tenant, 'PROVIDER') });
+    expect(provider.statusCode).toBe(200);
+    expect((provider.json() as Array<{ value: string | null }>)[0]?.value).toBeNull();
+
+    const manager = await app.inject({ method: 'GET', url: '/v1/telehealth/sessions', headers: headers(tenant, 'MANAGER') });
+    expect(manager.statusCode).toBe(200);
+    expect((manager.json() as Array<{ value: string | null }>)[0]?.value).toBe('275');
+  });
+
+  it('allows Front Desk to record a restock but not alter absolute stock or reorder policy', async () => {
+    const tenant = await makeTenant();
+    const item = await db.inventoryItem.create({
+      data: { tenantId: tenant.id, branchId: tenant.branchA, name: 'Controlled item', category: 'supply', currentStock: 2, unit: 'box', reorderLevel: 1, supplier: 'Supplier' },
+    });
+
+    const restock = await app.inject({
+      method: 'PATCH', url: `/v1/inventory/${item.id}`, headers: headers(tenant, 'FRONT_DESK'), payload: { restockBy: 3 },
+    });
+    expect(restock.statusCode).toBe(200);
+    expect(restock.json()).toMatchObject({ currentStock: 5, reorderLevel: 1 });
+
+    for (const payload of [{ currentStock: 99 }, { reorderLevel: 99 }]) {
+      const denied = await app.inject({
+        method: 'PATCH', url: `/v1/inventory/${item.id}`, headers: headers(tenant, 'FRONT_DESK'), payload,
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json()).toMatchObject({ error: 'insufficient_permission', permission: 'inventory:manage' });
+    }
+    expect(await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).toMatchObject({ currentStock: 5, reorderLevel: 1 });
+  });
+
   it('keeps branch-bound reads and mutations inside the authenticated branch even when another branch is requested', async () => {
     const tenant = await makeTenant();
-    await db.user.update({ where: { id: tenant.users.OWNER }, data: { branchId: tenant.branchA } });
+    await Promise.all([
+      db.user.update({ where: { id: tenant.users.OWNER }, data: { branchId: tenant.branchA } }),
+      db.user.update({ where: { id: tenant.users.MANAGER }, data: { branchId: tenant.branchB } }),
+    ]);
     const [patientA, patientB] = await Promise.all([
       db.patient.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, firstName: 'BranchA', lastName: 'Patient' } }),
       db.patient.create({ data: { tenantId: tenant.id, branchId: tenant.branchB, firstName: 'BranchB', lastName: 'Patient' } }),
@@ -321,5 +373,29 @@ describe('cross-module endpoint authorization', () => {
       expect(response.statusCode, `${route.method} ${route.url}`).toBe(403);
       expect(response.json().message, `${route.method} ${route.url}`).toMatch(/another branch/i);
     }
+
+    for (const url of ['/v1/briefing', '/v1/signals', '/v1/recommendations']) {
+      const denied = await app.inject({ method: 'GET', url, headers: headers(tenant, 'OWNER') });
+      expect(denied.statusCode, url).toBe(403);
+      expect(denied.json().message, url).toMatch(/tenant-wide access/i);
+    }
+
+    const crossBranchAssignee = await app.inject({
+      method: 'POST',
+      url: '/v1/tasks',
+      headers: headers(tenant, 'OWNER'),
+      payload: { assignedToId: tenant.users.MANAGER, title: 'Cross branch assignment', priority: 'high' },
+    });
+    expect(crossBranchAssignee.statusCode).toBe(400);
+    expect(crossBranchAssignee.json().message).toMatch(/task branch/i);
+
+    const branchBoundTask = await app.inject({
+      method: 'POST',
+      url: '/v1/tasks',
+      headers: headers(tenant, 'OWNER'),
+      payload: { title: 'Implicit branch task', priority: 'normal' },
+    });
+    expect(branchBoundTask.statusCode).toBe(201);
+    expect(branchBoundTask.json()).toMatchObject({ branchId: tenant.branchA });
   });
 });

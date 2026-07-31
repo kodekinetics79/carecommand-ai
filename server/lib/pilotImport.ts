@@ -67,7 +67,7 @@ export const PILOT_ENTITY_SPECS: Record<PilotEntityType, PilotFieldSpec[]> = {
     { key: 'service', label: 'Service', required: true, aliases: ['service', 'visit type', 'appointment type'], example: 'Annual exam' },
     { key: 'startsAt', label: 'Start time', required: true, aliases: ['starts at', 'start time', 'start', 'appointment start'], example: '2026-07-01 09:30' },
     { key: 'endsAt', label: 'End time', required: true, aliases: ['ends at', 'end time', 'end', 'appointment end'], example: '2026-07-01 10:00' },
-    { key: 'status', label: 'Status', required: false, aliases: ['status', 'appointment status'], example: 'CONFIRMED' },
+    { key: 'status', label: 'Status', required: false, aliases: ['status', 'appointment status'], example: 'WAITLIST' },
     { key: 'channel', label: 'Channel', required: false, aliases: ['channel', 'booking channel'], example: 'EMAIL' },
     { key: 'branchName', label: 'Branch name', required: false, aliases: ['branch', 'location', 'site'], example: 'Main Clinic' },
     { key: 'providerRef', label: 'Provider ref', required: false, aliases: ['provider', 'provider ref', 'doctor'], example: 'DR-SMITH' },
@@ -214,6 +214,9 @@ export function analyzePilotImport(entityType: PilotEntityType, csvText: string,
       if (!parseDate(values.startsAt)) issues.push('Start time is not a valid date/time');
       if (!parseDate(values.endsAt)) issues.push('End time is not a valid date/time');
       if (values.status && !apptStatuses.has(values.status.toUpperCase())) issues.push('Unknown appointment status');
+      if (values.status?.toUpperCase() === 'CONFIRMED') {
+        issues.push('Confirmed appointment imports require a canonical provider assignment; import as WAITLIST and schedule through the canonical scheduler');
+      }
       if (values.channel && !apptChannels.has(values.channel.toUpperCase())) issues.push('Unknown channel');
       if (values.value != null && parseNumber(values.value) == null) issues.push('Value must be numeric');
     }
@@ -223,7 +226,10 @@ export function analyzePilotImport(entityType: PilotEntityType, csvText: string,
       if (values.active != null && parseBool(values.active) == null) issues.push('Active must be true/false');
     }
 
-    const status: PilotImportRow['status'] = issues.some(issue => issue.startsWith('Missing required field') || issue.includes('valid date') || issue.includes('Missing patient reference')) ? 'error' : (issues.length > 0 ? 'warning' : 'ok');
+    const status: PilotImportRow['status'] = issues.some(issue => issue.startsWith('Missing required field')
+      || issue.includes('valid date')
+      || issue.includes('Missing patient reference')
+      || issue.startsWith('Confirmed appointment imports require')) ? 'error' : (issues.length > 0 ? 'warning' : 'ok');
     return { index, status, issues, values };
   });
 

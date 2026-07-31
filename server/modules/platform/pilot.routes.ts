@@ -521,7 +521,12 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
         const patient = await tx.patient.findUnique({ where: { tenantId_externalRef: { tenantId, externalRef: patientRef } }, select: { id: true, branchId: true } });
         if (!patient) { committed.skipped++; continue; }
         const branch = await loadOrCreateBranch(tenantId, row.values.branchName, tx);
-        const status = safeEnumValue(row.values.status, appointmentStatuses, 'CONFIRMED') as never;
+        const status = safeEnumValue(row.values.status, appointmentStatuses, 'WAITLIST') as never;
+        // Pilot CSVs carry only a legacy providerRef string, not the canonical
+        // ProviderProfile foreign key used by availability/conflict controls.
+        // Preview validation rejects CONFIRMED; this transaction guard prevents
+        // a future analysis regression from reintroducing providerless bookings.
+        if (status === 'CONFIRMED') { committed.skipped++; continue; }
         const channel = safeEnumValue(row.values.channel, appointmentChannels, 'EMAIL') as never;
         const value = safeNumberValue(row.values.value, 0);
         const providerRef = row.values.providerRef?.trim() || null;

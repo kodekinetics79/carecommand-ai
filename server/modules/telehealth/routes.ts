@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
-import { requirePermission } from '../../lib/permissions';
+import { getRequestPermissions, requirePermission } from '../../lib/permissions';
 import { branchScope } from '../../lib/scope';
 
 const sessionQuery = z.object({
@@ -13,6 +13,8 @@ export const telehealthRoutes: FastifyPluginAsync = async app => {
   // Virtual visits are appointments booked on the VIDEO channel.
   app.get('/sessions', { preHandler: requirePermission('appointment:read') }, async request => {
     const query = sessionQuery.parse(request.query);
+    const permissions = await getRequestPermissions(request);
+    const canReadFinancials = permissions.has('billing:read') || permissions.has('revenue:read');
     const rows = await db.appointment.findMany({
       where: {
         tenantId: request.auth.tenantId,
@@ -37,7 +39,7 @@ export const telehealthRoutes: FastifyPluginAsync = async app => {
       status: row.status,
       provider: row.providerRef ?? 'Assigned provider',
       branchName: row.branch.name,
-      value: row.value.toString(),
+      value: canReadFinancials ? row.value.toString() : null,
       noShowRisk: row.noShowRisk,
       // No dedicated intake table yet: treat confirmed/arrived/completed visits as intake-complete.
       intakeComplete: ['CONFIRMED', 'ARRIVED', 'COMPLETED'].includes(row.status),

@@ -22,7 +22,8 @@ export default function Telehealth() {
 
   const intakeComplete = sessions.filter(s => s.intakeComplete).length;
   const confirmedCount = sessions.filter(s => s.status === 'Confirmed').length;
-  const totalValue = sessions.reduce((s, sess) => s + sess.value, 0);
+  const hasFinancialValues = sessions.some(session => session.value !== null);
+  const totalValue = sessions.reduce((sum, session) => sum + (session.value ?? 0), 0);
   const intakePercent = sessions.length > 0 ? Math.round((intakeComplete / sessions.length) * 100) : 0;
 
   return (
@@ -39,11 +40,11 @@ export default function Telehealth() {
         }
       />
 
-      <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
+      <div className={`grid gap-3 grid-cols-2 ${hasFinancialValues ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
         <StatCard title="Virtual Sessions" value={sessions.length} subtitle="Booked today" icon={<Video className="w-4 h-4" />} accent="blue" />
         <StatCard title="Confirmed" value={confirmedCount} subtitle="Ready to start" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
         <StatCard title="Intake Complete" value={`${intakePercent}%`} subtitle="Pre-visit forms" icon={<Users className="w-4 h-4" />} accent="violet" />
-        <StatCard title="Session Revenue" value={formatCurrency(totalValue)} subtitle="Today's virtual visits" icon={<CalendarDays className="w-4 h-4" />} accent="amber" />
+        {hasFinancialValues && <StatCard title="Session Revenue" value={formatCurrency(totalValue)} subtitle="Today's virtual visits" icon={<CalendarDays className="w-4 h-4" />} accent="amber" />}
       </div>
 
       {loadError && (
@@ -85,7 +86,7 @@ export default function Telehealth() {
                         <span className={`w-1.5 h-1.5 rounded-full ${sc.dot}`} />
                         {session.status}
                       </span>
-                      <span className="text-xs font-bold text-t2">{formatCurrency(session.value)}</span>
+                      {session.value !== null && <span className="text-xs font-bold text-t2">{formatCurrency(session.value)}</span>}
                     </div>
                   </div>
 
