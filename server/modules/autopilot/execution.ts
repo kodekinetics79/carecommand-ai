@@ -129,6 +129,13 @@ function payloadRecord(payload: Prisma.JsonValue): Record<string, Prisma.JsonVal
     : {};
 }
 
+function dispatchRecord(payload: Prisma.JsonValue): Record<string, Prisma.JsonValue> {
+  const dispatch = payloadRecord(payload).dispatch;
+  return dispatch && typeof dispatch === 'object' && !Array.isArray(dispatch)
+    ? dispatch as Record<string, Prisma.JsonValue>
+    : {};
+}
+
 async function rejectExecution(
   tx: TenantTxClient,
   approval: { id: string; tenantId: string; reviewedById: string | null; payload: Prisma.JsonValue },
@@ -155,7 +162,12 @@ async function rejectExecution(
   return { outcome: 'rejected' as const, code: input.code };
 }
 
-export async function executeAutopilotApproval(input: { approvalId: string; tenantId: string; jobId?: string }) {
+export async function executeAutopilotApproval(input: {
+  approvalId: string;
+  tenantId: string;
+  jobId?: string;
+  dispatchAttemptId?: string;
+}) {
   return runWithJobTenantContext(input.tenantId, async tx => {
     // BullMQ job IDs are deterministic, but the database lock is the final
     // concurrency guard when duplicate/retried jobs reach separate workers.
@@ -165,6 +177,20 @@ export async function executeAutopilotApproval(input: { approvalId: string; tena
       include: { playbook: { select: { key: true } } },
     });
     if (!approval || approval.status !== 'APPROVED') return { outcome: 'noop' as const };
+
+    // The fixed Bull job can outlive the dispatch generation that created it
+    // (for example, an ambiguous Redis acknowledgement followed by a retry).
+    // Fence the worker under the same lock as every domain write so a retained
+    // old-generation job can never execute while the durable row says failed,
+    // superseded, or pending for a different attempt.
+    const dispatch = dispatchRecord(approval.payload);
+    const expectedJobId = `autopilot-approval-${approval.id}`;
+    if (
+      input.jobId !== expectedJobId
+      || typeof input.dispatchAttemptId !== 'string'
+      || dispatch.attemptId !== input.dispatchAttemptId
+      || (dispatch.state !== 'pending_dispatch' && dispatch.state !== 'queued')
+    ) return { outcome: 'noop' as const };
 
     const capability = inspectAutopilotAction(approval.playbook.key, approval.payload);
     if (!capability.executable) {

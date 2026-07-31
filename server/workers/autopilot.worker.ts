@@ -18,6 +18,7 @@ export function createAutopilotWorker(): Worker<AutopilotExecutionJob> {
           approvalId: job.data.approvalId,
           tenantId: job.data.tenantId,
           jobId: job.id,
+          dispatchAttemptId: job.data.dispatchAttemptId,
         });
       } catch (error) {
         const configuredAttempts = Math.max(1, Number(job.opts.attempts ?? 1));

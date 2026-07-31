@@ -77,6 +77,7 @@ export async function reconcileAutopilotDispatchFailure(input: {
     | 'enqueue_failed'
     | 'worker_terminal_failure'
     | 'queue_job_missing'
+    | 'queue_generation_mismatch'
     | 'worker_completed_without_execution';
   jobId?: string;
   dispatchAttemptId?: string;

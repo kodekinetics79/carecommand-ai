@@ -5,7 +5,7 @@ import type { Worker } from 'bullmq';
 import { fixtureDb as db } from './helpers/fixtureDb';
 import { reconcileAutopilotDispatchFailure, recordAutopilotDispatchQueued } from '../modules/autopilot/dispatch';
 import { createAutopilotWorker } from '../workers/autopilot.worker';
-import { reconcileStrandedAutopilotDispatches } from '../workers/autopilotRecovery';
+import { reconcileQueuedAutopilotDispatch, reconcileStrandedAutopilotDispatches } from '../workers/autopilotRecovery';
 import { autopilotQueue, enqueueAutopilotExecution } from '../workers/queues';
 
 // Proves the background worker actually CONSUMES an enqueued job end-to-end
@@ -46,15 +46,20 @@ describe('worker runtime — queues are actually drained', () => {
       tenantId, email: `reviewer-${tenantId.slice(0, 8)}@worker.test`, displayName: 'Reviewer', role: 'ADMIN', active: true,
     } });
     const playbook = await db.autopilotPlaybook.create({ data: { tenantId, key: 'staff-task', name: 'Staff task', description: 'demo', config: {} } });
+    const dispatchAttemptId = randomUUID();
     const approval = await db.autopilotApproval.create({
       data: {
         tenantId, playbookId: playbook.id, title: 'Review recall', reason: 'overdue', confidence: 90, status: 'APPROVED',
         reviewedById: reviewer.id, reviewedAt: new Date(),
-        payload: { actionType: 'CREATE_STAFF_TASK', task: { title: 'Review overdue recall', priority: 'HIGH' } },
+        payload: {
+          actionType: 'CREATE_STAFF_TASK',
+          task: { title: 'Review overdue recall', priority: 'HIGH' },
+          dispatch: { state: 'pending_dispatch', attemptId: dispatchAttemptId, recordedAt: new Date().toISOString() },
+        },
       },
     });
 
-    await enqueueAutopilotExecution({ approvalId: approval.id, tenantId });
+    await enqueueAutopilotExecution({ approvalId: approval.id, tenantId, dispatchAttemptId });
 
     const executed = await waitFor(async () => {
       const row = await db.autopilotApproval.findUnique({ where: { id: approval.id }, select: { status: true } });
@@ -70,6 +75,66 @@ describe('worker runtime — queues are actually drained', () => {
     });
     expect(audit).not.toBeNull();
     expect(audit?.metadata).toMatchObject({ domainResource: 'staffTask', domainResourceId: task?.id });
+  }, 20_000);
+
+  it('never executes a retained stable-ID job from an older dispatch generation', async () => {
+    await worker.close();
+    const tenantId = randomUUID();
+    tenantIds.push(tenantId);
+    await db.tenant.create({ data: {
+      id: tenantId, name: `wg-${tenantId.slice(0, 6)}`, slug: `wg-${tenantId.slice(0, 8)}`,
+    } });
+    const reviewer = await db.user.create({ data: {
+      tenantId, email: `reviewer-${tenantId.slice(0, 8)}@generation.test`, displayName: 'Reviewer', role: 'ADMIN', active: true,
+    } });
+    const playbook = await db.autopilotPlaybook.create({ data: {
+      tenantId, key: 'staff-task', name: 'Staff task', description: 'generation fence test', config: {},
+    } });
+    const currentAttemptId = randomUUID();
+    const staleAttemptId = randomUUID();
+    const approval = await db.autopilotApproval.create({ data: {
+      tenantId, playbookId: playbook.id, title: 'Fence stale job', reason: 'test', confidence: 99,
+      status: 'APPROVED', reviewedById: reviewer.id, reviewedAt: new Date(),
+      payload: {
+        actionType: 'CREATE_STAFF_TASK', task: { title: 'Must not run stale job', priority: 'CRITICAL' },
+        dispatch: { state: 'queued', attemptId: currentAttemptId, recordedAt: new Date().toISOString() },
+      },
+    } });
+    const jobId = `autopilot-approval-${approval.id}`;
+    const staleJob = await autopilotQueue.add(
+      'execute-approved-action',
+      { approvalId: approval.id, tenantId, dispatchAttemptId: staleAttemptId },
+      { jobId, attempts: 1, removeOnComplete: false },
+    );
+
+    expect(await reconcileQueuedAutopilotDispatch({
+      approvalId: approval.id,
+      tenantId,
+      dispatchAttemptId: currentAttemptId,
+    })).toMatchObject({ outcome: 'reconciled' });
+    const beforeStaleDelivery = await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } });
+    expect(beforeStaleDelivery).toMatchObject({ status: 'APPROVED', payload: { dispatch: {
+      state: 'dispatch_failed',
+      attemptId: currentAttemptId,
+      failureCode: 'queue_generation_mismatch',
+      jobId,
+    } } });
+    expect(await db.auditEvent.count({ where: { tenantId, resourceId: approval.id } })).toBe(1);
+
+    worker = createAutopilotWorker();
+    await waitFor(async () => (await staleJob.getState()) === 'completed' ? staleJob : null);
+
+    expect(await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } }))
+      .toEqual(beforeStaleDelivery);
+    expect(await db.staffTask.count({ where: { tenantId } })).toBe(0);
+    expect(await db.idempotencyKey.findUnique({ where: {
+      scope_key: { scope: 'autopilot.approved-action', key: `${tenantId}:${approval.id}` },
+    } })).toBeNull();
+    expect(await db.auditEvent.count({ where: { tenantId, resourceId: approval.id } })).toBe(1);
+    expect(await db.auditEvent.count({ where: {
+      tenantId, action: 'autopilot.approval.executed', resourceId: approval.id,
+    } })).toBe(0);
+    await staleJob.remove();
   }, 20_000);
 
   it('reconciles a terminal worker failure, retries it, and protects later execution evidence', async () => {

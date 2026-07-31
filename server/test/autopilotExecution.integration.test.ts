@@ -24,10 +24,28 @@ async function makeApproval(input: {
     update: {},
     create: { tenantId: input.tenantId, key: input.playbookKey, name: input.playbookKey, description: 'test', config: {} },
   });
-  return db.autopilotApproval.create({ data: {
+  const dispatchAttemptId = randomUUID();
+  const approval = await db.autopilotApproval.create({ data: {
     tenantId: input.tenantId, playbookId: playbook.id, title: 'Proposed action', reason: 'test evidence',
-    payload: input.payload as never, confidence: 90, status: 'APPROVED', reviewedById: input.reviewerId, reviewedAt: new Date(),
+    payload: {
+      ...input.payload,
+      dispatch: { state: 'queued', attemptId: dispatchAttemptId, recordedAt: new Date().toISOString() },
+    } as never,
+    confidence: 90, status: 'APPROVED', reviewedById: input.reviewerId, reviewedAt: new Date(),
   } });
+  return { ...approval, dispatchAttemptId, jobId: `autopilot-approval-${approval.id}` };
+}
+
+function executionInput(
+  approval: { id: string; dispatchAttemptId: string; jobId: string },
+  tenantId: string,
+) {
+  return {
+    approvalId: approval.id,
+    tenantId,
+    jobId: approval.jobId,
+    dispatchAttemptId: approval.dispatchAttemptId,
+  };
 }
 
 afterAll(async () => {
@@ -47,6 +65,69 @@ describe('Autopilot approved-action execution safety', () => {
     expect(inspectAutopilotAction('staff-task', { actionType: 'SEND_MESSAGE' })).toMatchObject({ executable: false });
   });
 
+  it('fences missing, stale, failed, and non-deterministic dispatch generations before every write', async () => {
+    const tenant = await makeTenant();
+    const cases: Array<{
+      label: string;
+      inputAttempt?: string;
+      wrongJobId?: string;
+      storedState?: 'dispatch_failed' | 'missing';
+    }> = [
+      { label: 'missing attempt input', inputAttempt: undefined },
+      { label: 'mismatched attempt', inputAttempt: randomUUID() },
+      { label: 'non-deterministic job', wrongJobId: 'autopilot-approval-not-the-approved-row' },
+      { label: 'failed generation', storedState: 'dispatch_failed' },
+      { label: 'missing durable generation', storedState: 'missing' },
+    ];
+
+    for (const testCase of cases) {
+      const approval = await makeApproval({
+        tenantId: tenant.id,
+        reviewerId: tenant.reviewerId,
+        playbookKey: 'staff-task',
+        payload: {
+          actionType: 'CREATE_STAFF_TASK',
+          task: { title: `Must not execute: ${testCase.label}`, priority: 'HIGH' },
+        },
+      });
+      if (testCase.storedState) {
+        await db.autopilotApproval.update({
+          where: { id: approval.id },
+          data: { payload: {
+            actionType: 'CREATE_STAFF_TASK',
+            task: { title: `Must not execute: ${testCase.label}`, priority: 'HIGH' },
+            ...(testCase.storedState === 'missing' ? {} : {
+              dispatch: {
+                state: testCase.storedState,
+                attemptId: approval.dispatchAttemptId,
+                recordedAt: new Date().toISOString(),
+              },
+            }),
+          } },
+        });
+      }
+      const input = executionInput(approval, tenant.id);
+      const result = await executeAutopilotApproval({
+        ...input,
+        ...(testCase.inputAttempt !== undefined || testCase.label === 'missing attempt input'
+          ? { dispatchAttemptId: testCase.inputAttempt }
+          : {}),
+        ...(testCase.wrongJobId ? { jobId: testCase.wrongJobId } : {}),
+      });
+      expect(result, testCase.label).toMatchObject({ outcome: 'noop' });
+      expect(await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } }), testCase.label)
+        .toMatchObject({ status: 'APPROVED' });
+      expect(await db.staffTask.count({ where: {
+        tenantId: tenant.id,
+        title: `Must not execute: ${testCase.label}`,
+      } }), testCase.label).toBe(0);
+      expect(await db.auditEvent.count({ where: { tenantId: tenant.id, resourceId: approval.id } }), testCase.label).toBe(0);
+      expect(await db.idempotencyKey.findUnique({ where: {
+        scope_key: { scope: 'autopilot.approved-action', key: `${tenant.id}:${approval.id}` },
+      } }), testCase.label).toBeNull();
+    }
+  });
+
   it('atomically creates the domain task, execution status, audit, and durable idempotency evidence', async () => {
     const tenant = await makeTenant();
     const secondary = await db.branch.create({ data: { tenantId: tenant.id, name: 'Secondary', location: '2 Main St', active: true } });
@@ -64,8 +145,8 @@ describe('Autopilot approved-action execution safety', () => {
     });
 
     const [first, replay] = await Promise.all([
-      executeAutopilotApproval({ approvalId: approval.id, tenantId: tenant.id, jobId: 'job-first' }),
-      executeAutopilotApproval({ approvalId: approval.id, tenantId: tenant.id, jobId: 'job-replay' }),
+      executeAutopilotApproval(executionInput(approval, tenant.id)),
+      executeAutopilotApproval(executionInput(approval, tenant.id)),
     ]);
     expect([first.outcome, replay.outcome].sort()).toEqual(['executed', 'noop']);
     const task = await db.staffTask.findFirstOrThrow({ where: { tenantId: tenant.id } });
@@ -86,7 +167,7 @@ describe('Autopilot approved-action execution safety', () => {
       tenantId: tenant.id, reviewerId: tenant.reviewerId, playbookKey: 'recall',
       payload: { actionType: 'CREATE_STAFF_TASK', task: { title: 'Send recall', priority: 'HIGH' } },
     });
-    const result = await executeAutopilotApproval({ approvalId: approval.id, tenantId: tenant.id, jobId: 'unsupported' });
+    const result = await executeAutopilotApproval(executionInput(approval, tenant.id));
     expect(result).toMatchObject({ outcome: 'rejected', code: 'unsupported_or_invalid_action' });
     expect(await db.staffTask.count({ where: { tenantId: tenant.id } })).toBe(0);
     expect((await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } })).status).toBe('FAILED');
@@ -104,7 +185,7 @@ describe('Autopilot approved-action execution safety', () => {
         task: { title: 'Foreign branch action', priority: 'CRITICAL', branchId: other.branchId },
       },
     });
-    expect(await executeAutopilotApproval({ approvalId: approval.id, tenantId: tenant.id })).toMatchObject({
+    expect(await executeAutopilotApproval(executionInput(approval, tenant.id))).toMatchObject({
       outcome: 'rejected', code: 'branch_not_available',
     });
     expect(await db.staffTask.count({ where: { tenantId: tenant.id } })).toBe(0);
@@ -130,7 +211,7 @@ describe('Autopilot approved-action execution safety', () => {
       },
     });
 
-    expect(await executeAutopilotApproval({ approvalId: approval.id, tenantId: tenant.id })).toMatchObject({
+    expect(await executeAutopilotApproval(executionInput(approval, tenant.id))).toMatchObject({
       outcome: 'rejected', code: 'assignee_branch_access_denied',
     });
     expect(await db.staffTask.count({ where: { tenantId: tenant.id } })).toBe(0);
@@ -161,7 +242,7 @@ describe('Autopilot approved-action execution safety', () => {
       },
     });
 
-    expect(await executeAutopilotApproval({ approvalId: approval.id, tenantId: tenant.id })).toMatchObject({
+    expect(await executeAutopilotApproval(executionInput(approval, tenant.id))).toMatchObject({
       outcome: 'rejected', code: 'reviewer_branch_scope_denied',
     });
     expect(await db.staffTask.count({ where: { tenantId: tenant.id } })).toBe(0);
@@ -192,13 +273,13 @@ describe('Autopilot approved-action execution safety', () => {
     };
     cleanupFaults.push(removeFault);
 
-    await expect(executeAutopilotApproval({ approvalId: approval.id, tenantId: tenant.id })).rejects.toThrow();
+    await expect(executeAutopilotApproval(executionInput(approval, tenant.id))).rejects.toThrow();
     expect((await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } })).status).toBe('APPROVED');
     expect(await db.staffTask.count({ where: { tenantId: tenant.id } })).toBe(0);
     expect(await db.idempotencyKey.findUnique({ where: {
       scope_key: { scope: 'autopilot.approved-action', key: `${tenant.id}:${approval.id}` },
     } })).toBeNull();
     await removeFault(); cleanupFaults.pop();
-    expect(await executeAutopilotApproval({ approvalId: approval.id, tenantId: tenant.id })).toMatchObject({ outcome: 'executed' });
+    expect(await executeAutopilotApproval(executionInput(approval, tenant.id))).toMatchObject({ outcome: 'executed' });
   });
 });

@@ -16,6 +16,7 @@ export type QueuedAutopilotDispatch = {
 export type AutopilotRecoverySummary = {
   scanned: number;
   reconciled: number;
+  alreadyReconciled: number;
   healthy: number;
   stale: number;
   errors: number;
@@ -99,7 +100,7 @@ export async function reconcileQueuedAutopilotDispatch(candidate: QueuedAutopilo
     return reconcileAutopilotDispatchFailure({
       approvalId: candidate.approvalId,
       tenantId: candidate.tenantId,
-      code: 'queue_job_missing',
+      code: 'queue_generation_mismatch',
       jobId: expectedJobId,
       dispatchAttemptId: candidate.dispatchAttemptId,
     });
@@ -149,6 +150,7 @@ export async function reconcileStrandedAutopilotDispatches(options?: {
   const summary: AutopilotRecoverySummary = {
     scanned: 0,
     reconciled: 0,
+    alreadyReconciled: 0,
     healthy: 0,
     stale: 0,
     errors: 0,
@@ -163,7 +165,8 @@ export async function reconcileStrandedAutopilotDispatches(options?: {
         summary.scanned += 1;
         try {
           const result = await reconcileQueuedAutopilotDispatch(candidate);
-          if (result.outcome === 'reconciled' || result.outcome === 'already_reconciled') summary.reconciled += 1;
+          if (result.outcome === 'reconciled') summary.reconciled += 1;
+          else if (result.outcome === 'already_reconciled') summary.alreadyReconciled += 1;
           else if (result.outcome === 'healthy') summary.healthy += 1;
           else summary.stale += 1;
         } catch (error) {
