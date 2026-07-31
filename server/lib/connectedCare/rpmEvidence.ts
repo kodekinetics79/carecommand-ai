@@ -64,44 +64,42 @@ export async function buildRpmEvidenceSnapshot(
   patientId: string,
   period: RpmPeriod,
 ): Promise<RpmEvidenceSnapshot> {
-  const [enrollments, consent, consentVersions, readings, reviewEvents] = await Promise.all([
-    tx.patientDeviceEnrollment.findMany({
-      where: { tenantId, patientId, programType: 'rpm' },
-      orderBy: { id: 'asc' },
-      select: {
-        id: true, branchId: true, providerKey: true, deviceId: true, programType: true,
-        status: true, externalRef: true, enrolledAt: true, endedAt: true, updatedAt: true,
-      },
-    }),
-    tx.patientConsent.findFirst({
-      where: { tenantId, patientId, consentType: 'rpm' },
-      select: { id: true, granted: true, active: true, method: true, grantedAt: true, revokedAt: true, updatedAt: true },
-    }),
-    tx.auditEvent.findMany({
-      where: { tenantId, action: 'connectedcare.consent.version_created', resource: 'patientConsent', resourceId: patientId },
-      orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
-      select: { id: true, occurredAt: true, metadata: true },
-    }),
-    tx.deviceReading.findMany({
-      where: { tenantId, patientId, validationStatus: 'valid', capturedAt: { gte: period.start, lte: period.asOf } },
-      orderBy: { id: 'asc' },
-      select: {
-        id: true, deviceId: true, branchId: true, readingType: true, value: true,
-        numericValue: true, valueSecondary: true, unit: true, capturedAt: true,
-        receivedAt: true, source: true, validationStatus: true, dedupeKey: true, createdAt: true,
-      },
-    }),
-    tx.auditEvent.findMany({
-      where: {
-        tenantId,
-        action: 'connectedcare.rpm.review_evidence_recorded',
-        resource: 'rpmReviewSession',
-        occurredAt: { gte: period.start, lte: period.asOf },
-      },
-      orderBy: { id: 'asc' },
-      select: { id: true, resourceId: true, occurredAt: true, metadata: true },
-    }),
-  ]);
+  const enrollments = await tx.patientDeviceEnrollment.findMany({
+    where: { tenantId, patientId, programType: 'rpm' },
+    orderBy: { id: 'asc' },
+    select: {
+      id: true, branchId: true, providerKey: true, deviceId: true, programType: true,
+      status: true, externalRef: true, enrolledAt: true, endedAt: true, updatedAt: true,
+    },
+  });
+  const consent = await tx.patientConsent.findFirst({
+    where: { tenantId, patientId, consentType: 'rpm' },
+    select: { id: true, granted: true, active: true, method: true, grantedAt: true, revokedAt: true, updatedAt: true },
+  });
+  const consentVersions = await tx.auditEvent.findMany({
+    where: { tenantId, action: 'connectedcare.consent.version_created', resource: 'patientConsent', resourceId: patientId },
+    orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+    select: { id: true, occurredAt: true, metadata: true },
+  });
+  const readings = await tx.deviceReading.findMany({
+    where: { tenantId, patientId, validationStatus: 'valid', capturedAt: { gte: period.start, lte: period.asOf } },
+    orderBy: { id: 'asc' },
+    select: {
+      id: true, deviceId: true, branchId: true, readingType: true, value: true,
+      numericValue: true, valueSecondary: true, unit: true, capturedAt: true,
+      receivedAt: true, source: true, validationStatus: true, dedupeKey: true, createdAt: true,
+    },
+  });
+  const reviewEvents = await tx.auditEvent.findMany({
+    where: {
+      tenantId,
+      action: 'connectedcare.rpm.review_evidence_recorded',
+      resource: 'rpmReviewSession',
+      occurredAt: { gte: period.start, lte: period.asOf },
+    },
+    orderBy: { id: 'asc' },
+    select: { id: true, resourceId: true, occurredAt: true, metadata: true },
+  });
 
   const deviceIds = [...new Set(enrollments.map(enrollment => enrollment.deviceId).filter((id): id is string => Boolean(id)))];
   const devices = deviceIds.length

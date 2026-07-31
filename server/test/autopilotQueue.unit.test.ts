@@ -1,7 +1,11 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../config/env', () => ({
-  env: { QUEUES_ENABLED: false, REDIS_URL: 'redis://127.0.0.1:6379' },
+  env: {
+    QUEUES_ENABLED: false,
+    REDIS_URL: 'redis://127.0.0.1:6379',
+    DATABASE_URL: 'postgresql://app_rls:test-only@127.0.0.1:5432/test',
+  },
 }));
 
 let enqueueAutopilotExecution: typeof import('../workers/queues').enqueueAutopilotExecution;

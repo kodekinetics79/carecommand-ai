@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { createHash, scryptSync } from 'node:crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from '../server/generated/prisma/client';
+import { createPrismaPgAdapter } from '../server/lib/prismaPgAdapter';
 import { syntheticProfiles } from './synthetic/profileManifest';
 import { assertSyntheticSeedTarget } from './synthetic/seedSafety';
 
@@ -14,7 +14,7 @@ const target = assertSyntheticSeedTarget({
 const profile = syntheticProfiles[target.profile];
 const { connectionString, databaseName } = target;
 
-const db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+const db = new PrismaClient({ adapter: createPrismaPgAdapter(connectionString) });
 const now = new Date(profile.controlledClock);
 const day = 86_400_000;
 

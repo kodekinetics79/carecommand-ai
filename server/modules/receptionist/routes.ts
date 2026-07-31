@@ -189,20 +189,18 @@ async function compileCampaignIntakeContract(
   tx: Prisma.TransactionClient,
   campaign: { id: string; tenantId: string; clinicId: string; appointmentType: string; eligibleLocationIds: string[]; intakeSchemaRevision: number },
 ) {
-  const [fields, locations] = await Promise.all([
-    tx.receptionistIntakeField.findMany({ where: { tenantId: campaign.tenantId, campaignId: campaign.id }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] }),
-    tx.receptionistLocation.findMany({
-      where: {
-        tenantId: campaign.tenantId,
-        clinicId: campaign.clinicId,
-        active: true,
-        branchId: { not: null },
-        ...(campaign.eligibleLocationIds.length ? { id: { in: campaign.eligibleLocationIds } } : {}),
-      },
-      orderBy: { id: 'asc' },
-      select: { id: true, name: true },
-    }),
-  ]);
+  const fields = await tx.receptionistIntakeField.findMany({ where: { tenantId: campaign.tenantId, campaignId: campaign.id }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] });
+  const locations = await tx.receptionistLocation.findMany({
+    where: {
+      tenantId: campaign.tenantId,
+      clinicId: campaign.clinicId,
+      active: true,
+      branchId: { not: null },
+      ...(campaign.eligibleLocationIds.length ? { id: { in: campaign.eligibleLocationIds } } : {}),
+    },
+    orderBy: { id: 'asc' },
+    select: { id: true, name: true },
+  });
   return compileIntakeContract({
     campaignId: campaign.id,
     revision: campaign.intakeSchemaRevision,

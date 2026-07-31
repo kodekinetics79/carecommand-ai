@@ -22,6 +22,16 @@ export function serializePgClientQueries(client: PoolClient): void {
   const query = client.query;
   let tail: Promise<unknown> = Promise.resolve();
   client.query = ((...args: unknown[]) => {
+    const config = args[0];
+    const usesCallback = typeof args[1] === 'function' || typeof args[2] === 'function';
+    const isSubmittable = Boolean(config && typeof config === 'object' && 'submit' in config && typeof config.submit === 'function');
+    // pg-pool deliberately invokes PoolClient.query with a callback inside a
+    // synchronous try/catch, and Submittable queries return the query object so
+    // callers can cancel/listen to it. Those native control-flow contracts must
+    // remain untouched. Prisma transactions use only the Promise overload.
+    if (usesCallback || isSubmittable || config == null) {
+      return Reflect.apply(query, client, args);
+    }
     const execute = () => Reflect.apply(query, client, args) as Promise<unknown>;
     const result = tail.then(execute, execute);
     tail = result.then(() => undefined, () => undefined);

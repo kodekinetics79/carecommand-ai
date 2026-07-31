@@ -408,13 +408,15 @@ export async function isSuppressedInTransaction(
   const destinationHash = target.destination ? campaignDestinationHash(target.destination, channel) : null;
   const destinationChannels = channel === 'sms' || channel === 'whatsapp' ? ['sms', 'whatsapp'] : [channel];
   const identityGatesApply = purpose !== 'portal_authentication';
-  const [optedOut, suppressed, destinationSuppressed] = await Promise.all([
-    identityGatesApply ? tx.communicationConsent.count({ where: { ...where, channel, status: 'opted_out', capturedAt: { lte: databaseNow } } }) : Promise.resolve(0),
-    identityGatesApply ? tx.campaignSuppression.count({ where: { ...where, channel, active: true } }) : Promise.resolve(0),
-    destinationHash
-      ? tx.campaignDestinationSuppression.count({ where: { tenantId, destinationHash, channel: { in: destinationChannels }, active: true } })
-      : Promise.resolve(0),
-  ]);
+  const optedOut = identityGatesApply
+    ? await tx.communicationConsent.count({ where: { ...where, channel, status: 'opted_out', capturedAt: { lte: databaseNow } } })
+    : 0;
+  const suppressed = identityGatesApply
+    ? await tx.campaignSuppression.count({ where: { ...where, channel, active: true } })
+    : 0;
+  const destinationSuppressed = destinationHash
+    ? await tx.campaignDestinationSuppression.count({ where: { tenantId, destinationHash, channel: { in: destinationChannels }, active: true } })
+    : 0;
   if (optedOut > 0 || suppressed > 0 || destinationSuppressed > 0) return true;
 
   const marketingLike = purpose === 'marketing_campaign' || purpose === 'crm_manual';
