@@ -1,11 +1,33 @@
 import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { fixtureDb } from './helpers/fixtureDb';
 import { inspectTenantIntegrityManifest, TENANT_INTEGRITY_MANIFEST } from '../modules/platform/prismaDriftGuard';
 
-afterAll(async () => fixtureDb.$disconnect());
+const platformActor = {
+  id: randomUUID(),
+  role: 'PLATFORM_AUDITOR',
+};
+
+beforeAll(async () => {
+  await fixtureDb.platformUser.create({
+    data: {
+      id: platformActor.id,
+      email: `database-plane-${platformActor.id}@platform.test`,
+      name: 'Database plane test auditor',
+      passwordHash: 'test-fixture-not-authenticatable',
+      role: platformActor.role,
+      status: 'active',
+    },
+  });
+});
+
+afterAll(async () => {
+  await fixtureDb.platformUser.delete({ where: { id: platformActor.id } }).catch(() => undefined);
+  await fixtureDb.$disconnect();
+});
 
 describe('dedicated platform database plane', () => {
   it('keeps app_platform non-bypass, non-owner, and unable to read PHI tables', async () => {
@@ -41,9 +63,8 @@ describe('dedicated platform database plane', () => {
     const expected = await fixtureDb.$queryRaw<Array<{ tenants: bigint; active: bigint }>>`
       SELECT count(*) AS tenants, count(*) FILTER (WHERE status='active') AS active FROM "Tenant"
     `;
-    const actor = await fixtureDb.platformUser.findFirstOrThrow({ where: { status: 'active' }, select: { id: true, role: true } });
     const actual = await fixtureDb.$transaction(async tx => {
-      await tx.$executeRaw`SELECT set_config('app.current_platform_actor_id', ${actor.id}, true), set_config('app.current_platform_actor_role', ${actor.role}, true)`;
+      await tx.$executeRaw`SELECT set_config('app.current_platform_actor_id', ${platformActor.id}, true), set_config('app.current_platform_actor_role', ${platformActor.role}, true)`;
       await tx.$executeRawUnsafe('SET LOCAL ROLE app_platform');
       return tx.$queryRaw<Array<{ tenants: bigint; active_tenants: bigint }>>`SELECT tenants, active_tenants FROM app_platform_overview()`;
     });
