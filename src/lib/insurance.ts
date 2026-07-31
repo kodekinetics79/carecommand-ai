@@ -65,6 +65,6 @@ export const insuranceApi = {
   getIntake: (appointmentId: string) => apiRequest<DenialRiskAssessment>(`${base}/intake/${appointmentId}`),
   runDenialPrevention: (appointmentId: string) =>
     apiRequest<DenialRiskAssessment & { requiresHumanReview: boolean }>(`${base}/denial-prevention/${appointmentId}`, { method: 'POST' }),
-  runEligibilityCheck: (body: { appointmentId?: string; patientId?: string; branchId?: string; payerId?: string; serviceType?: string }) =>
+  runEligibilityCheck: (body: { appointmentId?: string; patientId?: string; branchId?: string; payerId?: string; serviceTypeCode: string }) =>
     apiRequest<{ status?: string; setupRequired?: boolean; provider?: string; coverageStatus?: string; verificationId?: string }>(`/v1/revenue-protection/eligibility/check`, { method: 'POST', body: JSON.stringify(body) }),
 };

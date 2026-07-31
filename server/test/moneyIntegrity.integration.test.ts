@@ -130,7 +130,7 @@ describe('#5 insurance eligibility never presents a simulator result as a real p
 
     const res = await app.inject({
       method: 'POST', url: '/v1/insurance/eligibility/check', headers: { ...auth(t, t.ownerId), 'content-type': 'application/json' },
-      payload: JSON.stringify({ patientId: patient.id, payerName: 'Acme Health', memberId: 'MEM12345' }),
+      payload: JSON.stringify({ patientId: patient.id, payerName: 'Acme Health', memberId: 'MEM12345', serviceTypeCode: '30' }),
     });
     expect(res.statusCode).toBe(503);
     expect(res.json().message).toBe('An unexpected error occurred');

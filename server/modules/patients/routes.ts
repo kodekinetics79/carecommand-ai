@@ -6,6 +6,7 @@ import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { Prisma } from '../../generated/prisma/client';
+import { maskMemberId } from '../../lib/connectedCare/catalog';
 
 // Patient mutations now gate on the action permission `patient:write` (default
 // matrix: OWNER/ADMIN/MANAGER/FRONT_DESK — preserving prior role membership)
@@ -19,6 +20,12 @@ const canReadPatients = requirePermission('patient:read');
 // Full PHI export is least-privilege (owner/admin/compliance) and audited as an
 // access disclosure — see the data-export route below.
 const canExportPatients = requirePermission('patient:export');
+
+function missingBenefitFields(value: unknown): Set<string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return new Set();
+  const fields = (value as { missingBenefitFields?: unknown }).missingBenefitFields;
+  return new Set(Array.isArray(fields) ? fields.filter((field): field is string => typeof field === 'string') : []);
+}
 
 const patientQuery = paginationSchema.extend({
   branchId: z.string().uuid().optional(),
@@ -270,7 +277,34 @@ export const patientRoutes: FastifyPluginAsync = async app => {
     if (!patient) throw app.httpErrors.notFound('Patient not found');
     // Audit only an actual disclosure (a 404 above discloses nothing). Id-only.
     await audit(request, { action: 'patient.read', resource: 'patient', resourceId: patient.id });
-    return patient;
+    return {
+      ...patient,
+      patientInsurancePolicies: patient.patientInsurancePolicies.map(policy => ({
+        ...policy,
+        memberId: maskMemberId(policy.memberId),
+        payerReference: policy.payerReference && policy.payerReference !== policy.memberId ? policy.payerReference : null,
+      })),
+      eligibilityVerifications: patient.eligibilityVerifications.map(verification => {
+        const missing = missingBenefitFields(verification.normalizedResponse);
+        return {
+          ...verification,
+          copay: missing.has('copay') ? null : verification.copay,
+          deductibleRemaining: missing.has('deductibleRemaining') ? null : verification.deductibleRemaining,
+          coinsurance: missing.has('coinsurance') ? null : verification.coinsurance,
+          payerReference: verification.payerReference && verification.payerReference !== verification.policy?.memberId
+            ? verification.payerReference
+            : null,
+          policy: verification.policy ? {
+            ...verification.policy,
+            memberId: maskMemberId(verification.policy.memberId),
+          } : null,
+          // Raw and normalized payer payloads can contain subscriber identifiers;
+          // the profile view receives only the minimum normalized projection.
+          rawResponse: undefined,
+          normalizedResponse: undefined,
+        };
+      }),
+    };
   });
 
   app.post('/', { preHandler: canWritePatients }, async (request, reply) => {

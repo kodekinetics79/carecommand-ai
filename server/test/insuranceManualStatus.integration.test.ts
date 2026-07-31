@@ -86,6 +86,7 @@ describe('manual eligibility status safety', () => {
     });
     expect(inactive.statusCode).toBe(200);
     expect(inactive.json()).toMatchObject({ coverageStatus: 'inactive', coverageActive: false });
+    expect(await db.eligibilityVerification.findUniqueOrThrow({ where: { id: f.verificationId } })).toMatchObject({ providerMode: 'manual' });
     expect(await db.patient.findUniqueOrThrow({ where: { id: f.patientId } })).toMatchObject({ eligibilityStatus: 'INACTIVE' });
     expect(await db.appointment.findUniqueOrThrow({ where: { id: f.appointmentId } })).toMatchObject({ eligibilityStatus: 'INACTIVE' });
     expect(await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: f.policyId } })).toMatchObject({ verificationStatus: 'inactive' });
@@ -97,6 +98,12 @@ describe('manual eligibility status safety', () => {
     expect(verified.statusCode).toBe(200);
     expect(verified.json()).toMatchObject({ coverageStatus: 'verified', coverageActive: true });
     expect(await db.patient.findUniqueOrThrow({ where: { id: f.patientId } })).toMatchObject({ eligibilityStatus: 'ACTIVE' });
+    const audits = await db.auditEvent.findMany({ where: { tenantId: f.tenantId, resourceId: f.verificationId, action: 'eligibility.status.updated' }, orderBy: { occurredAt: 'asc' } });
+    expect(audits).toHaveLength(2);
+    expect(audits.map(row => row.metadata)).toEqual([
+      expect.objectContaining({ previousStatus: 'uncertain', coverageStatus: 'inactive', source: 'manual' }),
+      expect.objectContaining({ previousStatus: 'inactive', coverageStatus: 'verified', source: 'manual' }),
+    ]);
   });
 
   it('masks member identifiers and suppresses legacy member-as-payer references', async () => {
@@ -106,6 +113,70 @@ describe('manual eligibility status safety', () => {
     const body = overview.json();
     expect(body.patientInsurancePolicies[0]).toMatchObject({ memberId: '••••8291', payerReference: null });
     expect(body.eligibilityVerifications[0]).toMatchObject({ memberId: '••••8291', payerReference: null });
+
+    const profile = await app.inject({ method: 'GET', url: `/v1/patients/${f.patientId}`, headers: f.headers });
+    expect(profile.statusCode).toBe(200);
+    const profileBody = profile.json();
+    expect(profileBody.patientInsurancePolicies[0]).toMatchObject({ memberId: '••••8291', payerReference: null });
+    expect(profileBody.eligibilityVerifications[0].policy).toMatchObject({ memberId: '••••8291' });
+    expect(profileBody.eligibilityVerifications[0].payerReference).toBeNull();
+    expect(profile.body).not.toContain('MEMBER-48291');
+    expect(profileBody.eligibilityVerifications[0]).not.toHaveProperty('rawResponse');
+    expect(profileBody.eligibilityVerifications[0]).not.toHaveProperty('normalizedResponse');
+  });
+
+  it('rolls back verification, patient, appointment, and policy state when mandatory audit insertion fails', async () => {
+    const f = await fixture();
+    const suffix = randomUUID().replaceAll('-', '');
+    const functionName = `test_insurance_audit_fail_${suffix}`;
+    const triggerName = `${functionName}_trg`;
+    await db.$executeRawUnsafe(`
+      CREATE FUNCTION public."${functionName}"() RETURNS trigger LANGUAGE plpgsql AS $fn$
+      BEGIN
+        IF NEW."tenantId" = '${f.tenantId}'::uuid AND NEW.action = 'eligibility.status.updated' THEN
+          RAISE EXCEPTION 'injected eligibility audit failure';
+        END IF;
+        RETURN NEW;
+      END $fn$
+    `);
+    await db.$executeRawUnsafe(`CREATE TRIGGER "${triggerName}" BEFORE INSERT ON public."AuditEvent" FOR EACH ROW EXECUTE FUNCTION public."${functionName}"()`);
+    try {
+      const response = await app.inject({
+        method: 'PATCH', url: `/v1/revenue-protection/eligibility/${f.verificationId}/status`, headers: f.headers,
+        payload: { coverageStatus: 'verified' },
+      });
+      expect(response.statusCode).toBe(500);
+    } finally {
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}" ON public."AuditEvent"`);
+      await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS public."${functionName}"()`);
+    }
+    expect(await db.eligibilityVerification.findUniqueOrThrow({ where: { id: f.verificationId } })).toMatchObject({ coverageStatus: 'uncertain', coverageActive: false, providerMode: 'live' });
+    expect((await db.patient.findUniqueOrThrow({ where: { id: f.patientId } })).eligibilityStatus).toBeNull();
+    expect((await db.appointment.findUniqueOrThrow({ where: { id: f.appointmentId } })).eligibilityStatus).toBeNull();
+    expect(await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: f.policyId } })).toMatchObject({ verificationStatus: 'needs_review' });
+    expect(await db.auditEvent.count({ where: { tenantId: f.tenantId, resourceId: f.verificationId, action: 'eligibility.status.updated' } })).toBe(0);
+  });
+
+  it('rejects a manual change to a historical verification after a newer result exists', async () => {
+    const f = await fixture();
+    await db.eligibilityVerification.create({
+      data: {
+        tenantId: f.tenantId,
+        branchId: (await db.patient.findUniqueOrThrow({ where: { id: f.patientId } })).branchId,
+        patientId: f.patientId,
+        appointmentId: f.appointmentId,
+        policyId: f.policyId,
+        providerMode: 'live', coverageStatus: 'inactive', coverageActive: false,
+        planName: 'Status Plan', payerName: 'Status Health', eligibilityMessage: 'Newer payer result', normalizedResponse: {},
+      },
+    });
+    const response = await app.inject({
+      method: 'PATCH', url: `/v1/revenue-protection/eligibility/${f.verificationId}/status`, headers: f.headers,
+      payload: { coverageStatus: 'verified' },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(await db.eligibilityVerification.findUniqueOrThrow({ where: { id: f.verificationId } })).toMatchObject({ coverageStatus: 'uncertain', coverageActive: false });
+    expect((await db.patient.findUniqueOrThrow({ where: { id: f.patientId } })).eligibilityStatus).toBeNull();
   });
 
   it('Control Plane reports configured connectivity without submitting a patient 270', async () => {

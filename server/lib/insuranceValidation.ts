@@ -9,3 +9,16 @@ export function isValidNpi(value: string | null | undefined): boolean {
   }
   return (10 - (sum % 10)) % 10 === Number(value[9]);
 }
+
+/** A single fail-closed coverage invariant for every downstream consumer. */
+export function isConfirmedActiveCoverage(
+  coverageStatus: string | null | undefined,
+  coverageActive: boolean,
+  providerMode?: string | null,
+): boolean {
+  const status = coverageStatus?.trim().toLowerCase();
+  const mode = providerMode?.trim().toLowerCase();
+  if (!coverageActive) return false;
+  if (status === 'verified') return mode === 'manual';
+  return status === 'active' && mode === 'live';
+}

@@ -14,6 +14,7 @@ vi.mock('../workers/queues', () => ({
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
+const { PLANS } = await import('../modules/subscriptions/catalog');
 
 let app: FastifyInstance;
 const tenantIds: string[] = [];
@@ -33,7 +34,21 @@ async function fixture(label: string) {
   return { tenantId, branchId: branch.id, patientId: patient.id, payerId: payer.id, payerName: payer.name, headers: { authorization: `Bearer ${token}` } };
 }
 
-beforeAll(async () => { app = await buildApp(); }, 60_000);
+beforeAll(async () => {
+  app = await buildApp();
+  const definition = PLANS.find(plan => plan.key === 'enterprise')!;
+  const plan = await db.subscriptionPlan.upsert({
+    where: { key: definition.key }, update: {},
+    create: { key: definition.key, name: definition.name, description: definition.description, tier: definition.tier },
+  });
+  for (const feature of definition.features) {
+    await db.subscriptionPlanFeature.upsert({
+      where: { planId_featureKey: { planId: plan.id, featureKey: feature.featureKey } },
+      update: { included: true, limitValue: feature.limitValue, note: feature.note },
+      create: { planId: plan.id, featureKey: feature.featureKey, included: true, limitValue: feature.limitValue, note: feature.note },
+    });
+  }
+}, 60_000);
 afterAll(async () => {
   for (const id of tenantIds) await db.tenant.delete({ where: { id } }).catch(() => undefined);
   await app.close();
@@ -71,14 +86,16 @@ describe('insurance policy integrity', () => {
 
     const created = await app.inject({ method: 'POST', url: '/v1/insurance/policies', headers: a.headers, payload: { patientId: a.patientId, payerId: a.payerId, coverageOrder: 1, planName: 'Exact PPO', memberId: 'EXACT-0293' } });
     expect(created.statusCode).toBe(201);
+    expect(created.json().memberId).toBe('••••0293');
+    expect(created.body).not.toContain('EXACT-0293');
     const policyId = created.json().id as string;
     await db.insuranceProvider.create({ data: { tenantId: a.tenantId, providerKey: 'stedi', displayName: 'Stedi', mode: 'sandbox', status: 'SANDBOX' } });
 
-    const mismatch = await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: a.headers, payload: { patientId: a.patientId, policyId, payerName: b.payerName, memberId: 'EXACT-0293' } });
+    const mismatch = await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: a.headers, payload: { patientId: a.patientId, policyId, payerName: b.payerName, memberId: 'EXACT-0293', serviceTypeCode: '30' } });
     expect(mismatch.statusCode).toBe(400);
-    const crossTenantPolicy = await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: b.headers, payload: { patientId: b.patientId, policyId, payerName: a.payerName, memberId: 'EXACT-0293' } });
+    const crossTenantPolicy = await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: b.headers, payload: { patientId: b.patientId, policyId, payerName: a.payerName, memberId: 'EXACT-0293', serviceTypeCode: '30' } });
     expect(crossTenantPolicy.statusCode).toBe(400);
-    const exact = await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: a.headers, payload: { patientId: a.patientId, policyId, payerName: a.payerName, memberId: 'EXACT-0293' } });
+    const exact = await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: a.headers, payload: { patientId: a.patientId, policyId, payerName: a.payerName, memberId: 'EXACT-0293', serviceTypeCode: '30' } });
     expect(exact.statusCode).toBe(201);
     const verification = await db.eligibilityVerification.findUniqueOrThrow({ where: { id: exact.json().verificationId as string } });
     expect(verification.policyId).toBe(policyId);

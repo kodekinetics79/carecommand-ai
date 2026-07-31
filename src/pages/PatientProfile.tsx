@@ -7,10 +7,12 @@ import { formatCurrency, formatDate } from '../utils/formatters';
 import { apiRequest } from '../lib/api';
 import { mapAppointment, mapPatient, mapProviderProfile, type ApiPatient, type ApiProviderProfile } from '../lib/apiAdapters';
 import { intakeApi } from '../lib/intake';
-import { checkEligibility, type EligibilityVerification } from '../lib/revenueProtection';
+import { checkEligibility, ELIGIBILITY_SERVICE_TYPE_OPTIONS, type EligibilityVerification } from '../lib/revenueProtection';
 import { useApiResource } from '../hooks/useApiResource';
 
 interface ApiBranchOption { id: string; name: string }
+const knownNumber = (value: string | number | null | undefined): number | null => value == null ? null : Number(value);
+const knownCurrency = (value: number | null): string => value == null ? 'Unknown' : formatCurrency(value);
 
 const lifecycleConfig: Record<string, { label: string; color: string; bg: string }> = {
   new:      { label: 'New',      color: 'text-indigo',    bg: 'badge badge-blue' },
@@ -40,6 +42,7 @@ export default function PatientProfile() {
   const [taskState, setTaskState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [insuranceAction, setInsuranceAction] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [insuranceError, setInsuranceError] = useState<string | null>(null);
+  const [eligibilityServiceTypeCode, setEligibilityServiceTypeCode] = useState('30');
   const [acceptedPayers, setAcceptedPayers] = useState<{ id: string; name: string }[]>([]);
   const [showPolicyForm, setShowPolicyForm] = useState(false);
   const [policySaving, setPolicySaving] = useState(false);
@@ -80,9 +83,9 @@ export default function PatientProfile() {
           providerMode: item.providerMode,
           coverageStatus: item.coverageStatus,
           planName: item.planName,
-          copay: Number(item.copay),
-          deductibleRemaining: Number(item.deductibleRemaining),
-          coinsurance: Number(item.coinsurance),
+          copay: knownNumber(item.copay),
+          deductibleRemaining: knownNumber(item.deductibleRemaining),
+          coinsurance: knownNumber(item.coinsurance),
           coverageActive: item.coverageActive,
           eligibilityMessage: item.eligibilityMessage,
           payerReference: item.payerReference ?? null,
@@ -166,9 +169,9 @@ export default function PatientProfile() {
       providerMode: item.providerMode,
       coverageStatus: item.coverageStatus,
       planName: item.planName,
-      copay: Number(item.copay),
-      deductibleRemaining: Number(item.deductibleRemaining),
-      coinsurance: Number(item.coinsurance),
+      copay: knownNumber(item.copay),
+      deductibleRemaining: knownNumber(item.deductibleRemaining),
+      coinsurance: knownNumber(item.coinsurance),
       coverageActive: item.coverageActive,
       eligibilityMessage: item.eligibilityMessage,
       payerReference: item.payerReference ?? null,
@@ -259,7 +262,7 @@ export default function PatientProfile() {
         patientId: patient.id,
         appointmentId: latestAppointment.id,
         branchId: patient.branchId,
-        serviceType: latestAppointment.service,
+        serviceTypeCode: eligibilityServiceTypeCode,
       });
       await refreshPatient();
       setInsuranceAction('saved');
@@ -285,13 +288,16 @@ export default function PatientProfile() {
   const totalSpend = visibleVisitHistory.reduce((s, v) => s + v.value, 0);
   const latestEligibility = eligibilityHistory[0] ?? null;
   const eligibilityMode = latestEligibility?.providerMode?.toLowerCase() ?? null;
-  const simulatedEligibility = eligibilityMode === 'mock' || eligibilityMode === 'sandbox' || eligibilityMode === 'simulated';
-  const liveEligibility = eligibilityMode === 'live';
   const normalizedCoverage = (latestEligibility?.coverageStatus ?? policyRow?.verificationStatus ?? 'Not Verified').toUpperCase();
+  const manualEligibility = eligibilityMode === 'manual' || normalizedCoverage === 'VERIFIED';
+  const simulatedEligibility = !manualEligibility && (eligibilityMode === 'mock' || eligibilityMode === 'sandbox' || eligibilityMode === 'simulated');
+  const liveEligibility = eligibilityMode === 'live';
   const coverageActive = latestEligibility
-    ? liveEligibility && latestEligibility.coverageActive && (normalizedCoverage === 'ACTIVE' || normalizedCoverage === 'VERIFIED')
+    ? latestEligibility.coverageActive && ((liveEligibility && normalizedCoverage === 'ACTIVE') || (manualEligibility && normalizedCoverage === 'VERIFIED'))
     : policyRow?.verificationStatus.toLowerCase() === 'verified';
-  const coverageLabel = simulatedEligibility
+  const coverageLabel = manualEligibility
+    ? normalizedCoverage === 'VERIFIED' ? 'Manually verified' : 'Manual review'
+    : simulatedEligibility
     ? `Synthetic sandbox — ${normalizedCoverage === 'ACTIVE' ? 'active scenario' : normalizedCoverage.toLowerCase()}`
     : !liveEligibility && latestEligibility
       ? 'Needs review — source unknown'
@@ -477,11 +483,11 @@ export default function PatientProfile() {
                 <>
                   <div className="flex items-center justify-between gap-3 py-2 border-b border-[var(--b1)]">
                     <p className="text-xs text-t3">Copay</p>
-                    <p className="text-xs font-bold text-t1">{formatCurrency(latestEligibility.copay)}</p>
+                    <p className="text-xs font-bold text-t1">{knownCurrency(latestEligibility.copay)}</p>
                   </div>
                   <div className="flex items-center justify-between gap-3 py-2 border-b border-[var(--b1)]">
                     <p className="text-xs text-t3">Deductible</p>
-                    <p className="text-xs font-bold text-t1">{formatCurrency(latestEligibility.deductibleRemaining)}</p>
+                    <p className="text-xs font-bold text-t1">{knownCurrency(latestEligibility.deductibleRemaining)}</p>
                   </div>
                   <div className="flex items-center justify-between gap-3 py-2 border-b border-[var(--b1)]">
                     <p className="text-xs text-t3">Auth</p>
@@ -513,7 +519,10 @@ export default function PatientProfile() {
                 </button>
               )}
 
-              <button type="button" onClick={() => void verifyNow()} className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition">
+              <select aria-label="Eligibility service type" value={eligibilityServiceTypeCode} onChange={event => setEligibilityServiceTypeCode(event.target.value)} className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-xs text-t1">
+                {ELIGIBILITY_SERVICE_TYPE_OPTIONS.map(option => <option key={option.code} value={option.code}>{option.code} — {option.label}</option>)}
+              </select>
+              <button type="button" disabled={insuranceAction === 'saving'} onClick={() => void verifyNow()} className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50">
                 <ShieldCheck className="w-3.5 h-3.5" />
                 {insuranceAction === 'saving' ? 'Verifying…' : insuranceAction === 'saved' ? 'Verified' : 'Verify Now'}
               </button>

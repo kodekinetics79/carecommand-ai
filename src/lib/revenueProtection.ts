@@ -45,8 +45,8 @@ export interface AppointmentVerificationQueueRow {
   memberId: string;
   groupNumber?: string | null;
   eligibilityStatus: string;
-  copay: number;
-  deductibleRemaining: number;
+  copay: number | null;
+  deductibleRemaining: number | null;
   priorAuthStatus: string;
   verificationId?: string | null;
   priorAuthId?: string | null;
@@ -102,9 +102,9 @@ export interface EligibilityVerification {
   providerMode: string;
   coverageStatus: string;
   planName: string;
-  copay: number;
-  deductibleRemaining: number;
-  coinsurance: number;
+  copay: number | null;
+  deductibleRemaining: number | null;
+  coinsurance: number | null;
   coverageActive: boolean;
   eligibilityMessage: string;
   payerReference?: string | null;
@@ -271,6 +271,24 @@ export interface RevenueProtectionOverview {
   integrationRunLogs: IntegrationRunLog[];
 }
 
+export const ELIGIBILITY_SERVICE_TYPE_OPTIONS = [
+  { code: '30', label: 'Health benefit plan coverage' },
+  { code: '98', label: 'Professional physician visit' },
+  { code: 'MH', label: 'Mental health' },
+  { code: 'A6', label: 'Psychotherapy' },
+  { code: '35', label: 'Dental care' },
+  { code: 'AL', label: 'Vision / optometry' },
+  { code: 'UC', label: 'Urgent care' },
+] as const;
+
+export type EligibilityCheckResponse = EligibilityVerification | {
+  status: 'setup_required' | 'input_incomplete' | 'provider_unavailable';
+  setupRequired?: boolean;
+  provider: string;
+  missing?: string[];
+  message: string;
+};
+
 export async function fetchRevenueProtectionOverview(branchId?: string) {
   return apiRequest<RevenueProtectionOverview>(branchId ? `/v1/revenue-protection/overview?branchId=${branchId}` : '/v1/revenue-protection/overview');
 }
@@ -279,8 +297,8 @@ export async function fetchRevenueProtectionIntegrationStatus() {
   return apiRequest<RevenueProtectionIntegrationStatus>('/v1/revenue-protection/integration-status');
 }
 
-export async function checkEligibility(input: { patientId?: string; appointmentId?: string; branchId?: string; payerId?: string; serviceType?: string }) {
-  return apiRequest<EligibilityVerification>('/v1/revenue-protection/eligibility/check', {
+export async function checkEligibility(input: { patientId?: string; appointmentId?: string; branchId?: string; payerId?: string; serviceTypeCode: string }) {
+  return apiRequest<EligibilityCheckResponse>('/v1/revenue-protection/eligibility/check', {
     method: 'POST',
     body: JSON.stringify(input),
   });

@@ -37,9 +37,9 @@ export interface ApiPatient {
     coverageStatus: string;
     coverageActive: boolean;
     planName: string;
-    copay: string;
-    deductibleRemaining: string;
-    coinsurance: string;
+    copay: string | number | null;
+    deductibleRemaining: string | number | null;
+    coinsurance: string | number | null;
     eligibilityMessage: string;
     payerReference?: string | null;
     checkedAt: string;

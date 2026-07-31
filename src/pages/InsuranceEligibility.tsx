@@ -6,16 +6,17 @@ import EmptyStatePremium from '../components/ui/EmptyStatePremium';
 import { apiRequest } from '../lib/api';
 import { crmService, type CrmPatient } from '../lib/crmService';
 import { formatCurrency } from '../utils/formatters';
+import { ELIGIBILITY_SERVICE_TYPE_OPTIONS } from '../lib/revenueProtection';
 
 interface ProviderRow { key: string; displayName: string; status: string; mode: string }
 interface EligibilityResult {
   verificationId: string; status: string; coverageActive: boolean; planName: string; payerName: string;
-  copay: number; deductibleRemaining: number; coinsurance: number; message: string; payerReference: string | null;
+  copay: number | null; deductibleRemaining: number | null; coinsurance: number | null; message: string; payerReference: string | null;
   maskedMemberId: string | null; providerMode: string; checkedAt: string;
 }
 interface HistoryRow {
   id: string; patientName: string; coverageStatus: string; planName: string; payerName: string;
-  copay: number; deductibleRemaining: number; coinsurance: number; providerMode: string; checkedAt: string;
+  copay: number | null; deductibleRemaining: number | null; coinsurance: number | null; providerMode: string; checkedAt: string;
 }
 
 const STATUS: Record<string, { cls: string; icon: ElementType; label: string }> = {
@@ -25,13 +26,15 @@ const STATUS: Record<string, { cls: string; icon: ElementType; label: string }> 
   ERROR: { cls: 'badge-red', icon: AlertTriangle, label: 'Error' },
 };
 function fmt(iso: string): string { return new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
+function formatKnownCurrency(value: number | null): string { return value == null ? 'Unknown' : formatCurrency(value); }
+function formatKnownPercent(value: number | null): string { return value == null ? 'Unknown' : `${value}%`; }
 
 export default function InsuranceEligibility() {
   const [providers, setProviders] = useState<ProviderRow[]>([]);
   const [patients, setPatients] = useState<CrmPatient[]>([]);
   const [history, setHistory] = useState<HistoryRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [form, setForm] = useState({ patientId: '', payerName: '', memberId: '', planName: '' });
+  const [form, setForm] = useState({ patientId: '', payerName: '', memberId: '', planName: '', serviceTypeCode: '30' });
   const [result, setResult] = useState<EligibilityResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +66,7 @@ export default function InsuranceEligibility() {
     try {
       const res = await apiRequest<EligibilityResult>('/v1/insurance/eligibility/check', {
         method: 'POST',
-        body: JSON.stringify({ patientId: form.patientId, payerName: form.payerName.trim(), memberId: form.memberId.trim(), planName: form.planName.trim() || undefined }),
+        body: JSON.stringify({ patientId: form.patientId, payerName: form.payerName.trim(), memberId: form.memberId.trim(), planName: form.planName.trim() || undefined, serviceTypeCode: form.serviceTypeCode }),
       });
       setResult(res);
       await loadHistory();
@@ -100,6 +103,11 @@ export default function InsuranceEligibility() {
             <Field label="Payer name"><input value={form.payerName} onChange={e => setForm(f => ({ ...f, payerName: e.target.value }))} placeholder="e.g. Aetna" className={inputCls} /></Field>
             <Field label="Member ID"><input value={form.memberId} onChange={e => setForm(f => ({ ...f, memberId: e.target.value }))} placeholder="e.g. AET-110293" autoComplete="off" className={inputCls} /></Field>
             <Field label="Plan name (optional)"><input value={form.planName} onChange={e => setForm(f => ({ ...f, planName: e.target.value }))} placeholder="e.g. Aetna Core Plus" className={inputCls} /></Field>
+            <Field label="Service type">
+              <select aria-label="Service type" value={form.serviceTypeCode} onChange={event => setForm(current => ({ ...current, serviceTypeCode: event.target.value }))} className={inputCls}>
+                {ELIGIBILITY_SERVICE_TYPE_OPTIONS.map(option => <option key={option.code} value={option.code}>{option.code} — {option.label}</option>)}
+              </select>
+            </Field>
             {error && <p className="text-[12px] text-red-v">{error}</p>}
             <button type="button" disabled={!valid || busy || !canCheck} onClick={check} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />} Check eligibility
@@ -125,9 +133,9 @@ export default function InsuranceEligibility() {
                     <Row label="Member ID" value={result.maskedMemberId ?? '—'} mono />
                     <Row label="Payer" value={result.payerName} />
                     <Row label="Plan" value={result.planName} />
-                    <Row label="Copay" value={formatCurrency(result.copay)} />
-                    <Row label="Deductible remaining" value={formatCurrency(result.deductibleRemaining)} />
-                    <Row label="Coinsurance" value={`${result.coinsurance}%`} />
+                    <Row label="Copay" value={formatKnownCurrency(result.copay)} />
+                    <Row label="Deductible remaining" value={formatKnownCurrency(result.deductibleRemaining)} />
+                    <Row label="Coinsurance" value={formatKnownPercent(result.coinsurance)} />
                     <Row label="Payer reference" value={result.payerReference ?? '—'} mono />
                   </div>
                 </div>
@@ -154,8 +162,8 @@ export default function InsuranceEligibility() {
                         <td className="px-4 py-2 text-[13px] font-semibold text-t1 whitespace-nowrap">{h.patientName}</td>
                         <td className="px-4 py-2 text-[12px] text-t2 whitespace-nowrap">{h.payerName} <span className="text-t3">· {h.planName}</span></td>
                         <td className="px-4 py-2 whitespace-nowrap"><span className={`badge ${meta.cls}`}>{meta.label}</span></td>
-                        <td className="px-4 py-2 text-right text-[12px] text-t1 tabular-nums whitespace-nowrap">{formatCurrency(h.copay)}</td>
-                        <td className="px-4 py-2 text-right text-[12px] text-t1 tabular-nums whitespace-nowrap">{formatCurrency(h.deductibleRemaining)}</td>
+                        <td className="px-4 py-2 text-right text-[12px] text-t1 tabular-nums whitespace-nowrap">{formatKnownCurrency(h.copay)}</td>
+                        <td className="px-4 py-2 text-right text-[12px] text-t1 tabular-nums whitespace-nowrap">{formatKnownCurrency(h.deductibleRemaining)}</td>
                         <td className="px-4 py-2 text-[12px] text-t3 whitespace-nowrap">{fmt(h.checkedAt)}</td>
                       </tr>
                     );

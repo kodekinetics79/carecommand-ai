@@ -4,6 +4,7 @@ import {
   insuranceApi, RISK_META, ELIGIBILITY_STATUS_META, REASON_LABEL,
   type DenialRiskAssessment,
 } from '../../lib/insurance';
+import { ELIGIBILITY_SERVICE_TYPE_OPTIONS } from '../../lib/revenueProtection';
 
 // Pre-visit insurance / denial-risk card for an appointment. Truthful states
 // only: setup_required, not_checked, eligible, ineligible, needs_review, prior-
@@ -14,6 +15,7 @@ export default function InsuranceIntakeCard({ appointmentId }: { appointmentId: 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [serviceTypeCode, setServiceTypeCode] = useState('30');
 
   useEffect(() => {
     let active = true;
@@ -33,7 +35,7 @@ export default function InsuranceIntakeCard({ appointmentId }: { appointmentId: 
   async function runCheck() {
     setBusy(true); setError(null); setNotice(null);
     try {
-      const res = await insuranceApi.runEligibilityCheck({ appointmentId });
+      const res = await insuranceApi.runEligibilityCheck({ appointmentId, serviceTypeCode });
       if (res.status === 'setup_required' || res.setupRequired) {
         setNotice(`Eligibility provider not configured (${res.provider ?? 'provider'}). Set it up to run real checks.`);
       } else {
@@ -99,9 +101,14 @@ export default function InsuranceIntakeCard({ appointmentId }: { appointmentId: 
 
       <div className="flex flex-wrap items-center gap-2">
         {data.allowedActions.includes('run_eligibility_check') && (
-          <button type="button" disabled={busy} onClick={runCheck} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
-            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} Run eligibility check
-          </button>
+          <>
+            <select aria-label="Eligibility service type" value={serviceTypeCode} onChange={event => setServiceTypeCode(event.target.value)} className="rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-[11px] text-t1">
+              {ELIGIBILITY_SERVICE_TYPE_OPTIONS.map(option => <option key={option.code} value={option.code}>{option.code} — {option.label}</option>)}
+            </select>
+            <button type="button" disabled={busy} onClick={runCheck} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
+              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} Run eligibility check
+            </button>
+          </>
         )}
         {data.allowedActions.includes('flag_for_billing_review') && (
           <button type="button" disabled={busy} onClick={flagForReview} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)] disabled:opacity-50">

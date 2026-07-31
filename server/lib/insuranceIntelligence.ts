@@ -3,7 +3,7 @@ import { env } from './../config/env';
 import { runWithTenantContext } from './tenantContext';
 import { emitBusinessEvent, upsertSignal, createRecommendation } from './intelligence';
 import type { Prisma } from '../generated/prisma/client';
-import { isValidNpi } from './insuranceValidation';
+import { isConfirmedActiveCoverage, isValidNpi } from './insuranceValidation';
 
 // ===========================================================================
 // Insurance Command Center intelligence + AI denial-prevention foundation.
@@ -119,8 +119,9 @@ export async function computeDenialRisk(ctx: AssessContext): Promise<DenialRiskA
     if (policy) add('eligibility_not_checked', 25);
   } else {
     const status = verification.coverageStatus.toLowerCase();
-    if (!verification.coverageActive || status === 'inactive') add('ineligible', 35);
-    else if (status === 'uncertain') add('eligibility_needs_review', 20);
+    const confirmedActive = isConfirmedActiveCoverage(status, verification.coverageActive, verification.providerMode);
+    if (status === 'uncertain' || status === 'needs_review') add('eligibility_needs_review', 20);
+    else if (!confirmedActive || status === 'inactive') add('ineligible', 35);
     const ageDays = (Date.now() - verification.checkedAt.getTime()) / 86400000;
     if (ageDays > ELIGIBILITY_EXPIRY_DAYS) add('eligibility_expired', 20);
   }
@@ -150,7 +151,11 @@ export async function computeDenialRisk(ctx: AssessContext): Promise<DenialRiskA
     priorAuthorizationId: priorAuth?.id ?? null,
     patientResponsibilityEstimateId: estimate?.id ?? null,
     insuranceProfileId: policy?.id ?? null,
-    eligibilityStatus: verification ? (verification.coverageActive ? 'eligible' : verification.coverageStatus.toLowerCase() === 'uncertain' ? 'needs_review' : 'ineligible') : 'not_checked',
+    eligibilityStatus: verification
+      ? (isConfirmedActiveCoverage(verification.coverageStatus, verification.coverageActive, verification.providerMode)
+          ? 'eligible'
+          : ['uncertain', 'needs_review'].includes(verification.coverageStatus.toLowerCase()) ? 'needs_review' : 'ineligible')
+      : 'not_checked',
     priorAuthStatus: paStatus,
     estimatedPatientResponsibility: estPatient,
     denialRiskScore, denialRiskLevel, reasons, recommendedActions, staffReviewRequired,

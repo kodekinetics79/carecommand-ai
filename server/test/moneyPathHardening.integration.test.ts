@@ -33,6 +33,7 @@ const { recomputeEntitlements } = await import('../lib/entitlements');
 const { runWithTenantContext } = await import('../lib/tenantContext');
 const { roundMoney, toMinorUnits, StediEligibilityProvider } = await import('../modules/revenue-protection');
 const { computeRequiredAmount } = await import('../lib/deposits');
+const { PLANS } = await import('../modules/subscriptions/catalog');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
@@ -67,7 +68,21 @@ async function overview(t: { id: string }, ownerId: string) {
   return res.json().summary as Record<string, number>;
 }
 
-beforeAll(async () => { app = await buildApp(); }, 60_000);
+beforeAll(async () => {
+  app = await buildApp();
+  const definition = PLANS.find(plan => plan.key === 'enterprise')!;
+  const plan = await db.subscriptionPlan.upsert({
+    where: { key: definition.key }, update: {},
+    create: { key: definition.key, name: definition.name, description: definition.description, tier: definition.tier },
+  });
+  for (const feature of definition.features) {
+    await db.subscriptionPlanFeature.upsert({
+      where: { planId_featureKey: { planId: plan.id, featureKey: feature.featureKey } },
+      update: { included: true, limitValue: feature.limitValue, note: feature.note },
+      create: { planId: plan.id, featureKey: feature.featureKey, included: true, limitValue: feature.limitValue, note: feature.note },
+    });
+  }
+}, 60_000);
 afterAll(async () => {
   for (const id of createdTenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await app?.close();
@@ -110,7 +125,10 @@ describe('#6 Stedi normalizer does not invent coverage when the 271 omits fields
     expect(outcome.copay).not.toBe(25);
     expect(outcome.deductibleRemaining).not.toBe(850);
     expect(outcome.coinsurance).not.toBe(0.2);
-    expect(outcome.coverageStatus).toBe('uncertain');
+    // Coverage can still be confirmed active while the financial benefit
+    // projection remains incomplete; consumers must render the money unknown.
+    expect(outcome.coverageStatus).toBe('active');
+    expect(outcome.coverageActive).toBe(true);
     expect(outcome.eligibilityMessage.toLowerCase()).toContain('incomplete');
   });
 

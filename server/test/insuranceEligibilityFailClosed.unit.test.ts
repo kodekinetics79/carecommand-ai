@@ -18,6 +18,7 @@ const {
   normalizeCoverageDisposition,
 } = await import('../modules/revenue-protection');
 const { eligibilityProviderStatus } = await import('../lib/insuranceIntelligence');
+const { isConfirmedActiveCoverage } = await import('../lib/insuranceValidation');
 
 const baseContext = () => ({
   tenantId: randomUUID(),
@@ -38,20 +39,58 @@ afterEach(() => {
 });
 
 describe('strict payer coverage normalization', () => {
+  it('requires exact status/provenance agreement before any consumer treats coverage as active', () => {
+    expect(isConfirmedActiveCoverage('active', true, 'live')).toBe(true);
+    expect(isConfirmedActiveCoverage('verified', true, 'manual')).toBe(true);
+    expect(isConfirmedActiveCoverage('uncertain', true, 'live')).toBe(false);
+    expect(isConfirmedActiveCoverage('active', true, 'sandbox')).toBe(false);
+    expect(isConfirmedActiveCoverage('verified', true, 'live')).toBe(false);
+    expect(isConfirmedActiveCoverage('active', false, 'live')).toBe(false);
+  });
   it.each([
-    [{ benefitsInformation: [{ coverageStatus: 'inactive' }] }, 'inactive'],
-    [{ benefitsInformation: [{ coverageStatus: 'active' }] }, 'active'],
-    [{ status: 'success', benefitsInformation: [{ status: 'Active Coverage' }] }, 'active'],
+    [{ planStatus: [{ status: 'Inactive', statusCode: '6' }] }, 'inactive'],
+    [{ planStatus: [{ status: 'Active', statusCode: '1' }] }, 'active'],
+    [{ benefitsInformation: [{ code: '1', name: 'Active Coverage' }] }, 'active'],
     [{ benefitsInformation: [{ coverageStatus: 'inactive-but-active' }] }, 'uncertain'],
     [{ benefitsInformation: [{ coverageStatus: 123 }] }, 'uncertain'],
     [{}, 'uncertain'],
-    [{ benefitsInformation: [{ coverageStatus: 'active' }], errors: [{ code: 'AAA' }] }, 'uncertain'],
-    [{ benefitsInformation: [{ coverageStatus: 'active' }, { coverageStatus: 'inactive' }] }, 'uncertain'],
   ] as const)('classifies %j as %s without substring/default-active behavior', (payload, expected) => {
     expect(normalizeCoverageDisposition(payload)).toBe(expected);
+  });
+
+  it('normalizes the current Stedi planStatus and benefit code/name shape for the requested service', () => {
+    const outcome = new StediEligibilityProvider().normalizeEligibilityResponse({
+      planStatus: [{ status: 'Active', statusCode: '1', serviceTypeCodes: ['30'] }],
+      benefitsInformation: [
+        { code: 'B', name: 'Co-Payment', serviceTypeCodes: ['30'], benefitAmount: '35' },
+        { code: 'C', name: 'Deductible', serviceTypeCodes: ['30'], timeQualifier: 'Remaining', benefitAmount: '600' },
+        { code: 'A', name: 'Co-Insurance', serviceTypeCodes: ['30'], benefitPercent: '0.2' },
+      ],
+    }, baseContext());
+    expect(outcome).toMatchObject({ coverageStatus: 'active', coverageActive: true, copay: 35, deductibleRemaining: 600, coinsurance: 0.2 });
+    expect(outcome.missingBenefitFields).toEqual([]);
+  });
+
+  it.each([
+    { planStatus: [{ status: 'Active', statusCode: '1', serviceTypeCodes: ['98'] }] },
+    { planStatus: [{ status: 'Active', statusCode: '1', serviceTypeCodes: ['30'] }], errors: [{ code: 'AAA' }] },
+    { planStatus: [{ status: 'Active', statusCode: '1' }], benefitsInformation: [{ code: 'V', name: 'Cannot Process' }] },
+    { planStatus: [{ status: 'Active', statusCode: '1' }], errors: { code: 'AAA' } },
+    { planStatus: [{ status: 'Active', statusCode: '1' }], subscriber: { aaaErrors: [{ rejectReasonCode: '72' }] } },
+    { planStatus: [{ status: 'Active', statusCode: '1' }, { status: 'Inactive', statusCode: '6' }] },
+  ])('fails closed for wrong service, rejects, malformed errors, AAA, V, and conflicts: %j', payload => {
     const outcome = new StediEligibilityProvider().normalizeEligibilityResponse(payload, baseContext());
-    expect(outcome.coverageActive).toBe(expected === 'active');
-    if (expected === 'uncertain') expect(outcome.coverageStatus).toBe('uncertain');
+    expect(outcome.coverageStatus).toBe('uncertain');
+    expect(outcome.coverageActive).toBe(false);
+  });
+
+  it('fails closed when the requested date of service is outside the payer eligibility range', () => {
+    const context = { ...baseContext(), dateOfService: new Date('2026-07-31T12:00:00.000Z') };
+    const outcome = new StediEligibilityProvider().normalizeEligibilityResponse({
+      planStatus: [{ status: 'Active', statusCode: '1' }],
+      planDateInformation: { eligibility: '20250101-20251231' },
+    }, context);
+    expect(outcome).toMatchObject({ coverageStatus: 'uncertain', coverageActive: false });
   });
 
   it('does not infer prior authorization from a high deductible or free-text service', () => {
@@ -64,8 +103,8 @@ describe('strict payer coverage normalization', () => {
     }, context);
     expect(outcome.priorAuthRequired).toBe(false);
     expect(outcome.needsPriorAuth).toBe(false);
-    expect(outcome.benefitDataIncomplete).toBe(true);
-    expect(outcome.missingBenefitFields).toContain('priorAuthorizationRequirement');
+    expect(outcome.benefitDataIncomplete).toBe(false);
+    expect(outcome.missingBenefitFields).not.toContain('priorAuthorizationRequirement');
   });
 
   it('asserts prior authorization only from an exact payer indicator', () => {
@@ -130,6 +169,23 @@ describe('live Stedi fact gate', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['patient.firstName', (context: ReturnType<typeof baseContext>) => { context.patient.firstName = 'Test'; }],
+    ['patient.lastName', (context: ReturnType<typeof baseContext>) => { context.patient.lastName = 'Demo-Patient'; }],
+    ['policy.memberId', (context: ReturnType<typeof baseContext>) => { context.policy.memberId = 'SAMPLE-123'; }],
+    ['payer.tradingPartnerServiceId', (context: ReturnType<typeof baseContext>) => { context.payer.tradingPartnerServiceId = 'bad partner !'; }],
+    ['payer.sourceProvider', (context: ReturnType<typeof baseContext>) => { context.payer.sourceProvider = 'mock'; }],
+  ] as const)('rejects placeholder or malformed %s before any provider fetch', async (field, mutate) => {
+    env.STEDI_PROVIDER_NPI = '1234567893';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const context = baseContext();
+    mutate(context);
+    await expect(new StediEligibilityProvider().runEligibilityCheck(context)).rejects.toMatchObject({
+      name: 'EligibilityFactsError', missing: expect.arrayContaining([field]),
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('uses only validated facts in the mocked live request body', async () => {
     env.STEDI_PROVIDER_NPI = '1234567893';
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
@@ -141,7 +197,8 @@ describe('live Stedi fact gate', () => {
       }),
       text: async () => '',
     } as Response);
-    const outcome = await new StediEligibilityProvider().runEligibilityCheck(baseContext());
+    const context = { ...baseContext(), dateOfService: new Date('2026-08-15T14:00:00.000Z') };
+    const outcome = await new StediEligibilityProvider().runEligibilityCheck(context);
     expect(outcome.coverageStatus).toBe('active');
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const init = fetchSpy.mock.calls[0][1] as RequestInit;
@@ -149,12 +206,13 @@ describe('live Stedi fact gate', () => {
       subscriber: { firstName: string; lastName: string; dateOfBirth: string; memberId: string };
       tradingPartnerServiceId: string;
       provider: { organizationName: string; npi: string };
-      encounter: { serviceTypeCodes: string[] };
+      encounter: { serviceTypeCodes: string[]; dateOfService: string };
     };
     expect(body.subscriber).toEqual({ firstName: 'Avery', lastName: 'Patient', dateOfBirth: '19880412', memberId: 'MEMBER-48291' });
     expect(body.tradingPartnerServiceId).toBe('ACTUAL-TP-1');
     expect(body.provider).toEqual({ organizationName: 'Real Test Billing Organization', npi: '1234567893' });
     expect(body.encounter.serviceTypeCodes).toEqual(['30']);
+    expect(body.encounter.dateOfService).toBe('20260815');
     expect(JSON.stringify(body)).not.toMatch(/Jane|Doe|1999999984|19850101|TEST-/);
   });
 });

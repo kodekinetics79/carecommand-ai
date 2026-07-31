@@ -24,6 +24,7 @@ const { buildRpmEvidenceSnapshot, rpmPeriodBounds } = await import('../lib/conne
 const { computeAndStoreRpmReadiness, countCurrentReadyRpmPatients } = await import('../lib/connectedCare/rpmReadinessService');
 const { aiContextBuilder } = await import('../lib/ai/context');
 const { runWithTenantContext } = await import('../lib/tenantContext');
+const { PLANS } = await import('../modules/subscriptions/catalog');
 
 // Configure a per-tenant device provider row with an encrypted webhook secret,
 // exactly as the devices config route / seed do. This is what makes an inbound
@@ -118,6 +119,19 @@ async function prepareCompleteRpmEvidence(t: TenantFixture, deviceId?: string) {
 
 beforeAll(async () => {
   app = await buildApp();
+  for (const definition of PLANS.filter(plan => plan.key === 'enterprise' || plan.key === 'starter')) {
+    const plan = await db.subscriptionPlan.upsert({
+      where: { key: definition.key }, update: {},
+      create: { key: definition.key, name: definition.name, description: definition.description, tier: definition.tier },
+    });
+    for (const feature of definition.features) {
+      await db.subscriptionPlanFeature.upsert({
+        where: { planId_featureKey: { planId: plan.id, featureKey: feature.featureKey } },
+        update: { included: true, limitValue: feature.limitValue, note: feature.note },
+        create: { planId: plan.id, featureKey: feature.featureKey, included: true, limitValue: feature.limitValue, note: feature.note },
+      });
+    }
+  }
 }, 60_000);
 
 afterAll(async () => {
@@ -151,11 +165,11 @@ describe('insurance provider registry + eligibility (integration)', () => {
     const admin = tok(t.id, t.adminUserId);
     await app.inject({ method: 'POST', url: '/v1/insurance/providers/stedi/configure', headers: auth(admin), payload: { mode: 'sandbox', config: {} } });
 
-    const active = JSON.parse((await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(admin), payload: { patientId: t.patientId, policyId: t.activePolicyId, payerName: 'Aetna', memberId: 'AET-110293' } })).body);
+    const active = JSON.parse((await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(admin), payload: { patientId: t.patientId, policyId: t.activePolicyId, payerName: 'Aetna', memberId: 'AET-110293', serviceTypeCode: '30' } })).body);
     expect(active.status).toBe('ACTIVE');
     expect(active.maskedMemberId).toBe('••••0293');
 
-    const inactive = JSON.parse((await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(admin), payload: { patientId: t.patientId, policyId: t.inactivePolicyId, payerName: 'Aetna', memberId: 'AET-1100' } })).body);
+    const inactive = JSON.parse((await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(admin), payload: { patientId: t.patientId, policyId: t.inactivePolicyId, payerName: 'Aetna', memberId: 'AET-1100', serviceTypeCode: '30' } })).body);
     expect(inactive.status).toBe('INACTIVE');
 
     const history = JSON.parse((await app.inject({ method: 'GET', url: '/v1/insurance/eligibility/history', headers: auth(admin) })).body);
@@ -179,7 +193,7 @@ describe('insurance provider registry + eligibility (integration)', () => {
     const b = await makeTenant('enterprise');
     const aAdmin = tok(a.id, a.adminUserId);
     await app.inject({ method: 'POST', url: '/v1/insurance/providers/stedi/configure', headers: auth(aAdmin), payload: { mode: 'sandbox', config: {} } });
-    await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(aAdmin), payload: { patientId: a.patientId, policyId: a.activePolicyId, payerName: 'Aetna', memberId: 'AET-110293' } });
+    await app.inject({ method: 'POST', url: '/v1/insurance/eligibility/check', headers: auth(aAdmin), payload: { patientId: a.patientId, policyId: a.activePolicyId, payerName: 'Aetna', memberId: 'AET-110293', serviceTypeCode: '30' } });
 
     const aHistory = JSON.parse((await app.inject({ method: 'GET', url: '/v1/insurance/eligibility/history', headers: auth(aAdmin) })).body);
     expect(aHistory.length).toBe(1);

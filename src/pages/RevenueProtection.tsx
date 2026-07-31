@@ -20,6 +20,7 @@ import { formatCurrency } from '../utils/formatters';
 import { useApiResource } from '../hooks/useApiResource';
 import {
   checkEligibility,
+  ELIGIBILITY_SERVICE_TYPE_OPTIONS,
   createDepositRule,
   createPaymentLink,
   fetchAppointmentVerificationQueue,
@@ -147,6 +148,7 @@ export default function RevenueProtection() {
   const { data: branchOptions } = useApiResource<ClinicOption, ClinicOption>('/v1/branches?limit=100', [], row => row);
   const [selectedClinicId, setSelectedClinicId] = useState<'all' | string>('all');
   const [section, setSection] = useState<'insurance' | 'payments'>('insurance');
+  const [eligibilityServiceTypeCode, setEligibilityServiceTypeCode] = useState('30');
   const { overview, integrationStatus, loading, error, reload } = useRevenueProtectionData(selectedClinicId);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -212,6 +214,7 @@ export default function RevenueProtection() {
       patientId: row.patientId,
       branchId: row.branchId,
       payerId: row.payerId ?? undefined,
+      serviceTypeCode: eligibilityServiceTypeCode,
     }));
   };
 
@@ -220,7 +223,7 @@ export default function RevenueProtection() {
       patientId: row.patientId,
       appointmentId: row.id,
       branchId: row.branchId,
-      serviceType: row.serviceType,
+      serviceTypeCode: eligibilityServiceTypeCode,
     }));
   };
 
@@ -230,7 +233,7 @@ export default function RevenueProtection() {
 
   const handleRequestDeposit = async (row: EligibilityVerification) => {
     const estimate = estimateForVerification(overview, row);
-    const amount = estimate?.recommendedCollectAmount ?? Math.max(row.copay, 50);
+    const amount = estimate?.recommendedCollectAmount ?? Math.max(row.copay ?? 0, 50);
     await withRefresh(`deposit-${row.id}`, () => createPaymentLink({
       patientId: row.patientId,
       appointmentId: row.appointmentId ?? undefined,
@@ -342,6 +345,10 @@ export default function RevenueProtection() {
           <span className="text-[12px] text-t3">{integrationStatus?.insurance.label ?? 'Mock Mode'} · {integrationStatus?.payment.label ?? 'Mock Mode'} · {openAlerts} open alert{openAlerts === 1 ? '' : 's'}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <select value={eligibilityServiceTypeCode} onChange={event => setEligibilityServiceTypeCode(event.target.value)} aria-label="Eligibility service type"
+            className="rounded-lg border border-[var(--b1)] bg-white px-3 py-1.5 text-xs text-t1 outline-none">
+            {ELIGIBILITY_SERVICE_TYPE_OPTIONS.map(option => <option key={option.code} value={option.code}>{option.code} — {option.label}</option>)}
+          </select>
           <select value={selectedClinicId} onChange={e => setSelectedClinicId(e.target.value)} aria-label="Clinic scope"
             className="rounded-lg border border-[var(--b1)] bg-white px-3 py-1.5 text-xs text-t1 outline-none">
             {[...clinicOptions, ...branchOptions].map(clinic => <option key={clinic.id} value={clinic.id}>{clinic.name}</option>)}
@@ -429,8 +436,8 @@ export default function RevenueProtection() {
                             <span className={riskBadgeClass(row.coverageStatus)}>{row.eligibilityStatus}</span>
                             <p className="mt-2 text-xs text-t3 leading-relaxed">{row.recommendedAction}</p>
                           </td>
-                          <td className="px-4 py-3 text-t2">{row.eligibilityStatus === 'Active' ? formatCurrency(row.copay) : '—'}</td>
-                          <td className="px-4 py-3 text-t2">{row.eligibilityStatus === 'Active' ? formatCurrency(row.deductibleRemaining) : '—'}</td>
+                          <td className="px-4 py-3 text-t2">{row.eligibilityStatus === 'Active' ? row.copay == null ? 'Unknown' : formatCurrency(row.copay) : '—'}</td>
+                          <td className="px-4 py-3 text-t2">{row.eligibilityStatus === 'Active' ? row.deductibleRemaining == null ? 'Unknown' : formatCurrency(row.deductibleRemaining) : '—'}</td>
                           <td className="px-4 py-3"><span className={riskBadgeClass(row.priorAuthStatus)}>{row.priorAuthStatus}</span></td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap gap-2">
@@ -555,8 +562,8 @@ export default function RevenueProtection() {
                             <span className={riskBadgeClass(row.coverageStatus)}>{row.coverageStatus}</span>
                             <p className="mt-2 text-xs text-t3 leading-relaxed">{row.eligibilityMessage}</p>
                           </td>
-                          <td className="px-4 py-3 text-t2">{formatCurrency(row.copay)}</td>
-                          <td className="px-4 py-3 text-t2">{formatCurrency(row.deductibleRemaining)}</td>
+                          <td className="px-4 py-3 text-t2">{row.copay == null ? 'Unknown' : formatCurrency(row.copay)}</td>
+                          <td className="px-4 py-3 text-t2">{row.deductibleRemaining == null ? 'Unknown' : formatCurrency(row.deductibleRemaining)}</td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap gap-2">
                               <button type="button" disabled={actionBusy === `verified-${row.id}`} onClick={() => void handleMarkVerified(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition disabled:opacity-50">

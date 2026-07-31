@@ -16,7 +16,7 @@ import { ApiError } from '../lib/api';
 import { appointmentsApi, schedulingApi, type LifecycleStatus, type ProviderSlot } from '../lib/appointments';
 import { intakeApi } from '../lib/intake';
 import { useSession } from '../hooks/useSession';
-import { checkEligibility, fetchAppointmentVerificationQueue, type AppointmentVerificationQueueRow } from '../lib/revenueProtection';
+import { checkEligibility, ELIGIBILITY_SERVICE_TYPE_OPTIONS, fetchAppointmentVerificationQueue, type AppointmentVerificationQueueRow } from '../lib/revenueProtection';
 
 const isoDate = (offsetDays: number) => {
   const d = new Date();
@@ -96,6 +96,7 @@ export default function Scheduling() {
   const [queueLoading, setQueueLoading] = useState(true);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [queueBusy, setQueueBusy] = useState<string | null>(null);
+  const [eligibilityServiceTypeCode, setEligibilityServiceTypeCode] = useState('30');
   // Server-side day/branch filtering: fetch only the selected UTC day (and branch)
   // instead of the first 100 rows ordered by id — so a busy day past the first 100
   // rows is no longer silently dropped. UTC bounds match mapAppointment's date.
@@ -303,7 +304,7 @@ export default function Scheduling() {
         patientId: row.patientId,
         appointmentId: row.id,
         branchId: row.branchId,
-        serviceType: row.serviceType,
+        serviceTypeCode: eligibilityServiceTypeCode,
       });
       const refreshed = await fetchAppointmentVerificationQueue(selectedBranch === 'all' ? undefined : selectedBranch);
       setInsuranceQueue(refreshed.appointments);
@@ -426,6 +427,9 @@ export default function Scheduling() {
             subtitle="Patient appointments that need a real eligibility check"
             headerRight={<span className="text-xs font-semibold text-t3">{queueMode}</span>}
           >
+            <select aria-label="Eligibility service type" value={eligibilityServiceTypeCode} onChange={event => setEligibilityServiceTypeCode(event.target.value)} className="mb-3 rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-xs text-t1">
+              {ELIGIBILITY_SERVICE_TYPE_OPTIONS.map(option => <option key={option.code} value={option.code}>{option.code} — {option.label}</option>)}
+            </select>
             {queueError && <p className="mb-3 text-xs text-red-v">{queueError}</p>}
             {queueLoading ? (
               <div className="py-8 text-center text-sm text-t3">Loading verification queue…</div>
@@ -466,8 +470,8 @@ export default function Scheduling() {
                             <span className={`badge ${active ? 'badge-emerald' : 'badge-amber'}`}>{row.eligibilityStatus}</span>
                             <p className="mt-1 text-[11px] text-t3">{row.coverageStatus}</p>
                           </td>
-                          <td className="px-4 py-3 text-t2">{active ? formatCurrency(row.copay) : '—'}</td>
-                          <td className="px-4 py-3 text-t2">{active ? formatCurrency(row.deductibleRemaining) : '—'}</td>
+                          <td className="px-4 py-3 text-t2">{active ? row.copay == null ? 'Unknown' : formatCurrency(row.copay) : '—'}</td>
+                          <td className="px-4 py-3 text-t2">{active ? row.deductibleRemaining == null ? 'Unknown' : formatCurrency(row.deductibleRemaining) : '—'}</td>
                           <td className="px-4 py-3">
                             <span className={`badge ${row.priorAuthStatus === 'Not Required' ? 'badge-emerald' : row.priorAuthStatus.toLowerCase().includes('pending') ? 'badge-amber' : 'badge-blue'}`}>{row.priorAuthStatus}</span>
                           </td>
