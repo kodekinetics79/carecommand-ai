@@ -53,6 +53,10 @@ export interface AppointmentVerificationQueueRow {
   coverageActive: boolean;
   coverageStatus: string;
   checkedAt?: string | null;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+  source?: string | null;
+  expiresAt?: string | null;
   providerMode: string;
   payerReference?: string | null;
   recommendedAction: string;
@@ -109,10 +113,15 @@ export interface EligibilityVerification {
   eligibilityMessage: string;
   payerReference?: string | null;
   checkedAt: string;
+  reviewedAt?: string | null;
+  reviewedBy?: string | null;
+  source?: string | null;
+  expiresAt?: string | null;
+  expired?: boolean;
   priorAuthRequired?: boolean;
   recommendedAction?: string;
   riskLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
-  revenueAtRisk?: number;
+  revenueAtRisk?: number | null;
 }
 
 export interface PatientResponsibilityEstimate {
@@ -236,7 +245,7 @@ export interface RevenueProtectionAlert {
   title: string;
   description: string;
   evidence?: unknown;
-  estimatedValue: number;
+  estimatedValue: number | null;
   status: string;
   recommendedAction: string;
   actionLink?: string | null;

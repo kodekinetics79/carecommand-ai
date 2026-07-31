@@ -13,8 +13,8 @@ import { recordWorkflowEvent, emitBusinessEvent } from '../lib/intelligence';
 import { eligibilityProviderStatus, runDenialPreventionForAppointment } from '../lib/insuranceIntelligence';
 import { paymentProviderStatus } from '../lib/deposits';
 import { Prisma } from '../generated/prisma/client';
-import { maskMemberId } from '../lib/connectedCare/catalog';
-import { isConfirmedActiveCoverage, isValidNpi } from '../lib/insuranceValidation';
+import { ELIGIBILITY_DECISION_VALIDITY_DAYS, eligibilityDecisionMetadata, isConfirmedActiveCoverage, isSupportedEligibilityServiceType, isValidNpi } from '../lib/insuranceValidation';
+import { maskedMemberIdentifier, redactMemberEquivalentReference } from '../lib/insurancePrivacy';
 export { isValidNpi } from '../lib/insuranceValidation';
 
 // --- Idempotency -----------------------------------------------------------
@@ -242,9 +242,9 @@ type EligibilityOutcome = {
   memberId: string;
   planName: string;
   payerName: string;
-  copay: number;
-  deductibleRemaining: number;
-  coinsurance: number;
+  copay: number | null;
+  deductibleRemaining: number | null;
+  coinsurance: number | null;
   coverageActive: boolean;
   eligibilityMessage: string;
   payerReference: string | null;
@@ -256,7 +256,7 @@ type EligibilityOutcome = {
   benefitUncertainty: boolean;
   riskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
   recommendedAction: string;
-  revenueAtRisk: number;
+  revenueAtRisk: number | null;
   // Honesty flags: when the live payer 271 omits a benefit field we do NOT invent a
   // number. `missingBenefitFields` names the omitted fields and `benefitDataIncomplete`
   // marks the estimate as incomplete so no fabricated dollar figure is shown as real.
@@ -392,7 +392,21 @@ const INACTIVE_COVERAGE_STATUSES = new Set(['inactive', 'inactive coverage', 'no
 const ACTIVE_BENEFIT_CODES = new Set(['1', '2', '3', '4', '5']);
 const INACTIVE_BENEFIT_CODES = new Set(['6', '7', '8']);
 const ACTIVE_FINANCIAL_BENEFIT_CODES = new Set(['A', 'B', 'C', 'G', 'H']);
-const PLACEHOLDER_FACT = /^(?:test|demo|sample|unknown|placeholder|fake|dummy|n\/?a|none)(?:\b|[-_])/i;
+const PLACEHOLDER_TOKEN = /^(?:TEST|DEMO|SAMPLE|UNKNOWN|PLACEHOLDER|FAKE|DUMMY|NA|NONE)(?:\d+|PATIENT|USER|MEMBER|PAYER|PROVIDER|PARTNER|ORG|ORGANIZATION|HEALTH|HEALTHPLAN|CLINIC|PRACTICE|BILLING)?$/;
+const X12_RESERVED_DELIMITER = /[*:~^|]/;
+
+function isPlaceholderFact(value: string | null | undefined): boolean {
+  const compact = value?.normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g, '') ?? '';
+  return !compact || PLACEHOLDER_TOKEN.test(compact);
+}
+
+function isMeaninglessOrganization(value: string | null | undefined): boolean {
+  const compact = value?.normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g, '') ?? '';
+  return isPlaceholderFact(value)
+    || compact.length < 3
+    || !/[A-Z]/.test(compact)
+    || ['PROVIDER', 'ORGANIZATION', 'CLINIC', 'PRACTICE', 'HEALTHCARE', 'MEDICAL', 'PAYER', 'INSURANCE', 'HEALTHPLAN'].includes(compact);
+}
 
 function canonicalCoverageStatus(value: unknown): 'active' | 'inactive' | null {
   if (typeof value !== 'string') return null;
@@ -424,22 +438,34 @@ function parseStediDate(value: unknown): Date | null {
   if (typeof value !== 'string' || !/^\d{8}$/.test(value.trim())) return null;
   const exact = value.trim();
   const date = new Date(`${exact.slice(0, 4)}-${exact.slice(4, 6)}-${exact.slice(6, 8)}T00:00:00.000Z`);
-  return Number.isNaN(date.getTime()) ? null : date;
+  if (Number.isNaN(date.getTime())) return null;
+  if (date.getUTCFullYear() !== Number(exact.slice(0, 4)) || date.getUTCMonth() + 1 !== Number(exact.slice(4, 6)) || date.getUTCDate() !== Number(exact.slice(6, 8))) return null;
+  return date;
 }
 
-function coverageDateConflict(payload: Record<string, unknown>, benefitRows: Record<string, unknown>[], serviceDate?: Date): boolean {
-  if (!serviceDate || Number.isNaN(serviceDate.getTime())) return false;
+function coverageDateInvalidOrConflict(payload: Record<string, unknown>, benefitRows: Record<string, unknown>[], serviceDate: Date): boolean {
+  if (Number.isNaN(serviceDate.getTime())) return true;
   const target = Date.UTC(serviceDate.getUTCFullYear(), serviceDate.getUTCMonth(), serviceDate.getUTCDate());
+  if ('planDateInformation' in payload && (!payload.planDateInformation || typeof payload.planDateInformation !== 'object' || Array.isArray(payload.planDateInformation))) return true;
+  if (benefitRows.some(row => 'benefitsDateInformation' in row && (!row.benefitsDateInformation || typeof row.benefitsDateInformation !== 'object' || Array.isArray(row.benefitsDateInformation)))) return true;
   const dateRows = [asRecord(payload.planDateInformation), ...benefitRows.map(row => asRecord(row.benefitsDateInformation))];
   for (const dates of dateRows) {
-    for (const range of [dates.plan, dates.eligibility].filter((value): value is string => typeof value === 'string' && value.includes('-'))) {
+    for (const rangeValue of [dates.plan, dates.eligibility]) {
+      if (rangeValue == null) continue;
+      if (typeof rangeValue !== 'string' || !/^\d{8}-\d{8}$/.test(rangeValue)) return true;
+      const range = rangeValue;
       const [startValue, endValue] = range.split('-', 2);
       const start = parseStediDate(startValue);
       const end = parseStediDate(endValue);
+      if (!start || !end || start > end) return true;
       if ((start && target < start.getTime()) || (end && target > end.getTime())) return true;
     }
-    const starts = [dates.planBegin, dates.eligibilityBegin, dates.policyEffective].map(parseStediDate).filter((date): date is Date => Boolean(date));
-    const ends = [dates.planEnd, dates.eligibilityEnd, dates.policyExpiration].map(parseStediDate).filter((date): date is Date => Boolean(date));
+    const startValues = [dates.planBegin, dates.eligibilityBegin, dates.policyEffective];
+    const endValues = [dates.planEnd, dates.eligibilityEnd, dates.policyExpiration];
+    if ([...startValues, ...endValues].some(value => value != null && !parseStediDate(value))) return true;
+    const starts = startValues.map(parseStediDate).filter((date): date is Date => Boolean(date));
+    const ends = endValues.map(parseStediDate).filter((date): date is Date => Boolean(date));
+    if (starts.length && ends.length && Math.max(...starts.map(date => date.getTime())) > Math.min(...ends.map(date => date.getTime()))) return true;
     if (starts.some(start => target < start.getTime()) || ends.some(end => target > end.getTime())) return true;
   }
   return false;
@@ -447,9 +473,6 @@ function coverageDateConflict(payload: Record<string, unknown>, benefitRows: Rec
 
 function rowAppliesToService(row: Record<string, unknown>, serviceTypeCode?: string): boolean {
   if (!serviceTypeCode) return true;
-  // Stedi uses rows without serviceTypeCodes for plan-wide facts. When the
-  // field is present, however, it must explicitly contain the requested STC.
-  if (row.serviceTypeCodes == null) return true;
   return Array.isArray(row.serviceTypeCodes)
     && row.serviceTypeCodes.some(value => typeof value === 'string' && value.trim().toUpperCase() === serviceTypeCode);
 }
@@ -464,10 +487,15 @@ export function normalizeCoverageDisposition(
 ): CoverageDisposition {
   if (!response || typeof response !== 'object' || Array.isArray(response)) return 'uncertain';
   const payload = asRecord(response) as EligibilityPayload;
-  if (payload.benefitsInformation != null && !Array.isArray(payload.benefitsInformation)) return 'uncertain';
+  if ('benefitsInformation' in payload && (!Array.isArray(payload.benefitsInformation) || payload.benefitsInformation.some(row => !row || typeof row !== 'object' || Array.isArray(row)))) return 'uncertain';
+  if ('planStatus' in payload && (!Array.isArray(payload.planStatus) || payload.planStatus.some(row => !row || typeof row !== 'object' || Array.isArray(row)))) return 'uncertain';
   const benefitRows = Array.isArray(payload.benefitsInformation) ? payload.benefitsInformation.map(asRecord) : [];
   const planStatusRows = Array.isArray(payload.planStatus) ? payload.planStatus.map(asRecord) : [];
   const serviceTypeCode = options.serviceTypeCode?.trim().toUpperCase();
+  if (serviceTypeCode && [...benefitRows, ...planStatusRows].some(row => (
+    'serviceTypeCodes' in row
+    && (!Array.isArray(row.serviceTypeCodes) || row.serviceTypeCodes.some(value => typeof value !== 'string' || !value.trim()))
+  ))) return 'uncertain';
   const statuses = new Set<'active' | 'inactive'>();
 
   for (const row of planStatusRows.filter(row => rowAppliesToService(row, serviceTypeCode))) {
@@ -500,29 +528,31 @@ export function normalizeCoverageDisposition(
     || String(payload.status ?? '').trim().toUpperCase() === 'ERROR'
     || String(payload.transactionSetAcknowledgement ?? '').trim().toUpperCase() === 'R'
     || payload.implementationTransactionSetSyntaxError != null;
-  if (hasReject || coverageDateConflict(payload, benefitRows, options.dateOfService) || statuses.size !== 1) return 'uncertain';
+  if (hasReject || coverageDateInvalidOrConflict(payload, benefitRows, options.dateOfService ?? new Date()) || statuses.size !== 1) return 'uncertain';
   return statuses.has('active') ? 'active' : 'inactive';
 }
 
-function deriveCoverageMessage(outcome: Pick<EligibilityOutcome, 'coverageActive' | 'copay' | 'deductibleRemaining' | 'needsPriorAuth' | 'benefitUncertainty'>) {
+function deriveCoverageMessage(outcome: Pick<EligibilityOutcome, 'coverageActive' | 'copay' | 'deductibleRemaining' | 'coinsurance' | 'needsPriorAuth' | 'benefitUncertainty'>) {
   if (!outcome.coverageActive) return 'Coverage inactive or not confirmed. Verify insurance before the visit.';
   if (outcome.needsPriorAuth) return 'Coverage is active but prior authorisation is recommended before treatment.';
   if (outcome.benefitUncertainty) return 'Benefits are active, but the response contains uncertainty and should be reviewed.';
-  if (outcome.deductibleRemaining > 1000) return 'Coverage is active, but the deductible is still high enough to collect a deposit today.';
-  if (outcome.copay > 0) return 'Coverage is active and a patient responsibility amount is available for collection.';
+  if (outcome.copay == null || outcome.deductibleRemaining == null || outcome.coinsurance == null) return 'Coverage is active, but financial benefits are unknown and must be reviewed before quoting or collecting.';
+  if (outcome.deductibleRemaining > 1000) return 'Coverage is active, but the deductible is still high enough to review before the visit.';
+  if (outcome.copay > 0) return 'Coverage is active and a patient responsibility amount is available for review.';
   return 'Coverage is active and no immediate insurance risk was detected.';
 }
 
-function buildEligibilityRiskLevel(outcome: Pick<EligibilityOutcome, 'coverageActive' | 'copay' | 'deductibleRemaining' | 'needsPriorAuth' | 'benefitUncertainty'>): 'LOW' | 'MEDIUM' | 'HIGH' {
+function buildEligibilityRiskLevel(outcome: Pick<EligibilityOutcome, 'coverageActive' | 'copay' | 'deductibleRemaining' | 'coinsurance' | 'needsPriorAuth' | 'benefitUncertainty'>): 'LOW' | 'MEDIUM' | 'HIGH' {
   if (!outcome.coverageActive) return 'HIGH';
-  if (outcome.needsPriorAuth || outcome.benefitUncertainty || outcome.deductibleRemaining > 1000) return 'MEDIUM';
+  if (outcome.needsPriorAuth || outcome.benefitUncertainty || outcome.deductibleRemaining == null || outcome.copay == null || outcome.coinsurance == null || outcome.deductibleRemaining > 1000) return 'MEDIUM';
   return 'LOW';
 }
 
-function buildRecommendedAction(outcome: Pick<EligibilityOutcome, 'coverageActive' | 'copay' | 'deductibleRemaining' | 'needsPriorAuth'>) {
+function buildRecommendedAction(outcome: Pick<EligibilityOutcome, 'coverageActive' | 'copay' | 'deductibleRemaining' | 'coinsurance' | 'needsPriorAuth'>) {
   if (!outcome.coverageActive) return 'Request updated insurance before appointment.';
   if (outcome.needsPriorAuth) return 'Submit prior authorization before visit.';
-  if (outcome.copay > 0) return `Collect $${Math.round(outcome.copay)} copay before visit.`;
+  if (outcome.copay == null || outcome.deductibleRemaining == null || outcome.coinsurance == null) return 'Review incomplete payer benefits; do not quote, request a deposit, or collect an insurance amount.';
+  if (outcome.copay > 0) return `Review the $${Math.round(outcome.copay)} payer-reported copay before collection.`;
   if (outcome.deductibleRemaining > 0) return 'Review deductible exposure with the patient before arrival.';
   return 'Coverage is active and no immediate action is required.';
 }
@@ -530,7 +560,7 @@ function buildRecommendedAction(outcome: Pick<EligibilityOutcome, 'coverageActiv
 function deriveEligibilityRisk(outcome: Pick<EligibilityOutcome, 'coverageActive' | 'deductibleRemaining' | 'needsPriorAuth' | 'benefitUncertainty'>) {
   const alerts: string[] = [];
   if (!outcome.coverageActive) alerts.push('Inactive coverage');
-  if (outcome.deductibleRemaining > 1000) alerts.push('High deductible');
+  if (outcome.deductibleRemaining != null && outcome.deductibleRemaining > 1000) alerts.push('High deductible');
   if (outcome.needsPriorAuth) alerts.push('Prior authorisation required');
   if (outcome.benefitUncertainty) alerts.push('Benefit uncertainty');
   return alerts;
@@ -746,8 +776,8 @@ class MockEligibilityProvider {
     const benefitUncertainty = coverageActive && deductibleRemaining > 1400;
     const coverageStatus = coverageActive ? (benefitUncertainty ? 'uncertain' : 'active') : 'inactive';
     const confirmedCoverageActive = coverageStatus === 'active';
-    const riskLevel = buildEligibilityRiskLevel({ coverageActive: confirmedCoverageActive, deductibleRemaining, needsPriorAuth, benefitUncertainty, copay });
-    const recommendedAction = buildRecommendedAction({ coverageActive, copay, deductibleRemaining, needsPriorAuth });
+    const riskLevel = buildEligibilityRiskLevel({ coverageActive: confirmedCoverageActive, deductibleRemaining, needsPriorAuth, benefitUncertainty, copay, coinsurance });
+    const recommendedAction = buildRecommendedAction({ coverageActive, copay, deductibleRemaining, coinsurance, needsPriorAuth });
     const revenueAtRisk = coverageActive ? 0 : Math.max(185, Math.round((patient?.outstandingBalance ?? 0) * 0.4 + copay));
 
     return {
@@ -759,7 +789,7 @@ class MockEligibilityProvider {
       deductibleRemaining,
       coinsurance,
       coverageActive: confirmedCoverageActive,
-      eligibilityMessage: deriveCoverageMessage({ coverageActive, copay, deductibleRemaining, needsPriorAuth, benefitUncertainty }),
+      eligibilityMessage: deriveCoverageMessage({ coverageActive, copay, deductibleRemaining, coinsurance, needsPriorAuth, benefitUncertainty }),
       payerReference: inferPayerReference({ payerName, patientId: patient?.id, appointmentId: appointment?.id }),
       checkedAt: new Date().toISOString(),
       providerMode: this.mode,
@@ -807,20 +837,25 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
       const serviceTypeCode = context.serviceType?.trim().toUpperCase() ?? '';
       const tradingPartnerServiceId = payer?.tradingPartnerServiceId?.trim() ?? '';
       const providerOrganizationName = env.STEDI_PROVIDER_ORGANIZATION_NAME?.trim() ?? '';
+      const dateOfService = context.dateOfService ?? new Date();
       const missing = [
         !patient?.id ? 'patient' : null,
-        !patient?.firstName?.trim() || PLACEHOLDER_FACT.test(patient.firstName.trim()) ? 'patient.firstName' : null,
-        !patient?.lastName?.trim() || PLACEHOLDER_FACT.test(patient.lastName.trim()) ? 'patient.lastName' : null,
-        !patient?.dateOfBirth || Number.isNaN(patient.dateOfBirth.getTime()) || patient.dateOfBirth > new Date() ? 'patient.dateOfBirth' : null,
-        !policy?.memberId?.trim() || PLACEHOLDER_FACT.test(policy.memberId.trim()) ? 'policy.memberId' : null,
-        !payer?.name?.trim() || PLACEHOLDER_FACT.test(payer.name.trim()) ? 'payer.name' : null,
+        isPlaceholderFact(patient?.firstName) || X12_RESERVED_DELIMITER.test(patient?.firstName ?? '') ? 'patient.firstName' : null,
+        isPlaceholderFact(patient?.lastName) || X12_RESERVED_DELIMITER.test(patient?.lastName ?? '') ? 'patient.lastName' : null,
+        !patient?.dateOfBirth || Number.isNaN(patient.dateOfBirth.getTime()) || patient.dateOfBirth > new Date() || patient.dateOfBirth.getUTCFullYear() < 1900 ? 'patient.dateOfBirth' : null,
+        isPlaceholderFact(policy?.memberId)
+          || X12_RESERVED_DELIMITER.test(policy?.memberId ?? '')
+          || !/^[A-Za-z0-9][A-Za-z0-9 ._/-]{1,79}$/.test(policy?.memberId ?? '') ? 'policy.memberId' : null,
+        isMeaninglessOrganization(payer?.name) || X12_RESERVED_DELIMITER.test(payer?.name ?? '') ? 'payer.name' : null,
         payer?.sourceProvider !== 'stedi' ? 'payer.sourceProvider' : null,
         !tradingPartnerServiceId
-          || PLACEHOLDER_FACT.test(tradingPartnerServiceId)
+          || isPlaceholderFact(tradingPartnerServiceId)
+          || X12_RESERVED_DELIMITER.test(tradingPartnerServiceId)
           || !/^[A-Za-z0-9][A-Za-z0-9 ._/-]{1,119}$/.test(tradingPartnerServiceId) ? 'payer.tradingPartnerServiceId' : null,
-        !providerOrganizationName || PLACEHOLDER_FACT.test(providerOrganizationName) ? 'provider.organizationName' : null,
+        isMeaninglessOrganization(providerOrganizationName) || X12_RESERVED_DELIMITER.test(providerOrganizationName) ? 'provider.organizationName' : null,
         !isValidNpi(env.STEDI_PROVIDER_NPI) ? 'provider.npi' : null,
-        !/^[A-Z0-9]{1,3}$/.test(serviceTypeCode) ? 'encounter.serviceTypeCode' : null,
+        !isSupportedEligibilityServiceType(serviceTypeCode) ? 'encounter.serviceTypeCode' : null,
+        Number.isNaN(dateOfService.getTime()) ? 'encounter.dateOfService' : null,
       ].filter((value): value is string => Boolean(value));
       if (missing.length > 0) throw new EligibilityFactsError(missing);
 
@@ -840,7 +875,7 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
         subscriber,
         encounter: {
           serviceTypeCodes: [serviceTypeCode],
-          ...(context.dateOfService ? { dateOfService: context.dateOfService.toISOString().slice(0, 10).replace(/-/g, '') } : {}),
+          dateOfService: dateOfService.toISOString().slice(0, 10).replace(/-/g, ''),
         },
         externalPatientId: patient!.id,
       };
@@ -916,11 +951,9 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
     if (copayRaw == null) missingBenefitFields.push('copay');
     if (deductibleRaw == null) missingBenefitFields.push('deductibleRemaining');
     if (coinsuranceRaw == null) missingBenefitFields.push('coinsurance');
-    // For internal risk math an unknown field is treated as 0 (a conservative,
-    // non-fabricated placeholder), but it is flagged unknown to every consumer.
-    const copay = toNumber(copayRaw ?? 0);
-    const deductibleRemaining = toNumber(deductibleRaw ?? 0);
-    const coinsurance = toNumber(coinsuranceRaw ?? 0);
+    const copay = copayRaw == null ? null : toNumber(copayRaw);
+    const deductibleRemaining = deductibleRaw == null ? null : toNumber(deductibleRaw);
+    const coinsurance = coinsuranceRaw == null ? null : toNumber(coinsuranceRaw);
     const priorAuthIndicators = [
       benefits.authorizationRequired,
       benefits.priorAuthorizationRequired,
@@ -936,14 +969,16 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
     const benefitUncertainty = coverageStatus === 'uncertain' || benefitDataIncomplete;
     const rawPayerReference = benefits.payerReference ?? payload.id;
     const payerReference = typeof rawPayerReference === 'string' && rawPayerReference.trim() ? rawPayerReference.trim() : null;
-    const riskLevel = buildEligibilityRiskLevel({ coverageActive, copay, deductibleRemaining, needsPriorAuth, benefitUncertainty });
-    const recommendedAction = buildRecommendedAction({ coverageActive, copay, deductibleRemaining, needsPriorAuth });
-    const revenueAtRisk = coverageActive ? 0 : Math.max(185, Math.round((context.patient?.outstandingBalance ?? 0) * 0.4 + copay));
+    const riskLevel = buildEligibilityRiskLevel({ coverageActive, copay, deductibleRemaining, coinsurance, needsPriorAuth, benefitUncertainty });
+    const recommendedAction = buildRecommendedAction({ coverageActive, copay, deductibleRemaining, coinsurance, needsPriorAuth });
+    const revenueAtRisk = benefitDataIncomplete || copay == null
+      ? null
+      : coverageActive ? 0 : Math.max(185, Math.round((context.patient?.outstandingBalance ?? 0) * 0.4 + copay));
     const eligibilityMessage = coverageStatus === 'uncertain'
       ? 'Payer coverage status was missing, malformed, rejected, or conflicting. Treat as not verified and review the 271 response.'
       : benefitDataIncomplete
       ? `Payer response did not include ${missingBenefitFields.join(', ')}; benefit estimate is incomplete and must be verified manually before quoting the patient.`
-      : deriveCoverageMessage({ coverageActive, copay, deductibleRemaining, needsPriorAuth, benefitUncertainty });
+      : deriveCoverageMessage({ coverageActive, copay, deductibleRemaining, coinsurance, needsPriorAuth, benefitUncertainty });
 
     return {
       coverageStatus,
@@ -1235,7 +1270,7 @@ async function createEligibilityAlert(context: RevenueContext, branchId: string,
       patientId: patientId ?? undefined,
       appointmentId: appointmentId ?? undefined,
       sourceType: 'eligibility',
-      severity: !outcome.coverageActive ? 'high' : outcome.deductibleRemaining > 1400 ? 'medium' : 'low',
+      severity: !outcome.coverageActive ? 'high' : outcome.deductibleRemaining != null && outcome.deductibleRemaining > 1400 ? 'medium' : 'low',
       title: `Eligibility risk: ${primaryTheme}`,
       description: outcome.eligibilityMessage,
       evidence: {
@@ -1246,11 +1281,16 @@ async function createEligibilityAlert(context: RevenueContext, branchId: string,
         copay: outcome.copay,
         deductibleRemaining: outcome.deductibleRemaining,
         coinsurance: outcome.coinsurance,
+        benefitDataIncomplete: outcome.benefitDataIncomplete,
+        missingBenefitFields: outcome.missingBenefitFields,
+        monetaryEstimateKnown: outcome.revenueAtRisk != null,
         alerts: rest,
       },
-      estimatedValue: outcome.revenueAtRisk > 0 ? outcome.revenueAtRisk : Math.max(0, outcome.deductibleRemaining * 0.18 + outcome.copay),
+      estimatedValue: outcome.revenueAtRisk,
       status: 'open',
-      recommendedAction: outcome.needsPriorAuth
+      recommendedAction: outcome.benefitDataIncomplete
+        ? 'Review incomplete payer benefits; do not quote, request a deposit, or collect an insurance amount.'
+        : outcome.needsPriorAuth
         ? 'Review prior authorisation before the appointment.'
         : 'Collect deposit or route to front desk follow-up.',
       actionLink: '/revenue-protection',
@@ -1259,6 +1299,7 @@ async function createEligibilityAlert(context: RevenueContext, branchId: string,
 }
 
 async function buildResponsibilityEstimate(context: RevenueContext, branchId: string, patientId: string, appointmentId: string | null, verificationId: string, outcome: EligibilityOutcome) {
+  if (outcome.copay == null || outcome.deductibleRemaining == null || outcome.coinsurance == null) return null;
   const appointment = appointmentId
     ? await db.appointment.findFirst({
         where: { id: appointmentId, tenantId: context.tenantId },
@@ -1316,16 +1357,22 @@ function mapVerification(row: {
   payerReference?: string | null;
   normalizedResponse?: unknown;
   checkedAt: Date;
+  reviewedAt?: Date | null;
+  reviewedByUserId?: string | null;
+  decisionSource?: string | null;
+  expiresAt?: Date | null;
   patient: { firstName: string; lastName: string };
   branch: { name: string };
   payer?: { name: string } | null;
   policy?: { memberId: string; planName: string; groupNumber?: string | null } | null;
 }) {
-  const confirmedActive = isConfirmedActiveCoverage(row.coverageStatus, row.coverageActive, row.providerMode);
+  const decision = eligibilityDecisionMetadata(row);
+  const confirmedActive = decision.fresh && isConfirmedActiveCoverage(row.coverageStatus, row.coverageActive, row.providerMode);
   const missingBenefitFields = missingBenefitFieldsFrom(row.normalizedResponse);
-  const copay = missingBenefitFields.has('copay') ? null : toNumber(row.copay);
-  const deductibleRemaining = missingBenefitFields.has('deductibleRemaining') ? null : toNumber(row.deductibleRemaining);
-  const coinsurance = missingBenefitFields.has('coinsurance') ? null : toNumber(row.coinsurance);
+  const copay = missingBenefitFields.has('copay') || row.copay == null ? null : toNumber(row.copay);
+  const deductibleRemaining = missingBenefitFields.has('deductibleRemaining') || row.deductibleRemaining == null ? null : toNumber(row.deductibleRemaining);
+  const coinsurance = missingBenefitFields.has('coinsurance') || row.coinsurance == null ? null : toNumber(row.coinsurance);
+  const moneyKnown = copay != null && deductibleRemaining != null && coinsurance != null;
   return {
     id: row.id,
     branchId: row.branchId,
@@ -1335,9 +1382,9 @@ function mapVerification(row: {
     appointmentId: row.appointmentId ?? null,
     payerId: row.payerId ?? null,
     policyId: row.policyId ?? null,
-    memberId: row.policy?.memberId ? maskMemberId(row.policy.memberId) : null,
+    memberId: maskedMemberIdentifier(row.policy?.memberId),
     providerMode: row.providerMode,
-    coverageStatus: row.coverageStatus,
+    coverageStatus: decision.fresh ? row.coverageStatus : 'expired',
     planName: row.planName,
     payerName: row.payerName,
     copay,
@@ -1345,14 +1392,23 @@ function mapVerification(row: {
     coinsurance,
     coverageActive: confirmedActive,
     eligibilityMessage: row.eligibilityMessage,
-    payerReference: row.payerReference && row.payerReference !== row.policy?.memberId ? row.payerReference : null,
+    payerReference: redactMemberEquivalentReference(row.payerReference, row.policy?.memberId),
     checkedAt: row.checkedAt.toISOString(),
-    priorAuthRequired: row.coverageStatus.toLowerCase() !== 'active',
-    recommendedAction: row.coverageStatus.toLowerCase() === 'active'
-      ? (copay != null && copay > 0 ? `Collect $${Math.round(copay)} copay before visit.` : missingBenefitFields.size ? 'Review incomplete payer benefits before quoting the patient.' : 'Coverage is active and no immediate action is required.')
+    reviewedAt: decision.reviewedAt?.toISOString() ?? null,
+    reviewedBy: decision.reviewedBy,
+    source: decision.source,
+    expiresAt: decision.expiresAt?.toISOString() ?? null,
+    expired: !decision.fresh,
+    priorAuthRequired: !confirmedActive,
+    recommendedAction: !decision.fresh
+      ? 'Eligibility decision expired; re-verify coverage before the appointment.'
+      : !moneyKnown
+      ? 'Review incomplete payer benefits; do not quote, request a deposit, or collect an insurance amount.'
+      : row.coverageStatus.toLowerCase() === 'active'
+      ? (copay > 0 ? `Review the $${Math.round(copay)} payer-reported copay before collection.` : 'Coverage is active and no immediate action is required.')
       : 'Request updated insurance before appointment.',
     riskLevel: confirmedActive ? (deductibleRemaining == null || copay == null || coinsurance == null || deductibleRemaining > 1000 ? 'MEDIUM' : 'LOW') : 'HIGH',
-    revenueAtRisk: confirmedActive ? 0 : Math.max(185, Math.round((deductibleRemaining ?? 0) * 0.18 + (copay ?? 0))),
+    revenueAtRisk: moneyKnown ? (confirmedActive ? 0 : Math.max(185, Math.round(deductibleRemaining * 0.18 + copay))) : null,
   };
 }
 
@@ -1404,10 +1460,17 @@ function mapAppointmentQueueRow(row: {
   const latestPolicy = row.patient.patientInsurancePolicies[0] ?? null;
   const latestVerification = row.patient.eligibilityVerifications[0] ?? null;
   const latestPriorAuth = row.patient.priorAuthorizations[0] ?? null;
-  const confirmedActive = latestVerification
+  const decision = latestVerification ? eligibilityDecisionMetadata(latestVerification) : null;
+  const confirmedActive = latestVerification && decision?.fresh
     ? isConfirmedActiveCoverage(latestVerification.coverageStatus, latestVerification.coverageActive, latestVerification.providerMode)
     : false;
   const missingBenefitFields = missingBenefitFieldsFrom(latestVerification?.normalizedResponse);
+  const benefitMoneyIncomplete = Boolean(latestVerification && (
+    missingBenefitFields.size > 0
+    || latestVerification.copay == null
+    || latestVerification.deductibleRemaining == null
+    || latestVerification.coinsurance == null
+  ));
   return {
     id: row.id,
     branchId: row.branchId,
@@ -1418,26 +1481,36 @@ function mapAppointmentQueueRow(row: {
     serviceType: row.service,
     payerName: latestPolicy?.payer?.name ?? latestVerification?.payer?.name ?? '—',
     memberId: latestPolicy?.memberId
-      ? maskMemberId(latestPolicy.memberId)
-      : latestVerification?.policy?.memberId ? maskMemberId(latestVerification.policy.memberId) : '—',
+      ? maskedMemberIdentifier(latestPolicy.memberId) ?? '—'
+      : maskedMemberIdentifier(latestVerification?.policy?.memberId) ?? '—',
     groupNumber: latestPolicy?.groupNumber ?? latestVerification?.policy?.groupNumber ?? null,
     eligibilityStatus: latestVerification
-      ? (confirmedActive ? 'Active' : latestVerification.coverageStatus.toLowerCase() === 'inactive' ? 'Inactive' : 'Needs Review')
-      : (latestPolicy?.verificationStatus === 'verified' ? 'Active' : 'Not Verified'),
-    copay: latestVerification ? (missingBenefitFields.has('copay') ? null : toNumber(latestVerification.copay)) : null,
-    deductibleRemaining: latestVerification ? (missingBenefitFields.has('deductibleRemaining') ? null : toNumber(latestVerification.deductibleRemaining)) : null,
+      ? (confirmedActive ? 'Active' : decision?.fresh && latestVerification.coverageStatus.toLowerCase() === 'inactive' ? 'Inactive' : decision?.fresh ? 'Needs Review' : 'Expired')
+      : 'Not Verified',
+    copay: latestVerification ? (missingBenefitFields.has('copay') || latestVerification.copay == null ? null : toNumber(latestVerification.copay)) : null,
+    deductibleRemaining: latestVerification ? (missingBenefitFields.has('deductibleRemaining') || latestVerification.deductibleRemaining == null ? null : toNumber(latestVerification.deductibleRemaining)) : null,
     priorAuthStatus: latestVerification?.eligibilityMessage.toLowerCase().includes('prior')
       ? 'Required'
       : (latestPriorAuth?.status ?? 'Not Required'),
     verificationId: latestVerification?.id ?? null,
     priorAuthId: latestPriorAuth?.id ?? null,
     coverageActive: confirmedActive,
-    coverageStatus: latestVerification?.coverageStatus ?? latestPolicy?.verificationStatus ?? 'not_verified',
+    coverageStatus: latestVerification
+      ? decision?.fresh ? latestVerification.coverageStatus : 'expired'
+      : 'not_verified',
     checkedAt: latestVerification?.checkedAt.toISOString() ?? latestPolicy?.verifiedAt?.toISOString() ?? null,
+    reviewedAt: decision?.reviewedAt?.toISOString() ?? null,
+    reviewedBy: decision?.reviewedBy ?? null,
+    source: decision?.source ?? null,
+    expiresAt: decision?.expiresAt?.toISOString() ?? null,
     providerMode: latestVerification?.providerMode ?? 'mock',
-    payerReference: latestVerification?.payerReference ?? null,
-    recommendedAction: latestVerification?.eligibilityMessage ?? 'Verify insurance before the appointment.',
-    riskLevel: confirmedActive ? (missingBenefitFields.size ? 'MEDIUM' : 'LOW') : 'HIGH',
+    payerReference: redactMemberEquivalentReference(latestVerification?.payerReference, latestPolicy?.memberId, latestVerification?.policy?.memberId),
+    recommendedAction: decision && !decision.fresh
+      ? 'Eligibility decision expired; re-verify coverage before the appointment.'
+      : benefitMoneyIncomplete
+      ? 'Review incomplete payer benefits; do not quote, request a deposit, or collect an insurance amount.'
+      : latestVerification?.eligibilityMessage ?? 'Verify insurance before the appointment.',
+    riskLevel: confirmedActive ? (benefitMoneyIncomplete ? 'MEDIUM' : 'LOW') : 'HIGH',
   };
 }
 
@@ -1656,7 +1729,7 @@ function mapAlert(row: {
     title: row.title,
     description: row.description,
     evidence: row.evidence ?? null,
-    estimatedValue: toNumber(row.estimatedValue),
+    estimatedValue: row.estimatedValue == null ? null : toNumber(row.estimatedValue),
     status: row.status,
     recommendedAction: row.recommendedAction,
     actionLink: row.actionLink ?? null,
@@ -1824,11 +1897,11 @@ async function loadOverview(context: RevenueContext, branchId?: string) {
       payerId: row.payerId ?? null,
       payerName: row.payer?.name ?? '—',
       planName: row.planName,
-      memberId: maskMemberId(row.memberId),
+      memberId: maskedMemberIdentifier(row.memberId),
       groupNumber: row.groupNumber ?? null,
       relationship: row.relationship ?? null,
       subscriberName: row.subscriberName ?? null,
-      payerReference: row.payerReference && row.payerReference !== row.memberId ? row.payerReference : null,
+      payerReference: redactMemberEquivalentReference(row.payerReference, row.memberId),
       verificationStatus: row.verificationStatus,
       active: row.active,
       verifiedAt: row.verifiedAt?.toISOString() ?? null,
@@ -1960,11 +2033,11 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         payerId: row.payerId ?? null,
         payerName: row.payer?.name ?? '—',
         planName: row.planName,
-        memberId: maskMemberId(row.memberId),
+        memberId: maskedMemberIdentifier(row.memberId),
         groupNumber: row.groupNumber ?? null,
         relationship: row.relationship ?? null,
         subscriberName: row.subscriberName ?? null,
-        payerReference: row.payerReference && row.payerReference !== row.memberId ? row.payerReference : null,
+        payerReference: redactMemberEquivalentReference(row.payerReference, row.memberId),
         verificationStatus: row.verificationStatus,
         active: row.active,
         verifiedAt: row.verifiedAt?.toISOString() ?? null,
@@ -2106,6 +2179,10 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       return reply.code(503).send({ status: 'provider_unavailable', retryable: true, provider: providerStatus.provider, message: 'Eligibility provider is temporarily unavailable. No eligibility result was created.' });
     }
 
+    const checkedAt = new Date(outcome.checkedAt);
+    const decisive = outcome.coverageStatus === 'active' || outcome.coverageStatus === 'inactive';
+    const expiresAt = decisive ? new Date(checkedAt.getTime() + ELIGIBILITY_DECISION_VALIDITY_DAYS * 86_400_000) : null;
+    const decisionSource = outcome.providerMode === 'live' ? 'payer_live' : outcome.providerMode === 'sandbox' ? 'sandbox' : 'mock';
     const verification = await db.eligibilityVerification.create({
       data: {
         tenantId: request.auth.tenantId,
@@ -2124,6 +2201,9 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         coverageActive: outcome.coverageActive,
         eligibilityMessage: outcome.eligibilityMessage,
         payerReference: outcome.payerReference,
+        checkedAt,
+        decisionSource,
+        expiresAt,
         normalizedResponse: {
           ...outcome,
           providerMode: outcome.providerMode,
@@ -2133,7 +2213,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       },
     });
 
-    const decisiveVerificationAt = outcome.coverageStatus === 'uncertain' ? null : new Date();
+    const decisiveVerificationAt = decisive ? checkedAt : null;
     await Promise.all([
       db.patient.updateMany({
         where: { id: entities.patient?.id ?? body.patientId!, tenantId: request.auth.tenantId },
@@ -2265,7 +2345,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       payerId: verificationDetails.payerId ?? null,
       payerName: verificationDetails.payer?.name ?? outcome.payerName,
       policyId: verificationDetails.policyId ?? null,
-      memberId: maskMemberId(verificationDetails.policy?.memberId ?? outcome.memberId),
+      memberId: maskedMemberIdentifier(verificationDetails.policy?.memberId ?? outcome.memberId),
       planName: verificationDetails.planName,
       coverageStatus: verificationDetails.coverageStatus.toUpperCase(),
       coverageActive: verificationDetails.coverageActive,
@@ -2277,11 +2357,12 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       benefitDataIncomplete: outcome.benefitDataIncomplete,
       missingBenefitFields: outcome.missingBenefitFields,
       eligibilityMessage: verificationDetails.eligibilityMessage,
-      payerReference: verificationDetails.payerReference
-        && verificationDetails.payerReference !== (verificationDetails.policy?.memberId ?? outcome.memberId)
-        ? verificationDetails.payerReference
-        : null,
+      payerReference: redactMemberEquivalentReference(verificationDetails.payerReference, verificationDetails.policy?.memberId, outcome.memberId),
       checkedAt: verificationDetails.checkedAt.toISOString(),
+      reviewedAt: verificationDetails.reviewedAt?.toISOString() ?? null,
+      reviewedBy: verificationDetails.reviewedByUserId,
+      source: verificationDetails.decisionSource,
+      expiresAt: verificationDetails.expiresAt?.toISOString() ?? null,
       // Report the TRUE provider mode ('mock' | 'sandbox' | 'live'); never relabel a
       // genuine live Stedi check as sandbox.
       providerMode: verificationDetails.providerMode,
@@ -2289,7 +2370,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       priorAuthRequired: outcome.priorAuthRequired,
       recommendedAction: outcome.recommendedAction,
       riskLevel: outcome.riskLevel,
-      revenueAtRisk: toNumber(alert?.estimatedValue ?? outcome.revenueAtRisk),
+      revenueAtRisk: outcome.revenueAtRisk,
       benefitUncertainty: outcome.benefitUncertainty,
     });
   });
@@ -2318,8 +2399,13 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     }
     const coverageActive = body.coverageStatus === 'verified';
     const patientStatus = coverageActive ? 'ACTIVE' : body.coverageStatus === 'inactive' ? 'INACTIVE' : 'NEEDS_REVIEW';
-    const verifiedAt = body.coverageStatus === 'verified' ? new Date() : null;
-    const row = await db.$transaction(async tx => {
+    // `verifiedAt` on legacy patient/policy projections is the effective time
+    // of any decisive human review (verified OR inactive), not an implication
+    // that inactive coverage was verified active.
+    const reviewedAt = body.coverageStatus === 'needs_review' ? null : new Date();
+    let row;
+    try {
+      row = await db.$transaction(async tx => {
       const fresh = await tx.eligibilityVerification.findFirst({
         where: { id: params.id, tenantId: request.auth.tenantId },
         include: { policy: { select: { coverageOrder: true } } },
@@ -2339,11 +2425,22 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       }
       const priorNormalized = asRecord(fresh.normalizedResponse);
       const update = await tx.eligibilityVerification.updateMany({
-        where: { id: params.id, tenantId: request.auth.tenantId, coverageStatus: fresh.coverageStatus },
+        where: {
+          id: params.id,
+          tenantId: request.auth.tenantId,
+          coverageStatus: fresh.coverageStatus,
+          updatedAt: fresh.updatedAt,
+        },
         data: {
           coverageStatus: body.coverageStatus,
           coverageActive,
           providerMode: 'manual',
+          decisionSource: 'manual',
+          reviewedAt,
+          reviewedByUserId: reviewedAt ? request.auth.userId : null,
+          expiresAt: reviewedAt
+            ? new Date(reviewedAt.getTime() + ELIGIBILITY_DECISION_VALIDITY_DAYS * 86_400_000)
+            : null,
           eligibilityMessage: body.coverageStatus === 'verified'
             ? 'Coverage manually verified by authorized staff; no payer response is implied.'
             : body.coverageStatus === 'needs_review' ? 'Coverage requires manual review.' : 'Coverage manually marked inactive.',
@@ -2352,21 +2449,22 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
             manualOverride: {
               previousStatus: fresh.coverageStatus,
               status: body.coverageStatus,
-              actorUserId: request.auth.userId,
-              occurredAt: new Date().toISOString(),
+              reviewedAt: reviewedAt?.toISOString() ?? null,
+              reviewedByUserId: reviewedAt ? request.auth.userId : null,
+              source: 'manual',
             },
           } as Prisma.InputJsonValue,
         },
       });
       if (update.count !== 1) throw app.httpErrors.conflict('Eligibility status changed concurrently; refresh and retry');
       if (!fresh.policyId || fresh.policy?.coverageOrder === 1) {
-        await tx.patient.updateMany({ where: { id: fresh.patientId, tenantId: request.auth.tenantId }, data: { eligibilityStatus: patientStatus, eligibilityLastVerifiedAt: verifiedAt } });
+        await tx.patient.updateMany({ where: { id: fresh.patientId, tenantId: request.auth.tenantId }, data: { eligibilityStatus: patientStatus, eligibilityLastVerifiedAt: reviewedAt } });
       }
       if (fresh.appointmentId) {
-        await tx.appointment.updateMany({ where: { id: fresh.appointmentId, tenantId: request.auth.tenantId }, data: { eligibilityStatus: patientStatus, eligibilityLastVerifiedAt: verifiedAt } });
+        await tx.appointment.updateMany({ where: { id: fresh.appointmentId, tenantId: request.auth.tenantId }, data: { eligibilityStatus: patientStatus, eligibilityLastVerifiedAt: reviewedAt } });
       }
       if (fresh.policyId) {
-        await tx.patientInsurancePolicy.update({ where: { id: fresh.policyId }, data: { verificationStatus: body.coverageStatus, verifiedAt } });
+        await tx.patientInsurancePolicy.update({ where: { id: fresh.policyId }, data: { verificationStatus: body.coverageStatus, verifiedAt: reviewedAt } });
       }
       await tx.auditEvent.create({ data: {
         tenantId: request.auth.tenantId,
@@ -2379,14 +2477,26 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         userAgent: request.headers['user-agent'],
         metadata: { previousStatus: fresh.coverageStatus, coverageStatus: body.coverageStatus, source: 'manual' },
       } });
-      return tx.eligibilityVerification.findUniqueOrThrow({ where: { id: fresh.id } });
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        return tx.eligibilityVerification.findUniqueOrThrow({ where: { id: fresh.id } });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+        throw app.httpErrors.conflict('Eligibility status changed concurrently; refresh and retry');
+      }
+      throw error;
+    }
 
     return reply.send({
       id: row.id,
       coverageStatus: row.coverageStatus,
       coverageActive: row.coverageActive,
       checkedAt: row.checkedAt.toISOString(),
+      reviewedAt: reviewedAt?.toISOString() ?? null,
+      reviewedBy: reviewedAt ? request.auth.userId : null,
+      source: 'manual',
+      expiresAt: reviewedAt
+        ? new Date(reviewedAt.getTime() + ELIGIBILITY_DECISION_VALIDITY_DAYS * 86_400_000).toISOString()
+        : null,
     });
   });
 

@@ -16,6 +16,7 @@ const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
 const { PLANS } = await import('../modules/subscriptions/catalog');
 const { env } = await import('../config/env');
+const { computeDenialRisk } = await import('../lib/insuranceIntelligence');
 
 let app: FastifyInstance;
 const tenantIds: string[] = [];
@@ -32,19 +33,19 @@ async function fixture() {
   const patient = await db.patient.create({ data: { tenantId, branchId: branch.id, firstName: 'Status', lastName: 'Patient' } });
   const payer = await db.insurancePayer.create({ data: { tenantId, name: 'Status Health', sourceProvider: 'stedi', active: true } });
   const policy = await db.patientInsurancePolicy.create({
-    data: { tenantId, branchId: branch.id, patientId: patient.id, payerId: payer.id, planName: 'Status Plan', memberId: 'MEMBER-48291', payerReference: 'MEMBER-48291', verificationStatus: 'needs_review' },
+    data: { tenantId, branchId: branch.id, patientId: patient.id, payerId: payer.id, planName: 'Status Plan', memberId: 'MEMBER-48291', payerReference: 'member 48.291', verificationStatus: 'needs_review' },
   });
   const startsAt = new Date(Date.now() + 86_400_000);
   const appointment = await db.appointment.create({ data: { tenantId, branchId: branch.id, patientId: patient.id, service: 'Consultation', startsAt, endsAt: new Date(startsAt.getTime() + 1_800_000), status: 'CONFIRMED', channel: 'EMAIL' } });
   const verification = await db.eligibilityVerification.create({
     data: {
       tenantId, branchId: branch.id, patientId: patient.id, appointmentId: appointment.id, payerId: payer.id, policyId: policy.id,
-      providerMode: 'live', coverageStatus: 'uncertain', coverageActive: false, planName: policy.planName, payerName: payer.name,
-      copay: 0, deductibleRemaining: 0, coinsurance: 0, eligibilityMessage: 'Needs review', payerReference: policy.memberId, normalizedResponse: {},
+      providerMode: 'live', decisionSource: 'payer_live', coverageStatus: 'uncertain', coverageActive: false, planName: policy.planName, payerName: payer.name,
+      copay: 0, deductibleRemaining: 0, coinsurance: 0, eligibilityMessage: 'Needs review', payerReference: 'member 48.291', normalizedResponse: {},
     },
   });
   return {
-    tenantId, patientId: patient.id, appointmentId: appointment.id, policyId: policy.id, verificationId: verification.id,
+    tenantId, adminId: user.id, patientId: patient.id, appointmentId: appointment.id, policyId: policy.id, verificationId: verification.id,
     headers: { authorization: `Bearer ${app.jwt.sign({ userId: user.id, tenantId, role: 'OWNER', type: 'access' })}` },
   };
 }
@@ -85,11 +86,18 @@ describe('manual eligibility status safety', () => {
       payload: { coverageStatus: 'inactive' },
     });
     expect(inactive.statusCode).toBe(200);
-    expect(inactive.json()).toMatchObject({ coverageStatus: 'inactive', coverageActive: false });
-    expect(await db.eligibilityVerification.findUniqueOrThrow({ where: { id: f.verificationId } })).toMatchObject({ providerMode: 'manual' });
-    expect(await db.patient.findUniqueOrThrow({ where: { id: f.patientId } })).toMatchObject({ eligibilityStatus: 'INACTIVE' });
-    expect(await db.appointment.findUniqueOrThrow({ where: { id: f.appointmentId } })).toMatchObject({ eligibilityStatus: 'INACTIVE' });
-    expect(await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: f.policyId } })).toMatchObject({ verificationStatus: 'inactive' });
+    expect(inactive.json()).toMatchObject({
+      coverageStatus: 'inactive', coverageActive: false, source: 'manual', reviewedBy: expect.any(String),
+      reviewedAt: expect.any(String), expiresAt: expect.any(String),
+    });
+    const manuallyInactive = await db.eligibilityVerification.findUniqueOrThrow({ where: { id: f.verificationId } });
+    expect(manuallyInactive).toMatchObject({ providerMode: 'manual' });
+    expect(manuallyInactive.normalizedResponse).toMatchObject({ manualOverride: {
+      status: 'inactive', source: 'manual', reviewedByUserId: expect.any(String), reviewedAt: expect.any(String),
+    } });
+    expect(await db.patient.findUniqueOrThrow({ where: { id: f.patientId } })).toMatchObject({ eligibilityStatus: 'INACTIVE', eligibilityLastVerifiedAt: expect.any(Date) });
+    expect(await db.appointment.findUniqueOrThrow({ where: { id: f.appointmentId } })).toMatchObject({ eligibilityStatus: 'INACTIVE', eligibilityLastVerifiedAt: expect.any(Date) });
+    expect(await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: f.policyId } })).toMatchObject({ verificationStatus: 'inactive', verifiedAt: expect.any(Date) });
 
     const verified = await app.inject({
       method: 'PATCH', url: `/v1/revenue-protection/eligibility/${f.verificationId}/status`, headers: f.headers,
@@ -159,6 +167,7 @@ describe('manual eligibility status safety', () => {
 
   it('rejects a manual change to a historical verification after a newer result exists', async () => {
     const f = await fixture();
+    const checkedAt = new Date();
     await db.eligibilityVerification.create({
       data: {
         tenantId: f.tenantId,
@@ -166,7 +175,8 @@ describe('manual eligibility status safety', () => {
         patientId: f.patientId,
         appointmentId: f.appointmentId,
         policyId: f.policyId,
-        providerMode: 'live', coverageStatus: 'inactive', coverageActive: false,
+        providerMode: 'live', decisionSource: 'payer_live', coverageStatus: 'inactive', coverageActive: false,
+        checkedAt, expiresAt: new Date(checkedAt.getTime() + 30 * 86_400_000),
         planName: 'Status Plan', payerName: 'Status Health', eligibilityMessage: 'Newer payer result', normalizedResponse: {},
       },
     });
@@ -177,6 +187,42 @@ describe('manual eligibility status safety', () => {
     expect(response.statusCode).toBe(409);
     expect(await db.eligibilityVerification.findUniqueOrThrow({ where: { id: f.verificationId } })).toMatchObject({ coverageStatus: 'uncertain', coverageActive: false });
     expect((await db.patient.findUniqueOrThrow({ where: { id: f.patientId } })).eligibilityStatus).toBeNull();
+  });
+
+  it('allows exactly one winner for concurrent manual decisions and audits only the committed winner', async () => {
+    const f = await fixture();
+    const [verified, inactive] = await Promise.all([
+      app.inject({
+        method: 'PATCH', url: `/v1/revenue-protection/eligibility/${f.verificationId}/status`, headers: f.headers,
+        payload: { coverageStatus: 'verified' },
+      }),
+      app.inject({
+        method: 'PATCH', url: `/v1/revenue-protection/eligibility/${f.verificationId}/status`, headers: f.headers,
+        payload: { coverageStatus: 'inactive' },
+      }),
+    ]);
+    expect([verified.statusCode, inactive.statusCode].sort()).toEqual([200, 409]);
+    const row = await db.eligibilityVerification.findUniqueOrThrow({ where: { id: f.verificationId } });
+    expect(row.coverageStatus).toBe(verified.statusCode === 200 ? 'verified' : 'inactive');
+    expect(await db.auditEvent.count({ where: {
+      tenantId: f.tenantId, resourceId: f.verificationId, action: 'eligibility.status.updated',
+    } })).toBe(1);
+  });
+
+  it('denial risk treats a manual decision as expired from reviewedAt, not a newer checkedAt', async () => {
+    const f = await fixture();
+    const reviewedAt = new Date(Date.now() - 31 * 86_400_000);
+    await db.eligibilityVerification.update({ where: { id: f.verificationId }, data: {
+      providerMode: 'manual', coverageStatus: 'verified', coverageActive: true,
+      decisionSource: 'manual', reviewedAt, reviewedByUserId: f.adminId,
+      expiresAt: new Date(reviewedAt.getTime() + 30 * 86_400_000),
+      checkedAt: new Date(),
+      normalizedResponse: { manualOverride: { reviewedAt: reviewedAt.toISOString(), reviewedByUserId: f.adminId, source: 'manual' } },
+    } });
+    const assessment = await computeDenialRisk({ tenantId: f.tenantId, appointmentId: f.appointmentId });
+    expect(assessment).toMatchObject({ eligibilityStatus: 'needs_review', estimatedPatientResponsibility: null });
+    expect(assessment.reasons).toContain('eligibility_expired');
+    expect(assessment.allowedActions).toContain('run_eligibility_check');
   });
 
   it('Control Plane reports configured connectivity without submitting a patient 270', async () => {

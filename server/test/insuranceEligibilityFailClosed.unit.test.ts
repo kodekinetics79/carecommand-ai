@@ -18,7 +18,14 @@ const {
   normalizeCoverageDisposition,
 } = await import('../modules/revenue-protection');
 const { eligibilityProviderStatus } = await import('../lib/insuranceIntelligence');
-const { isConfirmedActiveCoverage } = await import('../lib/insuranceValidation');
+const {
+  eligibilityDecisionMetadata,
+  isConfirmedActiveCoverage,
+  isSupportedEligibilityServiceType,
+  SUPPORTED_ELIGIBILITY_SERVICE_TYPE_CODES,
+} = await import('../lib/insuranceValidation');
+const { canonicalMemberIdentifier, redactMemberEquivalentReference } = await import('../lib/insurancePrivacy');
+const { stediSandboxCheck } = await import('../lib/connectedCare/eligibilityService');
 
 const baseContext = () => ({
   tenantId: randomUUID(),
@@ -35,10 +42,29 @@ const baseContext = () => ({
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   env.STEDI_PROVIDER_NPI = '1234567890';
+  env.STEDI_PROVIDER_ORGANIZATION_NAME = 'Real Test Billing Organization';
 });
 
 describe('strict payer coverage normalization', () => {
+  it('keeps omitted sandbox benefits unknown while preserving confirmed zero-dollar benefits', () => {
+    const omitted = stediSandboxCheck({ memberId: 'inactive-member', payerName: 'Actual Payer' }).normalized;
+    expect(omitted).toMatchObject({
+      copay: null,
+      deductibleRemaining: null,
+      coinsurance: null,
+      benefitDataIncomplete: true,
+      missingBenefitFields: ['copay', 'deductibleRemaining', 'coinsurance'],
+    });
+
+    const candidates = Array.from({ length: 100 }, (_, index) => stediSandboxCheck({ memberId: `member-${index}`, payerName: 'Actual Payer' }).normalized);
+    const confirmedZero = candidates.find(result => result.status === 'ACTIVE' && (result.deductibleRemaining === 0 || result.coinsurance === 0));
+    expect(confirmedZero).toBeDefined();
+    expect(confirmedZero?.benefitDataIncomplete).toBe(false);
+    expect(confirmedZero?.missingBenefitFields).toEqual([]);
+  });
+
   it('requires exact status/provenance agreement before any consumer treats coverage as active', () => {
     expect(isConfirmedActiveCoverage('active', true, 'live')).toBe(true);
     expect(isConfirmedActiveCoverage('verified', true, 'manual')).toBe(true);
@@ -84,6 +110,30 @@ describe('strict payer coverage normalization', () => {
     expect(outcome.coverageActive).toBe(false);
   });
 
+  it.each([
+    { planStatus: null },
+    { planStatus: 'active' },
+    { planStatus: { status: 'Active' } },
+    { planStatus: [null] },
+    { planStatus: [42] },
+    { benefitsInformation: null },
+    { benefitsInformation: 'active' },
+    { benefitsInformation: { code: '1' } },
+    { benefitsInformation: [null] },
+    { benefitsInformation: [false] },
+    { planStatus: [{ status: 'Active', serviceTypeCodes: null }] },
+    { benefitsInformation: [{ code: '1', serviceTypeCodes: '30' }] },
+  ])('fails closed for malformed/null/non-array coverage structures: %j', payload => {
+    expect(normalizeCoverageDisposition(payload, { serviceTypeCode: '30' })).toBe('uncertain');
+  });
+
+  it('does not let unscoped coverage evidence authorize a requested service type', () => {
+    expect(normalizeCoverageDisposition({
+      planStatus: [{ status: 'Active', statusCode: '1' }],
+      benefitsInformation: [{ code: 'B', name: 'Co-Payment', benefitAmount: '20' }],
+    }, { serviceTypeCode: '30' })).toBe('uncertain');
+  });
+
   it('fails closed when the requested date of service is outside the payer eligibility range', () => {
     const context = { ...baseContext(), dateOfService: new Date('2026-07-31T12:00:00.000Z') };
     const outcome = new StediEligibilityProvider().normalizeEligibilityResponse({
@@ -93,12 +143,38 @@ describe('strict payer coverage normalization', () => {
     expect(outcome).toMatchObject({ coverageStatus: 'uncertain', coverageActive: false });
   });
 
+  it.each([
+    { eligibility: '20260230-20261231' },
+    { eligibility: '20260101-20261301' },
+    { eligibility: '20261231-20260101' },
+    { planBegin: '20260229' },
+    { planBegin: '20260801', planEnd: '20260701' },
+  ])('rejects rolled-over, malformed, and conflicting real-calendar payer dates: %j', planDateInformation => {
+    expect(normalizeCoverageDisposition({
+      planStatus: [{ status: 'Active', serviceTypeCodes: ['30'] }],
+      planDateInformation,
+    }, { serviceTypeCode: '30', dateOfService: new Date('2026-07-31T12:00:00.000Z') })).toBe('uncertain');
+  });
+
+  it('uses the submitted transaction time when no date of service is supplied', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-07-31T15:00:00.000Z'));
+    expect(normalizeCoverageDisposition({
+      planStatus: [{ status: 'Active' }],
+      planDateInformation: { eligibility: '20260701-20260731' },
+    })).toBe('active');
+    expect(normalizeCoverageDisposition({
+      planStatus: [{ status: 'Active' }],
+      planDateInformation: { eligibility: '20260801-20261231' },
+    })).toBe('uncertain');
+  });
+
   it('does not infer prior authorization from a high deductible or free-text service', () => {
     const context = baseContext();
     context.serviceType = 'surgery consultation';
     const outcome = new StediEligibilityProvider().normalizeEligibilityResponse({
       benefitsInformation: [{
-        status: 'Active Coverage', copay: 20, deductibleRemaining: 5000, coinsurance: 0.2,
+        status: 'Active Coverage', serviceTypeCodes: ['SURGERY CONSULTATION'], copay: 20, deductibleRemaining: 5000, coinsurance: 0.2,
       }],
     }, context);
     expect(outcome.priorAuthRequired).toBe(false);
@@ -110,16 +186,66 @@ describe('strict payer coverage normalization', () => {
   it('asserts prior authorization only from an exact payer indicator', () => {
     const outcome = new StediEligibilityProvider().normalizeEligibilityResponse({
       benefitsInformation: [{
-        status: 'Active Coverage', copay: 20, deductibleRemaining: 100, coinsurance: 0.1,
+        status: 'Active Coverage', serviceTypeCodes: ['30'], copay: 20, deductibleRemaining: 100, coinsurance: 0.1,
         authorizationRequired: true,
       }],
     }, baseContext());
     expect(outcome.priorAuthRequired).toBe(true);
     expect(outcome.needsPriorAuth).toBe(true);
   });
+
+  it('keeps omitted payer money null and disables monetary recommendations and calculations', () => {
+    const outcome = new StediEligibilityProvider().normalizeEligibilityResponse({
+      planStatus: [{ status: 'Active', statusCode: '1', serviceTypeCodes: ['30'] }],
+    }, baseContext());
+    expect(outcome).toMatchObject({
+      coverageStatus: 'active', coverageActive: true,
+      copay: null, deductibleRemaining: null, coinsurance: null,
+      benefitDataIncomplete: true, revenueAtRisk: null,
+    });
+    expect(outcome.missingBenefitFields).toEqual(['copay', 'deductibleRemaining', 'coinsurance']);
+    expect(outcome.recommendedAction).toMatch(/do not quote, request a deposit, or collect/i);
+  });
+
+  it('preserves explicit legitimate payer zeroes instead of treating them as unknown', () => {
+    const outcome = new StediEligibilityProvider().normalizeEligibilityResponse({
+      benefitsInformation: [{
+        status: 'Active Coverage', serviceTypeCodes: ['30'],
+        copay: 0, deductibleRemaining: 0, coinsurance: 0,
+      }],
+    }, baseContext());
+    expect(outcome).toMatchObject({
+      coverageStatus: 'active', coverageActive: true,
+      copay: 0, deductibleRemaining: 0, coinsurance: 0,
+      benefitDataIncomplete: false, revenueAtRisk: 0,
+    });
+    expect(outcome.missingBenefitFields).toEqual([]);
+  });
+
+  it('normalizes member equivalence across case, whitespace, and punctuation before redaction', () => {
+    expect(canonicalMemberIdentifier(' ab-12 34 ')).toBe('AB1234');
+    expect(redactMemberEquivalentReference('AB 12.34', 'ab-1234')).toBeNull();
+    expect(redactMemberEquivalentReference('payer-trace-9', 'ab-1234')).toBe('payer-trace-9');
+  });
+
+  it('expires decisive live and manual-inactive decisions using the effective review time', () => {
+    const now = new Date('2026-07-31T00:00:00.000Z');
+    expect(eligibilityDecisionMetadata({
+      checkedAt: new Date('2026-01-01T00:00:00.000Z'), coverageStatus: 'inactive', providerMode: 'manual',
+      normalizedResponse: { manualOverride: { reviewedAt: '2026-07-15T00:00:00.000Z', reviewedByUserId: 'reviewer-1' } },
+    }, now)).toMatchObject({ source: 'manual', reviewedBy: 'reviewer-1', fresh: true });
+    expect(eligibilityDecisionMetadata({
+      checkedAt: new Date('2026-06-01T00:00:00.000Z'), coverageStatus: 'active', providerMode: 'live',
+    }, now).fresh).toBe(false);
+  });
 });
 
 describe('live Stedi fact gate', () => {
+  it('uses one explicit, table-driven service-type allowlist', () => {
+    expect(SUPPORTED_ELIGIBILITY_SERVICE_TYPE_CODES).toEqual(['30', '35', '98', 'A6', 'AL', 'MH', 'UC']);
+    for (const code of SUPPORTED_ELIGIBILITY_SERVICE_TYPE_CODES) expect(isSupportedEligibilityServiceType(code)).toBe(true);
+    for (const code of ['1', '47', 'AA', 'ZZ', '30*', '']) expect(isSupportedEligibilityServiceType(code)).toBe(false);
+  });
   it('reports setup required when the configured NPI fails its checksum', () => {
     expect(eligibilityProviderStatus()).toMatchObject({
       configured: false,
@@ -186,6 +312,40 @@ describe('live Stedi fact gate', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['patient.firstName', (context: ReturnType<typeof baseContext>) => { context.patient.firstName = 'UNKNOWN123'; }],
+    ['patient.lastName', (context: ReturnType<typeof baseContext>) => { context.patient.lastName = 'Demo.Patient'; }],
+    ['policy.memberId', (context: ReturnType<typeof baseContext>) => { context.policy.memberId = 'test_123'; }],
+    ['policy.memberId', (context: ReturnType<typeof baseContext>) => { context.policy.memberId = 'A'; }],
+    ['policy.memberId', (context: ReturnType<typeof baseContext>) => { context.policy.memberId = 'ACTUAL*MEMBER'; }],
+    ['payer.name', (context: ReturnType<typeof baseContext>) => { context.payer.name = 'Payer'; }],
+    ['payer.name', (context: ReturnType<typeof baseContext>) => { context.payer.name = 'X'; }],
+    ['payer.name', (context: ReturnType<typeof baseContext>) => { context.payer.name = 'Actual*Payer'; }],
+    ['payer.tradingPartnerServiceId', (context: ReturnType<typeof baseContext>) => { context.payer.tradingPartnerServiceId = 'UNKNOWN-123'; }],
+    ['payer.tradingPartnerServiceId', (context: ReturnType<typeof baseContext>) => { context.payer.tradingPartnerServiceId = 'ACTUAL~TP'; }],
+    ['encounter.serviceTypeCode', (context: ReturnType<typeof baseContext>) => { context.serviceType = '47'; }],
+    ['patient.dateOfBirth', (context: ReturnType<typeof baseContext>) => { context.patient.dateOfBirth = new Date('1899-12-31T00:00:00.000Z'); }],
+  ] as const)('rejects compact placeholders, meaningless values, reserved delimiters, and invalid %s with exactly zero fetches', async (field, mutate) => {
+    env.STEDI_PROVIDER_NPI = '1234567893';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const context = baseContext();
+    mutate(context);
+    await expect(new StediEligibilityProvider().runEligibilityCheck(context)).rejects.toMatchObject({
+      name: 'EligibilityFactsError', missing: expect.arrayContaining([field]),
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('rejects a placeholder provider organization with exactly zero fetches', async () => {
+    env.STEDI_PROVIDER_NPI = '1234567893';
+    env.STEDI_PROVIDER_ORGANIZATION_NAME = 'Demo.Clinic';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    await expect(new StediEligibilityProvider().runEligibilityCheck(baseContext())).rejects.toMatchObject({
+      name: 'EligibilityFactsError', missing: expect.arrayContaining(['provider.organizationName']),
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
+  });
+
   it('uses only validated facts in the mocked live request body', async () => {
     env.STEDI_PROVIDER_NPI = '1234567893';
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
@@ -193,7 +353,7 @@ describe('live Stedi fact gate', () => {
       status: 200,
       json: async () => ({
         id: 'payer-trace-1',
-        benefitsInformation: [{ status: 'Active Coverage', copay: 20, deductibleRemaining: 100, coinsurance: 0.1, authorizationRequired: false }],
+        benefitsInformation: [{ status: 'Active Coverage', serviceTypeCodes: ['30'], copay: 20, deductibleRemaining: 100, coinsurance: 0.1, authorizationRequired: false }],
       }),
       text: async () => '',
     } as Response);

@@ -33,6 +33,10 @@ if (!process.env.RLS_DISPOSABLE_DB) {
       expect(RLS_TABLE_ADAPTERS).toHaveLength(128);
       expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(128);
     });
+
+    it('rejects eligibility provenance outside the closed decision-source vocabulary', async () => {
+      await expect(harness.invalidEligibilityDecisionSource()).resolves.toBe('23514');
+    });
   });
 
   describe.each(RLS_TABLE_ADAPTERS)('$table restricted-role behavior', adapter => {

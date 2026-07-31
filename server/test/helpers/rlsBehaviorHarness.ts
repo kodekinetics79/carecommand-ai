@@ -360,6 +360,22 @@ export class RlsBehaviorHarness {
     }
   }
 
+  async invalidEligibilityDecisionSource(): Promise<string | undefined> {
+    const fixture = this.fixture('EligibilityVerification');
+    try {
+      await this.runtimeTransaction('A', async client => {
+        const { clause, values } = this.primaryKeyWhere('EligibilityVerification', fixture.primaryKey);
+        await client.query(
+          `UPDATE "EligibilityVerification" SET "decisionSource" = 'unsupported_source' WHERE ${clause}`,
+          values,
+        );
+      });
+      return undefined;
+    } catch (error) {
+      return sqlState(error);
+    }
+  }
+
   async deleteFixture(table: string, context: 'A' | 'B' | 'NONE'): Promise<OperationResult> {
     const fixture = this.fixture(table);
     try {
@@ -706,6 +722,18 @@ export class RlsBehaviorHarness {
     if (table === 'NotificationDeliveryAttempt') {
       values.set('phase', 'INTENT');
       values.set('status', 'started');
+    }
+    // Eligibility decisions use a closed provenance vocabulary and expiry
+    // contract. Keep the generic RLS fixture non-decisive and explicitly mock;
+    // arbitrary synthetic strings must not weaken or bypass those CHECKs.
+    if (table === 'EligibilityVerification') {
+      values.set('providerMode', 'mock');
+      values.set('coverageStatus', 'uncertain');
+      values.set('decisionSource', 'mock');
+      values.set('coverageActive', false);
+      values.delete('expiresAt');
+      values.delete('reviewedAt');
+      values.delete('reviewedByUserId');
     }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver

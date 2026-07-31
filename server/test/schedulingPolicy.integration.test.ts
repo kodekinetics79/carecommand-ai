@@ -21,6 +21,7 @@ const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
 const { issuePortalSession } = await import('../lib/portalAuth');
+const { PLANS } = await import('../modules/subscriptions/catalog');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
@@ -60,7 +61,21 @@ const portal = (t: T) => ({ authorization: `Bearer ${t.portalToken}` });
 const setPolicy = (t: T, body: Record<string, unknown>, userId = t.adminId) => app.inject({ method: 'PUT', url: '/v1/scheduling/policy', headers: staff(t, userId), payload: body });
 const book = (t: T, time = '09:00') => app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: portal(t), payload: { startsAt: at(time), durationMin: 30, reason: 'Annual physical' } });
 
-beforeAll(async () => { app = await buildApp(); }, 60_000);
+beforeAll(async () => {
+  app = await buildApp();
+  const definition = PLANS.find(plan => plan.key === 'enterprise')!;
+  const plan = await db.subscriptionPlan.upsert({
+    where: { key: definition.key }, update: {},
+    create: { key: definition.key, name: definition.name, description: definition.description, tier: definition.tier },
+  });
+  for (const feature of definition.features) {
+    await db.subscriptionPlanFeature.upsert({
+      where: { planId_featureKey: { planId: plan.id, featureKey: feature.featureKey } },
+      update: { included: true, limitValue: feature.limitValue, note: feature.note },
+      create: { planId: plan.id, featureKey: feature.featureKey, included: true, limitValue: feature.limitValue, note: feature.note },
+    });
+  }
+}, 60_000);
 afterAll(async () => {
   for (const id of createdTenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await app?.close();
@@ -93,8 +108,26 @@ describe('scheduling policy — pre-visit gating on self-book', () => {
     expect(blocked.statusCode).toBe(422);
     expect(blocked.json().unmet).toEqual(['eligibility']);
 
-    await db.eligibilityVerification.create({ data: { tenantId: t.id, branchId: t.branchId, patientId: t.patientId, providerMode: 'mock', coverageStatus: 'ACTIVE', coverageActive: true, planName: 'PPO', payerName: 'Aetna', eligibilityMessage: 'active', normalizedResponse: {} } });
+    const checkedAt = new Date();
+    await db.eligibilityVerification.create({ data: { tenantId: t.id, branchId: t.branchId, patientId: t.patientId, providerMode: 'live', decisionSource: 'payer_live', coverageStatus: 'ACTIVE', coverageActive: true, planName: 'PPO', payerName: 'Aetna', eligibilityMessage: 'active', checkedAt, expiresAt: new Date(checkedAt.getTime() + 30 * 86_400_000), normalizedResponse: {} } });
     expect((await book(t)).statusCode).toBe(201);
+  });
+
+  it('requireEligibility treats an expired manual decision as unmet using its review timestamp', async () => {
+    const t = await makeTenant();
+    await setPolicy(t, { requireEligibilityForSelfBook: true });
+    const reviewedAt = new Date(Date.now() - 31 * 86_400_000);
+    await db.eligibilityVerification.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId,
+      providerMode: 'manual', coverageStatus: 'verified', coverageActive: true,
+      planName: 'PPO', payerName: 'Aetna', eligibilityMessage: 'manual review',
+      decisionSource: 'manual', reviewedAt, reviewedByUserId: t.adminId,
+      expiresAt: new Date(reviewedAt.getTime() + 30 * 86_400_000),
+      checkedAt: new Date(), normalizedResponse: { manualOverride: { reviewedAt: reviewedAt.toISOString(), reviewedByUserId: t.adminId } },
+    } });
+    const blocked = await book(t);
+    expect(blocked.statusCode).toBe(422);
+    expect(blocked.json().unmet).toEqual(['eligibility']);
   });
 
   it('both requirements unmet are reported together', async () => {

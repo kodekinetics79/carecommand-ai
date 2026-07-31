@@ -1,9 +1,8 @@
-import { db } from './db';
 import { env } from './../config/env';
-import { runWithTenantContext } from './tenantContext';
+import { getTenantContext, runWithJobTenantContext, runWithTenantContext, type TenantTxClient } from './tenantContext';
 import { emitBusinessEvent, upsertSignal, createRecommendation } from './intelligence';
 import type { Prisma } from '../generated/prisma/client';
-import { isConfirmedActiveCoverage, isValidNpi } from './insuranceValidation';
+import { eligibilityDecisionMetadata, isConfirmedActiveCoverage, isValidNpi } from './insuranceValidation';
 
 // ===========================================================================
 // Insurance Command Center intelligence + AI denial-prevention foundation.
@@ -14,8 +13,13 @@ import { isConfirmedActiveCoverage, isValidNpi } from './insuranceValidation';
 // ===========================================================================
 
 export const INSURANCE_FEATURE = 'insurance_eligibility';
-const ELIGIBILITY_EXPIRY_DAYS = 30;
 const HIGH_RESPONSIBILITY_THRESHOLD = 200;
+
+function withInsuranceTenantContext<T>(tenantId: string, work: (tx: TenantTxClient) => Promise<T>): Promise<T> {
+  return getTenantContext()
+    ? runWithTenantContext(tenantId, work)
+    : runWithJobTenantContext(tenantId, work, 'worker:insurance-denial-risk');
+}
 
 // --- Provider configuration status (truthful; never fakes eligible) --------
 export interface EligibilityProviderStatus { provider: string; configured: boolean; mock: boolean; setupRequired: boolean; missing: string[] }
@@ -99,38 +103,42 @@ export async function computeDenialRisk(ctx: AssessContext): Promise<DenialRiskA
   let patientId = ctx.patientId ?? null;
   const appointmentId = ctx.appointmentId ?? null;
   if (appointmentId && !patientId) {
-    const appt = await db.appointment.findFirst({ where: { id: appointmentId, tenantId }, select: { patientId: true } });
+    const appt = await withInsuranceTenantContext(tenantId, tx => tx.appointment.findFirst({ where: { id: appointmentId, tenantId }, select: { patientId: true } }));
     patientId = appt?.patientId ?? null;
   }
 
   const [policy, verification, priorAuth, estimate] = await Promise.all([
-    patientId ? db.patientInsurancePolicy.findFirst({ where: { tenantId, patientId, active: true }, orderBy: { createdAt: 'desc' } }) : null,
-    db.eligibilityVerification.findFirst({ where: { tenantId, ...(appointmentId ? { appointmentId } : patientId ? { patientId } : {}) }, orderBy: { checkedAt: 'desc' } }),
-    db.priorAuthorization.findFirst({ where: { tenantId, ...(appointmentId ? { appointmentId } : patientId ? { patientId } : {}) }, orderBy: { updatedAt: 'desc' } }),
-    db.patientResponsibilityEstimate.findFirst({ where: { tenantId, ...(appointmentId ? { appointmentId } : patientId ? { patientId } : {}) }, orderBy: { createdAt: 'desc' } }),
+    patientId ? withInsuranceTenantContext(tenantId, tx => tx.patientInsurancePolicy.findFirst({ where: { tenantId, patientId, active: true }, orderBy: { createdAt: 'desc' } })) : null,
+    withInsuranceTenantContext(tenantId, tx => tx.eligibilityVerification.findFirst({ where: { tenantId, ...(appointmentId ? { appointmentId } : patientId ? { patientId } : {}) }, orderBy: { checkedAt: 'desc' } })),
+    withInsuranceTenantContext(tenantId, tx => tx.priorAuthorization.findFirst({ where: { tenantId, ...(appointmentId ? { appointmentId } : patientId ? { patientId } : {}) }, orderBy: { updatedAt: 'desc' } })),
+    withInsuranceTenantContext(tenantId, tx => tx.patientResponsibilityEstimate.findFirst({ where: { tenantId, ...(appointmentId ? { appointmentId } : patientId ? { patientId } : {}) }, orderBy: { createdAt: 'desc' } })),
   ]);
 
   const reasons: string[] = [];
   let score = 0;
   const add = (reason: string, points: number) => { reasons.push(reason); score += points; };
 
+  const decision = verification ? eligibilityDecisionMetadata(verification) : null;
+  const freshConfirmedActive = Boolean(verification && decision?.fresh
+    && isConfirmedActiveCoverage(verification.coverageStatus, verification.coverageActive, verification.providerMode));
+
   if (!policy && !verification) add('insurance_missing', 40);
   if (!verification) {
     if (policy) add('eligibility_not_checked', 25);
   } else {
     const status = verification.coverageStatus.toLowerCase();
-    const confirmedActive = isConfirmedActiveCoverage(status, verification.coverageActive, verification.providerMode);
-    if (status === 'uncertain' || status === 'needs_review') add('eligibility_needs_review', 20);
-    else if (!confirmedActive || status === 'inactive') add('ineligible', 35);
-    const ageDays = (Date.now() - verification.checkedAt.getTime()) / 86400000;
-    if (ageDays > ELIGIBILITY_EXPIRY_DAYS) add('eligibility_expired', 20);
+    if (!decision?.fresh) add('eligibility_expired', 20);
+    else if (status === 'uncertain' || status === 'needs_review') add('eligibility_needs_review', 20);
+    else if (!freshConfirmedActive || status === 'inactive') add('ineligible', 35);
   }
 
   const paStatus = (priorAuth?.status ?? 'not_required').toLowerCase();
   if (paStatus === 'required' || paStatus === 'pending') add('prior_auth_required', 25);
   else if (paStatus === 'denied' || paStatus === 'expired') add('prior_auth_denied', 35);
 
-  const estPatient = estimate ? num(estimate.estimatedPatientResponsibility) : null;
+  const estPatient = estimate && decision?.fresh && estimate.eligibilityVerificationId === verification?.id
+    ? num(estimate.estimatedPatientResponsibility)
+    : null;
   if (estPatient != null && estPatient >= HIGH_RESPONSIBILITY_THRESHOLD) add('high_patient_responsibility', 15);
 
   const providerStatus = eligibilityProviderStatus();
@@ -152,7 +160,9 @@ export async function computeDenialRisk(ctx: AssessContext): Promise<DenialRiskA
     patientResponsibilityEstimateId: estimate?.id ?? null,
     insuranceProfileId: policy?.id ?? null,
     eligibilityStatus: verification
-      ? (isConfirmedActiveCoverage(verification.coverageStatus, verification.coverageActive, verification.providerMode)
+      ? (!decision?.fresh
+          ? 'needs_review'
+          : freshConfirmedActive
           ? 'eligible'
           : ['uncertain', 'needs_review'].includes(verification.coverageStatus.toLowerCase()) ? 'needs_review' : 'ineligible')
       : 'not_checked',
@@ -166,7 +176,7 @@ export async function computeDenialRisk(ctx: AssessContext): Promise<DenialRiskA
 }
 
 async function writeAudit(tenantId: string, actorUserId: string | null, action: string, resourceId: string, metadata: Prisma.InputJsonObject) {
-  await db.auditEvent.create({ data: { tenantId, actorUserId: actorUserId ?? undefined, action, resource: 'insuranceDenialRisk', resourceId, userAgent: 'insurance-intelligence', metadata } }).catch(() => {});
+  await withInsuranceTenantContext(tenantId, tx => tx.auditEvent.create({ data: { tenantId, actorUserId: actorUserId ?? undefined, action, resource: 'insuranceDenialRisk', resourceId, userAgent: 'insurance-intelligence', metadata } })).catch(() => {});
 }
 
 // Run denial prevention for an appointment: assess + (when material) create a
@@ -176,7 +186,7 @@ export async function runDenialPreventionForAppointment(tenantId: string, appoin
   const assessment = await computeDenialRisk({ tenantId, appointmentId });
   if (assessment.denialRiskLevel === 'NONE') return assessment;
 
-  const branchId = opts.branchId ?? (await db.appointment.findFirst({ where: { id: appointmentId, tenantId }, select: { branchId: true } }))?.branchId;
+  const branchId = opts.branchId ?? (await withInsuranceTenantContext(tenantId, tx => tx.appointment.findFirst({ where: { id: appointmentId, tenantId }, select: { branchId: true } })))?.branchId;
 
   // Append-only fact + derived signal (idempotent on appointment).
   const event = await emitBusinessEvent(tenantId, { eventType: 'insurance.intake.gap_detected', entityType: 'appointment', entityId: appointmentId, sourceModule: 'insurance', payload: { denialRiskLevel: assessment.denialRiskLevel, score: assessment.denialRiskScore, reasons: assessment.reasons } }).catch(() => null);
@@ -196,13 +206,14 @@ export async function runDenialPreventionForAppointment(tenantId: string, appoin
   // Only escalate to a task/alert when staff action is warranted.
   if (assessment.staffReviewRequired || assessment.denialRiskLevel === 'HIGH') {
     if (branchId) {
-      await db.staffTask.create({ data: { tenantId, branchId, title: 'Resolve insurance denial risk before visit', priority: assessment.denialRiskLevel === 'HIGH' ? 'high' : 'normal', status: 'OPEN', metadata: { source: 'denial_prevention', appointmentId, reasons: assessment.reasons } } }).catch(() => {});
-      await runWithTenantContext(tenantId, tx => tx.revenueProtectionAlert.create({
+      await withInsuranceTenantContext(tenantId, tx => tx.staffTask.create({ data: { tenantId, branchId, title: 'Resolve insurance denial risk before visit', priority: assessment.denialRiskLevel === 'HIGH' ? 'high' : 'normal', status: 'OPEN', metadata: { source: 'denial_prevention', appointmentId, reasons: assessment.reasons } } })).catch(() => {});
+      await withInsuranceTenantContext(tenantId, tx => tx.revenueProtectionAlert.create({
         data: {
           tenantId, branchId, appointmentId, patientId: assessment.patientId ?? undefined,
           sourceType: 'insurance_denial_risk', severity, title: 'Pre-visit insurance denial risk',
           description: `Denial risk ${assessment.denialRiskLevel}: ${assessment.reasons.join(', ')}.`,
-          estimatedValue: assessment.estimatedPatientResponsibility ?? 0, status: 'open',
+          evidence: { estimatedPatientResponsibilityKnown: assessment.estimatedPatientResponsibility != null },
+          estimatedValue: assessment.estimatedPatientResponsibility, status: 'open',
           recommendedAction: assessment.recommendedActions[0] ?? 'Verify insurance before the visit.',
           actionLink: `appointment/${appointmentId}`,
         },
@@ -214,4 +225,4 @@ export async function runDenialPreventionForAppointment(tenantId: string, appoin
   return assessment;
 }
 
-export { ELIGIBILITY_EXPIRY_DAYS };
+export { ELIGIBILITY_DECISION_VALIDITY_DAYS as ELIGIBILITY_EXPIRY_DAYS } from './insuranceValidation';

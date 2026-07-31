@@ -18,6 +18,7 @@ import StatCard from '../components/ui/StatCard';
 import ProgressBar from '../components/ui/ProgressBar';
 import { formatCurrency } from '../utils/formatters';
 import { useApiResource } from '../hooks/useApiResource';
+import { setupRequiredGuidance } from '../lib/api';
 import {
   checkEligibility,
   ELIGIBILITY_SERVICE_TYPE_OPTIONS,
@@ -79,7 +80,7 @@ const advisorPrompts = [
 function riskBadgeClass(status: string) {
   const value = status.toLowerCase();
   if (value.includes('inactive') || value.includes('failed') || value.includes('denied') || value.includes('high')) return 'badge badge-red';
-  if (value.includes('uncertain') || value.includes('pending') || value.includes('submitted') || value.includes('follow')) return 'badge badge-amber';
+  if (value.includes('uncertain') || value.includes('expired') || value.includes('pending') || value.includes('submitted') || value.includes('follow')) return 'badge badge-amber';
   return 'badge badge-emerald';
 }
 
@@ -201,7 +202,7 @@ export default function RevenueProtection() {
       await reload();
       return result;
     } catch (actionError) {
-      const text = actionError instanceof Error ? actionError.message : 'Action failed';
+      const text = setupRequiredGuidance(actionError) ?? (actionError instanceof Error ? actionError.message : 'Action failed');
       setActionError(text);
       throw actionError;
     } finally {
@@ -233,7 +234,11 @@ export default function RevenueProtection() {
 
   const handleRequestDeposit = async (row: EligibilityVerification) => {
     const estimate = estimateForVerification(overview, row);
-    const amount = estimate?.recommendedCollectAmount ?? Math.max(row.copay ?? 0, 50);
+    if (!estimate) {
+      setActionError('Deposit unavailable until payer financial benefits are known and a responsibility estimate exists.');
+      return;
+    }
+    const amount = estimate.recommendedCollectAmount;
     await withRefresh(`deposit-${row.id}`, () => createPaymentLink({
       patientId: row.patientId,
       appointmentId: row.appointmentId ?? undefined,
@@ -245,24 +250,34 @@ export default function RevenueProtection() {
   };
 
   const handleSendPaymentLink = async (row: PaymentActionRow) => {
+    const amount = row.amount ?? row.recommendedCollectAmount;
+    if (amount == null) {
+      setActionError('Payment link unavailable because no reviewed amount is available.');
+      return;
+    }
     await withRefresh(`link-${row.id}`, () => createPaymentLink({
       patientId: row.patientId ?? undefined,
       appointmentId: row.appointmentId ?? undefined,
       branchId: row.branchId,
-      amount: row.amount ?? row.recommendedCollectAmount ?? 0,
+      amount,
       reason: 'Patient responsibility payment link',
       createDepositRequirement: true,
     }));
   };
 
   const handleMarkPaymentCollected = async (row: PaymentActionRow) => {
+    const collectedAmount = row.amount ?? row.recommendedCollectAmount;
+    if (!row.paymentRequestId && collectedAmount == null) {
+      setActionError('Collection cannot be recorded because no reviewed amount is available.');
+      return;
+    }
     await withRefresh(`collected-${row.id}`, () => {
       if (row.paymentRequestId) {
         return updatePaymentStatus(row.paymentRequestId, 'collected', row.providerReference ?? undefined);
       }
       return updateDepositRequirementStatus(row.id, {
         status: 'collected',
-        collectedAmount: row.amount ?? row.recommendedCollectAmount ?? 0,
+        collectedAmount: collectedAmount!,
         reason: row.reason,
       });
     });
@@ -370,7 +385,7 @@ export default function RevenueProtection() {
         <StatCard title="Unpaid Balances" value={formatCurrency(overview?.summary.unpaidBalances ?? 0)} subtitle="At risk balances" icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
         <StatCard title="Failed Payments" value={overview?.summary.failedPayments ?? 0} subtitle="Needs follow-up" icon={<FileBadge2 className="w-4 h-4" />} accent="amber" />
         <StatCard title="Revenue Protected" value={formatCurrency(overview?.summary.revenueProtected ?? 0)} subtitle="Recovered / collected" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="At Risk" value={formatCurrency(overview?.summary.revenueAtRisk ?? 0)} subtitle="Open alerts" icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
+        <StatCard title="At Risk" value={overview ? formatCurrency(overview.summary.revenueAtRisk) : '—'} subtitle="Known value of open alerts" icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
       </div>
 
       {/* Section tabs — view one group at a glance */}
@@ -569,8 +584,8 @@ export default function RevenueProtection() {
                               <button type="button" disabled={actionBusy === `verified-${row.id}`} onClick={() => void handleMarkVerified(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition disabled:opacity-50">
                                 {actionBusy === `verified-${row.id}` ? 'Saving…' : 'Mark Verified'}
                               </button>
-                              <button type="button" disabled={actionBusy === `deposit-${row.id}`} onClick={() => void handleRequestDeposit(row)} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50">
-                                {actionBusy === `deposit-${row.id}` ? 'Requesting…' : 'Request Deposit'}
+                              <button type="button" title={!estimate ? 'Financial benefits are unknown; review payer data first.' : undefined} disabled={!estimate || actionBusy === `deposit-${row.id}`} onClick={() => void handleRequestDeposit(row)} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50">
+                                {actionBusy === `deposit-${row.id}` ? 'Requesting…' : estimate ? 'Request Deposit' : 'Deposit Unavailable'}
                               </button>
                               <button type="button" onClick={() => navigate(`/patients/${row.patientId}`)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition">
                                 Open Patient
@@ -894,7 +909,7 @@ export default function RevenueProtection() {
                       <p className="text-xs text-t3 mt-2 leading-relaxed">{row.description}</p>
                     </div>
                     <div className="text-right">
-                      <p className="text-xl font-bold text-t1">{formatCurrency(row.estimatedValue)}</p>
+                      <p className="text-xl font-bold text-t1">{row.estimatedValue == null ? 'Amount unknown' : formatCurrency(row.estimatedValue)}</p>
                       <p className="text-xs text-t3">{row.status}</p>
                     </div>
                   </div>

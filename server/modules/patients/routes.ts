@@ -6,7 +6,8 @@ import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { Prisma } from '../../generated/prisma/client';
-import { maskMemberId } from '../../lib/connectedCare/catalog';
+import { maskedMemberIdentifier, redactMemberEquivalentReference } from '../../lib/insurancePrivacy';
+import { eligibilityDecisionMetadata, isConfirmedActiveCoverage } from '../../lib/insuranceValidation';
 
 // Patient mutations now gate on the action permission `patient:write` (default
 // matrix: OWNER/ADMIN/MANAGER/FRONT_DESK — preserving prior role membership)
@@ -281,22 +282,33 @@ export const patientRoutes: FastifyPluginAsync = async app => {
       ...patient,
       patientInsurancePolicies: patient.patientInsurancePolicies.map(policy => ({
         ...policy,
-        memberId: maskMemberId(policy.memberId),
-        payerReference: policy.payerReference && policy.payerReference !== policy.memberId ? policy.payerReference : null,
+        memberId: maskedMemberIdentifier(policy.memberId),
+        payerReference: redactMemberEquivalentReference(policy.payerReference, policy.memberId),
       })),
       eligibilityVerifications: patient.eligibilityVerifications.map(verification => {
         const missing = missingBenefitFields(verification.normalizedResponse);
+        const decision = eligibilityDecisionMetadata(verification);
+        const coverageActive = decision.fresh
+          && isConfirmedActiveCoverage(verification.coverageStatus, verification.coverageActive, verification.providerMode);
         return {
           ...verification,
-          copay: missing.has('copay') ? null : verification.copay,
-          deductibleRemaining: missing.has('deductibleRemaining') ? null : verification.deductibleRemaining,
-          coinsurance: missing.has('coinsurance') ? null : verification.coinsurance,
-          payerReference: verification.payerReference && verification.payerReference !== verification.policy?.memberId
-            ? verification.payerReference
-            : null,
+          coverageStatus: decision.fresh ? verification.coverageStatus : 'expired',
+          coverageActive,
+          copay: missing.has('copay') || verification.copay == null ? null : verification.copay,
+          deductibleRemaining: missing.has('deductibleRemaining') || verification.deductibleRemaining == null ? null : verification.deductibleRemaining,
+          coinsurance: missing.has('coinsurance') || verification.coinsurance == null ? null : verification.coinsurance,
+          payerReference: redactMemberEquivalentReference(verification.payerReference, verification.policy?.memberId),
+          reviewedAt: decision.reviewedAt?.toISOString() ?? null,
+          reviewedBy: decision.reviewedBy,
+          source: decision.source,
+          expiresAt: decision.expiresAt?.toISOString() ?? null,
+          expired: !decision.fresh,
+          recommendedAction: !decision.fresh
+            ? 'Eligibility decision expired; re-verify coverage before relying on it.'
+            : undefined,
           policy: verification.policy ? {
             ...verification.policy,
-            memberId: maskMemberId(verification.policy.memberId),
+            memberId: maskedMemberIdentifier(verification.policy.memberId),
           } : null,
           // Raw and normalized payer payloads can contain subscriber identifiers;
           // the profile view receives only the minimum normalized projection.

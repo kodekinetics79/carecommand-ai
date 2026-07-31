@@ -16,6 +16,21 @@ export class ApiError extends Error {
   }
 }
 
+export function isApiErrorCode(error: unknown, code: string, status?: number): error is ApiError {
+  return error instanceof ApiError && error.code === code && (status == null || error.status === status);
+}
+
+export function setupRequiredGuidance(error: unknown): string | null {
+  if (!isApiErrorCode(error, 'setup_required', 409)) return null;
+  const provider = typeof error.details?.provider === 'string' ? error.details.provider : 'eligibility provider';
+  const missing = Array.isArray(error.details?.missing)
+    ? error.details.missing.filter((value): value is string => typeof value === 'string')
+    : [];
+  return missing.length
+    ? `Configure ${provider} (${missing.join(', ')}) before running a real eligibility check.`
+    : `Configure ${provider} before running a real eligibility check.`;
+}
+
 const apiBaseUrl = import.meta.env.VITE_API_URL ?? (import.meta.env.PROD ? '' : 'http://localhost:3001');
 const authMode = import.meta.env.VITE_AUTH_MODE ?? 'login-required';
 
@@ -72,7 +87,8 @@ async function rawApiRequest<T>(path: string, init?: RequestInit, retryOnRefresh
     let code: string | undefined;
     const body = await response.json().catch(() => null) as Record<string, unknown> | null;
     if (typeof body?.message === 'string') message = body.message;
-    if (typeof body?.error === 'string') code = body.error;
+    if (typeof body?.status === 'string') code = body.status;
+    else if (typeof body?.error === 'string') code = body.error;
     throw new ApiError(response.status, message, code, body ?? undefined);
   }
   if (response.status === 204 || response.headers.get('content-length') === '0') {

@@ -12,7 +12,7 @@ import ProgressBar from '../components/ui/ProgressBar';
 import { formatCurrency } from '../utils/formatters';
 import { useApiResource } from '../hooks/useApiResource';
 import { mapAppointment, mapProviderProfile, mapPatient, type ApiAppointment, type ApiProviderProfile, type ApiPatient } from '../lib/apiAdapters';
-import { ApiError } from '../lib/api';
+import { ApiError, setupRequiredGuidance } from '../lib/api';
 import { appointmentsApi, schedulingApi, type LifecycleStatus, type ProviderSlot } from '../lib/appointments';
 import { intakeApi } from '../lib/intake';
 import { useSession } from '../hooks/useSession';
@@ -309,7 +309,7 @@ export default function Scheduling() {
       const refreshed = await fetchAppointmentVerificationQueue(selectedBranch === 'all' ? undefined : selectedBranch);
       setInsuranceQueue(refreshed.appointments);
     } catch (err) {
-      setQueueError(err instanceof Error ? err.message : 'Unable to verify insurance');
+      setQueueError(setupRequiredGuidance(err) ?? (err instanceof Error ? err.message : 'Unable to verify insurance'));
     } finally {
       setQueueBusy(null);
     }

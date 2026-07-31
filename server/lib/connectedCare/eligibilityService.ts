@@ -20,9 +20,11 @@ export interface NormalizedEligibility {
   coverageActive: boolean;
   planName: string;
   payerName: string;
-  copay: number;
-  deductibleRemaining: number;
-  coinsurance: number;
+  copay: number | null;
+  deductibleRemaining: number | null;
+  coinsurance: number | null;
+  benefitDataIncomplete: boolean;
+  missingBenefitFields: string[];
   message: string;
   payerReference: string | null;
   checkedAt: string;
@@ -57,25 +59,42 @@ export function stediSandboxCheck(req: EligibilityRequest): EligibilityResult {
   const payerName = req.payerName.trim();
   const reference = `STEDI-SBX-${seedFrom(id).toString(16).toUpperCase().slice(0, 8)}`;
 
-  const base = (status: EligibilityStatus, coverageActive: boolean, message: string, benefits: Record<string, unknown>): EligibilityResult => ({
-    providerKey: 'stedi',
-    providerMode: 'sandbox',
-    normalized: {
-      status, coverageActive, planName, payerName,
-      copay: Number(benefits.copay ?? 0), deductibleRemaining: Number(benefits.deductibleRemaining ?? 0), coinsurance: Number(benefits.coinsurance ?? 0),
-      message, payerReference: reference, checkedAt,
-    },
-    // Realistic Stedi 271-shaped raw payload (sandbox).
-    raw: {
-      meta: { sandbox: true, traceId: reference, applicationMode: 'sandbox' },
-      transactionType: '271',
-      payer: { name: payerName },
-      subscriber: { memberId: id },
-      planInformation: { planName },
-      benefitsInformation: benefits.benefitsInformation ?? [],
-      errors: benefits.errors ?? [],
-    },
-  });
+  const base = (status: EligibilityStatus, coverageActive: boolean, message: string, benefits: Record<string, unknown>): EligibilityResult => {
+    const benefitValue = (field: 'copay' | 'deductibleRemaining' | 'coinsurance') => {
+      if (!Object.prototype.hasOwnProperty.call(benefits, field)) return null;
+      const value = Number(benefits[field]);
+      return Number.isFinite(value) && value >= 0 ? value : null;
+    };
+    const copay = benefitValue('copay');
+    const deductibleRemaining = benefitValue('deductibleRemaining');
+    const coinsurance = benefitValue('coinsurance');
+    const missingBenefitFields = [
+      ...(copay == null ? ['copay'] : []),
+      ...(deductibleRemaining == null ? ['deductibleRemaining'] : []),
+      ...(coinsurance == null ? ['coinsurance'] : []),
+    ];
+    return {
+      providerKey: 'stedi',
+      providerMode: 'sandbox',
+      normalized: {
+        status, coverageActive, planName, payerName,
+        copay, deductibleRemaining, coinsurance,
+        benefitDataIncomplete: missingBenefitFields.length > 0,
+        missingBenefitFields,
+        message, payerReference: reference, checkedAt,
+      },
+      // Realistic Stedi 271-shaped raw payload (sandbox).
+      raw: {
+        meta: { sandbox: true, traceId: reference, applicationMode: 'sandbox' },
+        transactionType: '271',
+        payer: { name: payerName },
+        subscriber: { memberId: id },
+        planInformation: { planName },
+        benefitsInformation: benefits.benefitsInformation ?? [],
+        errors: benefits.errors ?? [],
+      },
+    };
+  };
 
   if (lower.startsWith('err')) {
     return base('ERROR', false, 'Payer returned an error (AAA reject) — resubmit or verify member details.', {
@@ -95,8 +114,10 @@ export function stediSandboxCheck(req: EligibilityRequest): EligibilityResult {
   }
   const seed = seedFrom(id);
   const copay = [10, 20, 25, 35, 40][seed % 5];
-  const deductibleRemaining = [0, 150, 400, 750, 1200][(seed >> 3) % 5];
-  const coinsurance = [0, 10, 20][(seed >> 5) % 3];
+  // Unsigned shifts keep deterministic array indexes non-negative even when
+  // the SHA-derived 32-bit seed has its sign bit set.
+  const deductibleRemaining = [0, 150, 400, 750, 1200][(seed >>> 3) % 5];
+  const coinsurance = [0, 10, 20][(seed >>> 5) % 3];
   return base('ACTIVE', true, 'Active coverage confirmed for the requested service.', {
     copay, deductibleRemaining, coinsurance,
     benefitsInformation: [

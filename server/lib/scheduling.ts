@@ -1,5 +1,5 @@
 import { db } from './db';
-import { isConfirmedActiveCoverage } from './insuranceValidation';
+import { eligibilityDecisionMetadata, isConfirmedActiveCoverage } from './insuranceValidation';
 import type { Prisma } from '../generated/prisma/client';
 
 // Canonical provider scheduling. Appointments are UTC instants; recurring
@@ -49,10 +49,22 @@ export async function unmetPreVisitRequirements(
       where: { tenantId, patientId },
       orderBy: { checkedAt: 'desc' },
       take: 1,
-      select: { coverageStatus: true, coverageActive: true, providerMode: true },
+      select: {
+        coverageStatus: true,
+        coverageActive: true,
+        providerMode: true,
+        checkedAt: true,
+        reviewedAt: true,
+        reviewedByUserId: true,
+        decisionSource: true,
+        expiresAt: true,
+        normalizedResponse: true,
+      },
     });
     const latest = eligibilityRows[0];
-    if (!latest || !isConfirmedActiveCoverage(latest.coverageStatus, latest.coverageActive, latest.providerMode)) unmet.push('eligibility');
+    if (!latest
+      || !eligibilityDecisionMetadata(latest).fresh
+      || !isConfirmedActiveCoverage(latest.coverageStatus, latest.coverageActive, latest.providerMode)) unmet.push('eligibility');
   }
   if (policy.requireIntakeForSelfBook) {
     const intake = await client.patientIntakePacket.findFirst({ where: { tenantId, patientId, status: { in: ['submitted', 'approved'] } }, select: { id: true } });

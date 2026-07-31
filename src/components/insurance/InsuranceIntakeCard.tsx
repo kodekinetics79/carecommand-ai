@@ -5,6 +5,7 @@ import {
   type DenialRiskAssessment,
 } from '../../lib/insurance';
 import { ELIGIBILITY_SERVICE_TYPE_OPTIONS } from '../../lib/revenueProtection';
+import { setupRequiredGuidance } from '../../lib/api';
 
 // Pre-visit insurance / denial-risk card for an appointment. Truthful states
 // only: setup_required, not_checked, eligible, ineligible, needs_review, prior-
@@ -43,7 +44,9 @@ export default function InsuranceIntakeCard({ appointmentId }: { appointmentId: 
         setData(await insuranceApi.getIntake(appointmentId));
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Eligibility check failed');
+      const setupGuidance = setupRequiredGuidance(e);
+      if (setupGuidance) setNotice(setupGuidance);
+      else setError(e instanceof Error ? e.message : 'Eligibility check failed');
     } finally {
       setBusy(false);
     }

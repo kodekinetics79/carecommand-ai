@@ -4,7 +4,7 @@ import { ArrowLeft, Star, ShieldCheck, CalendarDays, TrendingUp, AlertCircle, Sp
 import BentoCard from '../components/ui/BentoCard';
 import ProgressBar from '../components/ui/ProgressBar';
 import { formatCurrency, formatDate } from '../utils/formatters';
-import { apiRequest } from '../lib/api';
+import { apiRequest, setupRequiredGuidance } from '../lib/api';
 import { mapAppointment, mapPatient, mapProviderProfile, type ApiPatient, type ApiProviderProfile } from '../lib/apiAdapters';
 import { intakeApi } from '../lib/intake';
 import { checkEligibility, ELIGIBILITY_SERVICE_TYPE_OPTIONS, type EligibilityVerification } from '../lib/revenueProtection';
@@ -90,6 +90,11 @@ export default function PatientProfile() {
           eligibilityMessage: item.eligibilityMessage,
           payerReference: item.payerReference ?? null,
           checkedAt: item.checkedAt,
+          reviewedAt: item.reviewedAt,
+          reviewedBy: item.reviewedBy,
+          source: item.source,
+          expiresAt: item.expiresAt,
+          expired: item.expired,
           priorAuthRequired: item.priorAuthRequired,
           recommendedAction: item.recommendedAction,
           riskLevel: item.riskLevel,
@@ -176,6 +181,11 @@ export default function PatientProfile() {
       eligibilityMessage: item.eligibilityMessage,
       payerReference: item.payerReference ?? null,
       checkedAt: item.checkedAt,
+      reviewedAt: item.reviewedAt,
+      reviewedBy: item.reviewedBy,
+      source: item.source,
+      expiresAt: item.expiresAt,
+      expired: item.expired,
       priorAuthRequired: item.priorAuthRequired,
       recommendedAction: item.recommendedAction,
       riskLevel: item.riskLevel,
@@ -267,7 +277,7 @@ export default function PatientProfile() {
       await refreshPatient();
       setInsuranceAction('saved');
     } catch (err) {
-      setInsuranceError(err instanceof Error ? err.message : 'Unable to verify insurance');
+      setInsuranceError(setupRequiredGuidance(err) ?? (err instanceof Error ? err.message : 'Unable to verify insurance'));
       setInsuranceAction('idle');
     }
   }
@@ -288,14 +298,16 @@ export default function PatientProfile() {
   const totalSpend = visibleVisitHistory.reduce((s, v) => s + v.value, 0);
   const latestEligibility = eligibilityHistory[0] ?? null;
   const eligibilityMode = latestEligibility?.providerMode?.toLowerCase() ?? null;
-  const normalizedCoverage = (latestEligibility?.coverageStatus ?? policyRow?.verificationStatus ?? 'Not Verified').toUpperCase();
+  const normalizedCoverage = (latestEligibility?.coverageStatus ?? 'Not Verified').toUpperCase();
   const manualEligibility = eligibilityMode === 'manual' || normalizedCoverage === 'VERIFIED';
   const simulatedEligibility = !manualEligibility && (eligibilityMode === 'mock' || eligibilityMode === 'sandbox' || eligibilityMode === 'simulated');
   const liveEligibility = eligibilityMode === 'live';
   const coverageActive = latestEligibility
     ? latestEligibility.coverageActive && ((liveEligibility && normalizedCoverage === 'ACTIVE') || (manualEligibility && normalizedCoverage === 'VERIFIED'))
-    : policyRow?.verificationStatus.toLowerCase() === 'verified';
-  const coverageLabel = manualEligibility
+    : false;
+  const coverageLabel = latestEligibility?.expired
+    ? 'Expired — re-verify'
+    : manualEligibility
     ? normalizedCoverage === 'VERIFIED' ? 'Manually verified' : 'Manual review'
     : simulatedEligibility
     ? `Synthetic sandbox — ${normalizedCoverage === 'ACTIVE' ? 'active scenario' : normalizedCoverage.toLowerCase()}`
@@ -535,7 +547,7 @@ export default function PatientProfile() {
                     <div key={item.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-xs font-semibold text-t1">{item.coverageStatus}</p>
-                        <span className={`badge ${item.coverageActive ? 'badge-emerald' : 'badge-amber'}`}>{item.riskLevel ?? 'LOW'}</span>
+                        <span className={`badge ${item.coverageActive ? 'badge-emerald' : 'badge-amber'}`}>{item.expired ? 'EXPIRED' : item.riskLevel ?? 'REVIEW'}</span>
                       </div>
                       <p className="mt-1 text-[11px] text-t3">{formatDate(item.checkedAt)}</p>
                       <p className="mt-1 text-[11px] text-t3">{item.recommendedAction ?? item.eligibilityMessage}</p>

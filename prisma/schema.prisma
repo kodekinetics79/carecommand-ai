@@ -263,6 +263,7 @@ model User {
   receptionistOptOutRevocations ReceptionistOptOut[] @relation("ReceptionistOptOutRevoker")
   receptionistVoiceConsentEvents ReceptionistVoiceConsentEvent[] @relation("ReceptionistVoiceConsentActor")
   campaignConsentEvidenceEvents CampaignConsentEvidenceEvent[] @relation("CampaignConsentEvidenceActor")
+  eligibilityReviews EligibilityVerification[] @relation("EligibilityReviewer")
 
   @@unique([tenantId, email])
   @@unique([tenantId, id])
@@ -942,15 +943,19 @@ model EligibilityVerification {
   coverageStatus          String
   planName                String
   payerName               String
-  copay                   Decimal                         @default(0) @db.Decimal(12, 2)
-  deductibleRemaining     Decimal                         @default(0) @db.Decimal(12, 2)
-  coinsurance             Decimal                         @default(0) @db.Decimal(12, 2)
+  copay                   Decimal?                        @db.Decimal(12, 2)
+  deductibleRemaining     Decimal?                        @db.Decimal(12, 2)
+  coinsurance             Decimal?                        @db.Decimal(12, 2)
   coverageActive          Boolean                         @default(false)
   eligibilityMessage      String
   payerReference          String?
   normalizedResponse      Json
   rawResponse             Json?
   checkedAt               DateTime                        @default(now())
+  reviewedAt              DateTime?
+  reviewedByUserId        String?                         @db.Uuid
+  decisionSource          String
+  expiresAt               DateTime?
   createdAt               DateTime                        @default(now())
   updatedAt               DateTime                        @updatedAt
   tenant                  Tenant                          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -959,11 +964,14 @@ model EligibilityVerification {
   appointment             Appointment?                    @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
   payer                   InsurancePayer?                 @relation(fields: [payerId], references: [id], onDelete: SetNull)
   policy                  PatientInsurancePolicy?         @relation(fields: [policyId], references: [id], onDelete: SetNull)
+  reviewedBy              User?                           @relation("EligibilityReviewer", fields: [tenantId, reviewedByUserId], references: [tenantId, id], onDelete: Restrict, map: "EligibilityVerification_reviewer_fkey")
   benefitSnapshots        BenefitSnapshot[]
   responsibilityEstimates PatientResponsibilityEstimate[]
 
   @@index([tenantId, branchId, checkedAt])
   @@index([tenantId, coverageStatus, checkedAt])
+  @@index([tenantId, patientId, expiresAt, checkedAt], map: "EligibilityVerification_patient_expiry_idx")
+  @@index([tenantId, appointmentId, expiresAt, checkedAt], map: "EligibilityVerification_appointment_expiry_idx")
 }
 
 model BenefitSnapshot {
@@ -1179,7 +1187,7 @@ model RevenueProtectionAlert {
   title             String
   description       String
   evidence          Json?
-  estimatedValue    Decimal      @default(0) @db.Decimal(12, 2)
+  estimatedValue    Decimal?     @db.Decimal(12, 2)
   status            String
   recommendedAction String
   actionLink        String?

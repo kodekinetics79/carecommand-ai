@@ -101,5 +101,14 @@ describe('insurance policy integrity', () => {
     expect(verification.policyId).toBe(policyId);
     expect(verification.payerId).toBe(a.payerId);
     expect(verification.patientId).toBe(a.patientId);
+    expect(verification).toMatchObject({ decisionSource: 'sandbox', reviewedAt: null, reviewedByUserId: null });
+    expect(verification.expiresAt).toBeInstanceOf(Date);
+
+    const policies = await app.inject({ method: 'GET', url: `/v1/insurance/policies?patientId=${a.patientId}`, headers: a.headers });
+    expect(policies.statusCode).toBe(200);
+    expect(policies.body).not.toContain('EXACT-0293');
+    expect(policies.body).not.toContain('rawResponse');
+    expect(policies.body).not.toContain('normalizedResponse');
+    expect(policies.json()[0].verifications[0]).toMatchObject({ source: 'sandbox', expired: false });
   });
 });

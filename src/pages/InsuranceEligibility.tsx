@@ -21,9 +21,11 @@ interface HistoryRow {
 
 const STATUS: Record<string, { cls: string; icon: ElementType; label: string }> = {
   ACTIVE: { cls: 'badge-emerald', icon: ShieldCheck, label: 'Active' },
+  VERIFIED: { cls: 'badge-emerald', icon: ShieldCheck, label: 'Manually verified' },
   INACTIVE: { cls: 'badge-red', icon: ShieldX, label: 'Inactive' },
   NEEDS_REVIEW: { cls: 'badge-amber', icon: ShieldAlert, label: 'Needs review' },
   ERROR: { cls: 'badge-red', icon: AlertTriangle, label: 'Error' },
+  EXPIRED: { cls: 'badge-amber', icon: ShieldAlert, label: 'Expired — re-verify' },
 };
 function fmt(iso: string): string { return new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
 function formatKnownCurrency(value: number | null): string { return value == null ? 'Unknown' : formatCurrency(value); }
@@ -120,7 +122,7 @@ export default function InsuranceEligibility() {
         <BentoCard title="Result" subtitle="Member ID is masked — full value is never returned to the browser">
           {!result ? <EmptyStatePremium icon={<BadgeCheck className="w-5 h-5" />} title="No check run yet" description="Run an eligibility check to see coverage, copay, deductible, and coinsurance." />
             : (() => {
-              const meta = STATUS[result.status] ?? STATUS.ERROR;
+              const meta = STATUS[result.status.toUpperCase()] ?? STATUS.ERROR;
               const Icon = meta.icon;
               return (
                 <div className="space-y-3">
@@ -156,7 +158,7 @@ export default function InsuranceEligibility() {
                 </tr></thead>
                 <tbody className="divide-y divide-[var(--b1)]">
                   {history.map(h => {
-                    const meta = STATUS[h.coverageStatus] ?? STATUS.ERROR;
+                    const meta = STATUS[h.coverageStatus.toUpperCase()] ?? STATUS.ERROR;
                     return (
                       <tr key={h.id} className="hover:bg-[var(--s2)] transition-colors">
                         <td className="px-4 py-2 text-[13px] font-semibold text-t1 whitespace-nowrap">{h.patientName}</td>

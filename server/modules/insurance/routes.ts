@@ -9,14 +9,18 @@ import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { computeDenialRisk, runDenialPreventionForAppointment } from '../../lib/insuranceIntelligence';
 import { emitBusinessEvent } from '../../lib/intelligence';
 import { encryptSecret } from '../../lib/security';
-import { INSURANCE_PROVIDERS, maskMemberId } from '../../lib/connectedCare/catalog';
+import { INSURANCE_PROVIDERS } from '../../lib/connectedCare/catalog';
+import { maskedMemberIdentifier, redactMemberEquivalentReference } from '../../lib/insurancePrivacy';
 import { runStediEligibility, type NormalizedEligibility } from '../../lib/connectedCare/eligibilityService';
 import { env } from '../../config/env';
 import { createInsuranceProvider, EligibilityFactsError, ProviderOperationError } from '../revenue-protection';
-import { isValidNpi } from '../../lib/insuranceValidation';
+import { ELIGIBILITY_DECISION_VALIDITY_DAYS, eligibilityDecisionMetadata, isConfirmedActiveCoverage, isValidNpi } from '../../lib/insuranceValidation';
 import { requirePermission } from '../../lib/permissions';
 
-type EligibilityWithHonesty = NormalizedEligibility & {
+type EligibilityWithHonesty = Omit<NormalizedEligibility, 'copay' | 'deductibleRemaining' | 'coinsurance'> & {
+  copay: number | null;
+  deductibleRemaining: number | null;
+  coinsurance: number | null;
   benefitDataIncomplete?: boolean;
   missingBenefitFields?: string[];
 };
@@ -27,11 +31,53 @@ function missingBenefitFields(value: unknown): Set<string> {
   return new Set(Array.isArray(fields) ? fields.filter((field): field is string => typeof field === 'string') : []);
 }
 
-function safePolicyProjection<T extends { memberId: string; payerReference?: string | null }>(policy: T) {
+function safePolicyProjection<T extends {
+  memberId: string;
+  payerReference?: string | null;
+  verifications?: Array<{
+    checkedAt: Date;
+    coverageStatus: string;
+    coverageActive: boolean;
+    providerMode: string;
+    reviewedAt?: Date | null;
+    reviewedByUserId?: string | null;
+    decisionSource?: string | null;
+    expiresAt?: Date | null;
+    normalizedResponse?: unknown;
+    rawResponse?: unknown;
+    payerReference?: string | null;
+    copay?: Prisma.Decimal | number | null;
+    deductibleRemaining?: Prisma.Decimal | number | null;
+    coinsurance?: Prisma.Decimal | number | null;
+    [key: string]: unknown;
+  }>;
+}>(policy: T) {
+  const verifications = policy.verifications?.map(verification => {
+    const safe: Record<string, unknown> = { ...verification };
+    delete safe.rawResponse;
+    delete safe.normalizedResponse;
+    const missing = missingBenefitFields(verification.normalizedResponse);
+    const decision = eligibilityDecisionMetadata(verification);
+    return {
+      ...safe,
+      coverageStatus: decision.fresh ? verification.coverageStatus : 'EXPIRED',
+      coverageActive: decision.fresh && isConfirmedActiveCoverage(verification.coverageStatus, verification.coverageActive, verification.providerMode),
+      copay: missing.has('copay') || verification.copay == null ? null : Number(verification.copay),
+      deductibleRemaining: missing.has('deductibleRemaining') || verification.deductibleRemaining == null ? null : Number(verification.deductibleRemaining),
+      coinsurance: missing.has('coinsurance') || verification.coinsurance == null ? null : Number(verification.coinsurance),
+      payerReference: redactMemberEquivalentReference(verification.payerReference, policy.memberId),
+      reviewedAt: decision.reviewedAt?.toISOString() ?? null,
+      reviewedBy: decision.reviewedBy,
+      source: decision.source,
+      expiresAt: decision.expiresAt?.toISOString() ?? null,
+      expired: !decision.fresh,
+    };
+  });
   return {
     ...policy,
-    memberId: maskMemberId(policy.memberId),
-    payerReference: policy.payerReference && policy.payerReference !== policy.memberId ? policy.payerReference : null,
+    memberId: maskedMemberIdentifier(policy.memberId),
+    payerReference: redactMemberEquivalentReference(policy.payerReference, policy.memberId),
+    ...(verifications ? { verifications } : {}),
   };
 }
 
@@ -469,15 +515,22 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
       raw = result.raw;
     }
 
+    const checkedAt = new Date(n.checkedAt);
+    const decisive = n.status === 'ACTIVE' || n.status === 'INACTIVE';
+    const expiresAt = decisive ? new Date(checkedAt.getTime() + ELIGIBILITY_DECISION_VALIDITY_DAYS * 86_400_000) : null;
+    const decisionSource = providerMode === 'live' ? 'payer_live' : providerMode === 'sandbox' ? 'sandbox' : 'mock';
     const verification = await db.$transaction(async tx => {
       const created = await tx.eligibilityVerification.create({ data: {
         tenantId, branchId: patient.branchId, patientId: patient.id, providerMode,
         payerId: policy.payerId, policyId: policy.id,
         coverageStatus: n.status, coverageActive: n.coverageActive, planName: n.planName, payerName: n.payerName,
-        copay: n.copay, deductibleRemaining: n.deductibleRemaining, coinsurance: n.coinsurance,
+        copay: n.copay,
+        deductibleRemaining: n.deductibleRemaining,
+        coinsurance: n.coinsurance,
         eligibilityMessage: n.message, payerReference: n.payerReference,
+        checkedAt, decisionSource, expiresAt,
         normalizedResponse: { ...n, simulated } as unknown as object, rawResponse: raw as object,
-      }, select: { id: true, checkedAt: true } });
+      }, select: { id: true, checkedAt: true, decisionSource: true, expiresAt: true } });
       const decisiveVerificationAt = n.status === 'NEEDS_REVIEW' ? null : new Date();
       await tx.patientInsurancePolicy.update({
         where: { id: policy.id },
@@ -501,9 +554,9 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
       benefitDataIncomplete: n.benefitDataIncomplete ?? false,
       missingBenefitFields: n.missingBenefitFields ?? [],
       message: n.message,
-      payerReference: n.payerReference && n.payerReference !== input.memberId ? n.payerReference : null,
-      maskedMemberId: maskMemberId(input.memberId), providerMode, mode: providerMode, simulated,
-      checkedAt: verification.checkedAt,
+      payerReference: redactMemberEquivalentReference(n.payerReference, input.memberId),
+      maskedMemberId: maskedMemberIdentifier(input.memberId), providerMode, mode: providerMode, simulated,
+      checkedAt: verification.checkedAt, source: verification.decisionSource, expiresAt: verification.expiresAt,
     });
   });
 
@@ -513,7 +566,7 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
     const rows = await db.eligibilityVerification.findMany({
       where: { tenantId: request.auth.tenantId, ...branchScope(request), ...(q.patientId ? { patientId: q.patientId } : {}) },
       orderBy: { checkedAt: 'desc' }, take: q.limit,
-      select: { id: true, patientId: true, coverageStatus: true, coverageActive: true, planName: true, payerName: true, copay: true, deductibleRemaining: true, coinsurance: true, eligibilityMessage: true, providerMode: true, checkedAt: true, normalizedResponse: true },
+      select: { id: true, patientId: true, coverageStatus: true, coverageActive: true, planName: true, payerName: true, copay: true, deductibleRemaining: true, coinsurance: true, eligibilityMessage: true, providerMode: true, checkedAt: true, reviewedAt: true, reviewedByUserId: true, decisionSource: true, expiresAt: true, normalizedResponse: true },
     });
     const pIds = [...new Set(rows.map(r => r.patientId))];
     const patients = pIds.length ? await db.patient.findMany({ where: { id: { in: pIds }, tenantId: request.auth.tenantId }, select: { id: true, firstName: true, lastName: true } }) : [];
@@ -521,12 +574,20 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
     await audit(request, { action: 'insurance.eligibility.history.read', resource: 'eligibilityVerification', metadata: { count: rows.length, patientScoped: Boolean(q.patientId) } });
     return rows.map(r => {
       const missing = missingBenefitFields(r.normalizedResponse);
+      const decision = eligibilityDecisionMetadata(r);
       return {
         ...r,
         normalizedResponse: undefined,
-        copay: missing.has('copay') ? null : Number(r.copay),
-        deductibleRemaining: missing.has('deductibleRemaining') ? null : Number(r.deductibleRemaining),
-        coinsurance: missing.has('coinsurance') ? null : Number(r.coinsurance),
+        coverageStatus: decision.fresh ? r.coverageStatus : 'EXPIRED',
+        coverageActive: decision.fresh && isConfirmedActiveCoverage(r.coverageStatus, r.coverageActive, r.providerMode),
+        copay: missing.has('copay') || r.copay == null ? null : Number(r.copay),
+        deductibleRemaining: missing.has('deductibleRemaining') || r.deductibleRemaining == null ? null : Number(r.deductibleRemaining),
+        coinsurance: missing.has('coinsurance') || r.coinsurance == null ? null : Number(r.coinsurance),
+        reviewedAt: decision.reviewedAt?.toISOString() ?? null,
+        reviewedBy: decision.reviewedBy,
+        source: decision.source,
+        expiresAt: decision.expiresAt?.toISOString() ?? null,
+        expired: !decision.fresh,
         patientName: pmap.get(r.patientId) ?? 'Unknown',
       };
     });

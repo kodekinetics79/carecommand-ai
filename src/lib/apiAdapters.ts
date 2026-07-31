@@ -43,11 +43,16 @@ export interface ApiPatient {
     eligibilityMessage: string;
     payerReference?: string | null;
     checkedAt: string;
+    reviewedAt?: string | null;
+    reviewedBy?: string | null;
+    source?: string | null;
+    expiresAt?: string | null;
+    expired?: boolean;
     providerMode: string;
     priorAuthRequired?: boolean;
     recommendedAction?: string;
     riskLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
-    revenueAtRisk?: number;
+    revenueAtRisk?: number | null;
   }>;
   priorAuthorizations?: Array<{ id: string; status: string; serviceName: string; notes?: string | null; dueAt?: string | null; payer?: { name: string } | null }>;
 }
