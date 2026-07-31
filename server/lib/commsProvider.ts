@@ -5,7 +5,7 @@ import {
   campaignDestinationHash,
   campaignIsWithinQuietHours,
   campaignMessageContentHash,
-  campaignTenantTimezoneTx,
+  campaignIdentityTimezoneTx,
   campaignChannelBlockReason,
   channelStatus,
   effectiveCampaignQuietHours,
@@ -89,21 +89,25 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 8000
 }
 
 async function sendTwilio(toNumber: string, body: string): Promise<SendResult> {
-  const sid = env.TWILIO_ACCOUNT_SID!;
-  const auth = Buffer.from(`${sid}:${env.TWILIO_AUTH_TOKEN}`).toString('base64');
-  const form = new URLSearchParams({ To: toNumber, From: env.TWILIO_FROM_NUMBER!, Body: body });
+  const sid = env.TWILIO_ACCOUNT_SID!.trim();
+  const auth = Buffer.from(`${sid}:${env.TWILIO_AUTH_TOKEN!.trim()}`).toString('base64');
+  const callback = `${env.PUBLIC_API_URL!.trim().replace(/\/$/, '')}/v1/crm/webhooks/delivery/twilio`;
+  const form = new URLSearchParams({
+    To: toNumber, From: env.TWILIO_FROM_NUMBER!.trim(), Body: body,
+    StatusCallback: callback,
+  });
   try {
     const res = await fetchWithTimeout(`${env.TWILIO_BASE_URL}/2010-04-01/Accounts/${sid}/Messages.json`, {
       method: 'POST', headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: form,
     });
     const payload = await res.json().catch(() => null) as { sid?: string } | null;
     if (!res.ok) return { ok: false, status: 'failed', mode: 'live', failureReason: `twilio_http_${res.status}` };
-    if (!payload?.sid) return { ok: false, status: 'failed', mode: 'live', failureReason: 'twilio_invalid_response' };
+    if (!payload?.sid) return { ok: false, status: 'pending', mode: 'configured_pending_provider', failureReason: 'twilio_acceptance_response_ambiguous' };
     // Provider acceptance is not delivery. The signed callback owns the final
     // sent/failed transition and sentAt timestamp.
     return { ok: false, status: 'pending', providerMessageId: payload.sid, mode: 'live' };
   } catch {
-    return { ok: false, status: 'failed', mode: 'live', failureReason: 'twilio_network_error' };
+    return { ok: false, status: 'pending', mode: 'configured_pending_provider', failureReason: 'twilio_network_outcome_ambiguous_manual_reconcile' };
   }
 }
 
@@ -117,10 +121,10 @@ async function sendEmailHttp(to: string, subject: string, body: string): Promise
     const payload = await res.json().catch(() => null) as { id?: string; messageId?: string } | null;
     const id = payload?.id ?? payload?.messageId;
     if (!res.ok) return { ok: false, status: 'failed', mode: 'live', failureReason: `email_http_${res.status}` };
-    if (!id) return { ok: false, status: 'failed', mode: 'live', failureReason: 'email_invalid_response' };
+    if (!id) return { ok: false, status: 'pending', mode: 'configured_pending_provider', failureReason: 'email_acceptance_response_ambiguous' };
     return { ok: false, status: 'pending', providerMessageId: id, mode: 'live' };
   } catch {
-    return { ok: false, status: 'failed', mode: 'live', failureReason: 'email_network_error' };
+    return { ok: false, status: 'pending', mode: 'configured_pending_provider', failureReason: 'email_network_outcome_ambiguous_manual_reconcile' };
   }
 }
 
@@ -205,7 +209,9 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
         return { ownsSubmission: false, intent: existing, idempotencyConflict: false, authorityInvalid: true, authorityReason: 'campaign_execution_authority_invalid' } as const;
       }
       const [{ databaseNow }] = await tx.$queryRaw<Array<{ databaseNow: Date }>>`SELECT clock_timestamp() AS "databaseNow"`;
-      const timezone = await campaignTenantTimezoneTx(tx, context.tenantId, databaseNow);
+      const timezone = await campaignIdentityTimezoneTx(tx, context.tenantId, {
+        patientId: context.patientId, leadId: context.leadId,
+      }, databaseNow);
       if (!timezone || campaignIsWithinQuietHours(effectiveCampaignQuietHours(delivery.campaign.quietHours), databaseNow, timezone)) {
         return { ownsSubmission: false, intent: existing, idempotencyConflict: false, authorityInvalid: true, authorityReason: 'campaign_quiet_hours_or_timezone_invalid' } as const;
       }
@@ -229,7 +235,7 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
       channel,
       context.purpose,
     );
-    const intent = await tx.campaignProviderIntent.create({ data: {
+    let intent = await tx.campaignProviderIntent.create({ data: {
       tenantId: context.tenantId,
       campaignDeliveryId: context.campaignDeliveryId ?? null,
       patientId: context.patientId ?? null,
@@ -240,11 +246,14 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
       contentHash,
       idempotencyKey,
       provider: status.provider,
-      state: suppressed ? 'SUPPRESSED' : 'CLAIMED',
-      resultStatus: suppressed ? 'suppressed' : null,
-      failureReason: suppressed ? 'suppressed_or_opted_out' : null,
-      completedAt: suppressed ? new Date() : null,
+      state: 'CLAIMED',
     } });
+    if (suppressed) {
+      intent = await tx.campaignProviderIntent.update({ where: { id: intent.id }, data: {
+        state: 'SUPPRESSED', resultStatus: 'suppressed',
+        failureReason: 'suppressed_or_opted_out', completedAt: new Date(),
+      } });
+    }
     if (context.authorizationAudit) {
       await tx.auditEvent.create({ data: {
         tenantId: context.tenantId,
@@ -262,7 +271,12 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
   });
 
   if (!claim.ownsSubmission) {
-    if (claim.authorityInvalid || !claim.intent) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: claim.authorityReason ?? 'campaign_execution_authority_invalid' };
+    if (claim.authorityInvalid || !claim.intent) {
+      const reason = claim.authorityReason ?? 'campaign_execution_authority_invalid';
+      return reason === 'campaign_quiet_hours_or_timezone_invalid'
+        ? { ok: false, status: 'pending', mode: 'configured_pending_provider', failureReason: reason }
+        : { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: reason };
+    }
     if (claim.idempotencyConflict) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'idempotency_conflict' };
     const intent = claim.intent;
     if (intent.state === 'SUPPRESSED') return { ok: false, status: 'suppressed', mode: 'suppressed', failureReason: intent.failureReason ?? 'suppressed_or_opted_out' };

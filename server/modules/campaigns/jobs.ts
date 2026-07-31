@@ -1,5 +1,5 @@
 import { db } from '../../lib/db';
-import { campaignIsWithinQuietHours, campaignTenantTimezoneTx, channelStatus, effectiveCampaignQuietHours, type CommChannel } from '../../lib/campaigns';
+import { campaignIsWithinQuietHours, campaignTenantTimezoneTx, channelStatus, type CommChannel } from '../../lib/campaigns';
 import { dispatchCampaign } from '../../lib/campaignDispatch';
 import { claimCampaignExecution } from '../../lib/campaignLifecycle';
 import { forEachActiveJobTenant } from '../../lib/jobTenantResolver';
@@ -92,10 +92,11 @@ export async function runScheduledCampaigns(now: Date = new Date(), only?: strin
       where: { tenantId, status: 'ACTIVE', campaignType: { not: null }, audienceType: { not: null } },
       take: 200,
     });
-    const timezone = await campaignTenantTimezone(tenantId);
     for (const c of [...due, ...recovering]) {
       if (!c.audienceType) { skipped++; continue; }
-      if (!timezone || isWithinQuietHours(effectiveCampaignQuietHours(c.quietHours), now, timezone)) { skipped++; continue; }
+      // Quiet-hours enforcement is recipient-local at the provider-intent
+      // boundary. A tenant-wide timezone would incorrectly block every branch
+      // in a multi-location campaign.
       const channel = (c.campaignChannel ?? 'sms') as CommChannel;
       // Do not send if the provider is missing — leave it SCHEDULED for later.
       if (channelStatus(channel).setupRequired) { skipped++; continue; }

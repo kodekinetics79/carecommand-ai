@@ -107,7 +107,10 @@ export async function processCampaignInboundEvent(input: {
       tenantId: input.tenantId,
       channel: { in: ['sms', 'whatsapp'] },
       destinationHash: senderHash,
-      state: { in: ['CLAIMED', 'SUBMITTED', 'PENDING_PROVIDER'] },
+      OR: [
+        { state: { in: ['CLAIMED', 'PENDING_PROVIDER'] } },
+        { state: 'SUBMITTED', completedAt: null },
+      ],
     } }) : 0;
     const outcome = keyword
       ? (committedSubmissionBoundaries > 0 ? 'suppressed_future_only'
@@ -161,7 +164,8 @@ export async function processCampaignInboundEvent(input: {
             SELECT 1 FROM "CampaignProviderIntent" intent
             WHERE intent."tenantId"=delivery."tenantId"
               AND intent."campaignDeliveryId"=delivery.id
-              AND intent.state IN ('CLAIMED','SUBMITTED','PENDING_PROVIDER')
+              AND (intent.state IN ('CLAIMED','PENDING_PROVIDER')
+                   OR (intent.state='SUBMITTED' AND intent."completedAt" IS NULL))
           )`;
     }
 

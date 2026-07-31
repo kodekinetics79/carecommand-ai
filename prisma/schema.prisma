@@ -201,6 +201,8 @@ model Tenant {
   campaignProviderIntents             CampaignProviderIntent[]
   campaignConsentEvidenceEvents       CampaignConsentEvidenceEvent[]
   campaignLegacyIntegrityEvents       CampaignLegacyIntegrityEvent[]
+  campaignLegacyApprovalSnapshots     CampaignLegacyApprovalSnapshot[]
+  campaignDeliveryCallbackEvents      CampaignDeliveryCallbackEvent[]
   intakePackets                       PatientIntakePacket[]
   intakeSections                      PatientIntakeSection[]
   intakeDocuments                     PatientIntakeDocument[]
@@ -2709,10 +2711,11 @@ model CampaignDelivery {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
   tenant            Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  campaign          Campaign  @relation(fields: [tenantId, campaignId], references: [tenantId, id], onDelete: Cascade, map: "CampaignDelivery_campaignId_fkey")
+  campaign          Campaign  @relation(fields: [tenantId, campaignId], references: [tenantId, id], onDelete: Restrict, map: "CampaignDelivery_campaignId_fkey")
   patient           Patient?  @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict, map: "CampaignDelivery_patientId_fkey")
   lead              Lead?     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict, map: "CampaignDelivery_leadId_fkey")
   providerIntents   CampaignProviderIntent[]
+  callbackEvents    CampaignDeliveryCallbackEvent[]
 
   @@unique([tenantId, id])
   @@index([tenantId, status, createdAt])
@@ -2859,6 +2862,40 @@ model CampaignLegacyIntegrityEvent {
   @@unique([resourceType, resourceId, issueCode], map: "CampaignLegacyIntegrityEvent_resource_issue_key")
   @@unique([tenantId, id])
   @@index([tenantId, issueCode, observedAt(sort: Desc)], map: "CampaignLegacyIntegrityEvent_tenant_issue_idx")
+}
+
+model CampaignLegacyApprovalSnapshot {
+  id                    String   @id @default(uuid()) @db.Uuid
+  tenantId              String   @db.Uuid
+  campaignId            String   @unique @db.Uuid
+  priorStatus           String
+  priorApprovedByUserId String?  @db.Uuid
+  priorApprovedAt       DateTime?
+  contentSnapshotHash   String
+  capturedAt            DateTime @default(now())
+  tenant                Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "CampaignLegacyApprovalSnapshot_tenant_fkey")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, capturedAt(sort: Desc)], map: "CampaignLegacyApprovalSnapshot_tenant_captured_idx")
+}
+
+model CampaignDeliveryCallbackEvent {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @db.Uuid
+  campaignDeliveryId String   @db.Uuid
+  provider           String
+  providerAccountId  String
+  providerEventId    String
+  providerMessageId  String
+  payloadHash        String
+  statusCode         String
+  receivedAt         DateTime @default(now())
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "CampaignDeliveryCallbackEvent_tenant_fkey")
+  campaignDelivery   CampaignDelivery @relation(fields: [tenantId, campaignDeliveryId], references: [tenantId, id], onDelete: Restrict, map: "CampaignDeliveryCallbackEvent_delivery_fkey")
+
+  @@unique([provider, providerAccountId, providerEventId], map: "CampaignDeliveryCallbackEvent_provider_event_key")
+  @@unique([tenantId, id])
+  @@index([tenantId, campaignDeliveryId, receivedAt(sort: Desc)], map: "CampaignDeliveryCallbackEvent_delivery_received_idx")
 }
 
 // ===========================================================================

@@ -64,10 +64,15 @@ const APPEND_ONLY = new Set([
   'ReceptionistOutboundProviderIntent',
   'CampaignConsentEvidenceEvent',
   'CampaignInboundEvent',
+]);
+const READ_ONLY_EVIDENCE = new Set([
   'CampaignLegacyIntegrityEvent',
+  'CampaignLegacyApprovalSnapshot',
+  'CampaignDeliveryCallbackEvent',
 ]);
 const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
 const MUTABLE_NO_DELETE = new Set([
+  'CampaignDelivery',
   'CampaignDestinationSuppression',
   'CampaignProviderIngressMapping',
   'CampaignProviderIntent',
@@ -93,6 +98,8 @@ export const RLS_TABLE_ADAPTERS: readonly RlsTableAdapter[] = schemaProtectedTab
   ownershipColumn: table === 'Tenant' ? 'id' : 'tenantId',
   mode: table === 'Tenant'
     ? 'READ_ONLY'
+    : READ_ONLY_EVIDENCE.has(table)
+      ? 'READ_ONLY'
     : APPEND_ONLY.has(table)
       ? 'APPEND_ONLY'
       : MUTABLE_NO_DELETE.has(table)
@@ -837,8 +844,17 @@ export class RlsBehaviorHarness {
       values.set('boundaryVersion', 1);
       values.delete('voiceConsentEventId');
     }
-    const record = await this.insertRecord(table, values, tenantId);
-    this.restrictedInsertEvidence.add(key(table, tenantId));
+    if (table === 'CampaignLegacyApprovalSnapshot') values.set('priorStatus', 'ACTIVE');
+    if (table === 'CampaignDeliveryCallbackEvent') {
+      values.set('provider', 'twilio');
+      values.set('providerAccountId', `AC-${tenantId.slice(0, 8)}`);
+      values.set('providerEventId', `evt-${tenantId.slice(0, 8)}`);
+      values.set('providerMessageId', `SM-${tenantId.slice(0, 8)}`);
+      values.set('statusCode', 'delivered');
+    }
+    const readOnlyEvidence = READ_ONLY_EVIDENCE.has(table);
+    const record = await this.insertRecord(table, values, readOnlyEvidence ? undefined : tenantId);
+    if (!readOnlyEvidence) this.restrictedInsertEvidence.add(key(table, tenantId));
     return record;
   }
 

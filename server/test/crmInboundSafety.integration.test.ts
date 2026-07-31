@@ -42,8 +42,8 @@ function inboundBody(overrides: Partial<Record<'provider' | 'providerAccountId' 
   return JSON.stringify({ provider, providerAccountId, eventId: `evt-${randomUUID()}`, to: inboundDestination, from: sharedSender, body: 'STOP', ...overrides });
 }
 
-function twilioHeaders(params: Record<string, string>) {
-  const url = new URL('/v1/crm/webhooks/inbound/twilio', env.PUBLIC_API_URL).toString();
+function twilioHeaders(params: Record<string, string>, path = '/v1/crm/webhooks/inbound/twilio') {
+  const url = new URL(path, env.PUBLIC_API_URL).toString();
   const signed = Object.keys(params).sort().reduce((value, key) => `${value}${key}${params[key]}`, url);
   return {
     'content-type': 'application/x-www-form-urlencoded',
@@ -145,6 +145,47 @@ describe('signed inbound STOP webhook', () => {
     Object.assign(env, { TWILIO_ACCOUNT_SID: 'mock_crm', TWILIO_AUTH_TOKEN: 'mock_token', PUBLIC_API_URL: 'http://localhost:3001' });
   });
 
+  it('binds native Twilio delivery callbacks to exact URL/form/account/message and audits replay collisions', async () => {
+    Object.assign(env, { TWILIO_ACCOUNT_SID: twilioAccountSid, TWILIO_AUTH_TOKEN: twilioAuthToken, PUBLIC_API_URL: 'https://api.synthetic.carecommand.test' });
+    const patient = await fixtureDb.patient.findFirstOrThrow({ where: { tenantId, phone: sharedSender } });
+    const campaign = await fixtureDb.campaign.create({ data: { tenantId, name: 'Native callback', goal: 'synthetic', channels: [] } });
+    const messageSid = `SM${randomUUID().replaceAll('-', '').slice(0, 32)}`;
+    const delivery = await fixtureDb.campaignDelivery.create({ data: {
+      tenantId, campaignId: campaign.id, patientId: patient.id, channel: 'sms', status: 'pending', provider: 'twilio',
+      destinationHash: campaignDestinationHash(sharedSender, 'sms'), providerMessageId: messageSid,
+    } });
+    const intent = await fixtureDb.campaignProviderIntent.create({ data: {
+      tenantId, campaignDeliveryId: delivery.id, patientId: patient.id, channel: 'sms',
+      destinationHash: campaignDestinationHash(sharedSender, 'sms'), purpose: 'care_operations',
+      contentHash: '9'.repeat(64), idempotencyKey: `native-callback-${randomUUID()}`, provider: 'twilio',
+    } });
+    await fixtureDb.campaignProviderIntent.update({ where: { id: intent.id }, data: {
+      state: 'SUBMITTED', resultStatus: 'pending', providerMessageId: messageSid, submittedAt: new Date(),
+    } });
+    const params = { AccountSid: twilioAccountSid, MessageSid: messageSid, MessageStatus: 'delivered' };
+    const payload = new URLSearchParams(params).toString();
+    expect((await app.inject({
+      method: 'POST', url: '/v1/crm/webhooks/delivery/twilio', headers: twilioHeaders(params), payload,
+    })).statusCode).toBe(401);
+    const path = '/v1/crm/webhooks/delivery/twilio';
+    const first = await app.inject({ method: 'POST', url: path, headers: twilioHeaders(params, path), payload });
+    const replay = await app.inject({ method: 'POST', url: path, headers: twilioHeaders(params, path), payload });
+    expect(first.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ duplicate: true, matched: true });
+    const altered = { ...params, ErrorCode: '99999' };
+    const collision = await app.inject({
+      method: 'POST', url: path, headers: twilioHeaders(altered, path), payload: new URLSearchParams(altered).toString(),
+    });
+    expect(collision.statusCode).toBe(409);
+    expect(await fixtureDb.campaignDeliveryCallbackEvent.count({ where: {
+      tenantId, campaignDeliveryId: delivery.id, provider: 'twilio', providerAccountId: twilioAccountSid,
+    } })).toBe(1);
+    expect(await fixtureDb.auditEvent.count({ where: {
+      tenantId, action: 'campaign.delivery.callback_collision_rejected', resourceId: delivery.id,
+    } })).toBe(1);
+    Object.assign(env, { TWILIO_ACCOUNT_SID: 'mock_crm', TWILIO_AUTH_TOKEN: 'mock_token', PUBLIC_API_URL: 'http://localhost:3001' });
+  });
+
   it('rejects missing, altered, and stale signatures before tenant resolution', async () => {
     const raw = inboundBody();
     const missing = await app.inject({ method: 'POST', url: inboundWebhookUrl, headers: { 'content-type': 'application/json' }, payload: raw });
@@ -235,7 +276,7 @@ describe('signed inbound STOP webhook', () => {
     const campaign = await fixtureDb.campaign.create({ data: { tenantId, name: 'Callback atomicity', goal: 'synthetic', channels: [] } });
     const providerMessageId = `SM${randomUUID().replaceAll('-', '').slice(0, 32)}`;
     const delivery = await fixtureDb.campaignDelivery.create({ data: {
-      tenantId, campaignId: campaign.id, patientId: patient.id, channel: 'sms', status: 'pending',
+      tenantId, campaignId: campaign.id, patientId: patient.id, channel: 'sms', status: 'pending', provider: 'twilio',
       destinationHash: campaignDestinationHash(sharedSender, 'sms'), providerMessageId,
     } });
     const intent = await fixtureDb.campaignProviderIntent.create({ data: {
@@ -266,7 +307,7 @@ describe('signed inbound STOP webhook', () => {
       expect(rejected.statusCode).toBe(500);
       expect((await fixtureDb.campaignDelivery.findUniqueOrThrow({ where: { id: delivery.id } })).status).toBe('pending');
       expect((await fixtureDb.campaignProviderIntent.findUniqueOrThrow({ where: { id: intent.id } })).resultStatus).toBe('pending');
-      expect(await fixtureDb.idempotencyKey.count({ where: { scope: 'campaign.delivery.webhook', key: eventId } })).toBe(0);
+      expect(await fixtureDb.campaignDeliveryCallbackEvent.count({ where: { providerEventId: eventId } })).toBe(0);
     } finally {
       await fixtureDb.$executeRawUnsafe(`
         DROP TRIGGER crm_test_reject_delivery_audit ON "AuditEvent";
@@ -322,9 +363,11 @@ describe('signed inbound STOP webhook', () => {
       tenantId, action: 'campaign.delivery.sent', resource: 'campaignDelivery', resourceId: delivery.id,
       metadata: { equals: { providerStatusCode: 'sent' } },
     } })).toBe(1);
-    expect(await fixtureDb.idempotencyKey.findUniqueOrThrow({
-      where: { scope_key: { scope: 'campaign.delivery.webhook', key: eventId } },
-    })).toMatchObject({ tenantId, resultId: delivery.id });
+    expect(await fixtureDb.campaignDeliveryCallbackEvent.findUniqueOrThrow({
+      where: { provider_providerAccountId_providerEventId: {
+        provider: 'twilio', providerAccountId: env.TWILIO_ACCOUNT_SID!, providerEventId: eventId,
+      } },
+    })).toMatchObject({ tenantId, campaignDeliveryId: delivery.id, providerMessageId });
 
     const replay = await app.inject({
       method: 'POST', url: '/v1/crm/webhooks/delivery', headers: deliveryHeaders, payload: raw,

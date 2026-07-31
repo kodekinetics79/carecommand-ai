@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { TENANT_INTEGRITY_MANIFEST } from '../modules/platform/prismaDriftGuard';
 
 const ACK = 'CREATE_DROP_LOCAL_RELEASE_TEST_DATABASES';
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
@@ -119,7 +120,9 @@ async function main(): Promise<void> {
     if (JSON.stringify(after) !== JSON.stringify(before)) {
       throw new Error(`Backup/restore snapshot mismatch: ${JSON.stringify({ before, after })}`);
     }
-    if (before.forced_rls_tables !== 119 || before.tenant_integrity_fks !== 120) {
+    if (before.migrations !== TENANT_INTEGRITY_MANIFEST.releaseMigrations
+      || before.forced_rls_tables !== TENANT_INTEGRITY_MANIFEST.forcedRlsTables
+      || before.tenant_integrity_fks !== TENANT_INTEGRITY_MANIFEST.compositeForeignKeys) {
       throw new Error(`Restored security manifest mismatch: ${JSON.stringify(before)}`);
     }
     console.log(`Release database lifecycle PASS: ${JSON.stringify(after)}`);

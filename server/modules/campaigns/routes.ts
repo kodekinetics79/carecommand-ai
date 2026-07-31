@@ -471,22 +471,27 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     return mapCampaign(row);
   });
 
-  // ----- Delete (hard-remove a campaign + its delivery rows cascade) -------
+  // ----- Delete an evidence-free draft only -------------------------------
   app.delete('/campaigns/:id', { preHandler: launchRoles }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     await runWithTenantContext(request.auth.tenantId, async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
       const c = await tx.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!c) throw app.httpErrors.notFound('Campaign not found');
-      if (!['DRAFT', 'CANCELLED'].includes(c.status)) throw app.httpErrors.conflict('Campaign must be cancelled before deletion');
+      if (c.status !== 'DRAFT') throw app.httpErrors.conflict('Only an evidence-free draft campaign can be deleted');
+      const [deliveryEvidence, legacyApprovalEvidence] = await Promise.all([
+        tx.campaignDelivery.count({ where: { tenantId: request.auth.tenantId, campaignId: id } }),
+        tx.campaignLegacyApprovalSnapshot.count({ where: { tenantId: request.auth.tenantId, campaignId: id } }),
+      ]);
+      if (deliveryEvidence > 0 || legacyApprovalEvidence > 0) {
+        throw app.httpErrors.conflict('Campaign evidence is immutable; cancel the campaign instead');
+      }
       await tx.auditEvent.create({ data: {
         tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
         action: 'campaign.deleted', resource: 'campaign', resourceId: id,
         requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
         metadata: { campaignType: c.campaignType, status: c.status },
       } });
-      // CampaignDelivery has onDelete: Cascade, so deliveries are removed in
-      // the same transaction as the durable deletion evidence.
       await tx.campaign.delete({ where: { id } });
     });
     return reply.code(204).send();
@@ -564,7 +569,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     });
 
     const conflict = result.failureReason === 'idempotency_conflict';
-    return reply.code(result.status === 'suppressed' || conflict ? 409 : result.ok ? 200 : 502).send({
+    return reply.code(result.status === 'suppressed' || conflict ? 409 : result.status === 'pending' ? 202 : result.ok ? 200 : 502).send({
       status: result.status, channel, destinationMasked: maskDestination(destination),
       mode: result.mode, providerMessageId: result.providerMessageId ?? null, failureReason: result.failureReason ?? null,
     });
@@ -709,11 +714,12 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       if (granting && input.captureMethod === 'import_verified' && !['OWNER', 'ADMIN'].includes(request.auth.role)) {
         throw app.httpErrors.forbidden('Verified consent imports require OWNER or ADMIN review');
       }
-      const occurredAt = input.occurredAt ?? new Date();
-      if (occurredAt > new Date(Date.now() + 5 * 60_000) || (input.expiresAt && input.expiresAt <= occurredAt)) {
-        throw app.httpErrors.badRequest('Marketing evidence timestamps are invalid');
-      }
       const result = await runWithTenantContext(request.auth.tenantId, async tx => {
+        const [{ databaseNow }] = await tx.$queryRaw<Array<{ databaseNow: Date }>>`SELECT clock_timestamp() AS "databaseNow"`;
+        const occurredAt = input.occurredAt ?? databaseNow;
+        if (occurredAt > databaseNow || (input.expiresAt && input.expiresAt <= occurredAt)) {
+          throw app.httpErrors.badRequest('Marketing evidence timestamps are invalid');
+        }
         const identity = await lockIdentitySuppressionBoundary(tx, request.auth.tenantId, input, input.channel);
         if (!identity.exists) throw app.httpErrors.notFound('Consent identity not found in this tenant');
         const evidence = await tx.campaignConsentEvidenceEvent.create({ data: {
@@ -773,11 +779,12 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     if (input.captureMethod === 'import_verified' && !['OWNER', 'ADMIN'].includes(request.auth.role)) {
       throw app.httpErrors.forbidden('Verified consent imports require OWNER or ADMIN review');
     }
-    const occurredAt = input.occurredAt ?? new Date();
-    if (occurredAt > new Date(Date.now() + 5 * 60_000) || (input.expiresAt && input.expiresAt <= occurredAt)) {
-      throw app.httpErrors.badRequest('Voice evidence timestamps are invalid');
-    }
     const result = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const [{ databaseNow }] = await tx.$queryRaw<Array<{ databaseNow: Date }>>`SELECT clock_timestamp() AS "databaseNow"`;
+      const occurredAt = input.occurredAt ?? databaseNow;
+      if (occurredAt > databaseNow || (input.expiresAt && input.expiresAt <= occurredAt)) {
+        throw app.httpErrors.badRequest('Voice evidence timestamps are invalid');
+      }
       const identity = await lockIdentitySuppressionBoundary(tx, request.auth.tenantId, input, 'voice');
       if (!identity.exists) throw app.httpErrors.notFound('Consent identity not found in this tenant');
       const voiceEvent = await tx.receptionistVoiceConsentEvent.create({ data: {
@@ -866,11 +873,11 @@ function verifyCampaignInboundSignature(rawBody: Buffer | undefined, timestampHe
   return actualBuffer.length === expectedBuffer.length && timingSafeEqual(actualBuffer, expectedBuffer);
 }
 
-function verifyTwilioSignature(params: Record<string, string>, signatureHeader: string | undefined): boolean {
+function verifyTwilioSignature(path: string, params: Record<string, string>, signatureHeader: string | undefined): boolean {
   if (!signatureHeader || !env.TWILIO_AUTH_TOKEN || !env.PUBLIC_API_URL) return false;
-  const webhookUrl = new URL('/v1/crm/webhooks/inbound/twilio', env.PUBLIC_API_URL).toString();
+  const webhookUrl = new URL(path, env.PUBLIC_API_URL.trim()).toString();
   const signed = Object.keys(params).sort().reduce((value, key) => `${value}${key}${params[key]}`, webhookUrl);
-  const expected = createHmac('sha1', env.TWILIO_AUTH_TOKEN).update(signed).digest('base64');
+  const expected = createHmac('sha1', env.TWILIO_AUTH_TOKEN.trim()).update(signed).digest('base64');
   const expectedBuffer = Buffer.from(expected);
   const actualBuffer = Buffer.from(signatureHeader);
   return expectedBuffer.length === actualBuffer.length && timingSafeEqual(expectedBuffer, actualBuffer);
@@ -914,11 +921,11 @@ export const crmWebhookRoutes: FastifyPluginAsync = async app => {
     }).passthrough().safeParse(request.body ?? {});
     const signatureRaw = request.headers['x-twilio-signature'];
     const signature = Array.isArray(signatureRaw) ? signatureRaw[0] : signatureRaw;
-    if (!fields.success || !verifyTwilioSignature(request.body as Record<string, string>, signature)) {
+    if (!fields.success || !verifyTwilioSignature('/v1/crm/webhooks/inbound/twilio', request.body as Record<string, string>, signature)) {
       request.log.warn({ ip: request.ip }, 'Twilio inbound webhook signature verification failed');
       return reply.code(401).send({ error: 'INVALID_TWILIO_SIGNATURE' });
     }
-    if (!env.TWILIO_ACCOUNT_SID || fields.data.AccountSid !== env.TWILIO_ACCOUNT_SID) {
+    if (!env.TWILIO_ACCOUNT_SID || fields.data.AccountSid !== env.TWILIO_ACCOUNT_SID.trim()) {
       return reply.code(401).send({ error: 'TWILIO_ACCOUNT_MISMATCH' });
     }
     const inboundDestination = toE164(fields.data.To);
@@ -994,6 +1001,81 @@ export const crmWebhookRoutes: FastifyPluginAsync = async app => {
     }
   });
 
+  // Native Twilio status callback.  Signature validation uses the exact
+  // configured public URL and complete form payload; Host/X-Forwarded headers
+  // never influence authentication.
+  app.post('/webhooks/delivery/twilio', async (request, reply) => {
+    const fields = z.object({
+      AccountSid: z.string().regex(/^AC[a-zA-Z0-9]{16,64}$/),
+      MessageSid: z.string().regex(/^SM[a-zA-Z0-9]{16,64}$/),
+      MessageStatus: z.string().trim().min(1).max(80),
+    }).passthrough().safeParse(request.body ?? {});
+    const signatureRaw = request.headers['x-twilio-signature'];
+    const signature = Array.isArray(signatureRaw) ? signatureRaw[0] : signatureRaw;
+    if (!fields.success || !verifyTwilioSignature('/v1/crm/webhooks/delivery/twilio', request.body as Record<string, string>, signature)) {
+      request.log.warn({ ip: request.ip }, 'Twilio delivery callback signature verification failed');
+      return reply.code(401).send({ error: 'INVALID_TWILIO_SIGNATURE' });
+    }
+    if (!env.TWILIO_ACCOUNT_SID || fields.data.AccountSid !== env.TWILIO_ACCOUNT_SID.trim()) {
+      return reply.code(401).send({ error: 'TWILIO_ACCOUNT_MISMATCH' });
+    }
+    const resolved = await resolveIngressTenant('campaign_provider_message', fields.data.MessageSid);
+    if (!resolved) return reply.code(200).send({ received: true, matched: false });
+    enterTenantContext({ tenantId: resolved.tenantId, actorId: `webhook:twilio-delivery:${resolved.resourceId}`, actorRole: 'WEBHOOK', source: 'webhook', requestId: request.id });
+    const statusCode = fields.data.MessageStatus.toLowerCase();
+    const mapped = ['delivered', 'sent'].includes(statusCode) ? 'sent'
+      : ['failed', 'undelivered'].includes(statusCode) ? 'failed' : null;
+    try {
+      const callback = await runWithTenantContext(resolved.tenantId, async tx => {
+        const delivery = await tx.campaignDelivery.findFirst({ where: {
+          id: resolved.resourceId, tenantId: resolved.tenantId,
+          provider: 'twilio', providerMessageId: fields.data.MessageSid,
+          providerIntents: { some: { provider: 'twilio', providerMessageId: fields.data.MessageSid, state: 'SUBMITTED' } },
+        } });
+        if (!delivery) return { duplicate: false, matched: false };
+        const providerEventId = `${fields.data.MessageSid}:${statusCode}`;
+        const payloadHash = hashInboundPayload(request.rawBody!);
+        const claims = await tx.$queryRaw<Array<{ result: string }>>`
+          SELECT app_claim_campaign_delivery_callback(
+            ${resolved.tenantId}::uuid,${delivery.id}::uuid,'twilio'::text,
+            ${fields.data.AccountSid}::text,${providerEventId}::text,
+            ${fields.data.MessageSid}::text,${payloadHash}::text,${statusCode}::text
+          ) AS result`;
+        if (claims[0]?.result === 'collision') return { collision: true, duplicate: false, matched: false };
+        if (claims[0]?.result === 'duplicate') return { collision: false, duplicate: true, matched: true };
+        if (claims[0]?.result !== 'claimed') return { collision: false, duplicate: false, matched: false };
+        const completedAt = new Date();
+        if (mapped && ['pending', 'setup_required'].includes(delivery.status)) {
+          await tx.campaignDelivery.update({ where: { id: delivery.id }, data: {
+            status: mapped, failureReason: mapped === 'failed' ? 'provider_delivery_failed' : null,
+            sentAt: mapped === 'sent' ? completedAt : null,
+          } });
+          await tx.campaignProviderIntent.updateMany({ where: {
+            tenantId: resolved.tenantId, campaignDeliveryId: delivery.id,
+            provider: 'twilio', providerMessageId: fields.data.MessageSid, state: 'SUBMITTED', completedAt: null,
+          }, data: {
+            resultStatus: mapped, failureReason: mapped === 'failed' ? 'provider_delivery_failed' : null, completedAt,
+          } });
+        }
+        await tx.auditEvent.create({ data: {
+          tenantId: resolved.tenantId, action: mapped ? `campaign.delivery.${mapped}` : 'campaign.delivery.callback_received',
+          resource: 'campaignDeliveryCallbackEvent', resourceId: delivery.id,
+          requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+          metadata: { provider: 'twilio', providerStatusCode: statusCode },
+        } });
+        return { collision: false, duplicate: false, matched: true };
+      });
+      if (callback.collision) return reply.code(409).send({ error: 'CALLBACK_BINDING_COLLISION' });
+      return reply.code(200).send({ received: true, ...callback });
+    } catch (error) {
+      if (error instanceof Error && (error.message === 'campaign_callback_binding_collision' || 'code' in error && error.code === 'P2002')) {
+        request.log.warn({ ip: request.ip }, 'Twilio delivery callback binding collision rejected');
+        return reply.code(409).send({ error: 'CALLBACK_BINDING_COLLISION' });
+      }
+      throw error;
+    }
+  });
+
   app.post('/webhooks/delivery', async (request, reply) => {
     // No provider integrated → acknowledge without mutating any state.
     if (!env.CAMPAIGN_WEBHOOK_SECRET) {
@@ -1020,19 +1102,24 @@ export const crmWebhookRoutes: FastifyPluginAsync = async app => {
     const s = event.data.status.toLowerCase();
     const mapped = ['delivered', 'sent'].includes(s) ? 'sent' : ['failed', 'undelivered', 'bounced'].includes(s) ? 'failed' : null;
     const callback = await runWithTenantContext(resolved.tenantId, async tx => {
-      const scope = 'campaign.delivery.webhook';
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${scope}:${event.data.eventId}`}, 0))`;
-      const prior = await tx.idempotencyKey.findUnique({ where: { scope_key: { scope, key: event.data.eventId } } });
-      if (prior?.resultId) return { duplicate: true, matched: prior.resultId !== 'unmatched' };
-      if (!prior) await tx.idempotencyKey.create({ data: { scope, key: event.data.eventId, tenantId: resolved.tenantId } });
-
       const delivery = await tx.campaignDelivery.findFirst({ where: {
         id: resolved.resourceId, tenantId: resolved.tenantId, providerMessageId: event.data.providerMessageId,
       } });
-      if (!delivery) {
-        await tx.idempotencyKey.update({ where: { scope_key: { scope, key: event.data.eventId } }, data: { resultId: 'unmatched' } });
-        return { duplicate: false, matched: false };
-      }
+      if (!delivery?.provider) return { collision: false, duplicate: false, matched: false };
+      const providerAccountId = delivery.provider === 'twilio'
+        ? env.TWILIO_ACCOUNT_SID?.trim()
+        : createHmac('sha256', env.CAMPAIGN_WEBHOOK_SECRET!).update(`campaign-gateway:${delivery.provider}`).digest('hex');
+      if (!providerAccountId) return { collision: false, duplicate: false, matched: false };
+      const payloadHash = hashInboundPayload(request.rawBody!);
+      const claims = await tx.$queryRaw<Array<{ result: string }>>`
+        SELECT app_claim_campaign_delivery_callback(
+          ${resolved.tenantId}::uuid,${delivery.id}::uuid,${delivery.provider}::text,
+          ${providerAccountId}::text,${event.data.eventId}::text,
+          ${event.data.providerMessageId}::text,${payloadHash}::text,${s}::text
+        ) AS result`;
+      if (claims[0]?.result === 'collision') return { collision: true, duplicate: false, matched: false };
+      if (claims[0]?.result === 'duplicate') return { collision: false, duplicate: true, matched: true };
+      if (claims[0]?.result !== 'claimed') return { collision: false, duplicate: false, matched: false };
 
       // Delivery mutation, intent completion evidence, callback claim, and
       // mandatory AuditEvent share one transaction. Audit failure rolls all of
@@ -1060,12 +1147,9 @@ export const crmWebhookRoutes: FastifyPluginAsync = async app => {
           metadata: { providerStatusCode: mapped },
         } });
       }
-      await tx.idempotencyKey.update({
-        where: { scope_key: { scope, key: event.data.eventId } },
-        data: { resultId: delivery.id },
-      });
-      return { duplicate: false, matched: true };
+      return { collision: false, duplicate: false, matched: true };
     });
+    if (callback.collision) return reply.code(409).send({ error: 'CALLBACK_BINDING_COLLISION' });
     return reply.code(200).send({ received: true, ...callback });
   });
 };

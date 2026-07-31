@@ -6,6 +6,10 @@ import type { PrismaClient } from '../../generated/prisma/client';
  * tenant-consistency FK on the same relation without a destructive rewrite.
  */
 export const TENANT_INTEGRITY_MANIFEST = Object.freeze({
+  // Release-catalog invariants. Update only with an additive migration and its
+  // corresponding RLS/restore verification.
+  releaseMigrations: 87,
+  forcedRlsTables: 131,
   compositeForeignKeys: 123,
   childSupportingIndexes: 123,
   parentUniqueIndexes: 31,

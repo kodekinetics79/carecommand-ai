@@ -21,6 +21,17 @@ const TENANT_COLUMN_EXEMPTIONS = new Set(['PlatformAuditEvent']);
 const APPEND_ONLY_TABLES = new Set([
   'AuditEvent', 'NotificationDeliveryAttempt',
   'ReceptionistVoiceConsentEvent', 'ReceptionistOutboundProviderIntent',
+  'CampaignConsentEvidenceEvent', 'CampaignInboundEvent',
+]);
+const READ_ONLY_EVIDENCE_TABLES = new Set([
+  'CampaignLegacyIntegrityEvent',
+  'CampaignLegacyApprovalSnapshot',
+  'CampaignDeliveryCallbackEvent',
+]);
+const MUTABLE_NO_DELETE_TABLES = new Set([
+  'CampaignDestinationSuppression',
+  'CampaignProviderIngressMapping',
+  'CampaignProviderIntent',
 ]);
 const FUNCTION_ONLY_TABLES = new Set(['ReceptionistOutboundProviderSubmission']);
 
@@ -93,8 +104,12 @@ describe('RLS catalog guard — every tenant-owned model is deny-by-default', ()
       const policies = byTable.get(table) ?? [];
       const expectedCommands = FUNCTION_ONLY_TABLES.has(table)
         ? []
+        : READ_ONLY_EVIDENCE_TABLES.has(table)
+        ? ['SELECT']
         : APPEND_ONLY_TABLES.has(table)
         ? ['INSERT', 'SELECT']
+        : MUTABLE_NO_DELETE_TABLES.has(table)
+        ? ['INSERT', 'SELECT', 'UPDATE']
         : ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
       const commands = policies.map(policy => policy.command).sort();
       if (JSON.stringify(commands) !== JSON.stringify(expectedCommands)) {

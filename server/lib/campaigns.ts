@@ -75,6 +75,24 @@ export async function campaignTenantTimezoneTx(tx: Prisma.TransactionClient, ten
   return zones.length === 1 && campaignLocalMinute(at, zones[0]!) !== null ? zones[0]! : null;
 }
 
+export async function campaignIdentityTimezoneTx(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  identity: { patientId?: string | null; leadId?: string | null },
+  at: Date,
+): Promise<string | null> {
+  let branch: { timezone: string; active: boolean } | null | undefined;
+  if (identity.patientId) {
+    const patient = await tx.patient.findFirst({ where: { tenantId, id: identity.patientId }, select: { branch: { select: { timezone: true, active: true } } } });
+    branch = patient?.branch;
+  } else if (identity.leadId) {
+    const lead = await tx.lead.findFirst({ where: { tenantId, id: identity.leadId }, select: { patient: { select: { branch: { select: { timezone: true, active: true } } } } } });
+    branch = lead?.patient?.branch;
+  }
+  if (branch?.active && campaignLocalMinute(at, branch.timezone) !== null) return branch.timezone;
+  return campaignTenantTimezoneTx(tx, tenantId, at);
+}
+
 export type CampaignApprovalContent = {
   campaignType: string | null;
   audienceType: string | null;
@@ -164,7 +182,9 @@ export function channelStatus(channel: CommChannel): ChannelStatus {
     return { channel, provider: 'unsupported', configured: false, mock: false, setupRequired: true, missing: [] };
   }
   if (channel === 'sms') {
-    const missing = ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER'].filter(k => !env[k as keyof typeof env]);
+    const missing = ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER', 'PUBLIC_API_URL']
+      .filter(k => !String(env[k as keyof typeof env] ?? '').trim());
+    if (env.TWILIO_FROM_NUMBER && !isValidE164(env.TWILIO_FROM_NUMBER.trim())) missing.push('TWILIO_FROM_NUMBER');
     const configured = missing.length === 0;
     return { channel, provider: 'twilio', configured, mock: (env.TWILIO_ACCOUNT_SID ?? '').startsWith('mock'), setupRequired: !configured, missing };
   }
@@ -173,7 +193,8 @@ export function channelStatus(channel: CommChannel): ChannelStatus {
     return { channel, provider: 'email_http', configured: status.configured, mock: status.mock, setupRequired: !status.configured, missing: status.missing };
   }
   // voice reuses the Retell receptionist configuration.
-  const missing = ['RETELL_API_KEY', 'RETELL_FROM_NUMBER'].filter(k => !env[k as keyof typeof env]);
+  const missing = ['RETELL_API_KEY', 'RETELL_FROM_NUMBER'].filter(k => !String(env[k as keyof typeof env] ?? '').trim());
+  if (env.RETELL_FROM_NUMBER && !isValidE164(env.RETELL_FROM_NUMBER.trim())) missing.push('RETELL_FROM_NUMBER');
   const configured = missing.length === 0;
   return { channel, provider: 'retell', configured, mock: (env.RETELL_API_KEY ?? '').startsWith('mock'), setupRequired: !configured, missing };
 }
@@ -295,7 +316,18 @@ export function isValidE164(phone: string): boolean {
 }
 
 export function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((email ?? '').trim());
+  const value = (email ?? '').trim();
+  if (value.length > 254 || /\s/.test(value)) return false;
+  const at = value.lastIndexOf('@');
+  if (at <= 0 || at !== value.indexOf('@')) return false;
+  const local = value.slice(0, at);
+  const domain = value.slice(at + 1).toLowerCase();
+  if (local.length > 64 || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  if (!/^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+$/.test(local)) return false;
+  if (domain.length > 253 || domain.endsWith('.') || !domain.includes('.')) return false;
+  const labels = domain.split('.');
+  return labels.every(label => label.length > 0 && label.length <= 63
+    && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
 }
 
 export function canonicalCampaignDestination(destination: string, channel: CommChannel): string {
@@ -371,12 +403,13 @@ export async function isSuppressedInTransaction(
   channel: CommChannel,
   purpose: CommunicationPurpose,
 ): Promise<boolean> {
+  const [{ databaseNow }] = await tx.$queryRaw<Array<{ databaseNow: Date }>>`SELECT clock_timestamp() AS "databaseNow"`;
   const where = { tenantId, patientId: target.patientId ?? null, leadId: target.leadId ?? null };
   const destinationHash = target.destination ? campaignDestinationHash(target.destination, channel) : null;
   const destinationChannels = channel === 'sms' || channel === 'whatsapp' ? ['sms', 'whatsapp'] : [channel];
   const identityGatesApply = purpose !== 'portal_authentication';
   const [optedOut, suppressed, destinationSuppressed] = await Promise.all([
-    identityGatesApply ? tx.communicationConsent.count({ where: { ...where, channel, status: 'opted_out' } }) : Promise.resolve(0),
+    identityGatesApply ? tx.communicationConsent.count({ where: { ...where, channel, status: 'opted_out', capturedAt: { lte: databaseNow } } }) : Promise.resolve(0),
     identityGatesApply ? tx.campaignSuppression.count({ where: { ...where, channel, active: true } }) : Promise.resolve(0),
     destinationHash
       ? tx.campaignDestinationSuppression.count({ where: { tenantId, destinationHash, channel: { in: destinationChannels }, active: true } })
@@ -390,16 +423,16 @@ export async function isSuppressedInTransaction(
     const evidence = await tx.campaignConsentEvidenceEvent.findFirst({
       where: {
         tenantId, patientId: target.patientId ?? null, leadId: target.leadId ?? null,
-        channel, purpose: 'MARKETING',
+        channel, purpose: 'MARKETING', occurredAt: { lte: databaseNow },
       },
-      orderBy: [{ occurredAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+      orderBy: [{ occurredAt: 'desc' }, { granted: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
     });
     const evidenceComplete = evidence?.granted === true
       && Boolean(evidence.policyVersion && evidence.disclosureTextHash?.match(/^[0-9a-f]{64}$/)
         && evidence.evidenceReference && evidence.jurisdiction)
       && ((evidence.captureMethod === 'written' && evidence.source === 'patient_written')
         || (evidence.captureMethod === 'import_verified' && evidence.source === 'verified_import'))
-      && (!evidence.expiresAt || evidence.expiresAt > new Date());
+      && (!evidence.expiresAt || evidence.expiresAt > databaseNow);
     if (!evidence || !evidenceComplete) return true;
 
     // A legacy revocation captured after the retained written/import evidence
@@ -496,10 +529,17 @@ export async function buildAudience(tenantId: string, audienceType: AudienceType
       }
       case 'insurance_update_request': {
         // Patient-facing "please update your insurance" — uses ineligible checks.
-        const vers = await tx.eligibilityVerification.findMany({ where: { tenantId, coverageActive: false }, select: { patientId: true, patient: { select: { firstName: true, lastName: true, email: true, phone: true } } }, orderBy: { checkedAt: 'desc' }, take: 500 });
-        const seen = new Set<string>();
+        const vers = await tx.eligibilityVerification.findMany({
+          where: { tenantId },
+          select: { patientId: true, coverageActive: true, patient: { select: { firstName: true, lastName: true, email: true, phone: true } } },
+          orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }],
+          distinct: ['patientId'], take: 500,
+        });
         const out: AudienceCandidate[] = [];
-        for (const v of vers) { if (seen.has(v.patientId)) continue; seen.add(v.patientId); out.push({ patientId: v.patientId, leadId: null, name: `${v.patient.firstName} ${v.patient.lastName}`, email: v.patient.email, phone: v.patient.phone, reason: 'Insurance needs update' }); }
+        for (const v of vers) {
+          if (v.coverageActive !== false) continue;
+          out.push({ patientId: v.patientId, leadId: null, name: `${v.patient.firstName} ${v.patient.lastName}`, email: v.patient.email, phone: v.patient.phone, reason: 'Insurance needs update' });
+        }
         return out;
       }
       case 'appointment_request_followup': {

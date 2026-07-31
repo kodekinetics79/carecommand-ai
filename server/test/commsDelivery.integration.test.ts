@@ -238,14 +238,14 @@ describe('commsProvider.sendMessage — truthful delivery', () => {
     expect(stubHits).toBe(before); // provider never contacted
   });
 
-  it('provider network failure → failed with a failureReason (same catch path as an 8s timeout)', async () => {
+  it('provider network failure remains pending for manual reconciliation (no unsafe automatic retry)', async () => {
     const t = await makeTenant();
     setLiveCreds();
     (env as typeof env).TWILIO_BASE_URL = 'http://127.0.0.1:1'; // nothing listening → connection refused
     const res = await sendMessage('sms', '+15551230003', 'S', 'B', `k-${randomUUID()}`, { tenantId: t.id });
-    expect(res.status).toBe('failed');
-    expect(res.mode).toBe('live');
-    expect(typeof res.failureReason).toBe('string');
+    expect(res.status).toBe('pending');
+    expect(res.mode).toBe('configured_pending_provider');
+    expect(res.failureReason).toBe('twilio_network_outcome_ambiguous_manual_reconcile');
     (env as typeof env).TWILIO_BASE_URL = twilioBase;
   });
 

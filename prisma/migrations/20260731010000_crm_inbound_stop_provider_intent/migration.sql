@@ -193,6 +193,55 @@ CREATE UNIQUE INDEX "CampaignLegacyIntegrityEvent_tenantId_id_key"
 CREATE INDEX "CampaignLegacyIntegrityEvent_tenant_issue_idx"
   ON "CampaignLegacyIntegrityEvent"("tenantId","issueCode","observedAt" DESC);
 
+-- Preserve the exact legacy human-approval evidence before the fail-closed
+-- reset below.  The snapshot intentionally has no Campaign FK: a historical
+-- approval remains readable even if an evidence-free draft is later removed.
+CREATE TABLE "CampaignLegacyApprovalSnapshot" (
+  "id" UUID NOT NULL,
+  "tenantId" UUID NOT NULL,
+  "campaignId" UUID NOT NULL,
+  "priorStatus" TEXT NOT NULL,
+  "priorApprovedByUserId" UUID,
+  "priorApprovedAt" TIMESTAMP(3),
+  "contentSnapshotHash" TEXT NOT NULL,
+  "capturedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "CampaignLegacyApprovalSnapshot_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "CampaignLegacyApprovalSnapshot_bounded_check" CHECK (
+    length("priorStatus") BETWEEN 2 AND 40
+    AND "contentSnapshotHash" ~ '^[0-9a-f]{64}$'
+  ),
+  CONSTRAINT "CampaignLegacyApprovalSnapshot_tenant_fkey"
+    FOREIGN KEY ("tenantId") REFERENCES "Tenant"(id) ON DELETE RESTRICT ON UPDATE CASCADE
+);
+CREATE UNIQUE INDEX "CampaignLegacyApprovalSnapshot_campaignId_key"
+  ON "CampaignLegacyApprovalSnapshot"("campaignId");
+CREATE UNIQUE INDEX "CampaignLegacyApprovalSnapshot_tenantId_id_key"
+  ON "CampaignLegacyApprovalSnapshot"("tenantId",id);
+CREATE INDEX "CampaignLegacyApprovalSnapshot_tenant_captured_idx"
+  ON "CampaignLegacyApprovalSnapshot"("tenantId","capturedAt" DESC);
+
+INSERT INTO "CampaignLegacyApprovalSnapshot" (
+  id,"tenantId","campaignId","priorStatus","priorApprovedByUserId","priorApprovedAt","contentSnapshotHash"
+)
+SELECT gen_random_uuid(), "tenantId", id, status::text, "approvedByUserId", "approvedAt",
+  md5(jsonb_build_object(
+    'campaignType',"campaignType", 'audienceType',"audienceType",
+    'campaignChannel',"campaignChannel", 'messageSubject',"messageSubject",
+    'messageTemplate',"messageTemplate", 'scheduledAt',"scheduledAt",
+    'quietHours',"quietHours"
+  )::text)
+  || md5('legacy-campaign-approval:' || jsonb_build_object(
+    'campaignType',"campaignType", 'audienceType',"audienceType",
+    'campaignChannel',"campaignChannel", 'messageSubject',"messageSubject",
+    'messageTemplate',"messageTemplate", 'scheduledAt',"scheduledAt",
+    'quietHours',"quietHours"
+  )::text)
+FROM "Campaign"
+WHERE "campaignType" IS NOT NULL
+  AND ("approvedByUserId" IS NOT NULL OR "approvedAt" IS NOT NULL
+       OR status IN ('SCHEDULED','ACTIVE','PAUSED','COMPLETED','CANCELLED','FAILED'))
+ON CONFLICT ("campaignId") DO NOTHING;
+
 WITH issues AS (
   SELECT "tenantId",'CommunicationConsent'::text AS resource_type,id AS resource_id,
     CASE WHEN num_nonnulls("patientId","leadId")=0 THEN 'identity_missing' ELSE 'identity_ambiguous' END AS issue_code
@@ -463,6 +512,10 @@ CREATE TRIGGER "CampaignLegacyIntegrityEvent_immutable"
 BEFORE UPDATE OR DELETE ON "CampaignLegacyIntegrityEvent"
 FOR EACH ROW EXECUTE FUNCTION app_campaign_legacy_integrity_immutable();
 
+CREATE TRIGGER "CampaignLegacyApprovalSnapshot_immutable"
+BEFORE UPDATE OR DELETE ON "CampaignLegacyApprovalSnapshot"
+FOR EACH ROW EXECUTE FUNCTION app_campaign_legacy_integrity_immutable();
+
 -- New tables are tenant-enforced. The SECURITY DEFINER resolver below is the
 -- sole pre-context read and returns only tenant/resource UUIDs.
 ALTER TABLE "CampaignProviderIngressMapping" ENABLE ROW LEVEL SECURITY;
@@ -475,6 +528,8 @@ ALTER TABLE "CampaignProviderIntent" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "CampaignProviderIntent" FORCE ROW LEVEL SECURITY;
 ALTER TABLE "CampaignLegacyIntegrityEvent" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "CampaignLegacyIntegrityEvent" FORCE ROW LEVEL SECURITY;
+ALTER TABLE "CampaignLegacyApprovalSnapshot" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "CampaignLegacyApprovalSnapshot" FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY "CampaignProviderIngressMapping_select" ON "CampaignProviderIngressMapping" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
 CREATE POLICY "CampaignProviderIngressMapping_insert" ON "CampaignProviderIngressMapping" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
@@ -488,15 +543,15 @@ CREATE POLICY "CampaignProviderIntent_select" ON "CampaignProviderIntent" FOR SE
 CREATE POLICY "CampaignProviderIntent_insert" ON "CampaignProviderIntent" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
 CREATE POLICY "CampaignProviderIntent_update" ON "CampaignProviderIntent" FOR UPDATE TO app_rls USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
 CREATE POLICY "CampaignLegacyIntegrityEvent_select" ON "CampaignLegacyIntegrityEvent" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
-CREATE POLICY "CampaignLegacyIntegrityEvent_insert" ON "CampaignLegacyIntegrityEvent" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignLegacyApprovalSnapshot_select" ON "CampaignLegacyApprovalSnapshot" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
 
-REVOKE ALL ON TABLE "CampaignProviderIngressMapping", "CampaignInboundEvent", "CampaignDestinationSuppression", "CampaignProviderIntent", "CampaignLegacyIntegrityEvent" FROM PUBLIC, app_rls;
+REVOKE ALL ON TABLE "CampaignProviderIngressMapping", "CampaignInboundEvent", "CampaignDestinationSuppression", "CampaignProviderIntent", "CampaignLegacyIntegrityEvent", "CampaignLegacyApprovalSnapshot" FROM PUBLIC, app_rls;
 GRANT SELECT, INSERT, UPDATE ON TABLE "CampaignProviderIngressMapping" TO app_rls;
 GRANT SELECT, INSERT ON TABLE "CampaignInboundEvent" TO app_rls;
 GRANT SELECT, INSERT, UPDATE ON TABLE "CampaignDestinationSuppression" TO app_rls;
 GRANT SELECT, INSERT, UPDATE ON TABLE "CampaignProviderIntent" TO app_rls;
 GRANT SELECT, INSERT, UPDATE ON TABLE "CampaignDelivery" TO app_rls;
-GRANT SELECT, INSERT ON TABLE "CampaignLegacyIntegrityEvent" TO app_rls;
+GRANT SELECT ON TABLE "CampaignLegacyIntegrityEvent", "CampaignLegacyApprovalSnapshot" TO app_rls;
 
 -- Exact active provider-account + destination resolver. lookup_value is a
 -- digest calculated only after the event HMAC has been verified.

@@ -12,6 +12,7 @@ import {
 } from './withDisposableRlsDatabase';
 
 const TARGET = '20260731010000_crm_inbound_stop_provider_intent';
+const HARDENING = '20260731040000_crm_provider_evidence_hardening';
 const MIGRATIONS = join(process.cwd(), 'prisma', 'migrations');
 
 function invariant(value: unknown, message: string): asserts value {
@@ -63,6 +64,10 @@ async function applyTarget(owner: Pool) {
   await owner.query(await readFile(join(MIGRATIONS, TARGET, 'migration.sql'), 'utf8'));
 }
 
+async function applyHardening(owner: Pool) {
+  await owner.query(await readFile(join(MIGRATIONS, HARDENING, 'migration.sql'), 'utf8'));
+}
+
 async function verifyDirtyUpgrade() {
   const resource = await createDatabase(`crm_dirty_${Date.now()}_${randomBytes(3).toString('hex')}`);
   try {
@@ -76,6 +81,8 @@ async function verifyDirtyUpgrade() {
     const patientB = randomUUID();
     const leadA = randomUUID();
     const campaignA = randomUUID();
+    const campaignTerminal = randomUUID();
+    const approver = randomUUID();
     await owner.query(`INSERT INTO "Tenant" (id,name,slug,"updatedAt") VALUES
       ($1,'Dirty A',$2,now()),($3,'Dirty B',$4,now())`,
     [tenantA, `dirty-a-${tenantA.slice(0, 8)}`, tenantB, `dirty-b-${tenantB.slice(0, 8)}`]);
@@ -86,8 +93,12 @@ async function verifyDirtyUpgrade() {
     [patientA, tenantA, branchA, patientB, tenantB, branchB]);
     await owner.query(`INSERT INTO "Lead" (id,"tenantId",name,channel,service,stage,source,"updatedAt")
       VALUES ($1,$2,'Lead A','SMS','General','NEW','synthetic',now())`, [leadA, tenantA]);
-    await owner.query(`INSERT INTO "Campaign" (id,"tenantId",name,goal,status,channels,"campaignType","approvedAt","updatedAt")
-      VALUES ($1,$2,'Legacy approved','synthetic','ACTIVE',ARRAY[]::"Channel"[],'custom',now(),now())`, [campaignA, tenantA]);
+    await owner.query(`INSERT INTO "User" (id,"tenantId",email,"displayName",role,"updatedAt")
+      VALUES ($1,$2,$3,'Legacy Approver','ADMIN',now())`, [approver, tenantA, `approver-${approver.slice(0, 8)}@example.test`]);
+    await owner.query(`INSERT INTO "Campaign" (id,"tenantId",name,goal,status,channels,"campaignType","audienceType","campaignChannel","messageSubject","messageTemplate","approvedByUserId","approvedAt","updatedAt") VALUES
+      ($1,$2,'Legacy approved','synthetic','ACTIVE',ARRAY[]::"Channel"[],'custom','inactive_patients','sms','Subject A','Body A',$3,'2026-01-02T03:04:05Z',now()),
+      ($4,$2,'Legacy terminal','synthetic','COMPLETED',ARRAY[]::"Channel"[],'custom','inactive_patients','sms','Subject B','Body B',$3,'2026-02-03T04:05:06Z',now())`,
+    [campaignA, tenantA, approver, campaignTerminal]);
     await owner.query('ALTER TABLE "CommunicationConsent" DROP CONSTRAINT IF EXISTS "CommunicationConsent_exact_identity_check"');
     await owner.query('DROP INDEX IF EXISTS "CommunicationConsent_tenantId_patientId_leadId_channel_key"');
     await owner.query(`DO $$ DECLARE item record; BEGIN
@@ -125,6 +136,10 @@ async function verifyDirtyUpgrade() {
       UNION ALL SELECT 'CampaignSuppression',count(*)::text FROM "CampaignSuppression"
       UNION ALL SELECT 'CampaignDelivery',count(*)::text FROM "CampaignDelivery"
     `);
+    const approvalsBefore = await owner.query<{ campaignId: string; priorStatus: string; priorApprovedByUserId: string | null; priorApprovedAt: Date | null }>(`
+      SELECT id AS "campaignId",status::text AS "priorStatus","approvedByUserId" AS "priorApprovedByUserId","approvedAt" AS "priorApprovedAt"
+      FROM "Campaign" WHERE id IN ($1,$2)
+    `, [campaignA, campaignTerminal]);
 
     await applyTarget(owner);
 
@@ -144,6 +159,23 @@ async function verifyDirtyUpgrade() {
     );
     invariant(campaign.rows[0]?.status === 'APPROVAL_REQUIRED' && campaign.rows[0]?.approvedAt === null,
       'Legacy approval was not failed closed');
+    const snapshots = await owner.query<{ campaignId: string; priorStatus: string; priorApprovedByUserId: string | null; priorApprovedAt: Date | null; contentSnapshotHash: string }>(`
+      SELECT "campaignId","priorStatus","priorApprovedByUserId","priorApprovedAt","contentSnapshotHash"
+      FROM "CampaignLegacyApprovalSnapshot" WHERE "campaignId" IN ($1,$2) ORDER BY "campaignId"
+    `, [campaignA, campaignTerminal]);
+    invariant(snapshots.rowCount === 2, 'Executable and terminal legacy approvals were not both snapshotted');
+    const activeSnapshot = snapshots.rows.find(row => row.campaignId === campaignA);
+    const terminalSnapshot = snapshots.rows.find(row => row.campaignId === campaignTerminal);
+    const activeBefore = approvalsBefore.rows.find(row => row.campaignId === campaignA);
+    const terminalBefore = approvalsBefore.rows.find(row => row.campaignId === campaignTerminal);
+    invariant(activeSnapshot?.priorStatus === activeBefore?.priorStatus && activeSnapshot?.priorApprovedByUserId === activeBefore?.priorApprovedByUserId
+      && activeSnapshot?.priorApprovedAt?.getTime() === activeBefore?.priorApprovedAt?.getTime(), 'Active approval snapshot fields changed');
+    invariant(terminalSnapshot?.priorStatus === terminalBefore?.priorStatus && terminalSnapshot?.priorApprovedByUserId === terminalBefore?.priorApprovedByUserId
+      && terminalSnapshot?.priorApprovedAt?.getTime() === terminalBefore?.priorApprovedAt?.getTime(), 'Terminal approval snapshot fields changed');
+    invariant(Boolean(activeSnapshot?.contentSnapshotHash.match(/^[0-9a-f]{64}$/))
+      && Boolean(terminalSnapshot?.contentSnapshotHash.match(/^[0-9a-f]{64}$/))
+      && activeSnapshot?.contentSnapshotHash !== terminalSnapshot?.contentSnapshotHash,
+    'Legacy approval content snapshot hashes are not deterministic/bound to content');
     const evidence = await owner.query<{ bad: string }>(`
       SELECT count(*) FILTER (WHERE "evidenceHash" !~ '^[0-9a-f]{64}$')::text bad
       FROM "CampaignLegacyIntegrityEvent"
@@ -154,6 +186,64 @@ async function verifyDirtyUpgrade() {
       await owner.query(`INSERT INTO "CampaignSuppression" ("tenantId",channel,reason,"updatedAt") VALUES ($1,'sms','invalid-new-write',now())`, [tenantA]);
     } catch { rejected = true; }
     invariant(rejected, 'New invalid identity write was not rejected');
+
+    await applyHardening(owner);
+    const deliveryId = randomUUID();
+    const destinationHash = 'a'.repeat(64);
+    const contentHash = 'b'.repeat(64);
+    await owner.query(`INSERT INTO "CampaignDelivery" (id,"tenantId","campaignId","patientId",channel,status,provider,"idempotencyKey","destinationHash","contentHash","updatedAt")
+      VALUES ($1,$2,$3,$4,'sms','pending','twilio','hardening-key',$5,$6,now())`,
+    [deliveryId, tenantA, campaignA, patientA, destinationHash, contentHash]);
+    rejected = false;
+    try {
+      await owner.query(`INSERT INTO "CampaignProviderIntent" (id,"tenantId","campaignDeliveryId","patientId",channel,"destinationHash",purpose,"contentHash","idempotencyKey",provider,state,"resultStatus","completedAt","updatedAt")
+        VALUES (gen_random_uuid(),$1,$2,$3,'sms',$4,'marketing_campaign',$5,'hardening-key','twilio','SUPPRESSED','suppressed',now(),now())`,
+      [tenantA, deliveryId, patientA, destinationHash, contentHash]);
+    } catch { rejected = true; }
+    invariant(rejected, 'Fabricated terminal provider-intent INSERT was accepted');
+    rejected = false;
+    try {
+      await owner.query(`INSERT INTO "CampaignProviderIntent" (id,"tenantId","campaignDeliveryId","patientId",channel,"destinationHash",purpose,"contentHash","idempotencyKey",provider,state,"updatedAt")
+        VALUES (gen_random_uuid(),$1,$2,$3,'sms',$4,'marketing_campaign',$5,'wrong-key','twilio','CLAIMED',now())`,
+      [tenantA, deliveryId, patientA, destinationHash, contentHash]);
+    } catch { rejected = true; }
+    invariant(rejected, 'Mismatched marketing intent binding was accepted');
+    const intent = randomUUID();
+    await owner.query(`INSERT INTO "CampaignProviderIntent" (id,"tenantId","campaignDeliveryId","patientId",channel,"destinationHash",purpose,"contentHash","idempotencyKey",provider,state,"updatedAt")
+      VALUES ($1,$2,$3,$4,'sms',$5,'marketing_campaign',$6,'hardening-key','twilio','CLAIMED',now())`,
+    [intent, tenantA, deliveryId, patientA, destinationHash, contentHash]);
+    await owner.query(`UPDATE "CampaignProviderIntent" SET state='SUBMITTED',"providerMessageId"='SM1234567890123456',"resultStatus"='pending',"submittedAt"=now(),"updatedAt"=now() WHERE id=$1`, [intent]);
+    await owner.query(`UPDATE "CampaignDelivery" SET "providerMessageId"='SM1234567890123456',"updatedAt"=now() WHERE id=$1`, [deliveryId]);
+    const firstClaim = await owner.query<{ result: string }>(`SELECT app_claim_campaign_delivery_callback($1,$2,'twilio','ACtest','evt-1','SM1234567890123456',$3,'delivered') result`,
+      [tenantA, deliveryId, 'c'.repeat(64)]);
+    const duplicateClaim = await owner.query<{ result: string }>(`SELECT app_claim_campaign_delivery_callback($1,$2,'twilio','ACtest','evt-1','SM1234567890123456',$3,'delivered') result`,
+      [tenantA, deliveryId, 'c'.repeat(64)]);
+    const collisionClaim = await owner.query<{ result: string }>(`SELECT app_claim_campaign_delivery_callback($1,$2,'twilio','ACtest','evt-1','SM1234567890123456',$3,'delivered') result`,
+      [tenantA, deliveryId, 'd'.repeat(64)]);
+    invariant(firstClaim.rows[0]?.result === 'claimed' && duplicateClaim.rows[0]?.result === 'duplicate'
+      && collisionClaim.rows[0]?.result === 'collision', 'Callback exact replay/collision claim semantics failed');
+    const collisionAudit = await owner.query<{ count: string }>(`SELECT count(*)::text count FROM "AuditEvent"
+      WHERE "tenantId"=$1 AND action='campaign.delivery.callback_collision_rejected' AND "resourceId"=$2`, [tenantA, deliveryId]);
+    invariant(collisionAudit.rows[0]?.count === '1', 'Rejected callback collision was not durably audited');
+    rejected = false;
+    try { await owner.query(`UPDATE "CampaignProviderIntent" SET "providerMessageId"='SMchanged',"updatedAt"=now() WHERE id=$1`, [intent]); } catch { rejected = true; }
+    invariant(rejected, 'Accepted providerMessageId was mutable');
+    rejected = false;
+    try { await owner.query('DELETE FROM "CampaignDelivery" WHERE id=$1', [deliveryId]); } catch { rejected = true; }
+    invariant(rejected, 'CampaignDelivery evidence was deletable');
+    rejected = false;
+    try { await owner.query('UPDATE "CampaignLegacyApprovalSnapshot" SET "priorStatus"=\'FAILED\' WHERE "campaignId"=$1', [campaignA]); } catch { rejected = true; }
+    invariant(rejected, 'Legacy approval snapshot was mutable');
+    const grants = await owner.query<{ table_name: string; privilege_type: string }>(`
+      SELECT table_name, privilege_type FROM information_schema.role_table_grants
+      WHERE grantee='app_rls' AND table_name IN (
+        'CampaignLegacyIntegrityEvent','CampaignLegacyApprovalSnapshot','CampaignDeliveryCallbackEvent'
+      )
+    `);
+    for (const table of ['CampaignLegacyIntegrityEvent', 'CampaignLegacyApprovalSnapshot', 'CampaignDeliveryCallbackEvent']) {
+      const privileges = grants.rows.filter(row => row.table_name === table).map(row => row.privilege_type).sort();
+      invariant(privileges.length === 1 && privileges[0] === 'SELECT', `${table} runtime privileges are not exactly SELECT-only`);
+    }
   } finally {
     await dropDatabase(resource);
   }

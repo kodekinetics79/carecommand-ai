@@ -72,7 +72,11 @@ const TENANT_APPEND_ONLY_TABLES = new Set([
   'ReceptionistVoiceConsentEvent',
   'CampaignConsentEvidenceEvent',
   'CampaignInboundEvent',
+]);
+const TENANT_READ_ONLY_EVIDENCE_TABLES = new Set([
   'CampaignLegacyIntegrityEvent',
+  'CampaignLegacyApprovalSnapshot',
+  'CampaignDeliveryCallbackEvent',
 ]);
 const TENANT_MUTABLE_NO_DELETE_TABLES = new Set([
   'CampaignDestinationSuppression',
@@ -195,11 +199,13 @@ function classify(table: TableRow): Classification | null {
     };
   }
   if (table.has_tenant_id && table.tenant_id_not_null) {
+    const readOnlyEvidence = TENANT_READ_ONLY_EVIDENCE_TABLES.has(table.table_name);
     const appendOnly = TENANT_APPEND_ONLY_TABLES.has(table.table_name);
     const mutableNoDelete = TENANT_MUTABLE_NO_DELETE_TABLES.has(table.table_name);
     return {
-      category: appendOnly ? 'F' : 'A',
-      purpose: appendOnly ? `${table.table_name} tenant append-only evidence.` : `${table.table_name} tenant application data.`,
+      category: readOnlyEvidence || appendOnly ? 'F' : 'A',
+      purpose: readOnlyEvidence ? `${table.table_name} migration-owned immutable evidence.`
+        : appendOnly ? `${table.table_name} tenant append-only evidence.` : `${table.table_name} tenant application data.`,
       tenantOwned: true,
       // Conservative classification: tenant application rows may contain PHI
       // directly or through JSON/relationship-derived operational context.
@@ -208,13 +214,15 @@ function classify(table: TableRow): Classification | null {
       directlyQueryable: true,
       accessPath: 'Verified request/portal/worker/webhook TenantContext through app_rls.',
       supportBehavior: 'Only explicit, reasoned, time-bounded support context; policy validation and audit required.',
-      requiredTest: appendOnly
+      requiredTest: readOnlyEvidence
+        ? 'Same-tenant SELECT; cross/no-context denial; INSERT/UPDATE/DELETE privilege denial.'
+        : appendOnly
         ? 'Same-tenant SELECT/INSERT; cross/no-context denial; UPDATE/DELETE privilege denial.'
         : mutableNoDelete
           ? 'Same-tenant SELECT/INSERT/UPDATE; cross/no-context denial; DELETE privilege denial.'
         : 'Table-driven same-tenant CRUD plus cross/no/inactive-context denial.',
       exemption: '',
-      expectedPrivileges: appendOnly ? READ_APPEND : mutableNoDelete ? READ_INSERT_UPDATE : CRUD,
+      expectedPrivileges: readOnlyEvidence ? READ_ONLY : appendOnly ? READ_APPEND : mutableNoDelete ? READ_INSERT_UPDATE : CRUD,
     };
   }
   return null;
