@@ -88,11 +88,40 @@ export async function recoverOutboundProviderIntent(input: {
       nonceHash: intent.correlationNonceHash,
     })) return { kind: 'context_mismatch' as const };
 
+    const requireProviderReconciliation = async () => {
+      if (intent.callLog.providerReconciliationStatus !== 'NONE') return;
+      const requiredAt = new Date();
+      await tx.receptionistCallLog.update({
+        where: { id: intent.callLogId },
+        data: {
+          outcome: intent.callLog.outcome === 'IN_PROGRESS' ? 'ESCALATED' : intent.callLog.outcome,
+          endedAt: intent.callLog.endedAt ?? requiredAt,
+          providerReconciliationStatus: 'REQUIRED',
+          providerReconciliationRequiredAt: requiredAt,
+        },
+      });
+      if (intent.targetId) {
+        await tx.receptionistCallTarget.updateMany({
+          where: {
+            id: intent.targetId,
+            tenantId: resolution.tenantId,
+            campaignId: intent.outboundCampaignId,
+          },
+          data: {
+            status: 'FAILED',
+            lastOutcome: 'RECONCILIATION_REQUIRED',
+            lastCallLogId: intent.callLogId,
+          },
+        });
+      }
+    };
+
     const callCollision = await tx.receptionistCallLog.findFirst({
       where: { tenantId: resolution.tenantId, retellCallId: input.providerCallId },
       select: { id: true },
     });
     if (callCollision && callCollision.id !== intent.callLogId) {
+      await requireProviderReconciliation();
       await tx.auditEvent.create({ data: {
         tenantId: resolution.tenantId,
         action: 'receptionist.outbound.providerIntent.providerCallCollision',
@@ -112,6 +141,7 @@ export async function recoverOutboundProviderIntent(input: {
       return { kind: 'collision' as const, callLogId: intent.callLogId };
     }
     if (intent.callLog.retellCallId && intent.callLog.retellCallId !== input.providerCallId) {
+      await requireProviderReconciliation();
       await tx.auditEvent.create({ data: {
         tenantId: resolution.tenantId,
         action: 'receptionist.outbound.providerIntent.replayRejected',
@@ -182,13 +212,18 @@ export async function recoverOutboundProviderIntent(input: {
     }
 
     const newlyBound = intent.callLog.retellCallId === null;
+    const reconciliationRequiredAt = new Date();
     await tx.receptionistCallLog.update({
       where: { id: intent.callLogId },
       data: {
         ...(newlyBound ? { retellCallId: input.providerCallId } : {}),
         ...(unsafeReason ? {
           outcome: intent.callLog.outcome === 'IN_PROGRESS' ? 'ESCALATED' : intent.callLog.outcome,
-          endedAt: intent.callLog.endedAt ?? new Date(),
+          endedAt: intent.callLog.endedAt ?? reconciliationRequiredAt,
+          ...(intent.callLog.providerReconciliationStatus === 'NONE' ? {
+            providerReconciliationStatus: 'REQUIRED' as const,
+            providerReconciliationRequiredAt: reconciliationRequiredAt,
+          } : {}),
         } : {}),
       },
     });

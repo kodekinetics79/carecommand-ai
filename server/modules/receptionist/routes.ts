@@ -32,6 +32,7 @@ import {
   probeRetellAgent,
   RETELL_AGENT_VERIFICATION_TTL_MS,
   stopPhoneCall,
+  type RetellCallAttestation,
   type RetellAgentSnapshot,
 } from '../../lib/retell';
 import { agentReadinessReason } from '../../lib/receptionist/agentReadiness';
@@ -44,6 +45,7 @@ import {
   enforceVerifiedRetellRateLimit,
 } from '../../lib/receptionist/providerRateLimit';
 import { recoverOutboundProviderIntent } from '../../lib/receptionist/providerIntentRecovery';
+import { validateProviderTerminalAttestation } from '../../lib/receptionist/providerReconciliation';
 import { retellRateStore } from '../../lib/receptionist/retellRateStore';
 import {
   bookAppointmentToolFingerprint,
@@ -1225,9 +1227,10 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
   });
 
   // Persistent, minimum-necessary reconciliation state for the Studio. This
-  // is rebuilt from durable call/target safety state on every refresh; a
+  // is rebuilt from the authoritative call safety state on every refresh; a
   // transient launch toast is never the only warning that a provider call may
-  // still be live. Explicitly resolved signal/task evidence removes the row.
+  // still be live. Review task/signal status is informational and cannot clear
+  // the provider fence.
   app.get('/outbound-campaigns/:id/reconciliations', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
     const campaign = await db.receptionistOutboundCampaign.findFirst({
@@ -1241,42 +1244,31 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       'receptionist_provider_deployment_mismatch',
       'receptionist_outbound_provider_intent_recovery',
     ];
-    const reconciliationTaskWorkflows = [
-      'receptionist_outbound_reconciliation',
-      'receptionist_outbound_stop_reconciliation',
-      'receptionist_provider_intent_recovery',
-    ];
-    // Candidate discovery is driven by durable reconciliation evidence, not
-    // the generic ESCALATED outcome (which is also used for ordinary handoffs
-    // and incomplete booking payloads). Target lastCallLogIds are fetched
-    // exactly, so a critical older row cannot fall out of a recent-log window.
-    const [targets, signals, taskRows, unboundIntents] = await Promise.all([
-      db.receptionistCallTarget.findMany({
-        where: { tenantId: request.auth.tenantId, campaignId: id, lastOutcome: 'RECONCILIATION_REQUIRED', lastCallLogId: { not: null } },
-        select: { id: true, lastCallLogId: true },
-      }),
+    const requiredLogs = await db.receptionistCallLog.findMany({
+      where: {
+        tenantId: request.auth.tenantId,
+        outboundCampaignId: id,
+        providerReconciliationStatus: 'REQUIRED',
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, retellCallId: true, targetId: true, createdAt: true },
+    });
+    const requiredCallIds = requiredLogs.map(log => log.id);
+    const [signals, taskRows] = requiredCallIds.length === 0 ? [[], []] : await Promise.all([
       db.operationalSignal.findMany({
         where: {
           tenantId: request.auth.tenantId, entityType: 'receptionistCallLog',
-          entityId: { not: null }, signalType: { in: reconciliationSignalTypes },
+          entityId: { in: requiredCallIds }, signalType: { in: reconciliationSignalTypes },
         },
         select: { id: true, entityId: true, status: true }, orderBy: { createdAt: 'asc' },
       }),
       db.staffTask.findMany({
         where: {
           tenantId: request.auth.tenantId,
-          OR: reconciliationTaskWorkflows.map(workflow => ({ metadata: { path: ['workflow'], equals: workflow } })),
+          OR: requiredCallIds.map(requiredCallId => ({ metadata: { path: ['callLogId'], equals: requiredCallId } })),
         },
         select: { id: true, status: true, metadata: true },
         orderBy: { createdAt: 'asc' },
-      }),
-      db.receptionistOutboundProviderIntent.findMany({
-        where: {
-          tenantId: request.auth.tenantId,
-          outboundCampaignId: id,
-          callLog: { retellCallId: null, outcome: { in: ['IN_PROGRESS', 'ESCALATED'] } },
-        },
-        select: { callLogId: true },
       }),
     ]);
     const tasks = taskRows.flatMap(task => {
@@ -1289,51 +1281,25 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
         ? [{ id: task.id, status: task.status, callLogId }]
         : [];
     });
-    const isUuid = (value: string | null): value is string => value !== null && uuid.safeParse(value).success;
-    const candidateCallLogIds = [...new Set([
-      ...targets.map(target => target.lastCallLogId).filter(isUuid),
-      ...signals.map(signal => signal.entityId).filter(isUuid),
-      ...tasks.map(task => task.callLogId).filter(isUuid),
-      ...unboundIntents.map(intent => intent.callLogId),
-    ])];
-    const candidateLogs = candidateCallLogIds.length === 0 ? [] : await db.receptionistCallLog.findMany({
-      where: {
-        tenantId: request.auth.tenantId, outboundCampaignId: id,
-        id: { in: candidateCallLogIds },
-      },
-      orderBy: { createdAt: 'desc' },
-      select: { id: true, retellCallId: true, targetId: true, outcome: true, createdAt: true },
-    });
-    const targetByCall = new Map(targets.map(target => [target.lastCallLogId!, target.id]));
-    const unboundIntentCalls = new Set(unboundIntents.map(intent => intent.callLogId));
-    const active = candidateLogs.flatMap(log => {
+    const active = requiredLogs.map(log => {
       const callSignals = signals.filter(signal => signal.entityId === log.id);
       const callTasks = tasks.filter(task => task.callLogId === log.id);
-      const signalsResolved = callSignals.length > 0 && callSignals.every(signal => signal.status === 'resolved');
-      const tasksResolved = callTasks.length > 0 && callTasks.every(task => task.status === 'COMPLETED');
-      const durableResolution = callSignals.length > 0
-        ? signalsResolved && (callTasks.length === 0 || tasksResolved)
-        : tasksResolved;
-      // A terminal unbound intent remains visible until the dedicated signal
-      // and task evidence prove that staff reconciled provider state. The
-      // immutable intent itself is retained for audit and is never deleted.
-      if (durableResolution) return [];
-      return [{
+      return {
         localCallLogId: log.id,
         providerCallId: log.retellCallId,
-        targetId: log.targetId ?? targetByCall.get(log.id) ?? null,
+        targetId: log.targetId,
         triggerSources: [
-          ...(targetByCall.has(log.id) ? ['RECONCILIATION_REQUIRED' as const] : []),
+          'RECONCILIATION_REQUIRED' as const,
           ...(callSignals.length > 0 ? ['RECONCILIATION_SIGNAL' as const] : []),
           ...(callTasks.length > 0 ? ['RECONCILIATION_TASK' as const] : []),
-          ...(unboundIntentCalls.has(log.id) ? ['UNBOUND_PROVIDER_INTENT' as const] : []),
+          ...(!log.retellCallId ? ['UNBOUND_PROVIDER_INTENT' as const] : []),
         ],
         signalIds: callSignals.map(signal => signal.id),
         signalStatuses: callSignals.map(signal => signal.status),
         reviewTaskIds: callTasks.map(task => task.id),
         reviewTaskStatuses: callTasks.map(task => task.status),
         createdAt: log.createdAt,
-      }];
+      };
     });
     await audit(request, {
       action: 'receptionist.outboundReconciliation.listRead', resource: 'receptionistOutboundCampaign',
@@ -1933,6 +1899,9 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
         call_id: z.string().optional(),
         agent_id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
         agent_version: z.number().int().nonnegative().optional(),
+        call_status: z.enum(['registered', 'not_connected', 'ongoing', 'ended', 'error']).optional(),
+        end_timestamp: z.number().int().nonnegative().optional(),
+        disconnection_reason: z.string().max(160).optional(),
         from_number: z.string().optional(),
         to_number: z.string().optional(),
         direction: z.string().optional(),
@@ -2154,7 +2123,7 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
         : current && current.outcome !== 'IN_PROGRESS'
           ? current.outcome
           : outcome;
-      const row = current
+      let row = current
         ? await tx.receptionistCallLog.update({
           where: { id: current.id },
           data: {
@@ -2179,6 +2148,72 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
             endedAt: ended ? new Date() : undefined,
           },
         });
+      if (ended && row.providerReconciliationStatus === 'REQUIRED') {
+        const intent = await tx.receptionistOutboundProviderIntent.findFirst({
+          where: { tenantId, callLogId: row.id },
+          include: { outboundCampaign: { include: { agent: true } } },
+        });
+        const webhookAttestation: RetellCallAttestation = {
+          callId: providerCallId,
+          agentId: call.agent_id ?? '',
+          agentVersion: call.agent_version ?? -1,
+          callStatus: call.call_status ?? 'ended',
+          metadata: call.metadata ?? {},
+          endTimestamp: call.end_timestamp ?? null,
+          disconnectionReason: call.disconnection_reason ?? null,
+        };
+        if (intent && validateProviderTerminalAttestation(webhookAttestation, intent).ok
+          && (!row.retellCallId || row.retellCallId === providerCallId)) {
+          const reconciledAt = new Date();
+          row = await tx.receptionistCallLog.update({
+            where: { id: row.id },
+            data: {
+              retellCallId: providerCallId,
+              providerReconciliationStatus: 'RESOLVED',
+              providerReconciledAt: reconciledAt,
+              providerReconciliationEvidence: {
+                source: 'signed_retell_terminal_webhook',
+                providerIntentId: intent.id,
+                providerCallId,
+                providerAgentId: webhookAttestation.agentId,
+                providerAgentVersion: webhookAttestation.agentVersion,
+                providerStatus: webhookAttestation.callStatus,
+                providerEndTimestamp: webhookAttestation.endTimestamp,
+                attestedAt: reconciledAt.toISOString(),
+              },
+            },
+          });
+          await tx.auditEvent.create({ data: {
+            tenantId,
+            action: 'receptionist.outbound.providerReconciliation.resolvedByWebhook',
+            resource: 'receptionistCallLog',
+            resourceId: row.id,
+            userAgent: 'retell-webhook',
+            occurredAt: reconciledAt,
+            metadata: {
+              reason: 'signature_verified_terminal_provider_state',
+              providerIntentId: intent.id,
+              providerCallId,
+              providerStatus: webhookAttestation.callStatus,
+            },
+          } });
+          await tx.businessEvent.create({ data: {
+            tenantId,
+            eventType: 'receptionist.outbound.provider_reconciliation_resolved',
+            entityType: 'receptionistCallLog',
+            entityId: row.id,
+            sourceModule: 'receptionist',
+            occurredAt: reconciledAt,
+            payload: {
+              reason: 'signature_verified_terminal_provider_state',
+              actor: 'retell_signed_webhook',
+              providerIntentId: intent.id,
+              providerCallId,
+              providerStatus: webhookAttestation.callStatus,
+            },
+          } });
+        }
+      }
       if (ended) {
         const priorMinutes = current ? Math.ceil(current.durationSeconds / 60) : 0;
         const finalMinutes = Math.ceil(row.durationSeconds / 60);

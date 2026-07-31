@@ -325,7 +325,7 @@ function deferred() {
 }
 
 describe('AI receptionist persistent reconciliation evidence', () => {
-  it('survives refresh with provider/local IDs, stays fail-closed, and disappears only after durable resolution', async () => {
+  it('survives refresh with provider/local IDs and generic task/signal resolution cannot clear it', async () => {
     const tenant = await makeTenant();
     const foreignTenant = await makeTenant();
     const campaignId = await createCampaign(tenant);
@@ -335,6 +335,7 @@ describe('AI receptionist persistent reconciliation evidence', () => {
       tenantId: tenant.id, clinicId: tenant.clinicId, outboundCampaignId: campaignId,
       targetId: target.id, retellCallId: `provider-reconcile-${randomUUID()}`,
       callerPhone: target.phone, direction: 'outbound', outcome: 'ESCALATED', endedAt: new Date(),
+      providerReconciliationStatus: 'REQUIRED', providerReconciliationRequiredAt: new Date(),
     } });
     await db.receptionistCallTarget.update({
       where: { id: target.id },
@@ -373,7 +374,11 @@ describe('AI receptionist persistent reconciliation evidence', () => {
     await db.staffTask.update({ where: { id: task.id }, data: { status: 'COMPLETED' } });
     const resolved = await read();
     expect(resolved.statusCode).toBe(200);
-    expect(resolved.json()).toEqual([]);
+    expect(resolved.json()).toEqual([expect.objectContaining({
+      localCallLogId: call.id,
+      signalStatuses: ['resolved'],
+      reviewTaskStatuses: ['COMPLETED'],
+    })]);
     expect(await db.auditEvent.count({
       where: { tenantId: tenant.id, action: 'receptionist.outboundReconciliation.listRead', resourceId: campaignId },
     })).toBe(4);
@@ -405,6 +410,7 @@ describe('AI receptionist persistent reconciliation evidence', () => {
       targetId: target.id, retellCallId: `provider-old-reconcile-${randomUUID()}`,
       callerPhone: target.phone, direction: 'outbound', outcome: 'ESCALATED',
       createdAt: new Date('2025-01-01T00:00:00.000Z'), endedAt: new Date('2025-01-01T00:01:00.000Z'),
+      providerReconciliationStatus: 'REQUIRED', providerReconciliationRequiredAt: new Date('2025-01-01T00:01:00.000Z'),
     } });
     await db.receptionistCallTarget.update({
       where: { id: target.id },
@@ -759,7 +765,39 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     expect(await db.receptionistCallLog.count({ where: { tenantId: tenant.id, retellCallId: replayCallId } })).toBe(0);
     expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: recoveredCall.id } })).toMatchObject({
       retellCallId: providerCallId,
-      outcome: 'IN_PROGRESS',
+      outcome: 'ESCALATED',
+      providerReconciliationStatus: 'REQUIRED',
+    });
+
+    const rawTerminal = JSON.stringify({
+      event: 'call_ended',
+      call: {
+        call_id: providerCallId,
+        agent_id: tenant.providerAgentId,
+        agent_version: 1,
+        call_status: 'ended',
+        end_timestamp: Date.now(),
+        direction: 'outbound',
+        to_number: target.phone,
+        metadata: providerMetadata,
+        duration_ms: 10_000,
+        call_analysis: { custom_analysis_data: { outcome: 'FAILED' } },
+      },
+    });
+    const terminal = await app.inject({
+      method: 'POST', url: '/v1/receptionist/webhooks/retell',
+      headers: {
+        'content-type': 'application/json',
+        'x-retell-signature': signRetell(rawTerminal, env.RETELL_API_KEY!),
+      },
+      payload: rawTerminal,
+    });
+    expect(terminal.statusCode, terminal.body).toBe(200);
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: recoveredCall.id } })).toMatchObject({
+      providerReconciliationStatus: 'RESOLVED',
+      providerReconciliationEvidence: expect.objectContaining({
+        source: 'signed_retell_terminal_webhook', providerCallId, providerStatus: 'ended',
+      }),
     });
   }, 30_000);
 
@@ -1986,6 +2024,152 @@ describe('AI receptionist outbound provider acceptance safety', () => {
     },
     30_000,
   );
+
+  it('blocks every API client on REQUIRED state and clears only exact terminal provider attestation', async () => {
+    const tenant = await makeTenant();
+    const campaignId = await createCampaign(tenant, { status: 'RUNNING', maxRetryAttempts: 3 });
+    const uncertainTarget = await addPatientTarget(tenant, campaignId, 690);
+    const secondTarget = await addPatientTarget(tenant, campaignId, 691);
+    const token = randomUUID();
+    expect((await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/launch-attempts`,
+      headers: auth(tenant), payload: { token },
+    })).statusCode).toBe(200);
+
+    let providerMetadata: Record<string, unknown> | null = null;
+    let lookupCalls: Array<Record<string, unknown>> = [];
+    const providerFetch = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).includes('/v2/create-phone-call')) {
+        providerMetadata = (JSON.parse(String(init?.body)) as { metadata: Record<string, unknown> }).metadata;
+        return new Response(JSON.stringify({ message: 'provider outcome unknown' }), {
+          status: 503, headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (String(url).includes('/v3/list-calls')) {
+        return new Response(JSON.stringify({ items: lookupCalls }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', providerFetch);
+
+    // Simulate a degraded secondary review store. The primary call state must
+    // already be REQUIRED before this independent task/signal transaction.
+    await db.$executeRawUnsafe(`
+      CREATE OR REPLACE FUNCTION receptionist_reconciliation_review_failure() RETURNS trigger AS $$
+      BEGIN
+        IF NEW."tenantId" = '${tenant.id}'::uuid
+          AND NEW."signalType" = 'receptionist_outbound_provider_acceptance_unknown' THEN
+          RAISE EXCEPTION 'injected reconciliation review persistence failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+      CREATE TRIGGER receptionist_reconciliation_review_failure_trigger
+      BEFORE INSERT ON "OperationalSignal"
+      FOR EACH ROW EXECUTE FUNCTION receptionist_reconciliation_review_failure();
+    `);
+    let first;
+    try {
+      first = await app.inject({
+        method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
+        payload: { targetId: uncertainTarget.id, phone: uncertainTarget.phone, clientAttemptToken: token },
+      });
+    } finally {
+      await db.$executeRawUnsafe(`
+        DROP TRIGGER IF EXISTS receptionist_reconciliation_review_failure_trigger ON "OperationalSignal";
+        DROP FUNCTION IF EXISTS receptionist_reconciliation_review_failure();
+      `);
+    }
+    expect(first!.statusCode).toBe(202);
+    expect(first!.json()).toMatchObject({
+      status: 'reconciliation_required', reviewRecorded: false, signalRecorded: false,
+    });
+    const callLogId = first!.json().callLogId as string;
+    const call = await db.receptionistCallLog.findUniqueOrThrow({ where: { id: callLogId } });
+    expect(call).toMatchObject({
+      providerReconciliationStatus: 'REQUIRED',
+      providerReconciliationEvidence: null,
+      providerReconciledAt: null,
+    });
+    expect(call.providerReconciliationRequiredAt).not.toBeNull();
+    expect(providerMetadata).not.toBeNull();
+
+    const discoverable = await app.inject({
+      method: 'GET', url: `/v1/receptionist/outbound-campaigns/${campaignId}/reconciliations`, headers: auth(tenant),
+    });
+    expect(discoverable.statusCode).toBe(200);
+    expect(discoverable.json()).toEqual([expect.objectContaining({
+      localCallLogId: callLogId,
+      triggerSources: ['RECONCILIATION_REQUIRED', 'UNBOUND_PROVIDER_INTENT'],
+      signalIds: [], reviewTaskIds: [],
+    })]);
+
+    const second = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: secondTarget.id, phone: secondTarget.phone }),
+    });
+    expect(second.statusCode).toBe(409);
+    expect(second.json()).toMatchObject({ status: 'blocked', reason: 'unresolved_provider_reconciliation' });
+    expect(providerFetch.mock.calls.filter(([url]) => String(url).includes('/v2/create-phone-call'))).toHaveLength(1);
+
+    const verifyBlocked = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/launch-attempts/${token}/verify-clear`,
+      headers: auth(tenant),
+    });
+    expect(verifyBlocked.json()).toMatchObject({ cleared: false, proof: 'unresolved_provider_reconciliation' });
+
+    const resolveUrl = `/v1/receptionist/outbound-campaigns/${campaignId}/reconciliations/${callLogId}/resolve`;
+    const resolve = () => app.inject({
+      method: 'POST', url: resolveUrl, headers: auth(tenant), payload: { reason: 'Provider terminal state independently reviewed.' },
+    });
+    expect((await app.inject({
+      method: 'POST', url: resolveUrl, headers: auth(tenant, 'MANAGER'), payload: { reason: 'Manager must not clear provider safety fence.' },
+    })).statusCode).toBe(403);
+
+    lookupCalls = [];
+    expect((await resolve()).json()).toMatchObject({ status: 'blocked', reason: 'provider_call_missing' });
+    const terminal = {
+      call_id: `provider-attested-${randomUUID()}`,
+      agent_id: tenant.providerAgentId,
+      agent_version: 1,
+      call_status: 'ended',
+      metadata: providerMetadata!,
+      end_timestamp: Date.now(),
+    };
+    lookupCalls = [terminal, { ...terminal, call_id: `provider-collision-${randomUUID()}` }];
+    expect((await resolve()).json()).toMatchObject({ status: 'blocked', reason: 'provider_call_collision' });
+    lookupCalls = [{ ...terminal, call_status: 'ongoing', end_timestamp: null }];
+    expect((await resolve()).json()).toMatchObject({ status: 'blocked', reason: 'provider_call_not_terminal' });
+    lookupCalls = [{ ...terminal, metadata: { ...providerMetadata!, carecommand_policy_version: 'tampered-policy' } }];
+    expect((await resolve()).json()).toMatchObject({ status: 'blocked', reason: 'provider_correlation_mismatch' });
+    lookupCalls = [{ ...terminal, agent_id: 'agent_wrong_deployment' }];
+    expect((await resolve()).json()).toMatchObject({ status: 'blocked', reason: 'provider_deployment_mismatch' });
+    lookupCalls = [terminal];
+    const terminalResolution = await resolve();
+    expect(terminalResolution.statusCode, terminalResolution.body).toBe(200);
+    expect(terminalResolution.json()).toMatchObject({
+      status: 'resolved', callLogId, providerCallId: terminal.call_id, alreadyResolved: false,
+    });
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: callLogId } })).toMatchObject({
+      retellCallId: terminal.call_id,
+      providerReconciliationStatus: 'RESOLVED',
+      providerReconciliationEvidence: expect.objectContaining({
+        source: 'retell_api_attestation', providerCallId: terminal.call_id, providerStatus: 'ended',
+      }),
+    });
+    expect(await db.auditEvent.findFirst({
+      where: { tenantId: tenant.id, action: 'receptionist.outbound.providerReconciliation.resolved', resourceId: callLogId },
+    })).not.toBeNull();
+    expect(await db.businessEvent.findFirst({
+      where: { tenantId: tenant.id, eventType: 'receptionist.outbound.provider_reconciliation_resolved', entityId: callLogId },
+    })).not.toBeNull();
+    expect((await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/launch-attempts/${token}/verify-clear`,
+      headers: auth(tenant),
+    })).json()).toMatchObject({ cleared: true, proof: 'durable_terminal_reconciliation' });
+  }, 30_000);
 
   it.each([400, 401, 403, 404, 422])(
     'treats provider HTTP %i as a definitive rejection and retains bounded retry semantics',

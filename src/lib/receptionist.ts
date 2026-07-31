@@ -370,6 +370,7 @@ export type LaunchBlockReason =
   | 'invalid_e164_destination' | 'adhoc_call_not_authorized'
   | 'target_identity_unbound' | 'target_identity_mismatch' | 'target_not_dialable'
   | 'positive_voice_consent_missing' | 'concurrency_limit_reached' | 'voice_minutes_limit_reached'
+  | 'unresolved_provider_reconciliation'
   | 'target_identity_changed' | 'shared_suppression_gate' | 'campaign_authority_changed'
   | 'quiet_hours' | 'provider_intent_evidence_failed'
   | 'campaign_authority_invalid' | 'agent_unlinked' | 'agent_inactive' | 'agent_unverified'
@@ -415,7 +416,7 @@ const LAUNCH_BLOCK_REASONS = new Set<LaunchBlockReason>([
   'campaign_not_running', 'outbound_authority_unapproved', 'outbound_stopped',
   'invalid_e164_destination', 'adhoc_call_not_authorized', 'target_identity_unbound',
   'target_identity_mismatch', 'target_not_dialable', 'positive_voice_consent_missing',
-  'concurrency_limit_reached', 'voice_minutes_limit_reached', 'target_identity_changed',
+  'concurrency_limit_reached', 'voice_minutes_limit_reached', 'unresolved_provider_reconciliation', 'target_identity_changed',
   'shared_suppression_gate', 'campaign_authority_invalid', 'agent_unlinked',
   'campaign_authority_changed', 'quiet_hours', 'provider_intent_evidence_failed',
   'agent_inactive', 'agent_unverified', 'agent_configuration_changed',
@@ -763,6 +764,11 @@ export const receptionistApi = {
   }),
   listOutboundCallLogs: (campaignId: string) => apiRequest<CallLog[]>(`${base}/outbound-campaigns/${campaignId}/call-logs`),
   listOutboundReconciliations: (campaignId: string) => apiRequest<OutboundReconciliationEvidence[]>(`${base}/outbound-campaigns/${campaignId}/reconciliations`),
+  resolveOutboundReconciliation: (campaignId: string, callLogId: string, reason: string) => apiRequest<{
+    status: 'resolved'; callLogId: string; providerCallId: string | null; alreadyResolved: boolean;
+  }>(`${base}/outbound-campaigns/${campaignId}/reconciliations/${callLogId}/resolve`, {
+    method: 'POST', body: JSON.stringify({ reason }),
+  }),
   listBookingRequests: (status?: BookingRequestStatus) => apiRequest<BookingRequest[]>(`${base}/booking-requests${status ? `?status=${status}` : ''}`),
   listConfirmationDeliveries: (limit = 100) => apiRequest<ConfirmationDelivery[]>(`${base}/confirmation-deliveries?limit=${limit}`),
   updateBookingRequest: (id: string, body: { status?: BookingRequestStatus; outcomeReason?: string }) =>

@@ -47,7 +47,7 @@ describe('front-desk launch response contract', () => {
     expect(presentLaunchResult(unknown).text).toMatch(/do not retry/i);
   });
 
-  it.each(['campaign_authority_changed', 'quiet_hours', 'provider_intent_evidence_failed'] as const)(
+  it.each(['campaign_authority_changed', 'quiet_hours', 'provider_intent_evidence_failed', 'unresolved_provider_reconciliation'] as const)(
     'recognizes the server safety decision %s as a blocked launch',
     reason => {
       const result = parseLaunchResult({ status: 'blocked', reason });

@@ -82,6 +82,19 @@ async function main() {
   const launchBody = JSON.parse(launchRes.body);
   const launchedLog = launchBody.callLogId ? await ownerDb.receptionistCallLog.findUnique({ where: { id: launchBody.callLogId } }) : null;
   check('4. mock launch returns launched + stores external call id', launchBody.status === 'launched' && launchBody.mock === true && launchedLog?.retellCallId === launchBody.callId && launchedLog?.outboundCampaignId === reqCampaign.id);
+  if (launchedLog) {
+    await ownerDb.receptionistCallLog.update({
+      where: { id: launchedLog.id },
+      data: { providerReconciliationStatus: 'REQUIRED', providerReconciliationRequiredAt: new Date() },
+    });
+    const blockedToken = randomUUID();
+    await call('POST', `/v1/receptionist/outbound-campaigns/${reqCampaign.id}/launch-attempts`, entTok, { token: blockedToken });
+    const unresolved = await call('POST', `/v1/receptionist/outbound-campaigns/${reqCampaign.id}/call`, entTok, {
+      phone: '+1 555 222 4444', firstName: 'Blocked', clientAttemptToken: blockedToken,
+    });
+    check('4b. unresolved provider reconciliation blocks a new launch under tenant capacity',
+      unresolved.statusCode === 409 && JSON.parse(unresolved.body).reason === 'unresolved_provider_reconciliation');
+  }
 
   // --- Webhook helper: signs the raw body with the Retell key (HMAC-SHA256) --
   async function seedCall(tenant: { id: string; clinicId: string }, campaignId: string, callId: string) {
