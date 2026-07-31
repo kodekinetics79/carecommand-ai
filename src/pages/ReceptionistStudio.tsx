@@ -75,6 +75,11 @@ export default function ReceptionistStudio() {
   const activeClinic = clinics.find(c => c.id === activeClinicId) ?? null;
   const activeCampaign = campaigns.find(c => c.id === activeCampaignId) ?? null;
   const canManageReceptionist = user?.permissions?.includes('receptionist:manage') === true;
+  const canReviewBookings = user?.permissions?.includes('receptionist:booking-review') === true;
+  const canResolveReconciliation = user?.permissions?.includes('receptionist:reconcile') === true;
+  const canReactivateDnc = canManageReceptionist && user?.permissions?.includes('admin:manage') === true;
+  const visibleTabs = canManageReceptionist ? TABS : TABS.filter(item => item.id === 'outbound' || item.id === 'activity');
+  const effectiveTab: Tab = canManageReceptionist || tab === 'outbound' || tab === 'activity' ? tab : 'outbound';
 
   const loadClinics = useCallback(async () => {
     const [rows, ov] = await Promise.all([api.listClinics(), api.overview().catch(() => null)]);
@@ -85,10 +90,10 @@ export default function ReceptionistStudio() {
   }, []);
 
   const loadCampaigns = useCallback(async (clinicId: string) => {
-    const rows = await (clinicId ? api.listCampaigns(clinicId) : Promise.resolve<Campaign[]>([]));
+    const rows = await (clinicId && canManageReceptionist ? api.listCampaigns(clinicId) : Promise.resolve<Campaign[]>([]));
     setCampaigns(rows);
     setActiveCampaignId(prev => (prev && rows.some(r => r.id === prev) ? prev : rows[0]?.id ?? ''));
-  }, []);
+  }, [canManageReceptionist]);
 
   useEffect(() => {
     let active = true;
@@ -106,13 +111,13 @@ export default function ReceptionistStudio() {
 
   useEffect(() => {
     let active = true;
-    (activeClinicId ? api.listCampaigns(activeClinicId) : Promise.resolve<Campaign[]>([])).then(rows => {
+    (activeClinicId && canManageReceptionist ? api.listCampaigns(activeClinicId) : Promise.resolve<Campaign[]>([])).then(rows => {
       if (!active) return;
       setCampaigns(rows);
       setActiveCampaignId(prev => (prev && rows.some(r => r.id === prev) ? prev : rows[0]?.id ?? ''));
     });
     return () => { active = false; };
-  }, [activeClinicId]);
+  }, [activeClinicId, canManageReceptionist]);
 
   async function handleCreateClinic() {
     const name = window.prompt('New clinic name?');
@@ -159,9 +164,9 @@ export default function ReceptionistStudio() {
         badge={`${clinics.length} clinic${clinics.length === 1 ? '' : 's'}`}
         badgeColor="violet"
         actions={
-          <button type="button" onClick={handleCreateClinic} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+          canManageReceptionist ? <button type="button" onClick={handleCreateClinic} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
             <Plus className="w-4 h-4" /> New Clinic
-          </button>
+          </button> : undefined
         }
       />
 
@@ -186,9 +191,9 @@ export default function ReceptionistStudio() {
           <Bot className="w-8 h-8 text-t3 mx-auto mb-3" />
           <p className="text-sm font-semibold text-t1 mb-1">No clinics configured yet</p>
           <p className="text-xs text-t3 mb-4">Create your first clinic to start building an AI receptionist.</p>
-          <button type="button" onClick={handleCreateClinic} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+          {canManageReceptionist && <button type="button" onClick={handleCreateClinic} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
             <Plus className="w-4 h-4" /> Create Clinic
-          </button>
+          </button>}
         </div>
       ) : (
         <div className="grid gap-4 xl:grid-cols-[260px_1fr]">
@@ -197,7 +202,7 @@ export default function ReceptionistStudio() {
             <div className="cc-card p-3 space-y-2">
               <div className="flex items-center justify-between px-1">
                 <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Clinics</p>
-                <button type="button" aria-label="Add clinic" title="Add clinic" onClick={handleCreateClinic} className="text-t3 hover:text-indigo"><Plus className="w-3.5 h-3.5" /></button>
+                {canManageReceptionist && <button type="button" aria-label="Add clinic" title="Add clinic" onClick={handleCreateClinic} className="text-t3 hover:text-indigo"><Plus className="w-3.5 h-3.5" /></button>}
               </div>
               {clinics.map(clinic => (
                 <button
@@ -243,14 +248,14 @@ export default function ReceptionistStudio() {
           {/* Main editing surface */}
           <div className="space-y-4">
             <div className="flex items-center gap-1 overflow-x-auto rounded-xl bg-[var(--s3)] p-1">
-              {TABS.map(t => {
+              {visibleTabs.map(t => {
                 const Icon = t.icon;
                 return (
                   <button
                     key={t.id}
                     type="button"
                     onClick={() => setTab(t.id)}
-                    className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${tab === t.id ? 'bg-[var(--s2)] text-t1 shadow-sm' : 'text-t3 hover:text-t2'}`}
+                    className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${effectiveTab === t.id ? 'bg-[var(--s2)] text-t1 shadow-sm' : 'text-t3 hover:text-t2'}`}
                   >
                     <Icon className="w-3.5 h-3.5" /> {t.label}
                   </button>
@@ -258,30 +263,30 @@ export default function ReceptionistStudio() {
               })}
             </div>
 
-            {tab === 'clinic' && activeClinic && (
-              <ClinicPanel key={activeClinic.id} clinic={activeClinic} onChanged={loadClinics} />
+            {canManageReceptionist && effectiveTab === 'clinic' && activeClinic && (
+              <ClinicPanel key={activeClinic.id} clinic={activeClinic} canManage={canManageReceptionist} onChanged={loadClinics} />
             )}
-            {tab === 'campaign' && activeClinic && (
+            {canManageReceptionist && effectiveTab === 'campaign' && activeClinic && (
               activeCampaign ? (
                 <CampaignPanel key={activeCampaign.id} clinic={activeClinic} campaign={activeCampaign} canManage={canManageReceptionist} onChanged={() => loadCampaigns(activeClinicId)} />
               ) : <EmptyState text={canManageReceptionist ? 'No campaign selected. Create one to configure the agent and offer.' : 'No campaign selected.'} onAction={canManageReceptionist ? handleCreateCampaign : undefined} actionLabel={canManageReceptionist ? 'New Campaign' : undefined} />
             )}
-            {tab === 'intake' && (
-              activeCampaign ? <IntakeBuilder key={activeCampaign.id} campaign={activeCampaign} clinic={activeClinic!} onChanged={() => loadCampaigns(activeClinicId)} />
+            {canManageReceptionist && effectiveTab === 'intake' && (
+              activeCampaign ? <IntakeBuilder key={activeCampaign.id} campaign={activeCampaign} clinic={activeClinic!} canManage={canManageReceptionist} onChanged={() => loadCampaigns(activeClinicId)} />
                 : <EmptyState text="Select or create a campaign to build its intake flow." />
             )}
-            {tab === 'preview' && (
+            {canManageReceptionist && effectiveTab === 'preview' && (
               activeCampaign ? <PreviewPanel key={activeCampaign.id} campaignId={activeCampaign.id} /> : <EmptyState text="Select a campaign to preview the generated agent." />
             )}
-            {tab === 'retell' && (
+            {canManageReceptionist && effectiveTab === 'retell' && (
               activeCampaign ? <RetellPanel key={activeCampaign.id} campaignId={activeCampaign.id} /> : <EmptyState text="Select a campaign to export its RetellAI configuration." />
             )}
-            {tab === 'outbound' && (
-              activeClinic ? <OutboundPanel key={activeClinic.id} clinic={activeClinic} canManage={canManageReceptionist} canStop={user ? ['OWNER', 'ADMIN'].includes(user.role) : false} />
+            {effectiveTab === 'outbound' && (
+              activeClinic ? <OutboundPanel key={activeClinic.id} clinic={activeClinic} canManage={canManageReceptionist} canReviewBookings={canReviewBookings} canResolveReconciliation={canResolveReconciliation} canStop={user ? ['OWNER', 'ADMIN'].includes(user.role) : false} />
                 : <EmptyState text="Create a clinic profile first to configure outbound calling." />
             )}
-            {tab === 'activity' && activeClinic && (
-              <ActivityPanel clinicId={activeClinic.id} />
+            {effectiveTab === 'activity' && activeClinic && (
+              <ActivityPanel clinicId={activeClinic.id} canReactivateDnc={canReactivateDnc} />
             )}
           </div>
         </div>
@@ -321,7 +326,7 @@ function SaveBar({ dirty, busy, onSave, savedAt }: { dirty: boolean; busy: boole
 
 // ===== Clinic Panel ========================================================
 
-function ClinicPanel({ clinic, onChanged }: { clinic: Clinic; onChanged: () => Promise<unknown> }) {
+function ClinicPanel({ clinic, canManage, onChanged }: { clinic: Clinic; canManage: boolean; onChanged: () => Promise<unknown> }) {
   const [draft, setDraft] = useState<Clinic>(clinic);
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
@@ -353,9 +358,9 @@ function ClinicPanel({ clinic, onChanged }: { clinic: Clinic; onChanged: () => P
       <div className="cc-card p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold text-t1">Clinic Profile</h3>
-          <button type="button" onClick={deleteClinic} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-red-v hover:bg-[var(--red-soft)]">
+          {canManage && <button type="button" onClick={deleteClinic} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-red-v hover:bg-[var(--red-soft)]">
             <Trash2 className="w-3 h-3" /> Delete
-          </button>
+          </button>}
         </div>
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="Clinic name" required><TextInput value={draft.name} onChange={e => set('name', e.target.value)} /></Field>
@@ -383,15 +388,15 @@ function ClinicPanel({ clinic, onChanged }: { clinic: Clinic; onChanged: () => P
         <Field label="Do-not-contact policy" hint="How the agent handles a request to stop being contacted.">
           <TextArea rows={2} value={draft.doNotContactPolicy} onChange={e => set('doNotContactPolicy', e.target.value)} />
         </Field>
-        <SaveBar dirty={dirty} busy={busy} onSave={save} savedAt={savedAt} />
+        {canManage ? <SaveBar dirty={dirty} busy={busy} onSave={save} savedAt={savedAt} /> : <p className="text-xs text-t3">Read-only: receptionist management permission is required to change clinic configuration.</p>}
       </div>
 
-      <LocationsEditor clinic={clinic} onChanged={onChanged} />
+      <LocationsEditor clinic={clinic} canManage={canManage} onChanged={onChanged} />
     </div>
   );
 }
 
-function LocationsEditor({ clinic, onChanged }: { clinic: Clinic; onChanged: () => Promise<unknown> }) {
+function LocationsEditor({ clinic, canManage, onChanged }: { clinic: Clinic; canManage: boolean; onChanged: () => Promise<unknown> }) {
   const locations = clinic.locations ?? [];
   const [branches, setBranches] = useState<SchedulingBranch[]>([]);
   const [editingId, setEditingId] = useState<string | 'new' | null>(null);
@@ -466,9 +471,9 @@ function LocationsEditor({ clinic, onChanged }: { clinic: Clinic; onChanged: () 
     <div className="cc-card p-5 space-y-3">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><MapPin className="w-4 h-4 text-indigo" /> Locations</h3>
-        <button type="button" onClick={editingId === 'new' ? () => setEditingId(null) : beginCreate} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s3)]">
+        {canManage && <button type="button" onClick={editingId === 'new' ? () => setEditingId(null) : beginCreate} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s3)]">
           <Plus className="w-3 h-3" /> Add location
-        </button>
+        </button>}
       </div>
       {locations.length === 0 && editingId !== 'new' && <p className="text-xs text-t3">No locations yet. Map a receptionist location to an active scheduling branch before calls can book.</p>}
       <div className="space-y-2">
@@ -479,14 +484,14 @@ function LocationsEditor({ clinic, onChanged }: { clinic: Clinic; onChanged: () 
               <p className="text-[11px] text-t3 truncate">{loc.address}{loc.phone ? ` · ${loc.phone}` : ''} · {loc.timezone ?? clinic.timezone}</p>
               <p className="text-[10px] text-t3 truncate">Scheduling branch: {branches.find(branch => branch.id === loc.branchId)?.name ?? 'Not mapped — booking disabled'}</p>
             </div>
-            <div className="flex gap-2">
+            {canManage && <div className="flex gap-2">
               <button type="button" aria-label="Edit location" title="Edit location" onClick={() => beginEdit(loc)} className="text-t3 hover:text-indigo shrink-0"><Pencil className="w-3.5 h-3.5" /></button>
               <button type="button" aria-label="Remove location" title="Remove location" onClick={() => remove(loc.id)} className="text-t3 hover:text-red-v shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
-            </div>
+            </div>}
           </div>
         ))}
       </div>
-      {editingId && (
+      {canManage && editingId && (
         <div className="grid gap-3 md:grid-cols-2 rounded-xl border border-dashed border-[var(--b2)] p-3">
           <Field label="Location name" required><TextInput value={form.name} onChange={e => setFormValue('name', e.target.value)} /></Field>
           <Field label="Scheduling branch" required>
@@ -768,7 +773,7 @@ function AgentEditor({ agent, canManage, onSave, onVerify }: { agent: Agent; can
 
 // ===== Intake Builder ======================================================
 
-function IntakeBuilder({ campaign, clinic, onChanged }: { campaign: Campaign; clinic: Clinic; onChanged: () => Promise<unknown> }) {
+function IntakeBuilder({ campaign, clinic, canManage, onChanged }: { campaign: Campaign; clinic: Clinic; canManage: boolean; onChanged: () => Promise<unknown> }) {
   const [fields, setFields] = useState<IntakeField[]>(campaign.intakeFields ?? []);
   const [busy, setBusy] = useState(false);
 
@@ -817,6 +822,7 @@ function IntakeBuilder({ campaign, clinic, onChanged }: { campaign: Campaign; cl
               field={field}
               isFirst={index === 0}
               isLast={index === fields.length - 1}
+              canManage={canManage}
               onMoveUp={() => move(index, -1)}
               onMoveDown={() => move(index, 1)}
               onChanged={refresh}
@@ -825,7 +831,7 @@ function IntakeBuilder({ campaign, clinic, onChanged }: { campaign: Campaign; cl
         </div>
       </div>
 
-      <div className="cc-card p-4 space-y-3 lg:sticky lg:top-4 self-start">
+      {canManage && <div className="cc-card p-4 space-y-3 lg:sticky lg:top-4 self-start">
         <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Field catalog</p>
         {['Identity', 'Contact', 'Scheduling', 'Clinical', 'Compliance', 'Custom'].map(group => (
           <div key={group} className="space-y-1.5">
@@ -843,13 +849,13 @@ function IntakeBuilder({ campaign, clinic, onChanged }: { campaign: Campaign; cl
             })}
           </div>
         ))}
-      </div>
+      </div>}
     </div>
   );
 }
 
-function IntakeFieldRow({ field, isFirst, isLast, onMoveUp, onMoveDown, onChanged }: {
-  field: IntakeField; isFirst: boolean; isLast: boolean; onMoveUp: () => void; onMoveDown: () => void; onChanged: () => Promise<void>;
+function IntakeFieldRow({ field, isFirst, isLast, canManage, onMoveUp, onMoveDown, onChanged }: {
+  field: IntakeField; isFirst: boolean; isLast: boolean; canManage: boolean; onMoveUp: () => void; onMoveDown: () => void; onChanged: () => Promise<void>;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [draft, setDraft] = useState<IntakeField>(field);
@@ -879,10 +885,10 @@ function IntakeFieldRow({ field, isFirst, isLast, onMoveUp, onMoveDown, onChange
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)]">
       <div className="flex items-center gap-2 px-3 py-2.5">
-        <div className="flex flex-col">
+        {canManage && <div className="flex flex-col">
           <button type="button" aria-label="Move field up" title="Move up" disabled={isFirst} onClick={onMoveUp} className="text-t3 hover:text-indigo disabled:opacity-20"><ChevronUp className="w-3.5 h-3.5" /></button>
           <button type="button" aria-label="Move field down" title="Move down" disabled={isLast} onClick={onMoveDown} className="text-t3 hover:text-indigo disabled:opacity-20"><ChevronDown className="w-3.5 h-3.5" /></button>
-        </div>
+        </div>}
         <GripVertical className="w-3.5 h-3.5 text-t3 shrink-0" />
         <button type="button" onClick={() => setExpanded(e => !e)} className="flex-1 min-w-0 text-left">
           <div className="flex items-center gap-2">
@@ -892,7 +898,7 @@ function IntakeFieldRow({ field, isFirst, isLast, onMoveUp, onMoveDown, onChange
           </div>
           <p className="text-[11px] text-t3 truncate mt-0.5">“{field.aiQuestion}”</p>
         </button>
-        <button type="button" aria-label="Remove field" title="Remove field" onClick={remove} className="text-t3 hover:text-red-v shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>
+        {canManage && <button type="button" aria-label="Remove field" title="Remove field" onClick={remove} className="text-t3 hover:text-red-v shrink-0"><Trash2 className="w-3.5 h-3.5" /></button>}
       </div>
       {expanded && (
         <div className="border-t border-[var(--b1)] p-3 space-y-3">
@@ -910,11 +916,11 @@ function IntakeFieldRow({ field, isFirst, isLast, onMoveUp, onMoveDown, onChange
             <Toggle checked={draft.required} onChange={v => set('required', v)} label="Required" />
             <Toggle checked={draft.confirmationRequired} onChange={v => set('confirmationRequired', v)} label="Read back to confirm" />
           </div>
-          <div className="flex justify-end">
+          {canManage && <div className="flex justify-end">
             <button type="button" disabled={!dirty || busy} onClick={save} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} Save field
             </button>
-          </div>
+          </div>}
         </div>
       )}
     </div>
@@ -1064,7 +1070,7 @@ function KV({ label, value, mono = true }: { label: string; value: string; mono?
 
 // ===== Activity Panel ======================================================
 
-function ActivityPanel({ clinicId }: { clinicId: string }) {
+function ActivityPanel({ clinicId, canReactivateDnc }: { clinicId: string; canReactivateDnc: boolean }) {
   const [calls, setCalls] = useState<CallLog[]>([]);
   const [requests, setRequests] = useState<AppointmentRequest[]>([]);
   const [optOuts, setOptOuts] = useState<OptOut[]>([]);
@@ -1163,13 +1169,13 @@ function ActivityPanel({ clinicId }: { clinicId: string }) {
                   <p className="text-[11px] text-t3 truncate">{o.channel} · {o.reason ?? 'No reason given'}</p>
                 </div>
               </div>
-              <button
+              {canReactivateDnc && <button
                 type="button"
                 aria-label="Review do-not-contact revocation"
                 title="Review reactivation"
                 onClick={() => { setRevokingId(o.id); setRevocationReason(''); setRevocationAcknowledged(false); setRevocationError(null); }}
                 className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-red-v hover:bg-[var(--red-soft)] shrink-0"
-              >Review reactivation</button>
+              >Review reactivation</button>}
             </div>
           ))}
           {revokingId && (
@@ -1217,7 +1223,7 @@ const EMPTY_CAMPAIGN: OutboundCampaignInput = {
   defaultBranchId: '', defaultService: '', quietHoursStart: '', quietHoursEnd: '', maxRetryAttempts: 1,
 };
 
-function OutboundPanel({ clinic, canManage, canStop }: { clinic: Clinic; canManage: boolean; canStop: boolean }) {
+function OutboundPanel({ clinic, canManage, canReviewBookings, canResolveReconciliation, canStop }: { clinic: Clinic; canManage: boolean; canReviewBookings: boolean; canResolveReconciliation: boolean; canStop: boolean }) {
   const [status, setStatus] = useState<RetellStatus | null>(null);
   const [control, setControl] = useState<OutboundControlStatus | null>(null);
   const [stopResult, setStopResult] = useState<OutboundStopResult | null>(null);
@@ -1234,10 +1240,10 @@ function OutboundPanel({ clinic, canManage, canStop }: { clinic: Clinic; canMana
 
   const reload = useCallback(async () => {
     const results = await Promise.allSettled([
-      api.retellStatus(),
+      canManage ? api.retellStatus() : Promise.resolve(null),
       api.listOutboundCampaigns(clinic.id),
       api.listBookingRequests(),
-      api.listCampaigns(clinic.id),
+      canManage ? api.listCampaigns(clinic.id) : Promise.resolve<Campaign[]>([]),
       api.listConfirmationDeliveries(),
       api.outboundControl(),
     ]);
@@ -1255,7 +1261,7 @@ function OutboundPanel({ clinic, canManage, canStop }: { clinic: Clinic; canMana
     if (controlResult.status === 'fulfilled') setControl(controlResult.value);
     else setControl(null);
     setLoading(false);
-  }, [clinic.id]);
+  }, [clinic.id, canManage]);
 
   useEffect(() => {
     void (async () => { await reload(); })();
@@ -1333,7 +1339,7 @@ function OutboundPanel({ clinic, canManage, canStop }: { clinic: Clinic; canMana
             />
           )}
           {!creating && selected && (
-            <CampaignDetail key={selected.id} campaign={selected} status={status} outboundStopped={control?.stopped !== false} canManage={canManage} canResolveReconciliation={canStop} onChanged={reload} />
+            <CampaignDetail key={selected.id} campaign={selected} status={status} outboundStopped={control?.stopped !== false} canManage={canManage} canResolveReconciliation={canResolveReconciliation} onChanged={reload} />
           )}
           {!creating && !selected && (
             <div className="cc-card p-10 text-center text-sm text-t3">Select a campaign or create one to configure outbound calls.</div>
@@ -1341,7 +1347,7 @@ function OutboundPanel({ clinic, canManage, canStop }: { clinic: Clinic; canMana
         </div>
       </div>
 
-      <BookingRequestQueue requests={requests} onChanged={reload} />
+      <BookingRequestQueue requests={requests} canReview={canReviewBookings} onChanged={reload} />
       <ConfirmationDeliveryQueue deliveries={deliveries} loadFailed={loadErrors.some(error => error.startsWith('confirmation delivery evidence'))} onRetry={reload} />
     </div>
   );
@@ -1759,7 +1765,7 @@ export function CampaignDetail({ campaign, status, outboundStopped, canManage, c
                   <button type="button" disabled={reconciliationActionPending !== null} onClick={() => void resolveReconciliation(row)} className="mt-2 rounded-lg border border-red-v/40 px-2.5 py-1 text-[11px] font-bold text-red-v disabled:opacity-50">
                     {reconciliationActionPending === row.localCallLogId ? 'Verifying provider evidence…' : 'Verify provider evidence & resolve'}
                   </button>
-                ) : <p className="mt-2 font-semibold text-t3">Only an OWNER or ADMIN may request provider-evidence resolution.</p>}
+                ) : <p className="mt-2 font-semibold text-t3">Only an OWNER or ADMIN has this by default; the dedicated receptionist reconciliation permission is required.</p>}
               </div>
             ))}
           </div>
@@ -1951,7 +1957,7 @@ type CanonicalBookingDisplay = {
   providerName: string | null;
 };
 
-function BookingRequestQueue({ requests, onChanged }: { requests: BookingRequest[]; onChanged: () => void | Promise<void> }) {
+function BookingRequestQueue({ requests, canReview, onChanged }: { requests: BookingRequest[]; canReview: boolean; onChanged: () => void | Promise<void> }) {
   const [reconcilingId, setReconcilingId] = useState<string | null>(null);
   const [appointmentId, setAppointmentId] = useState('');
   const [reason, setReason] = useState('');
@@ -2016,7 +2022,7 @@ function BookingRequestQueue({ requests, onChanged }: { requests: BookingRequest
                   {r.status !== 'BOOKED' && r.requestedService && <span className="text-xs text-t3 truncate">· Requested: {r.requestedService}</span>}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {['PENDING_REVIEW', 'MISSING_INFO'].includes(r.status) && (
+                  {canReview && ['PENDING_REVIEW', 'MISSING_INFO'].includes(r.status) && (
                     <>
                       <button type="button" disabled={busy} onClick={() => window.open('/scheduling', '_blank', 'noopener,noreferrer')} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s2)]">Open scheduler</button>
                       <button type="button" disabled={busy} onClick={() => { setReconcilingId(r.id); setAppointmentId(''); setReason(''); setAcknowledged(false); setError(null); }} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-emerald-v hover:bg-[var(--s2)]">Link canonical appointment</button>

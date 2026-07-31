@@ -12,10 +12,10 @@ import { db } from './db';
 //
 // Source of truth + safe default: ROLE_PERMISSIONS (code). A tenant MAY override
 // the grant set for a given role by setting RoleDefinition.permissions (a JSON
-// string[]). When that column is a non-empty array it REPLACES the code defaults
+// string[]). When that column is an array (including []) it REPLACES the code defaults
 // for that role in that tenant — this is what makes the per-tenant role editor an
-// actual enforcement control and not a cosmetic catalogue. When it is null/empty,
-// the code defaults apply (fail-safe).
+// actual enforcement control and not a cosmetic catalogue. Only when the value
+// is NULL/missing do the code defaults apply (fail-safe).
 //
 // Enforcement is always server-side via requirePermission(); never frontend-only.
 // ===========================================================================
@@ -57,6 +57,9 @@ export const PERMISSIONS = [
   // Narrow front-desk operation: decide or reconcile an AI appointment request
   // against an already-created canonical scheduler appointment.
   'receptionist:booking-review',
+  // Resolve ambiguous provider submissions after independent terminal evidence
+  // is obtained. Deliberately separate from configuration and booking review.
+  'receptionist:reconcile',
   // Tenant administration: manage users, roles, sessions, security posture.
   'admin:manage',
 ] as const;
@@ -103,8 +106,8 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
   ],
 };
 
-// RoleDefinition rows are keyed by a human name; map enum <-> catalogue name so a
-// tenant's per-role override can be located. Mirrors ROLE_MAP in settings routes.
+// Display-name defaults for catalogue presentation and initial binding only.
+// Runtime authorization never resolves by this editable label.
 export const ROLE_ENUM_TO_NAME: Record<UserRole, string> = {
   OWNER: 'Owner',
   ADMIN: 'Admin',
@@ -131,18 +134,17 @@ export function sanitizePermissions(input: unknown): Permission[] {
 
 /**
  * Resolve the effective permission set for a (tenant, role): the tenant's
- * RoleDefinition override if present and non-empty, otherwise the code defaults.
+ * RoleDefinition override if present as a JSON array (including []), otherwise
+ * the code defaults. Malformed stored JSON fails closed to an empty grant set.
  */
 export async function resolvePermissions(tenantId: string, role: UserRole): Promise<Set<Permission>> {
   const defaults = ROLE_PERMISSIONS[role] ?? [];
-  const name = ROLE_ENUM_TO_NAME[role];
-  if (name) {
-    const definition = await db.roleDefinition.findFirst({
-      where: { tenantId, name },
-      select: { permissions: true },
-    });
-    const override = sanitizePermissions(definition?.permissions);
-    if (override.length > 0) return new Set(override);
+  const definition = await db.roleDefinition.findUnique({
+    where: { tenantId_roleKey: { tenantId, roleKey: role } },
+    select: { permissions: true },
+  });
+  if (definition?.permissions !== null && definition?.permissions !== undefined) {
+    return new Set(sanitizePermissions(definition.permissions));
   }
   return new Set(defaults);
 }

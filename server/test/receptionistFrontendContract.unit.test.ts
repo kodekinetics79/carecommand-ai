@@ -116,8 +116,9 @@ describe('front-desk launch response contract', () => {
       },
     });
     const studio = readFileSync(new URL('../../src/pages/ReceptionistStudio.tsx', import.meta.url), 'utf8');
-    expect(studio).toContain('canResolveReconciliation={canStop}');
-    expect(studio).toContain('Only an OWNER or ADMIN may request provider-evidence resolution.');
+    expect(studio).toContain("user?.permissions?.includes('receptionist:reconcile')");
+    expect(studio).toContain('canResolveReconciliation={canResolveReconciliation}');
+    expect(studio).toContain('the dedicated receptionist reconciliation permission is required.');
     expect(studio).toContain('Activation blocker:');
     expect(studio).toContain('setLogs(refreshedLogs)');
     expect(studio).toContain('setTargets(refreshedTargets)');

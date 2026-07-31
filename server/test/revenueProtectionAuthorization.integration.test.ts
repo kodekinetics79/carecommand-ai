@@ -62,7 +62,7 @@ describe('revenue-protection authorization and access accounting', () => {
     expect(denied.json()).toMatchObject({ error: 'insufficient_permission', permission: 'billing:read' });
 
     await db.roleDefinition.create({
-      data: { tenantId: t.id, name: 'Provider', description: 'Scoped billing reader', permissions: ['billing:read'] },
+      data: { tenantId: t.id, roleKey: 'PROVIDER', name: 'Provider', description: 'Scoped billing reader', permissions: ['billing:read'] },
     });
     const allowed = await app.inject({ method: 'GET', url: '/v1/revenue-protection/overview', headers: headers(t.id, t.provider.id) });
     expect(allowed.statusCode).toBe(200);

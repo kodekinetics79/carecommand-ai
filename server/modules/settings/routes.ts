@@ -3,11 +3,13 @@ import { z } from 'zod';
 import { env } from '../../config/env';
 import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
-import { requirePermission, PERMISSIONS, ROLE_PERMISSIONS, sanitizePermissions } from '../../lib/permissions';
+import { requirePermission, PERMISSIONS, ROLE_ENUM_TO_NAME, ROLE_PERMISSIONS, sanitizePermissions } from '../../lib/permissions';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { checkRlsRuntimeRole } from '../../lib/rlsGuard';
 import { setUserActiveSafely, setUserRoleSafely } from '../../lib/adminSafety';
 import { lockClinicAccessMutation } from '../../lib/clinicAccessSafety';
+import type { UserRole } from '../../generated/prisma/enums';
+import { Prisma } from '../../generated/prisma/client';
 
 const uuid = z.string().uuid();
 // Permission-gated (defaults preserve the prior role membership):
@@ -98,6 +100,7 @@ type AdminRoleRecord = {
   name: string;
   description: string;
   accent: string;
+  roleKey: UserRole | null;
 };
 
 type AdminRoleSource = AdminRoleRecord & {
@@ -286,27 +289,16 @@ async function loadAdminData(tenantId: string): Promise<AdminData> {
       };
     }),
     roles: roles.map((role: AdminRoleSource) => {
-      const access = roleAccess(role.name);
-      const roleKey = role.name === 'Owner'
-        ? 'OWNER'
-        : role.name === 'Branch Manager'
-          ? 'MANAGER'
-          : role.name === 'Billing'
-            ? 'BILLING'
-          : role.name === 'Provider'
-            ? 'PROVIDER'
-            : role.name === 'Front Desk'
-              ? 'FRONT_DESK'
-              : role.name === 'Admin'
-                ? 'ADMIN'
-                : 'ANALYST';
+      const access = roleAccess(role.roleKey ? ROLE_ENUM_TO_NAME[role.roleKey] : role.name);
+      const roleKey = role.roleKey;
       return {
         id: role.id,
         name: role.name,
-        enumValue: roleKey,
+        roleKey,
+        enumValue: roleKey ?? `UNBOUND:${role.id}`,
         description: role.description,
         accent: role.accent,
-        userCount: userCountByRole.get(roleKey) ?? 0,
+        userCount: roleKey ? userCountByRole.get(roleKey) ?? 0 : 0,
         moduleAccess: access.modules,
         clinicScope: access.scope,
       };
@@ -535,27 +527,23 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
   // ---- Role definitions -----------------------------------------------------
   // Descriptive role catalogue for display/editing. The live user count is
   // computed from User.role; this does not alter the auth UserRole enum.
-  const ROLE_MAP: Record<string, string> = {
-    Owner: 'OWNER',
-    'Branch Manager': 'MANAGER',
-    Billing: 'BILLING',
-    Provider: 'PROVIDER',
-    'Front Desk': 'FRONT_DESK',
-    Admin: 'ADMIN',
-    Analyst: 'ANALYST',
-    'Compliance Officer': 'COMPLIANCE_OFFICER',
-    Auditor: 'AUDITOR',
+  const ROLE_KEYS = ['OWNER', 'ADMIN', 'MANAGER', 'BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR'] as const;
+  const ROLE_NAME_TO_KEY: Record<string, UserRole> = {
+    Owner: 'OWNER', Admin: 'ADMIN', 'Branch Manager': 'MANAGER', Billing: 'BILLING',
+    Provider: 'PROVIDER', 'Front Desk': 'FRONT_DESK', Analyst: 'ANALYST',
+    'Compliance Officer': 'COMPLIANCE_OFFICER', Auditor: 'AUDITOR',
   };
   const roleCreate = z.object({
     name: z.string().trim().min(2).max(80),
     description: z.string().trim().min(2).max(500),
     accent: z.string().trim().min(2).max(20).default('blue'),
     sortOrder: z.number().int().min(0).default(0),
-    // Optional per-tenant permission override. Sanitised against the vocabulary
-    // before persistence; null/omitted leaves the code-default matrix in effect.
-    permissions: z.array(z.string()).max(PERMISSIONS.length).optional(),
-  });
-  const roleUpdate = roleCreate.partial();
+    roleKey: z.enum(ROLE_KEYS).optional(),
+    // Omitted leaves code defaults in effect; [] is an explicit full revocation.
+    permissions: z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length).optional(),
+  }).strict();
+  // roleKey is intentionally absent: the database also rejects rebinding.
+  const roleUpdate = roleCreate.omit({ roleKey: true }).partial().strict();
 
   // Read-only catalogue so an admin UI can build a real permission editor:
   // the full vocabulary + the default grant matrix the override replaces.
@@ -574,28 +562,40 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
     ]);
     const countByRole = new Map(counts.map((entry: { role: string; _count: { _all: number } }) => [entry.role, entry._count._all]));
     return roles.map((role: AdminRoleRecord) => {
-      const roleKey = ROLE_MAP[role.name] ?? 'ANALYST';
       return {
         ...role,
-        userCount: countByRole.get(roleKey) ?? 0,
+        userCount: role.roleKey ? countByRole.get(role.roleKey) ?? 0 : 0,
       };
     });
   });
 
-  app.post('/roles', { preHandler: writeRoles }, async (request, reply) => {
+  app.post('/roles', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { permissions, ...input } = roleCreate.parse(request.body);
-    const row = await db.roleDefinition.create({
-      data: {
-        tenantId: request.auth.tenantId,
-        ...input,
-        ...(permissions !== undefined ? { permissions: sanitizePermissions(permissions) } : {}),
-      },
+    const roleKey = input.roleKey ?? ROLE_NAME_TO_KEY[input.name];
+    let row;
+    try {
+      row = await db.roleDefinition.create({
+        data: {
+          tenantId: request.auth.tenantId,
+          ...input,
+          roleKey,
+          ...(permissions !== undefined ? { permissions: sanitizePermissions(permissions) } : {}),
+        },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw app.httpErrors.conflict('This role name or UserRole binding already exists for the tenant.');
+      }
+      throw error;
+    }
+    await audit(request, {
+      action: 'role.created', resource: 'roleDefinition', resourceId: row.id,
+      metadata: { roleKey: row.roleKey, permissions: permissions === undefined ? null : sanitizePermissions(permissions) },
     });
-    await audit(request, { action: 'role.created', resource: 'roleDefinition', resourceId: row.id, metadata: permissions !== undefined ? { permissions: sanitizePermissions(permissions) } : undefined });
     return reply.code(201).send(row);
   });
 
-  app.patch('/roles/:id', { preHandler: writeRoles }, async request => {
+  app.patch('/roles/:id', { preHandler: ownerAdminRoles }, async request => {
     const { id } = idParam.parse(request.params);
     const { permissions, ...input } = roleUpdate.parse(request.body);
     const existing = await db.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
@@ -611,10 +611,11 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
     return row;
   });
 
-  app.delete('/roles/:id', { preHandler: writeRoles }, async (request, reply) => {
+  app.delete('/roles/:id', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
     const existing = await db.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!existing) throw app.httpErrors.notFound('Role not found');
+    if (existing.roleKey) throw app.httpErrors.conflict('A role bound to an active UserRole cannot be deleted; set an explicit permission override instead.');
     await db.roleDefinition.delete({ where: { id } });
     await audit(request, { action: 'role.deleted', resource: 'roleDefinition', resourceId: id });
     return reply.code(204).send();

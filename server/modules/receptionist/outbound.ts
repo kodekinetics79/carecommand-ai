@@ -15,6 +15,7 @@ import { requireRoles } from '../../plugins/roles';
 import {
   hasReceptionistPermission,
   RECEPTIONIST_PERMISSIONS,
+  requireAnyReceptionistPermission,
   requireReceptionistPermission,
 } from '../../lib/receptionist/accessControl';
 import { agentReadinessReason } from '../../lib/receptionist/agentReadiness';
@@ -41,6 +42,12 @@ const idParam = z.object({ id: uuid });
 const writeRoles = requireReceptionistPermission(RECEPTIONIST_PERMISSIONS.MANAGE);
 const bookingReviewRoles = requireReceptionistPermission(RECEPTIONIST_PERMISSIONS.BOOKING_REVIEW);
 const callArtifactRead = requireReceptionistPermission(RECEPTIONIST_PERMISSIONS.CALL_ARTIFACTS_READ);
+const reconciliationRoles = requireReceptionistPermission(RECEPTIONIST_PERMISSIONS.RECONCILE);
+const contextRead = requireAnyReceptionistPermission(
+  RECEPTIONIST_PERMISSIONS.MANAGE,
+  RECEPTIONIST_PERMISSIONS.BOOKING_REVIEW,
+  RECEPTIONIST_PERMISSIONS.CALL_ARTIFACTS_READ,
+);
 const ownerAdminRoles = requireRoles('OWNER', 'ADMIN');
 const REQUIRED_FIELD_KEYS = ['firstName', 'lastName', 'phone', 'email', 'preferredBranch', 'preferredService', 'preferredDateTime'] as const;
 const RUNNABLE_CAMPAIGN_STATUS = 'RUNNING';
@@ -391,7 +398,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   // platform operator. This intentionally reuses the existing tenant-wide AI
   // kill switch so there is one authoritative emergency control. The platform
   // control-tower endpoint remains an independent administrative path.
-  app.get('/outbound-control', { preHandler: writeRoles }, async request => {
+  app.get('/outbound-control', { preHandler: contextRead }, async request => {
     const usage = await db.tenantAiUsage.findUnique({
       where: { tenantId: request.auth.tenantId },
       select: { killSwitch: true, killSwitchReason: true, updatedAt: true },
@@ -426,7 +433,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   });
 
   // ----- Retell setup status (no secrets exposed) -------------------------
-  app.get('/retell-status', async request => {
+  app.get('/retell-status', { preHandler: writeRoles }, async request => {
     const status = retellConfigStatus();
     const linkedAgents = await db.receptionistAgent.findMany({
       where: { tenantId: request.auth.tenantId, active: true },
@@ -476,7 +483,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
     status: z.enum(['DRAFT', 'SCHEDULED', 'RUNNING', 'PAUSED', 'COMPLETED', 'FAILED']).optional(),
   });
 
-  app.get('/outbound-campaigns', async request => {
+  app.get('/outbound-campaigns', { preHandler: contextRead }, async request => {
     const query = z.object({ clinicId: uuid.optional() }).parse(request.query);
     return db.receptionistOutboundCampaign.findMany({
       where: { tenantId: request.auth.tenantId, ...(query.clinicId ? { clinicId: query.clinicId } : {}) },
@@ -873,7 +880,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
     });
   });
 
-  app.post('/outbound-campaigns/:id/reconciliations/:callLogId/resolve', { preHandler: ownerAdminRoles }, async (request, reply) => {
+  app.post('/outbound-campaigns/:id/reconciliations/:callLogId/resolve', { preHandler: reconciliationRoles }, async (request, reply) => {
     const { id, callLogId } = z.object({ id: uuid, callLogId: uuid }).parse(request.params);
     const { reason } = z.object({ reason: z.string().trim().min(5).max(500) }).strict().parse(request.body);
     await runWithTenantContext(request.auth.tenantId, tx => promoteProviderIntentUncertainty(tx, request.auth.tenantId, id));

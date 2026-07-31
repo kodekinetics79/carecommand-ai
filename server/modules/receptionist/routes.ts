@@ -8,6 +8,7 @@ import { requireFeature } from '../../lib/entitlements';
 import {
   hasReceptionistPermission,
   RECEPTIONIST_PERMISSIONS,
+  requireAnyReceptionistPermission,
   requireReceptionistPermission,
 } from '../../lib/receptionist/accessControl';
 import {
@@ -63,6 +64,11 @@ const idParam = z.object({ id: uuid });
 const writeRoles = requireReceptionistPermission(RECEPTIONIST_PERMISSIONS.MANAGE);
 const bookingReviewRoles = requireReceptionistPermission(RECEPTIONIST_PERMISSIONS.BOOKING_REVIEW);
 const callArtifactRead = requireReceptionistPermission(RECEPTIONIST_PERMISSIONS.CALL_ARTIFACTS_READ);
+const contextRead = requireAnyReceptionistPermission(
+  RECEPTIONIST_PERMISSIONS.MANAGE,
+  RECEPTIONIST_PERMISSIONS.BOOKING_REVIEW,
+  RECEPTIONIST_PERMISSIONS.CALL_ARTIFACTS_READ,
+);
 const ownerAdminRoles = requireRoles('OWNER', 'ADMIN');
 const e164Phone = z.string().trim().max(40)
   .transform(value => value.replace(/[().\s-]/g, ''))
@@ -419,7 +425,22 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
   });
   const clinicUpdate = clinicCreate.partial();
 
-  app.get('/clinics', { preHandler: writeRoles }, async request => {
+  app.get('/clinics', { preHandler: contextRead }, async request => {
+    const canManage = await hasReceptionistPermission(request, RECEPTIONIST_PERMISSIONS.MANAGE);
+    if (!canManage) {
+      return db.receptionistClinic.findMany({
+        where: { tenantId: request.auth.tenantId },
+        orderBy: { createdAt: 'asc' },
+        select: {
+          id: true, name: true, timezone: true, active: true,
+          locations: {
+            orderBy: { createdAt: 'asc' },
+            select: { id: true, clinicId: true, branchId: true, name: true, address: true, phone: true, timezone: true, workingHours: true, active: true, createdAt: true, updatedAt: true },
+          },
+          _count: { select: { campaigns: true } },
+        },
+      });
+    }
     return db.receptionistClinic.findMany({
       where: { tenantId: request.auth.tenantId },
       orderBy: { createdAt: 'asc' },
@@ -1615,7 +1636,7 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
   });
 
   // ===== Overview (dashboard metrics) =====================================
-  app.get('/overview', async request => {
+  app.get('/overview', { preHandler: contextRead }, async request => {
     const tenantId = request.auth.tenantId;
     const [clinics, campaigns, callLogs, requests, optOuts] = await Promise.all([
       db.receptionistClinic.count({ where: { tenantId } }),

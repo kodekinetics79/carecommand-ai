@@ -12,6 +12,7 @@ export const RECEPTIONIST_PERMISSIONS = {
   RECORDINGS_READ: 'receptionist:recordings:read',
   MANAGE: 'receptionist:manage',
   BOOKING_REVIEW: 'receptionist:booking-review',
+  RECONCILE: 'receptionist:reconcile',
 } as const;
 
 export type ReceptionistPermission = Extract<
@@ -52,6 +53,24 @@ export function requireReceptionistPermission(permission: ReceptionistPermission
       error: 'insufficient_permission',
       permission,
       message: `Your role does not have the required permission (${permission}) for this action.`,
+    });
+  };
+}
+
+/** Require at least one receptionist permission, for shared read-only context. */
+export function requireAnyReceptionistPermission(...permissions: ReceptionistPermission[]) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const granted = await getRequestPermissions(request);
+    if (permissions.some(permission => granted.has(permission))) return;
+    const permission = permissions.join('|');
+    await audit(request, {
+      action: 'receptionist.access.denied',
+      resource: 'receptionistAccess',
+      metadata: { permission, method: request.method, route: request.routeOptions.url },
+    }).catch(error => request.log.error({ err: error }, 'Failed to persist receptionist access-denied audit event'));
+    return reply.code(403).send({
+      error: 'insufficient_permission', permission,
+      message: `Your role does not have any required permission (${permission}) for this action.`,
     });
   };
 }

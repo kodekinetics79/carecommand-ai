@@ -21,7 +21,7 @@ let app: FastifyInstance;
 const tenantIds: string[] = [];
 const phoneFor = (id: string) => `+1${(BigInt(`0x${id.replace(/-/g, '').slice(0, 14)}`) % 10_000_000_000n).toString().padStart(10, '0')}`;
 
-type Role = 'ADMIN' | 'MANAGER' | 'BILLING' | 'FRONT_DESK';
+type Role = 'ADMIN' | 'MANAGER' | 'BILLING' | 'FRONT_DESK' | 'AUDITOR';
 
 async function makeTenant() {
   const id = randomUUID();
@@ -31,7 +31,7 @@ async function makeTenant() {
     data: { tenantId: id, featureKey: 'ai_receptionist', enabled: true, source: 'test' },
   });
   const users = {} as Record<Role, string>;
-  for (const role of ['ADMIN', 'MANAGER', 'BILLING', 'FRONT_DESK'] as const) {
+  for (const role of ['ADMIN', 'MANAGER', 'BILLING', 'FRONT_DESK', 'AUDITOR'] as const) {
     const user = await db.user.create({
       data: { tenantId: id, role, active: true, email: `${role}-${id.slice(0, 8)}@receptionist-rbac.test`, displayName: role },
     });
@@ -87,10 +87,12 @@ const token = (tenantId: string, userId: string) => app.jwt.sign({ userId, tenan
 const auth = (tenantId: string, userId: string) => ({ authorization: `Bearer ${token(tenantId, userId)}` });
 
 async function override(tenantId: string, name: string, permissions: string[]) {
+  const roleKey = ({ 'Front Desk': 'FRONT_DESK', Auditor: 'AUDITOR', Admin: 'ADMIN', Billing: 'BILLING' } as const)[name as 'Front Desk' | 'Auditor' | 'Admin' | 'Billing'];
+  if (!roleKey) throw new Error(`Missing test role binding for ${name}`);
   await db.roleDefinition.upsert({
     where: { tenantId_name: { tenantId, name } },
     update: { permissions },
-    create: { tenantId, name, description: `${name} test override`, permissions },
+    create: { tenantId, roleKey, name, description: `${name} test override`, permissions },
   });
 }
 
@@ -178,6 +180,49 @@ describe('AI receptionist call-artifact least privilege', () => {
     });
     expect(mutation.statusCode).toBe(403);
     expect(mutation.json().permission).toBe('receptionist:manage');
+  });
+
+  it('separates provider reconciliation from restricted-admin emergency stop authority', async () => {
+    const tenant = await makeTenant();
+    await override(tenant.id, 'Admin', ['admin:manage', 'receptionist:manage', 'receptionist:call-artifacts:read', 'receptionist:reconcile']);
+    const authorized = await app.inject({
+      method: 'POST',
+      url: `/v1/receptionist/outbound-campaigns/${tenant.outboundCampaignId}/reconciliations/${tenant.outboundCallId}/resolve`,
+      headers: auth(tenant.id, tenant.users.ADMIN), payload: { reason: 'Reviewed terminal provider evidence.' },
+    });
+    // No reconciliation fixture exists, but 404 proves the dedicated grant
+    // passed authorization and reached the tenant-scoped resource lookup.
+    expect(authorized.statusCode).toBe(404);
+
+    await override(tenant.id, 'Admin', ['admin:manage', 'receptionist:manage', 'receptionist:call-artifacts:read']);
+    const denied = await app.inject({
+      method: 'POST',
+      url: `/v1/receptionist/outbound-campaigns/${tenant.outboundCampaignId}/reconciliations/${tenant.outboundCallId}/resolve`,
+      headers: auth(tenant.id, tenant.users.ADMIN), payload: { reason: 'Reviewed terminal provider evidence.' },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json()).toMatchObject({ permission: 'receptionist:reconcile' });
+
+    const stopped = await app.inject({
+      method: 'POST', url: '/v1/receptionist/outbound-control',
+      headers: auth(tenant.id, tenant.users.ADMIN), payload: { stopped: true, reason: 'Immediate pilot safety stop' },
+    });
+    expect(stopped.statusCode).toBe(200);
+    expect(stopped.json()).toMatchObject({ stopped: true });
+  });
+
+  it('makes front-desk booking context reachable while keeping configuration exports manage-only', async () => {
+    const tenant = await makeTenant();
+    for (const role of ['FRONT_DESK', 'AUDITOR'] as const) {
+      const clinicContext = await app.inject({ method: 'GET', url: '/v1/receptionist/clinics', headers: auth(tenant.id, tenant.users[role]) });
+      expect(clinicContext.statusCode).toBe(200);
+      expect(clinicContext.json()[0]).not.toHaveProperty('phone');
+      expect(clinicContext.json()[0]).not.toHaveProperty('agents');
+      expect((await app.inject({ method: 'GET', url: '/v1/receptionist/outbound-campaigns', headers: auth(tenant.id, tenant.users[role]) })).statusCode).toBe(200);
+    }
+    expect((await app.inject({ method: 'GET', url: '/v1/receptionist/campaigns', headers: auth(tenant.id, tenant.users.FRONT_DESK) })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: `/v1/receptionist/campaigns/${tenant.outboundCampaignId}/retell-config`, headers: auth(tenant.id, tenant.users.FRONT_DESK) })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/v1/receptionist/booking-requests', headers: auth(tenant.id, tenant.users.FRONT_DESK) })).statusCode).toBe(200);
   });
 
   it('preserves tenant isolation on call detail lookup', async () => {

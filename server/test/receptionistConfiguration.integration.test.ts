@@ -131,7 +131,7 @@ describe('AI receptionist trusted configuration', () => {
 
     await db.roleDefinition.upsert({
       where: { tenantId_name: { tenantId: t.id, name: 'Billing' } },
-      create: { tenantId: t.id, name: 'Billing', description: 'Test override', permissions: ['receptionist:manage'] },
+      create: { tenantId: t.id, roleKey: 'BILLING', name: 'Billing', description: 'Test override', permissions: ['receptionist:manage'] },
       update: { permissions: ['receptionist:manage'] },
     });
     expect((await app.inject({ method: 'GET', url: '/v1/receptionist/clinics', headers: auth(t, 'BILLING') })).statusCode).toBe(200);

@@ -43,10 +43,12 @@ async function makeTenant() {
 
 /** Set (or clear) a tenant's permission override for a role's catalogue name. */
 async function setOverride(tenantId: string, name: string, permissions: string[]) {
+  const roleKey = ({ Provider: 'PROVIDER', 'Front Desk': 'FRONT_DESK', Admin: 'ADMIN', 'Branch Manager': 'MANAGER' } as const)[name as 'Provider' | 'Front Desk' | 'Admin' | 'Branch Manager'];
+  if (!roleKey) throw new Error(`Missing test role binding for ${name}`);
   await db.roleDefinition.upsert({
     where: { tenantId_name: { tenantId, name } },
     update: { permissions },
-    create: { tenantId, name, description: `${name} role`, permissions },
+    create: { tenantId, roleKey, name, description: `${name} role`, permissions },
   });
 }
 
@@ -96,6 +98,18 @@ describe('permission/action RBAC — backend-enforced, tenant-customisable', () 
     expect((await createPatient(t, t.users.FRONT_DESK)).statusCode).toBe(403); // enforced revocation
   });
 
+  it('treats an explicit [] as full revocation and keeps it bound across display-name rename', async () => {
+    const t = await makeTenant();
+    await setOverride(t.id, 'Front Desk', []);
+    expect((await createPatient(t, t.users.FRONT_DESK)).statusCode).toBe(403);
+    const definition = await db.roleDefinition.findUniqueOrThrow({ where: { tenantId_roleKey: { tenantId: t.id, roleKey: 'FRONT_DESK' } } });
+    await db.roleDefinition.update({ where: { id: definition.id }, data: { name: 'Patient Services Coordinator' } });
+    expect((await createPatient(t, t.users.FRONT_DESK)).statusCode).toBe(403);
+    expect(await db.roleDefinition.findUnique({ where: { tenantId_roleKey: { tenantId: t.id, roleKey: 'FRONT_DESK' } } })).toMatchObject({
+      name: 'Patient Services Coordinator', permissions: [],
+    });
+  });
+
   it('overrides are tenant-scoped: a grant in tenant A does not leak to tenant B', async () => {
     const [a, b] = [await makeTenant(), await makeTenant()];
     await setOverride(a.id, 'Provider', ['patient:read', 'patient:write']);
@@ -116,5 +130,61 @@ describe('permission/action RBAC — backend-enforced, tenant-customisable', () 
     const t = await makeTenant();
     expect((await app.inject({ method: 'GET', url: '/v1/settings/admin/overview', headers: auth(tok(t.id, t.users.ADMIN)) })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/v1/settings/admin/overview', headers: auth(tok(t.id, t.users.MANAGER)) })).statusCode).toBe(403);
+  });
+
+  it('requires admin:manage for role CRUD and prevents MANAGER self-escalation', async () => {
+    const t = await makeTenant();
+    const headers = auth(tok(t.id, t.users.MANAGER));
+    const created = await app.inject({
+      method: 'POST', url: '/v1/settings/roles', headers,
+      payload: { name: 'Branch Manager', description: 'Escalated manager', roleKey: 'MANAGER', permissions: ['admin:manage'] },
+    });
+    expect(created.statusCode).toBe(403);
+    expect(created.json()).toMatchObject({ permission: 'admin:manage' });
+
+    await setOverride(t.id, 'Branch Manager', ['settings:read']);
+    const definition = await db.roleDefinition.findUniqueOrThrow({ where: { tenantId_roleKey: { tenantId: t.id, roleKey: 'MANAGER' } } });
+    const patched = await app.inject({
+      method: 'PATCH', url: `/v1/settings/roles/${definition.id}`, headers,
+      payload: { permissions: ['admin:manage'] },
+    });
+    const deleted = await app.inject({ method: 'DELETE', url: `/v1/settings/roles/${definition.id}`, headers });
+    expect(patched.statusCode).toBe(403);
+    expect(deleted.statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/v1/settings/admin/overview', headers })).statusCode).toBe(403);
+  });
+
+  it('keeps built-in bindings immutable and returns 409 when an admin deletes one', async () => {
+    const t = await makeTenant();
+    const created = await app.inject({
+      method: 'POST', url: '/v1/settings/roles', headers: auth(tok(t.id, t.users.ADMIN)),
+      payload: { name: 'Front Desk', description: 'Tenant front-desk policy', permissions: [] },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ roleKey: 'FRONT_DESK', permissions: [] });
+    const definition = await db.roleDefinition.findUniqueOrThrow({ where: { tenantId_roleKey: { tenantId: t.id, roleKey: 'FRONT_DESK' } } });
+    const renamed = await app.inject({
+      method: 'PATCH', url: `/v1/settings/roles/${definition.id}`, headers: auth(tok(t.id, t.users.ADMIN)),
+      payload: { name: 'Reception Coordinator' },
+    });
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json()).toMatchObject({ name: 'Reception Coordinator', roleKey: 'FRONT_DESK', permissions: [] });
+    const rebound = await app.inject({
+      method: 'PATCH', url: `/v1/settings/roles/${definition.id}`, headers: auth(tok(t.id, t.users.ADMIN)),
+      payload: { roleKey: 'ADMIN' },
+    });
+    expect(rebound.statusCode).toBe(400);
+    const deleted = await app.inject({ method: 'DELETE', url: `/v1/settings/roles/${definition.id}`, headers: auth(tok(t.id, t.users.ADMIN)) });
+    expect(deleted.statusCode).toBe(409);
+    expect((await createPatient(t, t.users.FRONT_DESK)).statusCode).toBe(403);
+    await expect(db.roleDefinition.update({ where: { id: definition.id }, data: { roleKey: 'ADMIN' } })).rejects.toThrow(/immutable/i);
+    await expect(db.roleDefinition.delete({ where: { id: definition.id } })).rejects.toMatchObject({ code: 'P2003' });
+  });
+
+  it('allows tenant lifecycle cascade deletion without weakening bound-role delete protection', async () => {
+    const t = await makeTenant();
+    await setOverride(t.id, 'Front Desk', []);
+    await expect(db.tenant.delete({ where: { id: t.id } })).resolves.toMatchObject({ id: t.id });
+    expect(await db.roleDefinition.count({ where: { tenantId: t.id } })).toBe(0);
   });
 });

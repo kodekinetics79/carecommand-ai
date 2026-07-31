@@ -1322,11 +1322,16 @@ model RoleDefinition {
   id          String   @id @default(uuid()) @db.Uuid
   tenantId    String   @db.Uuid
   name        String
+  // Stable enforcement binding. Display names are editable; authorization is
+  // resolved only through this immutable enum key. NULL denotes an unbound,
+  // descriptive catalogue entry that cannot affect a UserRole.
+  roleKey     UserRole?
   description String
   accent      String   @default("blue")
   sortOrder   Int      @default(0)
   // Optional per-tenant action-permission override (string[] of permission keys
-  // from server/lib/permissions.ts). NULL/empty → the code default matrix applies.
+  // from server/lib/permissions.ts). NULL → defaults; every JSON array,
+  // including [], replaces the defaults.
   // When set, it REPLACES the defaults for this role in this tenant and is
   // enforced server-side by requirePermission().
   permissions Json?
@@ -1335,6 +1340,7 @@ model RoleDefinition {
   tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@unique([tenantId, name])
+  @@unique([tenantId, roleKey])
   @@index([tenantId, sortOrder])
 }
 
