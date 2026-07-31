@@ -16,13 +16,14 @@ vi.mock('../workers/queues', () => ({
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { generatePasswordHash, hashRefreshToken } = await import('../lib/security');
+const { generateTotp } = await import('../lib/totp');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
 
-async function makeLoginUser(options: { email?: string; password?: string; status?: string } = {}) {
+async function makeLoginUser(options: { email?: string; password?: string; status?: string; slug?: string } = {}) {
   const id = randomUUID();
-  const slug = `auth-${id.slice(0, 8)}`;
+  const slug = options.slug ?? `auth-${id.slice(0, 8)}`;
   await db.tenant.create({ data: { id, name: `Auth ${id.slice(0, 6)}`, slug, status: options.status ?? 'active' } });
   createdTenantIds.push(id);
   const email = options.email ?? `user-${id.slice(0, 8)}@auth.test`;
@@ -66,6 +67,56 @@ afterAll(async () => {
 });
 
 describe('tenant authentication session lifecycle', () => {
+  it('accepts the documented local synthetic identity and rejects an incorrect password generically', async () => {
+    const account = await makeLoginUser({
+      email: 'synthetic.user.1@example.test',
+      password: 'SyntheticOnly!2026',
+      slug: 'syn-functional-1',
+    });
+
+    const invalid = await app.inject({
+      method: 'POST', url: '/v1/auth/login',
+      payload: { email: account.email, password: 'IncorrectSyntheticPassword!' },
+    });
+    expect(invalid.statusCode).toBe(401);
+    expect(invalid.json().message).toBe('Invalid credentials or account temporarily unavailable.');
+    expect(invalid.body).not.toContain(account.slug);
+
+    const valid = await app.inject({
+      method: 'POST', url: '/v1/auth/login',
+      payload: { email: account.email.toUpperCase(), password: account.password },
+    });
+    expect(valid.statusCode).toBe(200);
+    expect(valid.json().user.email).toBe(account.email);
+    expect(valid.json().user.tenant.slug).toBe('syn-functional-1');
+    expect(valid.json().accessToken).toBeTruthy();
+  });
+
+  it('completes policy-required MFA setup before issuing a staff session', async () => {
+    const account = await makeLoginUser();
+    await db.tenantSecurityPolicy.create({ data: { tenantId: account.tenantId, requireMfa: true } });
+
+    const login = await app.inject({ method: 'POST', url: '/v1/auth/login', payload: { email: account.email, password: account.password } });
+    expect(login.statusCode).toBe(200);
+    expect(login.json().status).toBe('mfa_setup_required');
+    expect(login.json().accessToken).toBeUndefined();
+    const mfaToken = login.json().mfaToken as string;
+
+    const setup = await app.inject({ method: 'POST', url: '/v1/auth/mfa/setup', headers: { authorization: `Bearer ${mfaToken}` }, payload: {} });
+    expect(setup.statusCode).toBe(200);
+    expect(setup.json().otpauthUri).toMatch(/^otpauth:\/\/totp\//);
+
+    const verified = await app.inject({
+      method: 'POST', url: '/v1/auth/mfa/verify',
+      headers: { authorization: `Bearer ${mfaToken}` },
+      payload: { code: generateTotp(setup.json().secret as string) },
+    });
+    expect(verified.statusCode).toBe(200);
+    expect(verified.json().accessToken).toBeTruthy();
+    expect(verified.json().csrfToken).toBeTruthy();
+    expect((await db.user.findUnique({ where: { id: account.userId } }))?.mfaEnabled).toBe(true);
+  });
+
   it('returns the current tenant-resolved permission set from /me', async () => {
     const account = await makeLoginUser();
     await db.roleDefinition.create({

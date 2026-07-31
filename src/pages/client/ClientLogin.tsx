@@ -6,7 +6,7 @@ import { portalClient, setPortalToken } from '../../lib/portalClient';
 
 export default function ClientLogin() {
   const navigate = useNavigate();
-  const defaultClinicSlug = import.meta.env.VITE_DEFAULT_CLINIC_SLUG ?? (import.meta.env.DEV ? 'harley-street-medical' : '');
+  const defaultClinicSlug = import.meta.env.VITE_DEFAULT_CLINIC_SLUG?.trim().toLowerCase() ?? '';
   const [step, setStep] = useState<'request' | 'verify'>('request');
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [clinicSlug, setClinicSlug] = useState(defaultClinicSlug);
@@ -19,9 +19,10 @@ export default function ClientLogin() {
   async function request() {
     setBusy(true); setError(null); setMsg(null);
     try {
+      const normalizedClinicSlug = clinicSlug.trim().toLowerCase();
       const r = mode === 'signup'
-        ? await portalClient.signup(clinicSlug.trim(), email.trim())
-        : await portalClient.requestLink(clinicSlug.trim(), email.trim());
+        ? await portalClient.signup(normalizedClinicSlug, email.trim().toLowerCase())
+        : await portalClient.requestLink(normalizedClinicSlug, email.trim().toLowerCase());
       setMsg(r.message);
       if (r.devToken) { setToken(r.devToken); } // dev convenience only
       setStep('verify');
@@ -64,12 +65,12 @@ export default function ClientLogin() {
 
           {step === 'request' ? (
             <div className="mt-5 space-y-3">
-              <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Clinic</span>
-                <div className={field}><Building2 className="w-4 h-4 text-t3" /><input className={input} value={clinicSlug} onChange={e => setClinicSlug(e.target.value)} placeholder="clinic-slug" autoComplete="off" /></div>
+              <label htmlFor="portal-clinic-slug" className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Clinic</span>
+                <div className={field}><Building2 className="w-4 h-4 text-t3" /><input id="portal-clinic-slug" className={input} value={clinicSlug} onChange={e => setClinicSlug(e.target.value)} placeholder="clinic-slug" autoComplete="organization" /></div>
                 <p className="text-[11px] text-t3">Use the exact slug from your clinic provisioning handoff.</p>
               </label>
-              <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Email</span>
-                <div className={field}><Mail className="w-4 h-4 text-t3" /><input className={input} type="email" value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => e.key === 'Enter' && email && request()} placeholder="you@email.com" autoComplete="email" /></div></label>
+              <label htmlFor="portal-email" className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Email</span>
+                <div className={field}><Mail className="w-4 h-4 text-t3" /><input id="portal-email" className={input} type="email" value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => e.key === 'Enter' && email && request()} placeholder="you@email.com" autoComplete="email" /></div></label>
               <button type="button" disabled={busy || !email.trim() || !clinicSlug.trim()} onClick={request} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
                 {busy ? <Loader2 className="inline w-4 h-4 animate-spin" /> : mode === 'signup' ? 'Create account' : 'Send sign-in link'}
               </button>
@@ -79,8 +80,8 @@ export default function ClientLogin() {
             </div>
           ) : (
             <div className="mt-5 space-y-3">
-              <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Sign-in code</span>
-                <div className={field}><KeyRound className="w-4 h-4 text-t3" /><input className={input} value={token} onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token && verify()} placeholder="paste your code" autoFocus /></div></label>
+              <label htmlFor="portal-sign-in-code" className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Sign-in code</span>
+                <div className={field}><KeyRound className="w-4 h-4 text-t3" /><input id="portal-sign-in-code" className={input} value={token} onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token && verify()} placeholder="paste your code" autoFocus /></div></label>
               <button type="button" disabled={busy || !token.trim()} onClick={verify} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
                 {busy ? <Loader2 className="inline w-4 h-4 animate-spin" /> : 'Continue'}
               </button>

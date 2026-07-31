@@ -102,25 +102,43 @@ The production-oriented backend foundation lives in `server/`, with the PostgreS
 ```bash
 cp .env.example .env
 docker compose up -d postgres redis
+docker compose exec -T postgres createdb -U carecommand carecommand_synthetic_local
 npm run db:generate
 npm run db:deploy
-NODE_ENV=test SYNTHETIC_PROFILE=FUNCTIONAL SYNTHETIC_DATABASE_URL="$DATABASE_MIGRATION_URL" CONFIRM_SYNTHETIC_DATABASE=<disposable_database_name> npm run db:seed
+NODE_ENV=test SYNTHETIC_PROFILE=FUNCTIONAL SYNTHETIC_DATABASE_URL="postgresql://carecommand:carecommand@localhost:55432/carecommand_synthetic_local?schema=public" CONFIRM_SYNTHETIC_DATABASE=carecommand_synthetic_local npm run db:seed
 npm run dev:all
 ```
+
+`createdb` intentionally fails if that database already exists. Synthetic
+seeding also intentionally refuses a non-empty target. To start over, choose a
+new disposable name matching `carecommand_synthetic_*` and update the three
+database values consistently; do not clear or overwrite an existing database.
 
 - Frontend: `http://localhost:12000`
 - API: `http://localhost:3001`
 - OpenAPI document (development only): `http://localhost:3001/docs/json`
 - Readiness probe: `http://localhost:3001/health/ready`
-- Local development login:
-  - Email: `admin@carecommand.ai`
-  - Password: `ChangeMe123!`
-- Optional local provider test login:
-  - Email: `sarah.mitchell@carecommand.local`
-  - Password: `Provider123!`
+- Local synthetic staff login after the `FUNCTIONAL` seed above:
+  - Email: `synthetic.user.1@example.test`
+  - Password: `SyntheticOnly!2026`
+  - Workspace: `syn-functional-1` (requested only when an email belongs to more than one workspace)
+- Other seeded staff identities use `synthetic.user.N@example.test` with the
+  same synthetic-only password. Roles rotate in this order: OWNER, ADMIN,
+  MANAGER, BILLING, PROVIDER, FRONT_DESK, ANALYST, COMPLIANCE_OFFICER, AUDITOR.
+- Local patient portal (`/client/login`): enter the provisioned slug explicitly.
+  For the first `FUNCTIONAL` account use `syn-functional-1` with
+  `synthetic.patient.1@example.test`; development returns a one-time code in the
+  UI because no delivery provider is configured. Portal sessions are held only
+  in memory, so a page reload intentionally requires a new one-time code.
 - Local development token: `POST http://localhost:3001/v1/auth/dev-token` when `VITE_AUTH_MODE=dev-token` and `NODE_ENV=development` are both true.
 
-Before using real customer data, configure a managed PostgreSQL service, managed Redis, a production identity provider, secret management, monitoring, encrypted backups, restore drills, and API integration tests. Production login/session wiring now uses short-lived JWT access tokens plus HttpOnly cookie-backed rotating refresh sessions; the seeded admin credential exists only for local development. See `docs/backend-architecture.md`.
+These identities are fictional and valid only in an explicitly confirmed local
+test database. They are not production demo accounts and must not be used with
+customer or patient data. Before using real customer data, configure a managed
+PostgreSQL service, managed Redis, a production identity provider, secret
+management, monitoring, encrypted backups, restore drills, and API integration
+tests. Production login/session wiring uses short-lived JWT access tokens plus
+HttpOnly cookie-backed rotating refresh sessions. See `docs/backend-architecture.md`.
 The production baseline now includes live PostgreSQL-backed modules for dashboard summaries, scheduling, CRM, revenue intelligence, competitor radar, reputation defense, provider productivity, staff workflow, integrations, admin/security controls, staff tasks, partner report review mutations, conversations, AI front-desk reply mutations, and governed Autopilot actions.
 
 ## AI Advisory Room
