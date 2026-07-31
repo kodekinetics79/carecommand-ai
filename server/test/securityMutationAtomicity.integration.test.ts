@@ -124,6 +124,31 @@ async function removeFaults() {
   }
 }
 
+async function waitForAdvisoryWaiter() {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const rows = await db.$queryRaw<Array<{ waiting: bigint }>>`
+      SELECT count(*) AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+    `;
+    if (Number(rows[0]?.waiting ?? 0n) > 0) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('Timed out waiting for the request to reach its advisory-lock fence');
+}
+
+async function holdAdvisoryLock(key: string) {
+  let release!: () => void;
+  let acquired!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  const locked = new Promise<void>(resolve => { acquired = resolve; });
+  const transaction = db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+    acquired();
+    await released;
+  }, { timeout: 15_000 });
+  await locked;
+  return { release, transaction };
+}
+
 beforeAll(async () => {
   app = await buildApp();
 }, 60_000);
@@ -228,6 +253,41 @@ describe('security mutation audit atomicity', () => {
     expect(JSON.stringify(audit)).not.toContain(rawToken);
     expect(JSON.stringify(audit)).not.toContain(replacement);
     expect(await db.auditEvent.count({ where: { tenantId: account.tenantId, action: 'auth.password.reset.completed' } })).toBe(1);
+    const revocation = await db.auditEvent.findFirstOrThrow({
+      where: {
+        tenantId: account.tenantId,
+        action: 'controlPlane.session.revoked',
+        resource: 'session',
+        resourceId: account.userId,
+      },
+    });
+    expect(revocation.metadata).toEqual({ reason: 'password_reset' });
+    expect(revocation.occurredAt.getTime()).toBe(audit.occurredAt.getTime());
+  });
+
+  it('revokes a pre-reset access JWT while the replacement password can establish a new session', async () => {
+    const account = await makeTenant();
+    const loginBefore = await app.inject({
+      method: 'POST', url: '/v1/auth/login', payload: { email: account.email, password: account.password },
+    });
+    expect(loginBefore.statusCode).toBe(200);
+    const oldAccess = loginBefore.json().accessToken as string;
+    expect((await app.inject({ method: 'GET', url: '/v1/auth/me', headers: auth(oldAccess) })).statusCode).toBe(200);
+
+    const requested = await app.inject({ method: 'POST', url: '/v1/auth/password-reset/request', payload: { email: account.email } });
+    const replacement = 'Replacement-Revokes-Access-Password-2026!';
+    const confirmed = await app.inject({
+      method: 'POST', url: '/v1/auth/password-reset/confirm',
+      payload: { token: requested.json().devToken, newPassword: replacement },
+    });
+    expect(confirmed.statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/v1/auth/me', headers: auth(oldAccess) })).statusCode).toBe(401);
+    expect((await app.inject({
+      method: 'POST', url: '/v1/auth/login', payload: { email: account.email, password: account.password },
+    })).statusCode).toBe(401);
+    expect((await app.inject({
+      method: 'POST', url: '/v1/auth/login', payload: { email: account.email, password: replacement },
+    })).statusCode).toBe(200);
   });
 
   it('rejects an expired password reset without mutating the user or token', async () => {
@@ -286,6 +346,72 @@ describe('security mutation audit atomicity', () => {
     const after = await db.user.findUniqueOrThrow({ where: { id: account.userId } });
     expect(after.mfaEnabled).toBe(true);
     expect(after.mfaSecretEnc).toBe('gcm$synthetic');
+  });
+
+  it('rechecks password and session authority after locks when reset wins the MFA-disable race', async () => {
+    const account = await makeTenant();
+    await db.user.update({
+      where: { id: account.userId },
+      data: { mfaEnabled: true, mfaSecretEnc: 'gcm$synthetic', mfaEnrolledAt: new Date() },
+    });
+    const oldAccess = access(account.tenantId, account.userId);
+    const requested = await app.inject({ method: 'POST', url: '/v1/auth/password-reset/request', payload: { email: account.email } });
+    const replacement = 'Reset-Wins-Mfa-Race-Password-2026!';
+    const blocker = await holdAdvisoryLock(`security-policy:${account.tenantId}`);
+    const disablePromise = app.inject({
+      method: 'POST', url: '/v1/auth/mfa/disable', headers: auth(oldAccess), payload: { password: account.password },
+    });
+    try {
+      await waitForAdvisoryWaiter();
+      const reset = await app.inject({
+        method: 'POST', url: '/v1/auth/password-reset/confirm',
+        payload: { token: requested.json().devToken, newPassword: replacement },
+      });
+      expect(reset.statusCode).toBe(200);
+    } finally {
+      blocker.release();
+      await blocker.transaction;
+    }
+    const disabled = await disablePromise;
+    expect(disabled.statusCode).toBe(401);
+    const after = await db.user.findUniqueOrThrow({ where: { id: account.userId } });
+    expect(after.mfaEnabled).toBe(true);
+    expect(after.mfaSecretEnc).toBe('gcm$synthetic');
+  });
+
+  it('uses the same user fence when MFA disable wins before a password reset', async () => {
+    const account = await makeTenant();
+    await db.user.update({
+      where: { id: account.userId },
+      data: { mfaEnabled: true, mfaSecretEnc: 'gcm$synthetic', mfaEnrolledAt: new Date() },
+    });
+    const oldAccess = access(account.tenantId, account.userId);
+    const requested = await app.inject({ method: 'POST', url: '/v1/auth/password-reset/request', payload: { email: account.email } });
+    const replacement = 'Disable-Wins-Mfa-Race-Password-2026!';
+    const blocker = await holdAdvisoryLock(`auth-user:${account.userId}`);
+    const disablePromise = app.inject({
+      method: 'POST', url: '/v1/auth/mfa/disable', headers: auth(oldAccess), payload: { password: account.password },
+    });
+    await waitForAdvisoryWaiter();
+    const resetPromise = app.inject({
+      method: 'POST', url: '/v1/auth/password-reset/confirm',
+      payload: { token: requested.json().devToken, newPassword: replacement },
+    });
+    try {
+      // The disable request queued first on the shared auth-user fence.
+      blocker.release();
+      const disabled = await disablePromise;
+      expect(disabled.statusCode).toBe(200);
+      const reset = await resetPromise;
+      expect(reset.statusCode).toBe(200);
+    } finally {
+      blocker.release();
+      await blocker.transaction;
+    }
+    const after = await db.user.findUniqueOrThrow({ where: { id: account.userId } });
+    expect(after.mfaEnabled).toBe(false);
+    expect(after.passwordHash).toBeTruthy();
+    expect((await app.inject({ method: 'GET', url: '/v1/auth/me', headers: auth(oldAccess) })).statusCode).toBe(401);
   });
 
   it('rolls back role create/update/delete and session revocation on audit failure', async () => {

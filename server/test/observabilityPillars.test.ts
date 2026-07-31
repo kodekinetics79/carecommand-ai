@@ -6,6 +6,7 @@ import { registry } from '../lib/metrics';
 import { SLOS, errorBudgetMinutes } from '../lib/slo';
 import { currentTraceCarrier, runInJobContext, getTraceIds } from '../lib/traceContext';
 import { healthRoutes } from '../modules/health/routes';
+import { env } from '../config/env';
 
 describe('metrics — /metrics exposition', () => {
   it('records request duration + count and exposes them (dev: unauthenticated)', async () => {
@@ -92,6 +93,56 @@ describe('slo — objectives are well-formed and discoverable', () => {
     }
     for (const secret of [process.env.JWT_SECRET, process.env.STRIPE_SECRET_KEY, process.env.RETELL_API_KEY, process.env.TWILIO_AUTH_TOKEN]) {
       if (secret) expect(body).not.toContain(secret);
+    }
+  });
+
+  it('counts a communications channel only when its complete governed credential set is present', async () => {
+    const keys = [
+      'EMAIL_HTTP_API_URL', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS',
+      'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER',
+      'RETELL_API_KEY', 'RETELL_FROM_NUMBER',
+    ] as const;
+    const mutableEnv = env as unknown as Record<(typeof keys)[number], string | undefined>;
+    const saved = new Map(keys.map(key => [key, mutableEnv[key]]));
+    const app = Fastify({ logger: false });
+    await app.register(healthRoutes);
+    const configuredCount = async () => {
+      const response = await app.inject({ method: 'GET', url: '/health/integrations' });
+      expect(response.statusCode).toBe(200);
+      return response.json().summary.configuredChannels as number;
+    };
+    const clear = () => {
+      for (const key of keys) mutableEnv[key] = undefined;
+    };
+
+    try {
+      // Exhaust every present/absent combination. HTTP email is a complete
+      // contract by itself; SMTP, SMS, and voice require their entire tuple.
+      for (let mask = 0; mask < 16; mask += 1) {
+        clear();
+        if (mask & 1) mutableEnv.EMAIL_HTTP_API_URL = 'https://email.test/send';
+        if (mask & 2) mutableEnv.SMTP_HOST = 'smtp.test';
+        if (mask & 4) mutableEnv.SMTP_USER = 'mailer';
+        if (mask & 8) mutableEnv.SMTP_PASS = 'test-secret';
+        const expected = Boolean(mask & 1) || (mask & 14) === 14 ? 1 : 0;
+        expect(await configuredCount(), `email credential mask ${mask}`).toBe(expected);
+      }
+      for (let mask = 0; mask < 8; mask += 1) {
+        clear();
+        if (mask & 1) mutableEnv.TWILIO_ACCOUNT_SID = 'AC-test';
+        if (mask & 2) mutableEnv.TWILIO_AUTH_TOKEN = 'test-secret';
+        if (mask & 4) mutableEnv.TWILIO_FROM_NUMBER = '+15555550100';
+        expect(await configuredCount(), `SMS credential mask ${mask}`).toBe(mask === 7 ? 1 : 0);
+      }
+      for (let mask = 0; mask < 4; mask += 1) {
+        clear();
+        if (mask & 1) mutableEnv.RETELL_API_KEY = 'test-secret';
+        if (mask & 2) mutableEnv.RETELL_FROM_NUMBER = '+15555550101';
+        expect(await configuredCount(), `voice credential mask ${mask}`).toBe(mask === 3 ? 1 : 0);
+      }
+    } finally {
+      for (const key of keys) mutableEnv[key] = saved.get(key);
+      await app.close();
     }
   });
 

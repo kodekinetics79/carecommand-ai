@@ -5,6 +5,19 @@ import { refreshDependencyGauges } from './checks';
 
 const BOOTED_AT = Date.now();
 
+function communicationsReadiness() {
+  // These are configuration-completeness predicates, not reachability claims.
+  // Keep them aligned with the governed sender contracts in campaigns.ts:
+  // partial credentials are always reported as unconfigured.
+  const emailHttpReady = Boolean(env.EMAIL_HTTP_API_URL);
+  const emailSmtpReady = Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
+  return [
+    emailHttpReady || emailSmtpReady,
+    Boolean(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM_NUMBER),
+    Boolean(env.RETELL_API_KEY && env.RETELL_FROM_NUMBER),
+  ];
+}
+
 export const healthRoutes: FastifyPluginAsync = async app => {
   app.get('/health/live', async () => ({ status: 'ok' }));
 
@@ -47,11 +60,7 @@ export const healthRoutes: FastifyPluginAsync = async app => {
   // on authenticated admin surfaces, not a public health endpoint.
   app.get('/health/integrations', async () => {
     const providerModes = [env.PAYMENT_PROVIDER, env.INSURANCE_PROVIDER, env.AI_PROVIDER];
-    const channelConfigured = [
-      Boolean(env.EMAIL_HTTP_API_URL || env.SMTP_HOST),
-      Boolean(env.TWILIO_ACCOUNT_SID),
-      Boolean(env.RETELL_API_KEY),
-    ];
+    const channelConfigured = communicationsReadiness();
     const mockCount = providerModes.filter(mode => mode === 'mock').length;
     const selectedRealProviderCount = providerModes.length - mockCount;
     return {

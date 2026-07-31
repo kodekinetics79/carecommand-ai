@@ -58,6 +58,7 @@ AS $function$
 DECLARE
   reset_record record;
   consumed_rows bigint;
+  reset_occurred_at timestamptz := statement_timestamp();
 BEGIN
   IF input_token_hash IS NULL OR input_token_hash !~ '^[0-9a-f]{64}$'
      OR input_password_hash IS NULL OR length(input_password_hash) NOT BETWEEN 32 AND 1000
@@ -107,7 +108,7 @@ BEGIN
   END IF;
 
   UPDATE public."PasswordResetToken"
-     SET "usedAt" = statement_timestamp()
+     SET "usedAt" = reset_occurred_at
    WHERE id = reset_record.id
      AND "tokenHash" = input_token_hash
      AND "usedAt" IS NULL
@@ -119,12 +120,12 @@ BEGIN
 
   UPDATE public."User"
      SET "passwordHash" = input_password_hash,
-         "passwordChangedAt" = statement_timestamp(),
+         "passwordChangedAt" = reset_occurred_at,
          "failedLoginCount" = 0,
          "lockedUntil" = NULL,
          "refreshTokenHash" = NULL,
          "refreshTokenExpiresAt" = NULL,
-         "updatedAt" = statement_timestamp()
+         "updatedAt" = reset_occurred_at
    WHERE id = reset_record."userId"
      AND "tenantId" = reset_record."tenantId"
      AND active;
@@ -132,14 +133,23 @@ BEGIN
     RAISE EXCEPTION 'password reset target became unavailable' USING ERRCODE = 'P0001';
   END IF;
 
+  -- The canonical per-user revocation epoch invalidates every access JWT that
+  -- predates this reset. Clearing the refresh credential alone is insufficient
+  -- because an already-issued access token remains independently valid.
   INSERT INTO public."AuditEvent" (
     id, "tenantId", "actorUserId", action, resource, "resourceId",
-    "requestId", "ipAddress", "userAgent", "occurredAt"
+    "requestId", "ipAddress", "userAgent", metadata, "occurredAt"
   ) VALUES (
+    gen_random_uuid(), reset_record."tenantId", reset_record."userId",
+    'controlPlane.session.revoked', 'session', reset_record."userId"::text,
+    NULLIF(input_request_id, ''), NULLIF(input_ip_address, ''),
+    NULLIF(input_user_agent, ''), '{"reason":"password_reset"}'::jsonb,
+    reset_occurred_at
+  ), (
     gen_random_uuid(), reset_record."tenantId", reset_record."userId",
     'auth.password.reset.completed', 'session', reset_record."userId"::text,
     NULLIF(input_request_id, ''), NULLIF(input_ip_address, ''),
-    NULLIF(input_user_agent, ''), statement_timestamp()
+    NULLIF(input_user_agent, ''), NULL, reset_occurred_at
   );
 
   RETURN true;

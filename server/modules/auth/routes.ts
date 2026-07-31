@@ -750,17 +750,51 @@ export const authRoutes: FastifyPluginAsync = async app => {
 
   app.post('/mfa/disable', { preHandler: app.authenticate, ...rateSensitive }, async request => {
     const { password } = z.object({ password: z.string().min(1).max(200) }).parse(request.body);
-    const user = await db.user.findFirst({ where: { id: request.auth.userId, active: true }, select: { id: true, passwordHash: true } });
-    if (!user) throw app.httpErrors.unauthorized(authErrorMessage);
-    if (!user.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
-      throw app.httpErrors.unauthorized('Password confirmation failed.');
-    }
+    const session = await request.jwtVerify<{
+      userId: string;
+      tenantId: string;
+      type?: string;
+      iat?: number;
+      sessionIssuedAtMs?: number;
+    }>();
+    if (session.type && session.type !== 'access') throw app.httpErrors.unauthorized(authErrorMessage);
+    const sessionIssuedAtMs = Number.isFinite(session.sessionIssuedAtMs)
+      ? session.sessionIssuedAtMs!
+      : Number.isFinite(session.iat) ? session.iat! * 1000 : 0;
     await db.$transaction(async tx => {
+      // Password verification belongs behind the same policy -> user fences as
+      // the mutation. A reset can otherwise replace the credential after a
+      // stale verification and before MFA is disabled.
       await lockSecurityPolicy(tx, request.auth.tenantId);
-      await lockAuthUser(tx, user.id);
+      await lockAuthUser(tx, request.auth.userId);
       const policy = await tx.tenantSecurityPolicy.findUnique({ where: { tenantId: request.auth.tenantId } });
       if (policy?.requireMfa) {
         throw app.httpErrors.conflict('MFA is required by your organization and cannot be disabled.');
+      }
+      const user = await tx.user.findFirst({
+        where: { id: request.auth.userId, tenantId: request.auth.tenantId, active: true, tenant: { status: 'active' } },
+        select: { id: true, passwordHash: true },
+      });
+      if (!user) throw app.httpErrors.unauthorized(authErrorMessage);
+
+      const latestRevocation = await tx.auditEvent.findFirst({
+        where: {
+          tenantId: request.auth.tenantId,
+          action: 'controlPlane.session.revoked',
+          resource: 'session',
+          resourceId: user.id,
+        },
+        orderBy: { occurredAt: 'desc' },
+        select: { occurredAt: true },
+      });
+      const tenantRevokedAtMs = policy?.sessionsRevokedAt?.getTime() ?? 0;
+      const userRevokedAtMs = latestRevocation?.occurredAt.getTime() ?? 0;
+      if (session.userId !== user.id || session.tenantId !== request.auth.tenantId
+          || sessionIssuedAtMs <= Math.max(tenantRevokedAtMs, userRevokedAtMs)) {
+        throw app.httpErrors.unauthorized('session_revoked');
+      }
+      if (!user.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
+        throw app.httpErrors.unauthorized('Password confirmation failed.');
       }
       await tx.user.update({ where: { id: user.id }, data: { mfaEnabled: false, mfaSecretEnc: null, mfaEnrolledAt: null } });
       await auditAuth(request, request.auth.tenantId, user.id, 'auth.mfa.disabled', undefined, tx);

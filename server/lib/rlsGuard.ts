@@ -68,12 +68,12 @@ export async function checkRlsRuntimeRole(client: RawQueryClient = db): Promise<
       owns_public_objects: bigint;
       unsafe_role_memberships: bigint;
     }>>`
-      SELECT current_user AS role,
-             rolsuper     AS super,
-             rolbypassrls AS bypass,
-             rolcreaterole AS create_role,
-             rolcreatedb AS create_db,
-             rolreplication AS replicate,
+      SELECT current_user::text AS role,
+             runtime_role.rolsuper AS super,
+             runtime_role.rolbypassrls AS bypass,
+             runtime_role.rolcreaterole AS create_role,
+             runtime_role.rolcreatedb AS create_db,
+             runtime_role.rolreplication AS replicate,
              has_schema_privilege(current_user, 'public', 'CREATE') AS create_in_public,
              schema_owner.rolname::text AS public_schema_owner,
              (SELECT count(*)

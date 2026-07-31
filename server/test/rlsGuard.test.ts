@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import { describe, it, expect, afterAll } from 'vitest';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaClient } from '../generated/prisma/client';
 import { db } from '../lib/db';
 import { checkRlsRuntimeRole, assertRlsRuntimeRole, rlsRoleMessage } from '../lib/rlsGuard';
 
@@ -114,6 +116,37 @@ describe('RLS runtime-role guard', () => {
     const status = await checkRlsRuntimeRole();
     expect(status.role).toBeTruthy();
     expect(typeof status.bypassesRls).toBe('boolean');
+  });
+
+  const disposableIt = process.env.RLS_DISPOSABLE_DB ? it : it.skip;
+  disposableIt('classifies the exact disposable app_rls role as safe and its real schema owner as unsafe', async () => {
+    const runtime = await checkRlsRuntimeRole();
+    expect(runtime).toMatchObject({
+      role: 'app_rls',
+      isExpectedRole: true,
+      unsafeRuntimeRole: false,
+      bypassesRls: false,
+    });
+    expect(runtime.checkFailed).not.toBe(true);
+    await expect(assertRlsRuntimeRole({ enforce: true, isProduction: true })).resolves.toMatchObject({
+      role: 'app_rls',
+      unsafeRuntimeRole: false,
+    });
+
+    const ownerUrl = process.env.DATABASE_MIGRATION_URL;
+    expect(ownerUrl).toBeTruthy();
+    const owner = new PrismaClient({ adapter: new PrismaPg({ connectionString: ownerUrl! }) });
+    try {
+      const ownerStatus = await checkRlsRuntimeRole(owner);
+      expect(ownerStatus.checkFailed).not.toBe(true);
+      expect(ownerStatus.role).not.toBe('app_rls');
+      expect(ownerStatus.isExpectedRole).toBe(false);
+      expect(ownerStatus.unsafeRuntimeRole).toBe(true);
+      await expect(assertRlsRuntimeRole({ client: owner, enforce: true, isProduction: true }))
+        .rejects.toThrow(/unsafe runtime posture/);
+    } finally {
+      await owner.$disconnect();
+    }
   });
 
   it('produces an actionable message naming app_rls and the enforce flag', () => {
