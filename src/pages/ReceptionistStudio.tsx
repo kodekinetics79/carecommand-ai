@@ -13,6 +13,7 @@ import { Field, TextInput, TextArea, Select, Toggle } from '../components/ui/Fie
 import { useSession } from '../hooks/useSession';
 import {
   receptionistApi as api,
+  canReactivateDoNotContact,
   FIELD_CATALOG, VOICE_OPTIONS, TONE_OPTIONS, LANGUAGE_OPTIONS, CAMPAIGN_TYPES, TIMEZONE_OPTIONS,
   OUTBOUND_REQUIRED_FIELDS, OUTBOUND_RECONCILIATION_WARNING, launchControlsBlocked, mergeReconciliationRefresh, presentLaunchResult, validateOutboundQuietHours,
   clearTransportAmbiguityToken, readTransportAmbiguityToken, transportAmbiguityStorageKey, writeTransportAmbiguityToken,
@@ -49,9 +50,13 @@ function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }
     <button
       type="button"
       onClick={async () => {
-        await navigator.clipboard.writeText(value);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        try {
+          await navigator.clipboard.writeText(value);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        } catch {
+          setCopied(false);
+        }
       }}
       className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-2.5 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)]"
     >
@@ -77,7 +82,7 @@ export default function ReceptionistStudio() {
   const canManageReceptionist = user?.permissions?.includes('receptionist:manage') === true;
   const canReviewBookings = user?.permissions?.includes('receptionist:booking-review') === true;
   const canResolveReconciliation = user?.permissions?.includes('receptionist:reconcile') === true;
-  const canReactivateDnc = canManageReceptionist && user?.permissions?.includes('admin:manage') === true;
+  const canReactivateDnc = canReactivateDoNotContact(user);
   const visibleTabs = canManageReceptionist ? TABS : TABS.filter(item => item.id === 'outbound' || item.id === 'activity');
   const effectiveTab: Tab = canManageReceptionist || tab === 'outbound' || tab === 'activity' ? tab : 'outbound';
 
@@ -1223,11 +1228,14 @@ const EMPTY_CAMPAIGN: OutboundCampaignInput = {
   defaultBranchId: '', defaultService: '', quietHoursStart: '', quietHoursEnd: '', maxRetryAttempts: 1,
 };
 
-function OutboundPanel({ clinic, canManage, canReviewBookings, canResolveReconciliation, canStop }: { clinic: Clinic; canManage: boolean; canReviewBookings: boolean; canResolveReconciliation: boolean; canStop: boolean }) {
+export type OutboundStopAmbiguity = { cause: string; stopped: boolean | null };
+
+export function OutboundPanel({ clinic, canManage, canReviewBookings, canResolveReconciliation, canStop }: { clinic: Clinic; canManage: boolean; canReviewBookings: boolean; canResolveReconciliation: boolean; canStop: boolean }) {
   const [status, setStatus] = useState<RetellStatus | null>(null);
   const [control, setControl] = useState<OutboundControlStatus | null>(null);
   const [stopResult, setStopResult] = useState<OutboundStopResult | null>(null);
   const [stopError, setStopError] = useState<string | null>(null);
+  const [stopAmbiguity, setStopAmbiguity] = useState<OutboundStopAmbiguity | null>(null);
   const [stopping, setStopping] = useState(false);
   const [campaigns, setCampaigns] = useState<OutboundCampaign[]>([]);
   const [bookingAuthorities, setBookingAuthorities] = useState<Campaign[]>([]);
@@ -1238,7 +1246,7 @@ function OutboundPanel({ clinic, canManage, canReviewBookings, canResolveReconci
   const [creating, setCreating] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (options?: { preserveKnownStop?: boolean }) => {
     const results = await Promise.allSettled([
       canManage ? api.retellStatus() : Promise.resolve(null),
       api.listOutboundCampaigns(clinic.id),
@@ -1259,7 +1267,7 @@ function OutboundPanel({ clinic, canManage, canReviewBookings, canResolveReconci
     if (authorities.status === 'fulfilled') setBookingAuthorities(authorities.value.filter(c => c.status === 'ACTIVE'));
     if (confirmationRows.status === 'fulfilled') setDeliveries(confirmationRows.value);
     if (controlResult.status === 'fulfilled') setControl(controlResult.value);
-    else setControl(null);
+    else if (!options?.preserveKnownStop) setControl(null);
     setLoading(false);
   }, [clinic.id, canManage]);
 
@@ -1273,17 +1281,37 @@ function OutboundPanel({ clinic, canManage, canReviewBookings, canResolveReconci
     if (!reason) return;
     if (reason.length < 5) { setStopError('Enter at least five characters for the stop reason.'); return; }
     if (!window.confirm('Stop all tenant outbound AI calls now? Active provider calls will be cancelled where possible; uncertain stops require reconciliation.')) return;
-    setStopping(true); setStopError(null); setStopResult(null);
+    setStopping(true); setStopError(null); setStopResult(null); setStopAmbiguity(null);
     try {
       const result = await api.stopOutbound(reason);
       setStopResult(result);
       setControl({ stopped: true, reason, changedAt: new Date().toISOString() });
-      await reload();
+      await reload({ preserveKnownStop: true });
     } catch (error) {
-      setStopError(error instanceof Error ? error.message : 'Emergency stop could not be confirmed. Verify status before any launch.');
-      await reload();
+      const cause = error instanceof Error ? error.message : 'Emergency-stop response was not received.';
+      try {
+        const statusAfterLoss = await api.outboundControl();
+        setControl(statusAfterLoss);
+        setStopAmbiguity({ cause, stopped: statusAfterLoss.stopped });
+      } catch (verificationError) {
+        const verificationCause = verificationError instanceof Error ? verificationError.message : 'status verification failed';
+        setControl(null);
+        setStopAmbiguity({ cause: `${cause} Status verification also failed: ${verificationCause}`, stopped: null });
+      }
     } finally {
       setStopping(false);
+    }
+  }
+
+  async function retryStopStatus() {
+    try {
+      const status = await api.outboundControl();
+      setControl(status);
+      setStopAmbiguity(current => current ? { ...current, stopped: status.stopped } : null);
+    } catch (error) {
+      const cause = error instanceof Error ? error.message : 'Emergency-stop status verification failed.';
+      setControl(null);
+      setStopAmbiguity(current => current ? { ...current, stopped: null } : { cause, stopped: null });
     }
   }
 
@@ -1292,7 +1320,7 @@ function OutboundPanel({ clinic, canManage, canReviewBookings, canResolveReconci
   return (
     <div className="space-y-5">
       <RetellStatusCard status={status} />
-      <OutboundStopCard control={control} result={stopResult} canStop={canStop} stopping={stopping} error={stopError} onStop={stopOutbound} onRetry={reload} />
+      <OutboundStopCard control={control} result={stopResult} ambiguity={stopAmbiguity} canStop={canStop} stopping={stopping} error={stopError} onStop={stopOutbound} onRetry={retryStopStatus} />
       {loadErrors.length > 0 && (
         <div role="alert" className="cc-card border-l-4 border-l-red-v p-4">
           <div className="flex items-start justify-between gap-3">
@@ -1339,7 +1367,7 @@ function OutboundPanel({ clinic, canManage, canReviewBookings, canResolveReconci
             />
           )}
           {!creating && selected && (
-            <CampaignDetail key={selected.id} campaign={selected} status={status} outboundStopped={control?.stopped !== false} canManage={canManage} canResolveReconciliation={canResolveReconciliation} onChanged={reload} />
+            <CampaignDetail key={selected.id} campaign={selected} status={status} outboundStopped={control?.stopped !== false || Boolean(stopAmbiguity)} canManage={canManage} canResolveReconciliation={canResolveReconciliation} onChanged={reload} />
           )}
           {!creating && !selected && (
             <div className="cc-card p-10 text-center text-sm text-t3">Select a campaign or create one to configure outbound calls.</div>
@@ -1353,44 +1381,61 @@ function OutboundPanel({ clinic, canManage, canReviewBookings, canResolveReconci
   );
 }
 
-function OutboundStopCard({ control, result, canStop, stopping, error, onStop, onRetry }: {
+export function OutboundStopCard({ control, result, ambiguity, canStop, stopping, error, onStop, onRetry }: {
   control: OutboundControlStatus | null;
   result: OutboundStopResult | null;
+  ambiguity: OutboundStopAmbiguity | null;
   canStop: boolean;
   stopping: boolean;
   error: string | null;
   onStop: () => Promise<void>;
   onRetry: () => Promise<void>;
 }) {
-  if (!control) return (
-    <div role="alert" className="cc-card border-l-4 border-l-red-v p-4">
-      <p className="text-sm font-bold text-red-v">Outbound safety status is unavailable</p>
-      <p className="text-xs text-t3 mt-1">Launch controls remain disabled until tenant emergency-stop status is verified.</p>
-      <button type="button" onClick={() => void onRetry()} className="mt-2 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-t2">Retry status</button>
-    </div>
-  );
+  const stopped = control?.stopped ?? null;
+  const receiptDegraded = Boolean(result && (result.activeCancellation.reconciliationRequired > 0
+    || result.activeCancellation.reviewRecorded < result.activeCancellation.reconciliationRequired
+    || result.activeCancellation.signalRecorded < result.activeCancellation.reconciliationRequired
+    || !result.activeCancellation.auditRecorded
+    || !result.activeCancellation.businessEventRecorded));
+  const canRepeat = canStop && (stopped !== false || Boolean(ambiguity));
   return (
-    <div role={control.stopped ? 'alert' : 'status'} className={`cc-card border-l-4 p-4 ${control.stopped ? 'border-l-red-v' : 'border-l-emerald-v'}`}>
+    <div role={stopped === false && !ambiguity ? 'status' : 'alert'} className={`cc-card border-l-4 p-4 ${stopped === false && !ambiguity ? 'border-l-emerald-v' : 'border-l-red-v'}`}>
       <div className="flex items-start justify-between gap-4">
         <div>
-          <p className={`text-sm font-bold ${control.stopped ? 'text-red-v' : 'text-t1'}`}>{control.stopped ? 'Tenant outbound is stopped' : 'Tenant outbound stop is not active'}</p>
-          <p className="text-xs text-t3 mt-1">
-            {control.stopped
-              ? 'No new outbound calls may launch. Only the independent platform safety control can clear this tenant-wide stop.'
-              : canStop ? 'Owners and administrators can fail safe immediately. This status does not prove any campaign is otherwise ready.' : 'Only an owner or administrator can activate the emergency stop.'}
+          <p className={`text-sm font-bold ${stopped === false && !ambiguity ? 'text-t1' : 'text-red-v'}`}>
+            {ambiguity?.stopped === true ? 'New outbound calls are blocked; active-call receipt is unknown'
+              : ambiguity?.stopped === false ? 'Emergency stop was not confirmed'
+                : ambiguity ? 'Outbound safety state is unknown'
+                  : stopped === true ? 'Tenant outbound is stopped'
+                    : stopped === false ? 'Tenant outbound stop is not active' : 'Outbound safety status is unavailable'}
           </p>
-          {control.stopped && control.reason && <p className="text-xs text-t2 mt-2"><span className="font-semibold">Recorded reason:</span> {control.reason}</p>}
-          {control.stopped && control.changedAt && <p className="text-[11px] text-t3 mt-1">Stop state last changed {new Date(control.changedAt).toLocaleString()}.</p>}
+          <p className="text-xs text-t3 mt-1">
+            {ambiguity?.stopped === true
+              ? 'A fresh status read confirms the tenant stop blocks new work. The lost POST response means active-call cancellation counts are not known; do not claim those calls stopped without reconciliation.'
+              : ambiguity?.stopped === false
+                ? 'A fresh status read says the tenant stop is not active. Application launch controls remain disabled after the uncertain stop attempt; repeat the idempotent stop or escalate.'
+                : ambiguity
+                  ? 'Neither the stop response nor authoritative stop status could be confirmed. Application launch controls remain disabled; repeating the tenant stop is safe and idempotent.'
+                  : stopped === true
+              ? 'No new outbound calls may launch. Only the independent platform safety control can clear this tenant-wide stop.'
+              : stopped === false ? (canStop ? 'Owners and administrators can fail safe immediately. This status does not prove any campaign is otherwise ready.' : 'Only an owner or administrator can activate the emergency stop.')
+                : 'Launch controls remain disabled until tenant emergency-stop status is verified.'}
+          </p>
+          {stopped === true && control?.reason && <p className="text-xs text-t2 mt-2"><span className="font-semibold">Recorded reason:</span> {control.reason}</p>}
+          {stopped === true && control?.changedAt && <p className="text-[11px] text-t3 mt-1">Stop state last changed {new Date(control.changedAt).toLocaleString()}.</p>}
         </div>
-        {!control.stopped && canStop && <button type="button" disabled={stopping} onClick={() => void onStop()} className="rounded-lg bg-red-v px-3 py-2 text-xs font-bold text-white disabled:opacity-50">{stopping ? 'Stopping…' : 'Emergency stop'}</button>}
+        {canStop && (stopped === false || canRepeat || (stopped === true && !result)) && <button type="button" disabled={stopping} onClick={() => void onStop()} className="rounded-lg bg-red-v px-3 py-2 text-xs font-bold text-white disabled:opacity-50">{stopping ? 'Stopping…' : stopped === false && !ambiguity ? 'Emergency stop' : 'Repeat emergency stop'}</button>}
       </div>
+      <button type="button" onClick={() => void onRetry()} className="mt-2 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-t2">{ambiguity || !control ? 'Retry status' : 'Refresh status'}</button>
+      {ambiguity && <p role="alert" className="mt-2 text-xs font-semibold text-red-v">Original stop error: {ambiguity.cause}</p>}
       {result && (
-        <div className="mt-3 rounded-lg border border-[var(--b1)] p-3 text-xs text-t2">
-          Cancellation requested for {result.activeCancellation.requested}; confirmed {result.activeCancellation.confirmed}; failed {result.activeCancellation.failed}; unconfirmed {result.activeCancellation.unconfirmed}; unbound intents quarantined {result.activeCancellation.unboundIntentsQuarantined}; pre-submission reservations cancelled {result.activeCancellation.preIntentReservationsCancelled}; reconciliation required {result.activeCancellation.reconciliationRequired}.
+        <div role={receiptDegraded ? 'alert' : 'status'} className={`mt-3 rounded-lg border p-3 text-xs text-t2 ${receiptDegraded ? 'border-red-v/50 bg-[var(--red-soft)]' : 'border-[var(--b1)]'}`}>
+          Active calls at stop {result.activeCancellation.activeCalls}; cancellation requested for {result.activeCancellation.requested}; confirmed {result.activeCancellation.confirmed}; failed {result.activeCancellation.failed}; unconfirmed {result.activeCancellation.unconfirmed}; unbound intents quarantined {result.activeCancellation.unboundIntentsQuarantined}; pre-submission reservations cancelled {result.activeCancellation.preIntentReservationsCancelled}; reconciliation required {result.activeCancellation.reconciliationRequired}.
           <span className="block mt-1 text-t3">Review tasks {result.activeCancellation.reviewRecorded}/{result.activeCancellation.reconciliationRequired}; signals {result.activeCancellation.signalRecorded}/{result.activeCancellation.reconciliationRequired}; stop audit {result.activeCancellation.auditRecorded ? 'recorded' : 'degraded'}; business event {result.activeCancellation.businessEventRecorded ? 'recorded' : 'degraded'}.</span>
+          {receiptDegraded && <span className="block mt-1 font-semibold text-red-v">Reconcile provider evidence before stating that every active call was stopped.</span>}
         </div>
       )}
-      {error && <p role="alert" className="mt-2 text-xs font-semibold text-red-v">{error} Treat outbound as stopped or unknown until status is verified.</p>}
+      {error && <p role="alert" className="mt-2 text-xs font-semibold text-red-v">{error}</p>}
     </div>
   );
 }
@@ -1949,6 +1994,7 @@ function TargetList({ campaign, targets, canManage, onAdded, onCall, canCall }: 
 }
 
 type CanonicalBookingDisplay = {
+  id: string;
   service: string;
   startsAt: string;
   timezone: string;
@@ -1957,7 +2003,7 @@ type CanonicalBookingDisplay = {
   providerName: string | null;
 };
 
-function BookingRequestQueue({ requests, canReview, onChanged }: { requests: BookingRequest[]; canReview: boolean; onChanged: () => void | Promise<void> }) {
+export function BookingRequestQueue({ requests, canReview, onChanged }: { requests: BookingRequest[]; canReview: boolean; onChanged: () => void | Promise<void> }) {
   const [reconcilingId, setReconcilingId] = useState<string | null>(null);
   const [appointmentId, setAppointmentId] = useState('');
   const [reason, setReason] = useState('');
@@ -1970,6 +2016,7 @@ function BookingRequestQueue({ requests, canReview, onChanged }: { requests: Boo
     for (const request of requests) {
       if (!request.bookedAppointment) continue;
       canonical[request.id] = {
+        id: request.bookedAppointment.id,
         service: request.bookedAppointment.service,
         startsAt: request.bookedAppointment.startsAt,
         timezone: request.bookedAppointment.branch.timezone,
@@ -1999,7 +2046,7 @@ function BookingRequestQueue({ requests, canReview, onChanged }: { requests: Boo
       const result = await api.reconcileBookingRequest(id, {
         appointmentId: appointmentId.trim(), outcomeReason: reason.trim(), acknowledgeRequestDifferences: true,
       });
-      setReconciledCanonicalByRequest(current => ({ ...current, [id]: result.appointment }));
+      setReconciledCanonicalByRequest(current => ({ ...current, [id]: { id: result.appointmentId, ...result.appointment } }));
       setReconcilingId(null); setAppointmentId(''); setReason(''); setAcknowledged(false);
       await onChanged();
     } catch (err) {
@@ -2013,16 +2060,18 @@ function BookingRequestQueue({ requests, canReview, onChanged }: { requests: Boo
         <div className="space-y-2">
           {requests.map(r => {
             const canonical = canonicalByRequest[r.id];
+            const locallyReconciled = Boolean(reconciledCanonicalByRequest[r.id]);
+            const displayStatus: BookingRequestStatus = locallyReconciled ? 'BOOKED' : r.status;
             return (
             <div key={r.id} className="rounded-lg border border-[var(--b1)] px-3 py-2.5">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className={requestBadge[r.status]}>{r.status.replace('_', ' ')}</span>
+                  <span className={requestBadge[displayStatus]}>{displayStatus.replace('_', ' ')}</span>
                   <span className="text-sm text-t1 font-semibold truncate">{r.collectedName || r.collectedPhone || 'Unknown contact'}</span>
-                  {r.status !== 'BOOKED' && r.requestedService && <span className="text-xs text-t3 truncate">· Requested: {r.requestedService}</span>}
+                  {displayStatus !== 'BOOKED' && r.requestedService && <span className="text-xs text-t3 truncate">· Requested: {r.requestedService}</span>}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {canReview && ['PENDING_REVIEW', 'MISSING_INFO'].includes(r.status) && (
+                  {canReview && ['PENDING_REVIEW', 'MISSING_INFO'].includes(displayStatus) && (
                     <>
                       <button type="button" disabled={busy} onClick={() => window.open('/scheduling', '_blank', 'noopener,noreferrer')} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s2)]">Open scheduler</button>
                       <button type="button" disabled={busy} onClick={() => { setReconcilingId(r.id); setAppointmentId(''); setReason(''); setAcknowledged(false); setError(null); }} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-emerald-v hover:bg-[var(--s2)]">Link canonical appointment</button>
@@ -2032,13 +2081,17 @@ function BookingRequestQueue({ requests, canReview, onChanged }: { requests: Boo
                 </div>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-t3">
-                {r.status === 'BOOKED' && canonical ? (
-                  <span className="font-semibold text-emerald-v">
-                    Booked: {canonical.service} · {new Date(canonical.startsAt).toLocaleString('en-US', { timeZone: canonical.timezone })} {canonical.timezone}
-                    {' · '}{[canonical.locationName, canonical.locationAddress].filter(Boolean).join(', ')}
-                    {canonical.providerName ? ` · ${canonical.providerName}` : ''}
-                  </span>
-                ) : r.status === 'BOOKED' ? (
+                {displayStatus === 'BOOKED' && canonical ? (
+                  <>
+                    <span className="font-semibold text-emerald-v">
+                      Booked: {canonical.service} · {new Date(canonical.startsAt).toLocaleString('en-US', { timeZone: canonical.timezone })} {canonical.timezone}
+                      {' · '}{[canonical.locationName, canonical.locationAddress].filter(Boolean).join(', ')}
+                      {canonical.providerName ? ` · ${canonical.providerName}` : ''}
+                    </span>
+                    <span className="font-mono text-t2">Canonical ID: {canonical.id}</span>
+                    <CopyButton value={canonical.id} label="Copy canonical ID" />
+                  </>
+                ) : displayStatus === 'BOOKED' ? (
                   <span className="font-semibold text-red-v">Canonical appointment details unavailable—refresh before relying on this booking.</span>
                 ) : r.requestedDateTime ? <span>Requested: {new Date(r.requestedDateTime).toLocaleString()}</span> : null}
                 {r.collectedPhone && <span>{r.collectedPhone}</span>}
@@ -2048,7 +2101,7 @@ function BookingRequestQueue({ requests, canReview, onChanged }: { requests: Boo
               {reconcilingId === r.id && (
                 <div role="dialog" aria-label="Link canonical appointment" className="mt-3 rounded-lg border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-2">
                   <p className="text-xs font-bold text-t1">Reconcile to an appointment created in the canonical scheduler</p>
-                  <p className="text-[11px] text-t3">This does not create or fake a booking. The server verifies the exact tenant, branch, patient, provider, appointment state, source-call binding, and one-request ownership before changing the queue.</p>
+                  <p className="text-[11px] text-t3">Open the scheduler, book a provider-bound open slot, then copy the server-issued canonical ID from its success receipt. This form does not create or fake a booking. The server verifies the exact tenant, branch, patient, provider, appointment state, source-call binding, and one-request ownership before changing the queue.</p>
                   <Field label="Canonical appointment ID" required><TextInput value={appointmentId} onChange={event => setAppointmentId(event.target.value)} placeholder="UUID from the appointment record" /></Field>
                   <Field label="Reconciliation reason" required><TextInput value={reason} onChange={event => setReason(event.target.value)} placeholder="Scheduled by front desk after caller review" /></Field>
                   <label className="flex items-start gap-2 text-[11px] text-t2">

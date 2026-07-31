@@ -54,9 +54,15 @@ const appointmentInput = z.object({
   channel: z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']),
   value: z.coerce.number().min(0).max(1_000_000).default(0),
   notes: z.string().trim().max(2000).optional(),
-}).refine(input => input.endsAt > input.startsAt, {
-  message: 'endsAt must be after startsAt',
-  path: ['endsAt'],
+}).superRefine((input, ctx) => {
+  if (input.endsAt <= input.startsAt) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'endsAt must be after startsAt', path: ['endsAt'] });
+  }
+  // A confirmed appointment must always name the provider whose capacity is
+  // reserved. Provider-less work is a request/waitlist item, never a booking.
+  if (input.status === 'CONFIRMED' && !input.providerProfileId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Confirmed appointments require an assigned provider', path: ['providerProfileId'] });
+  }
 });
 
 export const appointmentRoutes: FastifyPluginAsync = async app => {

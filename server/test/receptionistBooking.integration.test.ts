@@ -531,6 +531,49 @@ describe('receptionist /fn booking — real availability + booking', () => {
     },
   );
 
+  it('lets Front Desk create a provider-bound canonical appointment and reconcile its returned ID', async () => {
+    const t = await makeTenant();
+    const callId = `front-desk-canonical-${randomUUID()}`;
+    const review = await fn(t, 'book_appointment', {
+      first_name: 'Front', last_name: 'Desk', appointment_date: 'invalid', appointment_time: 'later',
+    }, callId, '+15551117777');
+    const requestId = (review.json() as { appointment_request_id: string }).appointment_request_id;
+    await db.appointmentRequest.update({ where: { id: requestId }, data: { patientId: t.patientId } });
+    const frontDesk = await db.user.create({ data: {
+      tenantId: t.id, role: 'FRONT_DESK', active: true,
+      email: `frontdesk-${t.id.slice(0, 8)}@bk.test`, displayName: 'Front Desk',
+    } });
+    const headers = { authorization: `Bearer ${app.jwt.sign({ userId: frontDesk.id, tenantId: t.id, role: 'FRONT_DESK', type: 'access' })}` };
+    const startsAt = new Date(`${futureDate(18)}T14:00:00.000Z`);
+
+    const booked = await app.inject({
+      method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers,
+      payload: { patientId: t.patientId, startsAt: startsAt.toISOString(), durationMin: 30, service: t.appointmentType, channel: 'EMAIL' },
+    });
+    expect(booked.statusCode).toBe(201);
+    expect(booked.json()).toMatchObject({
+      id: expect.any(String), patientId: t.patientId, providerProfileId: t.providerId, status: 'CONFIRMED',
+    });
+    const canonicalId = (booked.json() as { id: string }).id;
+
+    const reconciled = await app.inject({
+      method: 'POST', url: `/v1/receptionist/booking-requests/${requestId}/reconcile`, headers,
+      payload: {
+        appointmentId: canonicalId,
+        outcomeReason: 'Front desk booked and verified the provider slot from the canonical scheduler.',
+        acknowledgeRequestDifferences: true,
+      },
+    });
+    expect(reconciled.statusCode).toBe(200);
+    expect(reconciled.json()).toMatchObject({
+      status: 'BOOKED', appointmentId: canonicalId, duplicate: false,
+      appointment: { service: t.appointmentType, providerName: 'Dr', timezone: 'UTC' },
+    });
+    expect(await db.appointmentRequest.findUniqueOrThrow({ where: { id: requestId } })).toMatchObject({
+      status: 'BOOKED', bookedAppointmentId: canonicalId,
+    });
+  });
+
   it('reconciles a review only to one exact canonical provider-backed appointment with atomic audit evidence', async () => {
     const t = await makeTenant();
     const other = await makeTenant();

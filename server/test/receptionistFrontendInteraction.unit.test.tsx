@@ -5,14 +5,19 @@ import { ApiError } from '../../src/lib/api';
 import { platformAdmin, type AiUsageView, type PlatformActiveCancellation } from '../../src/lib/platformAdmin';
 import {
   receptionistApi,
+  canReactivateDoNotContact,
+  type BookingRequest,
   type CallTarget,
+  type Clinic,
   type OutboundCampaign,
+  type OutboundStopResult,
   type OutboundReconciliationEvidence,
   type OutboundTargetCandidate,
   type RetellStatus,
 } from '../../src/lib/receptionist';
 import { AiTab } from '../../src/pages/PlatformConsole';
-import { CampaignDetail } from '../../src/pages/ReceptionistStudio';
+import { BookingRequestQueue, CampaignDetail, OutboundPanel } from '../../src/pages/ReceptionistStudio';
+import { CanonicalAppointmentReceipt } from '../../src/pages/Scheduling';
 
 afterEach(() => {
   cleanup();
@@ -287,5 +292,159 @@ describe('rendered receptionist permission and reconciliation controls', () => {
     expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Verify provider evidence & resolve' }));
     expect(await screen.findByText(/Activation blocker: terminal provider evidence required/i)).toBeTruthy();
+  });
+});
+
+const clinic: Clinic = {
+  id: 'clinic-1', name: 'Pilot Clinic', logoUrl: null, phone: '+12125550100', website: null,
+  addressLine: '1 Main St', timezone: 'America/New_York', defaultLanguage: 'en',
+  complianceDisclosure: 'Disclosure', humanFallbackNumber: null, doNotContactPolicy: 'Honor immediately',
+  workingHours: null, active: true,
+};
+
+const tenantStopReceipt: OutboundStopResult = {
+  stopped: true,
+  activeCancellation: {
+    activeCalls: 2, requested: 2, confirmed: 1, failed: 1, unconfirmed: 0,
+    unboundIntentsQuarantined: 0, preIntentReservationsCancelled: 0,
+    reconciliationRequired: 1, signalRecorded: 1, reviewRecorded: 1,
+    auditRecorded: true, businessEventRecorded: true,
+  },
+};
+
+function mockOutboundPanelReads() {
+  vi.spyOn(receptionistApi, 'listOutboundCampaigns').mockResolvedValue([]);
+  vi.spyOn(receptionistApi, 'listBookingRequests').mockResolvedValue([]);
+  vi.spyOn(receptionistApi, 'listConfirmationDeliveries').mockResolvedValue([]);
+}
+
+async function activateTenantStop() {
+  vi.spyOn(window, 'prompt').mockReturnValue('Pilot emergency stop');
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  fireEvent.click(await screen.findByRole('button', { name: 'Emergency stop' }));
+}
+
+describe('rendered tenant outbound emergency-stop safety', () => {
+  it('preserves a successful cancellation receipt when its follow-up status refresh fails', async () => {
+    mockOutboundPanelReads();
+    vi.spyOn(receptionistApi, 'outboundControl')
+      .mockResolvedValueOnce({ stopped: false })
+      .mockRejectedValueOnce(new Error('status refresh unavailable'));
+    vi.spyOn(receptionistApi, 'stopOutbound').mockResolvedValue(tenantStopReceipt);
+
+    render(<OutboundPanel clinic={clinic} canManage={false} canReviewBookings={false} canResolveReconciliation={false} canStop />);
+    await activateTenantStop();
+
+    expect(await screen.findByText(/Active calls at stop 2/i)).toBeTruthy();
+    expect(screen.getByText(/Reconcile provider evidence before stating that every active call was stopped/i)).toBeTruthy();
+    expect(screen.getByText('Tenant outbound is stopped')).toBeTruthy();
+  });
+
+  it('distinguishes POST loss from a fresh authoritative stopped status and allows an idempotent repeat', async () => {
+    mockOutboundPanelReads();
+    vi.spyOn(receptionistApi, 'outboundControl')
+      .mockResolvedValueOnce({ stopped: false })
+      .mockResolvedValueOnce({ stopped: true, reason: 'Pilot emergency stop' });
+    vi.spyOn(receptionistApi, 'stopOutbound').mockRejectedValue(new Error('network response lost'));
+
+    render(<OutboundPanel clinic={clinic} canManage={false} canReviewBookings={false} canResolveReconciliation={false} canStop />);
+    await activateTenantStop();
+
+    expect(await screen.findByText('New outbound calls are blocked; active-call receipt is unknown')).toBeTruthy();
+    expect(screen.getByText(/Original stop error: network response lost/i)).toBeTruthy();
+    expect(screen.queryByText(/Active calls at stop/i)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Repeat emergency stop' })).toBeTruthy();
+  });
+
+  it('keeps double failure unknown, then updates only the stop bit on status retry', async () => {
+    mockOutboundPanelReads();
+    vi.spyOn(receptionistApi, 'outboundControl')
+      .mockResolvedValueOnce({ stopped: false })
+      .mockRejectedValueOnce(new Error('verification unavailable'))
+      .mockResolvedValueOnce({ stopped: true, reason: 'Recorded elsewhere' });
+    vi.spyOn(receptionistApi, 'stopOutbound').mockRejectedValue(new Error('POST connection lost'));
+
+    render(<OutboundPanel clinic={clinic} canManage={false} canReviewBookings={false} canResolveReconciliation={false} canStop />);
+    await activateTenantStop();
+
+    expect(await screen.findByText('Outbound safety state is unknown')).toBeTruthy();
+    expect(screen.getByText(/POST connection lost.*verification unavailable/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Repeat emergency stop' })).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Retry status' })[0]);
+    expect(await screen.findByText('New outbound calls are blocked; active-call receipt is unknown')).toBeTruthy();
+    expect(screen.queryByText(/Active calls at stop/i)).toBeNull();
+  });
+
+  it('fails closed after a later ordinary status GET failure instead of retaining stale inactive status', async () => {
+    mockOutboundPanelReads();
+    vi.spyOn(receptionistApi, 'outboundControl')
+      .mockResolvedValueOnce({ stopped: false })
+      .mockRejectedValueOnce(new Error('later status failure'));
+
+    render(<OutboundPanel clinic={clinic} canManage={false} canReviewBookings={false} canResolveReconciliation={false} canStop />);
+    expect(await screen.findByText('Tenant outbound stop is not active')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
+    expect(await screen.findByText('Outbound safety state is unknown')).toBeTruthy();
+    expect(screen.getByText(/Original stop error: later status failure/i)).toBeTruthy();
+    expect(screen.queryByText('Tenant outbound stop is not active')).toBeNull();
+  });
+});
+
+describe('rendered canonical scheduler receipt and Front Desk reconciliation', () => {
+  const canonicalId = '11111111-1111-4111-8111-111111111111';
+
+  it('keeps the server-issued canonical ID visible and reports clipboard denial truthfully', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<CanonicalAppointmentReceipt receipt={{
+      id: canonicalId, patientName: 'Pat Roe', providerName: 'Dr Avery',
+      service: 'Consultation', startsAt: '2026-08-03T14:00:00.000Z',
+    }} onDismiss={() => {}} />);
+
+    expect(screen.getByText(canonicalId)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy ID' }));
+    expect(await screen.findByText(/Clipboard access failed/i)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull();
+  });
+
+  it('opens the real scheduler, submits its canonical ID, and renders durable booked proof', async () => {
+    const request: BookingRequest = {
+      id: 'request-1', branchId: 'branch-1', patientId: 'patient-1', leadId: null,
+      campaignId: 'campaign-1', callLogId: 'call-1', requestedService: 'Consultation',
+      requestedDateTime: '2026-08-03T14:00:00.000Z', collectedName: 'Pat Roe',
+      collectedPhone: '+12125550101', collectedEmail: null, status: 'PENDING_REVIEW',
+      source: 'VOICE', missingFields: [], outcomeReason: null, bookedAppointmentId: null,
+      bookedAppointment: null, createdAt: '2026-07-31T00:00:00.000Z',
+    };
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    vi.spyOn(receptionistApi, 'reconcileBookingRequest').mockResolvedValue({
+      status: 'BOOKED', requestId: request.id, appointmentId: canonicalId, duplicate: false,
+      appointment: {
+        service: 'Consultation', startsAt: '2026-08-03T14:00:00.000Z', timezone: 'UTC',
+        locationName: 'Main', locationAddress: '1 Main St', providerName: 'Dr Avery',
+      },
+    });
+
+    render(<BookingRequestQueue requests={[request]} canReview onChanged={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open scheduler' }));
+    expect(open).toHaveBeenCalledWith('/scheduling', '_blank', 'noopener,noreferrer');
+    fireEvent.click(screen.getByRole('button', { name: 'Link canonical appointment' }));
+    fireEvent.change(screen.getByPlaceholderText('UUID from the appointment record'), { target: { value: canonicalId } });
+    fireEvent.change(screen.getByPlaceholderText('Scheduled by front desk after caller review'), { target: { value: 'Reviewed exact canonical booking' } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Link appointment' }));
+
+    expect(await screen.findByText(`Canonical ID: ${canonicalId}`)).toBeTruthy();
+    expect(screen.getByText(/Dr Avery/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Copy canonical ID' })).toBeTruthy();
+  });
+});
+
+describe('DNC reactivation UI authorization parity', () => {
+  it('matches the backend OWNER-or-ADMIN plus receptionist:manage gate exactly', () => {
+    expect(canReactivateDoNotContact({ role: 'OWNER', permissions: ['receptionist:manage'] })).toBe(true);
+    expect(canReactivateDoNotContact({ role: 'ADMIN', permissions: ['receptionist:manage'] })).toBe(true);
+    expect(canReactivateDoNotContact({ role: 'OWNER', permissions: ['admin:manage'] })).toBe(false);
+    expect(canReactivateDoNotContact({ role: 'MANAGER', permissions: ['receptionist:manage', 'admin:manage'] })).toBe(false);
   });
 });

@@ -13,6 +13,10 @@ export type RequestStatus = 'PENDING' | 'CONFIRMED' | 'CANCELED' | 'COMPLETED' |
 export type CallOutcome = 'IN_PROGRESS' | 'BOOKED' | 'NOT_INTERESTED' | 'NO_ANSWER' | 'VOICEMAIL' | 'ESCALATED' | 'OPTED_OUT' | 'FAILED';
 export type OptOutChannel = 'VOICE' | 'SMS' | 'EMAIL' | 'ALL';
 
+export function canReactivateDoNotContact(user: { role: string; permissions?: string[] } | null | undefined): boolean {
+  return Boolean(user && ['OWNER', 'ADMIN'].includes(user.role) && user.permissions?.includes('receptionist:manage'));
+}
+
 export interface BookingRules {
   leadTimeHours?: number;
   slotDurationMinutes?: number;
@@ -577,6 +581,7 @@ export interface OutboundControlStatus {
 export interface OutboundStopResult {
   stopped: true;
   activeCancellation: {
+    activeCalls: number;
     requested: number;
     confirmed: number;
     failed: number;

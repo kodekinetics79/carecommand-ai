@@ -22,6 +22,7 @@ const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
 const { issuePortalSession } = await import('../lib/portalAuth');
+const { PLANS } = await import('../modules/subscriptions/catalog');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
@@ -58,12 +59,29 @@ type T = Awaited<ReturnType<typeof makeTenant>>;
 const staff = (t: T) => ({ authorization: `Bearer ${app.jwt.sign({ userId: t.adminId, tenantId: t.id, role: 'OWNER', type: 'access' })}` });
 const portal = (t: T) => ({ authorization: `Bearer ${t.portalToken}` });
 
-const staffBook = (t: T, providerProfileId: string | undefined, start = '09:00', end = '09:30') =>
-  app.inject({ method: 'POST', url: '/v1/appointments', headers: staff(t), payload: { branchId: t.branchId, patientId: t.patientId, providerProfileId, service: 'Checkup', startsAt: at(start), endsAt: at(end), channel: 'EMAIL' } });
+const staffBook = (t: T, providerProfileId: string | undefined, start = '09:00', end = '09:30', status?: 'CONFIRMED' | 'WAITLIST') =>
+  app.inject({ method: 'POST', url: '/v1/appointments', headers: staff(t), payload: { branchId: t.branchId, patientId: t.patientId, providerProfileId, service: 'Checkup', startsAt: at(start), endsAt: at(end), channel: 'EMAIL', ...(status ? { status } : {}) } });
 const portalBook = (t: T, start = '09:00') =>
   app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: portal(t), payload: { startsAt: at(start), durationMin: 30, reason: 'Annual physical' } });
 
-beforeAll(async () => { app = await buildApp(); }, 60_000);
+beforeAll(async () => {
+  app = await buildApp();
+  // This integration must also run against a migrations-only disposable DB,
+  // where commercial catalog seed data is intentionally absent.
+  const definition = PLANS.find(plan => plan.key === 'enterprise')!;
+  const plan = await db.subscriptionPlan.upsert({
+    where: { key: definition.key },
+    update: {},
+    create: { key: definition.key, name: definition.name, description: definition.description, tier: definition.tier },
+  });
+  for (const feature of definition.features) {
+    await db.subscriptionPlanFeature.upsert({
+      where: { planId_featureKey: { planId: plan.id, featureKey: feature.featureKey } },
+      update: { included: true, limitValue: feature.limitValue, note: feature.note },
+      create: { planId: plan.id, featureKey: feature.featureKey, included: true, limitValue: feature.limitValue, note: feature.note },
+    });
+  }
+}, 60_000);
 afterAll(async () => {
   for (const id of createdTenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await app?.close();
@@ -89,10 +107,15 @@ describe('cross-path booking — staff + portal reconcile via providerProfileId'
     expect((await portalBook(t, '09:30')).statusCode).toBe(201);
   });
 
-  it('a staff appointment WITHOUT a provider link does not block self-book (unchanged legacy behavior)', async () => {
+  it('rejects provider-less confirmed work but permits an explicit waitlist request', async () => {
     const t = await makeTenant();
-    // No providerProfileId → not part of provider conflict detection.
-    expect((await staffBook(t, undefined)).statusCode).toBe(201);
+    const confirmed = await staffBook(t, undefined);
+    expect(confirmed.statusCode).toBe(400);
+    expect(JSON.stringify(confirmed.json())).toMatch(/assigned provider/i);
+
+    const waitlist = await staffBook(t, undefined, '09:00', '09:30', 'WAITLIST');
+    expect(waitlist.statusCode).toBe(201);
+    expect(waitlist.json()).toMatchObject({ status: 'WAITLIST', providerProfileId: null });
     expect((await portalBook(t, '09:00')).statusCode).toBe(201);
   });
 

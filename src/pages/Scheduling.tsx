@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { CalendarDays, Zap, AlertCircle, CheckCircle2, Clock, Users, DollarSign, RefreshCw, CreditCard, LogIn, UserX, CheckCheck, XCircle, CalendarClock } from 'lucide-react';
+import { CalendarDays, Zap, AlertCircle, CheckCircle2, Clock, Users, DollarSign, RefreshCw, CreditCard, LogIn, UserX, CheckCheck, XCircle, CalendarClock, Copy } from 'lucide-react';
 import AppointmentPaymentCard from '../components/payments/AppointmentPaymentCard';
 import PaymentRequestsPanel from '../components/payments/PaymentRequestsPanel';
 import InsuranceIntakeCard from '../components/insurance/InsuranceIntakeCard';
@@ -12,7 +12,7 @@ import ProgressBar from '../components/ui/ProgressBar';
 import { formatCurrency } from '../utils/formatters';
 import { useApiResource } from '../hooks/useApiResource';
 import { mapAppointment, mapProviderProfile, mapPatient, type ApiAppointment, type ApiProviderProfile, type ApiPatient } from '../lib/apiAdapters';
-import { apiRequest, ApiError } from '../lib/api';
+import { ApiError } from '../lib/api';
 import { appointmentsApi, schedulingApi, type LifecycleStatus, type ProviderSlot } from '../lib/appointments';
 import { intakeApi } from '../lib/intake';
 import { useSession } from '../hooks/useSession';
@@ -28,7 +28,39 @@ const dateOptions = [0, 1, 2].map(offset => ({
   label: offset === 0 ? 'Today' : offset === 1 ? 'Tomorrow' : new Date(isoDate(offset)).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' }),
 }));
 const todayDate = dateOptions[0].value;
-const emptyBooking = { patientId: '', providerId: '', service: '', date: todayDate, time: '10:00', channel: 'EMAIL', value: '150', slotStart: '', slotEnd: '' };
+const emptyBooking = { patientId: '', providerId: '', service: '', date: todayDate, channel: 'EMAIL', slotStart: '', slotEnd: '' };
+
+export interface AppointmentCreationReceipt {
+  id: string;
+  patientName: string;
+  providerName: string;
+  service: string;
+  startsAt: string;
+}
+
+export function CanonicalAppointmentReceipt({ receipt, onDismiss }: { receipt: AppointmentCreationReceipt; onDismiss: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
+  return (
+    <div role="status" className="rounded-xl border border-emerald-v/40 bg-[var(--emerald-soft)] p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-sm font-bold text-emerald-v">Canonical appointment created</p>
+          <p className="mt-1 text-xs text-t2">{receipt.patientName} · {receipt.service} · {receipt.providerName} · {new Date(receipt.startsAt).toLocaleString()}</p>
+          <p className="mt-2 text-[11px] text-t3">Use this server-issued ID to reconcile a Front Desk appointment request. Keep this receipt until the request is linked.</p>
+          <code className="mt-2 block break-all text-xs font-semibold text-t1">{receipt.id}</code>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(receipt.id); setCopied(true); setCopyError(false); } catch { setCopied(false); setCopyError(true); } }} className="inline-flex items-center gap-1 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-xs font-semibold text-t2">
+            <Copy className="h-3 w-3" /> {copied ? 'Copied' : 'Copy ID'}
+          </button>
+          <button type="button" onClick={onDismiss} className="rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-xs font-semibold text-t2">Dismiss</button>
+        </div>
+      </div>
+      {copyError && <p role="alert" className="mt-2 text-xs font-semibold text-red-v">Clipboard access failed. Select and copy the canonical ID shown above.</p>}
+    </div>
+  );
+}
 
 // Client mirror of the backend lifecycle transition rules (appointments/routes.ts)
 // so we only offer actions the server will accept; a race still surfaces as a 409.
@@ -83,6 +115,7 @@ export default function Scheduling() {
   const [booking, setBooking] = useState(emptyBooking);
   const [saving, setSaving] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
+  const [creationReceipt, setCreationReceipt] = useState<AppointmentCreationReceipt | null>(null);
   // Real provider slots for the conflict-safe booking path.
   const [slots, setSlots] = useState<ProviderSlot[]>([]);
   const [slotsLoading, setSlotsLoading] = useState(false);
@@ -104,7 +137,7 @@ export default function Scheduling() {
 
   // Load real open slots whenever a provider + date are chosen.
   useEffect(() => {
-    if (!showBooking || !booking.providerId || !booking.date) {
+    if (!showBooking || !booking.providerId || !booking.date || !booking.service.trim()) {
       return;
     }
     let active = true;
@@ -112,10 +145,10 @@ export default function Scheduling() {
       setSlotsLoading(true);
       setSlotsError(null);
       try {
-        const res = await schedulingApi.slots(booking.providerId, booking.date);
+        const res = await schedulingApi.slots(booking.providerId, booking.date, booking.service.trim());
         if (!active) return;
         setSlots(res.slots);
-        if (res.slots.length === 0) setSlotsError('No open slots for this provider on this day. Set availability, pick another day, or use manual time entry below.');
+        if (res.slots.length === 0) setSlotsError('No open slots for this provider on this day. Set availability or pick another provider or day.');
       } catch (err) {
         if (!active) return;
         setSlots([]);
@@ -125,7 +158,7 @@ export default function Scheduling() {
       }
     })();
     return () => { active = false; };
-  }, [showBooking, booking.providerId, booking.date]);
+  }, [showBooking, booking.providerId, booking.date, booking.service]);
 
   useEffect(() => {
     let active = true;
@@ -157,44 +190,31 @@ export default function Scheduling() {
 
   async function bookAppointment() {
     const patient = patientRecords.find(p => p.id === booking.patientId);
-    if (!patient || !patient.branchId || !booking.service.trim()) {
-      setBookingError('Pick a customer and enter a service.');
+    const provider = providerRecords.find(p => p.id === booking.providerId);
+    if (!patient || !patient.branchId || !provider || !booking.service.trim() || !booking.slotStart) {
+      setBookingError('Pick a customer, provider, service, and an open slot. Confirmed appointments cannot be created without a provider-bound slot.');
       return;
     }
     setSaving(true);
     setBookingError(null);
     try {
-      // Preferred path: a provider + a real open slot → conflict-safe booking that
-      // sets providerProfileId and is guarded by the DB exclusion constraint.
-      if (booking.providerId && booking.slotStart) {
-        const durationMin = booking.slotEnd
-          ? Math.max(5, Math.round((new Date(booking.slotEnd).getTime() - new Date(booking.slotStart).getTime()) / 60000))
-          : 30;
-        await schedulingApi.book(booking.providerId, {
-          patientId: patient.id,
-          startsAt: booking.slotStart,
-          durationMin,
-          service: booking.service.trim(),
-          channel: booking.channel,
-        });
-      } else {
-        // Fallback (noted): no provider availability configured yet, so fall back to
-        // an unconstrained free-time booking. Not cross-path conflict-guarded.
-        const startsAt = new Date(`${booking.date}T${booking.time}:00`);
-        await apiRequest('/v1/appointments', {
-          method: 'POST',
-          body: JSON.stringify({
-            branchId: patient.branchId,
-            patientId: patient.id,
-            service: booking.service.trim(),
-            startsAt: startsAt.toISOString(),
-            endsAt: new Date(startsAt.getTime() + 30 * 60000).toISOString(),
-            channel: booking.channel,
-            value: Number(booking.value) || 0,
-            status: 'CONFIRMED',
-          }),
-        });
-      }
+      const durationMin = booking.slotEnd
+        ? Math.max(5, Math.round((new Date(booking.slotEnd).getTime() - new Date(booking.slotStart).getTime()) / 60000))
+        : 30;
+      const created = await schedulingApi.book(booking.providerId, {
+        patientId: patient.id,
+        startsAt: booking.slotStart,
+        durationMin,
+        service: booking.service.trim(),
+        channel: booking.channel,
+      });
+      setCreationReceipt({
+        id: created.id,
+        patientName: patient.name,
+        providerName: provider.name,
+        service: booking.service.trim(),
+        startsAt: booking.slotStart,
+      });
       const bookedDate = booking.date;
       closeBooking();
       setSelectedDate(bookedDate);
@@ -205,7 +225,7 @@ export default function Scheduling() {
         // Refresh slots so the taken one drops off.
         if (booking.providerId) {
           try {
-            const res = await schedulingApi.slots(booking.providerId, booking.date);
+            const res = await schedulingApi.slots(booking.providerId, booking.date, booking.service.trim());
             setSlots(res.slots);
           } catch { /* keep prior slots */ }
         }
@@ -310,6 +330,8 @@ export default function Scheduling() {
         }
       />
 
+      {creationReceipt && <CanonicalAppointmentReceipt receipt={creationReceipt} onDismiss={() => setCreationReceipt(null)} />}
+
       {showBooking && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={closeBooking}>
           <div className="w-full max-w-md rounded-2xl bg-[var(--s1)] border border-[var(--b2)] p-5 shadow-xl max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
@@ -320,7 +342,7 @@ export default function Scheduling() {
                 <option value="">Select customer…</option>
                 {patientRecords.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
-              <input value={booking.service} onChange={e => setBooking(b => ({ ...b, service: e.target.value }))} placeholder="Service (e.g. Dermatology Review)" className="w-full px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
+              <input value={booking.service} onChange={e => { setBooking(b => ({ ...b, service: e.target.value, slotStart: '', slotEnd: '' })); setSlots([]); }} placeholder="Service (e.g. Dermatology Review)" className="w-full px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
               <div className="grid grid-cols-2 gap-2.5">
                 <select aria-label="Provider" title="Provider" disabled={!booking.patientId} value={booking.providerId} onChange={e => setBooking(b => ({ ...b, providerId: e.target.value, slotStart: '', slotEnd: '' }))} className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)] disabled:opacity-40">
                   <option value="">{booking.patientId ? 'Select provider…' : 'Pick customer first'}</option>
@@ -354,17 +376,10 @@ export default function Scheduling() {
                 </div>
               )}
 
-              {/* Fallback: manual time entry when no provider/slot is used */}
-              {(!booking.providerId || slots.length === 0) && (
-                <div className="grid grid-cols-2 gap-2.5">
-                  <input type="time" aria-label="Time (manual)" value={booking.time} onChange={e => setBooking(b => ({ ...b, time: e.target.value }))} className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
-                  <input type="number" aria-label="Value" value={booking.value} onChange={e => setBooking(b => ({ ...b, value: e.target.value }))} placeholder="Value ($)" className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
-                  <p className="col-span-2 text-[10px] text-t3">Manual time is an unconstrained fallback (no cross-path conflict guard). Prefer a provider slot above.</p>
-                </div>
-              )}
+              {!booking.providerId && <p className="text-[11px] text-t3">Select a provider to load conflict-checked open slots. A confirmed appointment is never created without a provider.</p>}
             </div>
             <div className="flex gap-2 mt-4">
-              <button type="button" disabled={saving} onClick={bookAppointment} className="flex-1 py-2 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 transition disabled:opacity-40">{saving ? 'Booking…' : booking.providerId && booking.slotStart ? 'Book slot' : 'Book Appointment'}</button>
+              <button type="button" disabled={saving || !booking.patientId || !booking.providerId || !booking.service.trim() || !booking.slotStart} onClick={bookAppointment} className="flex-1 py-2 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 transition disabled:opacity-40">{saving ? 'Booking…' : 'Book provider slot'}</button>
               <button type="button" onClick={closeBooking} className="px-4 py-2 rounded-lg border border-[var(--b1)] text-t2 text-xs font-semibold hover:bg-[var(--s3)] transition">Cancel</button>
             </div>
           </div>

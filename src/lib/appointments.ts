@@ -46,9 +46,9 @@ export const appointmentsApi = {
 
 export const schedulingApi = {
   // Real open slots for a provider on a given day (YYYY-MM-DD), backend-computed.
-  slots: (providerId: string, date: string, durationMin?: number) =>
+  slots: (providerId: string, date: string, service: string, durationMin?: number) =>
     apiRequest<ProviderSlotsResponse>(
-      `${schedulingBase}/providers/${providerId}/slots?date=${date}${durationMin ? `&durationMin=${durationMin}` : ''}`,
+      `${schedulingBase}/providers/${providerId}/slots?date=${date}&service=${encodeURIComponent(service)}${durationMin ? `&durationMin=${durationMin}` : ''}`,
     ),
 
   // Conflict-safe booking — sets providerProfileId and is guarded by the DB
