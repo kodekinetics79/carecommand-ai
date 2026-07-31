@@ -49,6 +49,24 @@ function quietWindowOutsideNow(timezone = 'America/New_York'): { quietHoursStart
   return { quietHoursStart: format((now + 60) % 1440), quietHoursEnd: format((now + 61) % 1440) };
 }
 
+async function registeredLaunchPayload<T extends Record<string, unknown>>(
+  tenant: TenantFixture,
+  campaignId: string,
+  payload: T,
+): Promise<T & { clientAttemptToken: string }> {
+  const clientAttemptToken = randomUUID();
+  const registered = await app.inject({
+    method: 'POST',
+    url: `/v1/receptionist/outbound-campaigns/${campaignId}/launch-attempts`,
+    headers: auth(tenant),
+    payload: { token: clientAttemptToken },
+  });
+  if (registered.statusCode !== 200) {
+    throw new Error(`Unable to register launch attempt: ${registered.statusCode} ${registered.body}`);
+  }
+  return { ...payload, clientAttemptToken };
+}
+
 async function makeTenant() {
   const id = randomUUID();
   tenantIds.push(id);
@@ -552,7 +570,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await beforeFence.promise;
     const dnc = await app.inject({
@@ -586,7 +604,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await beforeFence.promise;
     await db.communicationConsent.create({ data: {
@@ -620,7 +638,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await intentCommitted.promise;
     const dnc = await app.inject({
@@ -677,7 +695,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
       method: 'POST',
       url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
       headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await beforeBinding.promise;
     expect(providerMetadata).not.toBeNull();
@@ -745,6 +763,85 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     });
   }, 30_000);
 
+  it('preserves a signed terminal callback that wins before local provider binding without stopping the completed call', async () => {
+    const tenant = await makeTenant();
+    const campaignId = await createCampaign(tenant, { status: 'RUNNING', maxRetryAttempts: 2 });
+    const target = await addPatientTarget(tenant, campaignId, 725);
+    const beforeBinding = deferred();
+    const releaseBinding = deferred();
+    setProviderBoundaryTestHookForTests(async stage => {
+      if (stage === 'before_provider_binding_lock') {
+        beforeBinding.resolve();
+        await releaseBinding.promise;
+      }
+    });
+    const providerCallId = `retell_terminal_${randomUUID()}`;
+    let providerMetadata: Record<string, unknown> | null = null;
+    const providerFetch = vi.fn<typeof fetch>(async (url, init) => {
+      if (init?.method === 'POST' && typeof init.body === 'string' && init.body.includes('retell_llm_dynamic_variables')) {
+        providerMetadata = (JSON.parse(init.body) as { metadata: Record<string, unknown> }).metadata;
+        return new Response(JSON.stringify({
+          call_id: providerCallId,
+          agent_id: tenant.providerAgentId,
+          agent_version: 1,
+        }), { status: 201, headers: { 'content-type': 'application/json' } });
+      }
+      if (String(url).includes('/v2/stop-call/')) return new Response(null, { status: 204 });
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', providerFetch);
+
+    const launch = app.inject({
+      method: 'POST',
+      url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
+      headers: auth(tenant),
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
+    });
+    await beforeBinding.promise;
+    expect(providerMetadata).not.toBeNull();
+    const rawEnded = JSON.stringify({
+      event: 'call_ended',
+      call: {
+        call_id: providerCallId,
+        agent_id: tenant.providerAgentId,
+        agent_version: 1,
+        direction: 'outbound',
+        to_number: target.phone,
+        duration_ms: 31_000,
+        metadata: providerMetadata,
+        call_analysis: { custom_analysis_data: { outcome: 'NO_ANSWER' } },
+      },
+    });
+    const terminal = await app.inject({
+      method: 'POST',
+      url: '/v1/receptionist/webhooks/retell',
+      headers: {
+        'content-type': 'application/json',
+        'x-retell-signature': signRetell(rawEnded, env.RETELL_API_KEY!),
+      },
+      payload: rawEnded,
+    });
+    expect(terminal.statusCode, terminal.body).toBe(200);
+
+    releaseBinding.resolve();
+    const launchResponse = await launch;
+    expect(launchResponse.statusCode, launchResponse.body).toBe(200);
+    expect(launchResponse.json()).toMatchObject({
+      status: 'completed',
+      callId: providerCallId,
+      outcome: 'NO_ANSWER',
+      targetStatus: 'PENDING',
+      recoveredByCallback: true,
+    });
+    expect(providerFetch.mock.calls.filter(([url]) => String(url).includes('/v2/stop-call/'))).toHaveLength(0);
+    const call = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: tenant.id, retellCallId: providerCallId } });
+    expect(call).toMatchObject({ outcome: 'NO_ANSWER', targetId: target.id, durationSeconds: 31 });
+    expect(call.endedAt).not.toBeNull();
+    expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: target.id } })).toMatchObject({
+      status: 'PENDING', lastOutcome: 'NO_ANSWER', lastCallLogId: call.id,
+    });
+  }, 30_000);
+
   it.each([
     ['missing agent id', { agent_version: 1 }],
     ['missing agent version', { agent_id: 'expected' }],
@@ -780,7 +877,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
       method: 'POST',
       url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
       headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await beforeBinding.promise;
     const raw = JSON.stringify({
@@ -844,7 +941,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     vi.stubGlobal('fetch', providerFetch);
     const response = await app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     expect(response.statusCode).toBe(201);
     expect(providerFetch).toHaveBeenCalledTimes(1);
@@ -888,7 +985,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
         `);
         const response = await app.inject({
           method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-          payload: { targetId: target.id, phone: target.phone },
+          payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
         });
         expect(response.statusCode, JSON.stringify(response.json())).toBe(503);
         expect(response.json()).toMatchObject({
@@ -933,7 +1030,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await intentCommitted.promise;
     const stopped = await app.inject({
@@ -970,7 +1067,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     vi.stubGlobal('fetch', providerFetch);
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await intentCommitted.promise;
     const paused = await app.inject({
@@ -1011,7 +1108,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await providerStarted.promise;
     const stopped = await app.inject({
@@ -1058,7 +1155,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await providerStarted.promise;
     const stopped = await app.inject({
@@ -1090,7 +1187,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     const providerCalls = providerFetch.mock.calls.length;
     const retry = await app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     expect(retry.statusCode).toBe(423);
     expect(providerFetch).toHaveBeenCalledTimes(providerCalls);
@@ -1122,7 +1219,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await providerStarted.promise;
     const stopped = await app.inject({
@@ -1195,7 +1292,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await bindingCommitted.promise;
     const stopped = await app.inject({
@@ -1260,7 +1357,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await bindingCommitted.promise;
     if (!targetEvidence) {
@@ -1327,7 +1424,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await bindingCommitted.promise;
     const stop = app.inject({
@@ -1376,7 +1473,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await bindingCommitted.promise;
     const stopped = await app.inject({
@@ -1444,7 +1541,7 @@ describe('AI receptionist outbound authority and target integrity', () => {
     vi.stubGlobal('fetch', providerFetch);
     const blocked = await app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     expect(blocked.statusCode).toBe(409);
     expect(blocked.json()).toMatchObject({ status: 'blocked', reason: 'quiet_hours_timezone_invalid' });
@@ -1528,7 +1625,7 @@ describe('AI receptionist outbound authority and target integrity', () => {
 
     const call = app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     await beforeFinalLocks.promise;
     const paused = await app.inject({
@@ -1714,6 +1811,47 @@ describe('AI receptionist outbound authority and target integrity', () => {
 });
 
 describe('AI receptionist outbound provider acceptance safety', () => {
+  it('requires a registered launch token and rejects reuse before any second provider submission', async () => {
+    const tenant = await makeTenant();
+    const campaignId = await createCampaign(tenant, { status: 'RUNNING', maxRetryAttempts: 3 });
+    const target = await addPatientTarget(tenant, campaignId, 679);
+    const providerFetch = vi.fn<typeof fetch>(async () => new Response(
+      JSON.stringify({ message: 'definitive validation rejection' }),
+      { status: 422, headers: { 'content-type': 'application/json' } },
+    ));
+    vi.stubGlobal('fetch', providerFetch);
+
+    const missing = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
+      payload: { targetId: target.id, phone: target.phone },
+    });
+    expect(missing.statusCode).toBe(400);
+    expect(providerFetch).not.toHaveBeenCalled();
+    expect(await db.receptionistCallLog.count({ where: { tenantId: tenant.id, outboundCampaignId: campaignId } })).toBe(0);
+
+    const clientAttemptToken = randomUUID();
+    expect((await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/launch-attempts`, headers: auth(tenant),
+      payload: { token: clientAttemptToken },
+    })).statusCode).toBe(200);
+    const first = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
+      payload: { targetId: target.id, phone: target.phone, clientAttemptToken },
+    });
+    expect(first.statusCode).toBe(502);
+    expect(first.json()).toMatchObject({ status: 'failed', error: 'retell_error_422' });
+    expect(providerFetch).toHaveBeenCalledTimes(1);
+
+    const replay = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
+      payload: { targetId: target.id, phone: target.phone, clientAttemptToken },
+    });
+    expect(replay.statusCode).toBe(409);
+    expect(replay.json()).toMatchObject({ status: 'blocked', reason: 'client_attempt_not_claimable' });
+    expect(providerFetch).toHaveBeenCalledTimes(1);
+    expect(await db.receptionistCallLog.count({ where: { tenantId: tenant.id, outboundCampaignId: campaignId } })).toBe(1);
+  }, 30_000);
+
   it('fences a cleared client attempt before dispatch and rejects every late submission', async () => {
     const tenant = await makeTenant();
     const campaignId = await createCampaign(tenant, { status: 'RUNNING' });
@@ -1816,7 +1954,7 @@ describe('AI receptionist outbound provider acceptance safety', () => {
         method: 'POST',
         url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
         headers: auth(tenant),
-        payload: { targetId: target.id, phone: target.phone },
+        payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
       });
       expect(first.statusCode).toBe(202);
       expect(first.json()).toMatchObject({
@@ -1839,7 +1977,7 @@ describe('AI receptionist outbound provider acceptance safety', () => {
         method: 'POST',
         url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
         headers: auth(tenant),
-        payload: { targetId: target.id, phone: target.phone },
+        payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
       });
       expect(retry.statusCode).toBe(409);
       expect(retry.json()).toMatchObject({ status: 'blocked', reason: 'target_not_dialable' });
@@ -1864,7 +2002,7 @@ describe('AI receptionist outbound provider acceptance safety', () => {
         method: 'POST',
         url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
         headers: auth(tenant),
-        payload: { targetId: target.id, phone: target.phone },
+        payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
       });
       expect(response.statusCode).toBe(502);
       expect(response.json()).toMatchObject({ status: 'failed', error: `retell_error_${statusCode}` });
@@ -1902,7 +2040,7 @@ describe('AI receptionist outbound regression safety controls', () => {
       method: 'POST',
       url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
       headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     expect(atCapacity.statusCode).toBe(429);
     expect(atCapacity.json()).toMatchObject({ status: 'blocked', reason: 'concurrency_limit_reached' });
@@ -1923,7 +2061,7 @@ describe('AI receptionist outbound regression safety controls', () => {
       method: 'POST',
       url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
       headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     expect(minutesExhausted.statusCode).toBe(402);
     expect(minutesExhausted.json()).toMatchObject({ status: 'blocked', reason: 'voice_minutes_limit_reached' });
@@ -1966,7 +2104,7 @@ describe('AI receptionist outbound regression safety controls', () => {
         method: 'POST',
         url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
         headers: auth(tenant),
-        payload: { targetId: target.id, phone: target.phone },
+        payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
       });
       expect(blocked.statusCode).toBe(423);
       expect(blocked.json()).toMatchObject({ status: 'blocked', reason: 'outbound_stopped' });
@@ -2007,7 +2145,7 @@ describe('AI receptionist outbound regression safety controls', () => {
       method: 'POST',
       url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
       headers: auth(tenant),
-      payload: { targetId: target.id, phone: target.phone },
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
     });
     expect(response.statusCode).toBe(502);
     expect(response.json()).toMatchObject({
@@ -2068,7 +2206,7 @@ describe('AI receptionist outbound regression safety controls', () => {
         method: 'POST',
         url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`,
         headers: auth(tenant),
-        payload: { targetId: target.id, phone: target.phone },
+        payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
       });
       expect(response.statusCode).toBe(502);
       expect(response.json()).toMatchObject({

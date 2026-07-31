@@ -1045,7 +1045,7 @@ describe('receptionist outbound dial — opt-out gate (FIX 4)', () => {
     await db.receptionistOptOut.create({ data: { tenantId: t.id, contactPhone: optedPhone, channel: 'ALL', reason: 'AI call' } });
     const campaign = await createRunnableOutboundTarget(t, optedPhone);
 
-    const res = await app.inject({ method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaign.campaignId}/call`, headers: adminAuth(t), payload: { phone: optedPhone, firstName: 'Pat', lastName: 'Roe', targetId: campaign.targetId } });
+    const res = await app.inject({ method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaign.campaignId}/call`, headers: adminAuth(t), payload: { phone: optedPhone, firstName: 'Pat', lastName: 'Roe', targetId: campaign.targetId, clientAttemptToken: randomUUID() } });
     expect(res.statusCode).toBe(200);
     const body = res.json() as { status: string; reason?: string };
     expect(body.status).toBe('skipped');
@@ -1058,7 +1058,7 @@ describe('receptionist outbound dial — opt-out gate (FIX 4)', () => {
   it('a non-opted-out number is NOT skipped by the gate (contrast: falls through to provider setup)', async () => {
     const t = await makeTenant();
     const campaign = await createRunnableOutboundTarget(t, '+15553330002');
-    const res = await app.inject({ method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaign.campaignId}/call`, headers: adminAuth(t), payload: { phone: '+15553330002', firstName: 'Pat', lastName: 'Roe', targetId: campaign.targetId } });
+    const res = await app.inject({ method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaign.campaignId}/call`, headers: adminAuth(t), payload: { phone: '+15553330002', firstName: 'Pat', lastName: 'Roe', targetId: campaign.targetId, clientAttemptToken: randomUUID() } });
     expect(res.statusCode).toBe(200);
     // Retell is unconfigured in test → the gate passed and we reach setup_required
     // (proving the opt-out gate is specific, not a blanket skip).

@@ -397,6 +397,7 @@ type LaunchEvidence = {
 
 export type LaunchCallResult =
   | ({ status: 'launched'; callId: string; callLogId: string; mock: boolean; trackingDegraded: boolean } & LaunchEvidence)
+  | ({ status: 'completed'; callId: string; callLogId: string; outcome: string; endedAt: string; targetStatus: string | null; recoveredByCallback: true } & LaunchEvidence)
   | { status: 'setup_required'; missing: string[] }
   | ({ status: 'skipped'; reason: 'opted_out' | 'quiet_hours'; callLogId?: string } & LaunchEvidence)
   | ({ status: 'blocked'; reason: LaunchBlockReason } & LaunchEvidence)
@@ -407,7 +408,7 @@ export type LaunchCallResult =
   | { status: 'unknown_response'; receivedStatus?: string };
 
 const LAUNCH_RESULT_STATUSES = new Set([
-  'launched', 'setup_required', 'skipped', 'blocked', 'cancelled',
+  'launched', 'completed', 'setup_required', 'skipped', 'blocked', 'cancelled',
   'reconciliation_required', 'failed',
 ]);
 const LAUNCH_BLOCK_REASONS = new Set<LaunchBlockReason>([
@@ -478,6 +479,10 @@ export function parseLaunchResult(value: unknown): LaunchCallResult {
   if (!optionalEvidenceValid(value)) return { status: 'unknown_response', receivedStatus: value.status };
   if (value.status === 'launched' && typeof value.callId === 'string' && typeof value.callLogId === 'string'
     && typeof value.mock === 'boolean' && typeof value.trackingDegraded === 'boolean') return value as LaunchCallResult;
+  if (value.status === 'completed' && typeof value.callId === 'string' && typeof value.callLogId === 'string'
+    && typeof value.outcome === 'string' && typeof value.endedAt === 'string'
+    && (value.targetStatus === null || typeof value.targetStatus === 'string')
+    && value.recoveredByCallback === true) return value as LaunchCallResult;
   if (value.status === 'setup_required' && Array.isArray(value.missing) && value.missing.every(item => typeof item === 'string')) return value as LaunchCallResult;
   if (value.status === 'skipped' && (value.reason === 'opted_out' || value.reason === 'quiet_hours')) return value as LaunchCallResult;
   if (value.status === 'blocked' && typeof value.reason === 'string' && LAUNCH_BLOCK_REASONS.has(value.reason as LaunchBlockReason)) return value as LaunchCallResult;
@@ -509,6 +514,8 @@ export function presentLaunchResult(result: LaunchCallResult): LaunchPresentatio
       return result.trackingDegraded
         ? { kind: 'warn', text: `Provider accepted call ${result.callId}, but local tracking or audit evidence is degraded. Do not retry; reconcile the call log.`, refresh: true }
         : { kind: 'ok', text: `Call accepted by the provider${result.mock ? ' in mock mode' : ''} — call id ${result.callId}. Delivery/connection is not yet proven.`, refresh: true };
+    case 'completed':
+      return { kind: 'ok', text: `The provider call completed before the launch response returned. Canonical outcome: ${launchWords(result.outcome)}${result.targetStatus ? `; target status: ${launchWords(result.targetStatus)}` : ''}.`, refresh: true };
     case 'setup_required':
       return { kind: 'warn', text: `No call was placed. Setup is incomplete: ${result.missing.join(', ')}.`, refresh: false };
     case 'skipped':

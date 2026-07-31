@@ -69,14 +69,16 @@ async function main() {
   const savedKey = env.RETELL_API_KEY;
   (env as any).RETELL_API_KEY = undefined;
   const beforeLogs = await ownerDb.receptionistCallLog.count({ where: { tenantId: tEnt.id } });
-  const setupRes = await call('POST', `/v1/receptionist/outbound-campaigns/${reqCampaign.id}/call`, entTok, { phone: '+1 555 111 2222' });
+  const setupRes = await call('POST', `/v1/receptionist/outbound-campaigns/${reqCampaign.id}/call`, entTok, { phone: '+1 555 111 2222', clientAttemptToken: randomUUID() });
   const setupBody = JSON.parse(setupRes.body);
   const afterLogs = await ownerDb.receptionistCallLog.count({ where: { tenantId: tEnt.id } });
   check('3. unconfigured Retell returns setup_required (no fake call, no call log)', setupBody.status === 'setup_required' && setupBody.missing.length > 0 && afterLogs === beforeLogs);
   (env as any).RETELL_API_KEY = savedKey;
 
   // 4) Mocked launch stores the external call id on the call attempt.
-  const launchRes = await call('POST', `/v1/receptionist/outbound-campaigns/${reqCampaign.id}/call`, entTok, { phone: '+1 555 222 3333', firstName: 'Jordan' });
+  const clientAttemptToken = randomUUID();
+  await call('POST', `/v1/receptionist/outbound-campaigns/${reqCampaign.id}/launch-attempts`, entTok, { token: clientAttemptToken });
+  const launchRes = await call('POST', `/v1/receptionist/outbound-campaigns/${reqCampaign.id}/call`, entTok, { phone: '+1 555 222 3333', firstName: 'Jordan', clientAttemptToken });
   const launchBody = JSON.parse(launchRes.body);
   const launchedLog = launchBody.callLogId ? await ownerDb.receptionistCallLog.findUnique({ where: { id: launchBody.callLogId } }) : null;
   check('4. mock launch returns launched + stores external call id', launchBody.status === 'launched' && launchBody.mock === true && launchedLog?.retellCallId === launchBody.callId && launchedLog?.outboundCampaignId === reqCampaign.id);

@@ -177,9 +177,15 @@ describe('outbound receptionist to signed canonical booking', () => {
       })
       : new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', providerFetch);
+    const clientAttemptToken = randomUUID();
+    const registeredAttempt = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${outboundCampaignId}/launch-attempts`, headers: auth(tenantId, admin.id),
+      payload: { token: clientAttemptToken },
+    });
+    expect(registeredAttempt.statusCode).toBe(200);
     const launched = await app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${outboundCampaignId}/call`, headers: auth(tenantId, admin.id),
-      payload: { targetId: target.id, phone: patientPhone },
+      payload: { targetId: target.id, phone: patientPhone, clientAttemptToken },
     });
     expect(launched.statusCode).toBe(201);
     expect(launched.json()).toMatchObject({ status: 'launched', callId: providerCallId, trackingDegraded: false });

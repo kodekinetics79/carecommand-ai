@@ -79,6 +79,7 @@ describe('front-desk launch response contract', () => {
     const cases = [
       { status: 'launched', callId: 'c1', callLogId: 'l1', mock: false, trackingDegraded: false },
       { status: 'launched', callId: 'c2', callLogId: 'l2', mock: false, trackingDegraded: true },
+      { status: 'completed', callId: 'c-terminal', callLogId: 'l-terminal', outcome: 'NO_ANSWER', endedAt: '2026-07-31T12:00:00.000Z', targetStatus: 'PENDING', recoveredByCallback: true },
       { status: 'setup_required', missing: ['RETELL_API_KEY'] },
       { status: 'skipped', reason: 'quiet_hours' },
       { status: 'blocked', reason: 'outbound_stopped' },
@@ -88,8 +89,8 @@ describe('front-desk launch response contract', () => {
     ].map(parseLaunchResult);
     for (const result of cases) expect(presentLaunchResult(result).text.length).toBeGreaterThan(20);
     expect(presentLaunchResult(cases[1]).kind).toBe('warn');
-    expect(presentLaunchResult(cases[6])).toMatchObject({ kind: 'err', refresh: true });
-    expect(presentLaunchResult(cases[6]).text).toMatch(/do not retry/i);
+    expect(presentLaunchResult(cases[7])).toMatchObject({ kind: 'err', refresh: true });
+    expect(presentLaunchResult(cases[7]).text).toMatch(/do not retry/i);
   });
 });
 

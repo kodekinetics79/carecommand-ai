@@ -1055,7 +1055,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       lastName: z.string().trim().max(120).optional(),
       email: z.string().trim().max(160).optional(),
       targetId: uuid.optional(),
-      clientAttemptToken: uuid.optional(),
+      clientAttemptToken: uuid,
     }).parse(request.body);
 
     const campaign = await db.receptionistOutboundCampaign.findFirst({
@@ -1220,27 +1220,22 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       startedAt: new Date(),
     };
     const reservation = await db.$transaction(async tx => {
-          const clientAttemptKey = body.clientAttemptToken
-            ? `${request.auth.tenantId}:${campaign.id}:${body.clientAttemptToken}`
-            : null;
+          const clientAttemptKey = `${request.auth.tenantId}:${campaign.id}:${body.clientAttemptToken}`;
           const finishClientAttempt = async (resultId: string) => {
-            if (!clientAttemptKey) return;
             await tx.idempotencyKey.update({
               where: { scope_key: { scope: CLIENT_LAUNCH_ATTEMPT_SCOPE, key: clientAttemptKey } },
               data: { resultId },
             });
           };
-          if (clientAttemptKey) {
-            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-client-attempt:${clientAttemptKey}`}::text, 0))::text AS locked`;
-            const attempt = await tx.idempotencyKey.findUnique({
-              where: { scope_key: { scope: CLIENT_LAUNCH_ATTEMPT_SCOPE, key: clientAttemptKey } },
-              select: { tenantId: true, resultId: true },
-            });
-            if (!attempt || attempt.tenantId !== request.auth.tenantId || attempt.resultId !== null) {
-              return { blocked: 'client_attempt_not_claimable' as const };
-            }
-            await finishClientAttempt('dispatching');
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-client-attempt:${clientAttemptKey}`}::text, 0))::text AS locked`;
+          const attempt = await tx.idempotencyKey.findUnique({
+            where: { scope_key: { scope: CLIENT_LAUNCH_ATTEMPT_SCOPE, key: clientAttemptKey } },
+            select: { tenantId: true, resultId: true },
+          });
+          if (!attempt || attempt.tenantId !== request.auth.tenantId || attempt.resultId !== null) {
+            return { blocked: 'client_attempt_not_claimable' as const };
           }
+          await finishClientAttempt('dispatching');
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-capacity:${request.auth.tenantId}`})::bigint)`;
           const aiUsage = await tx.tenantAiUsage.upsert({
             where: { tenantId: request.auth.tenantId },
@@ -1741,11 +1736,43 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       });
     };
 
+    const terminalCallbackResult = async (providerCallId: string, terminalCall: {
+      outcome: string;
+      endedAt: Date | null;
+      retellCallId: string | null;
+    }) => {
+      if (terminalCall.retellCallId !== providerCallId
+          || terminalCall.outcome === 'IN_PROGRESS'
+          || terminalCall.endedAt === null) return null;
+      const canonicalTarget = target
+        ? await db.receptionistCallTarget.findFirst({
+          where: { id: target.id, tenantId: request.auth.tenantId, campaignId: campaign.id },
+          select: { status: true, lastOutcome: true, lastCallLogId: true },
+        })
+        : null;
+      return {
+        status: 'completed',
+        callId: providerCallId,
+        callLogId: callLog.id,
+        outcome: terminalCall.outcome,
+        endedAt: terminalCall.endedAt.toISOString(),
+        targetStatus: canonicalTarget?.status ?? null,
+        recoveredByCallback: true,
+      } as const;
+    };
+
     if (result.ok) {
       const [callAfterProvider, stoppedDuringProvider] = await Promise.all([
-        db.receptionistCallLog.findFirst({ where: { id: callLog.id, tenantId: request.auth.tenantId }, select: { outcome: true, endedAt: true } }),
+        db.receptionistCallLog.findFirst({
+          where: { id: callLog.id, tenantId: request.auth.tenantId },
+          select: { outcome: true, endedAt: true, retellCallId: true },
+        }),
         outboundStopped(request.auth.tenantId),
       ]);
+      if (callAfterProvider) {
+        const terminalResult = await terminalCallbackResult(result.callId, callAfterProvider);
+        if (terminalResult) return reply.code(200).send(terminalResult);
+      }
       if (!callAfterProvider || callAfterProvider.outcome !== 'IN_PROGRESS' || callAfterProvider.endedAt || stoppedDuringProvider) {
         return await cancelAcceptedCall(result.callId);
       }
@@ -1950,6 +1977,11 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
           where: { id: callLog.id, tenantId: request.auth.tenantId },
           select: { outcome: true, endedAt: true, retellCallId: true },
         });
+        if (latestCall?.retellCallId === result.callId
+            && latestCall.outcome !== 'IN_PROGRESS'
+            && latestCall.endedAt !== null) {
+          return { cancelled: false as const, terminal: true as const, call: latestCall };
+        }
         if (usage?.killSwitch || latestCampaign?.status !== RUNNABLE_CAMPAIGN_STATUS
           || !latestCall || latestCall.outcome !== 'IN_PROGRESS' || latestCall.endedAt) {
           return { cancelled: true as const };
@@ -1959,16 +1991,21 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
         // the same successful linearized binding; a different id is never
         // interchangeable and falls into the fail-closed reconciliation path.
         if (latestCall.retellCallId === result.callId) {
-          return { cancelled: false as const, bound: 1, recoveredByCallback: true as const };
+          return { cancelled: false as const, terminal: false as const, bound: 1, recoveredByCallback: true as const };
         }
         if (latestCall.retellCallId !== null) throw new Error('provider_call_binding_collision');
         const bound = await tx.receptionistCallLog.updateMany({
           where: { id: callLog.id, tenantId: request.auth.tenantId, retellCallId: null, outcome: 'IN_PROGRESS', endedAt: null },
           data: { retellCallId: result.callId },
         });
-        return { cancelled: false as const, bound: bound.count };
+        return { cancelled: false as const, terminal: false as const, bound: bound.count };
       });
       if (binding.cancelled) return await cancelAcceptedCall(result.callId);
+      if (binding.terminal) {
+        const terminalResult = await terminalCallbackResult(result.callId, binding.call);
+        if (terminalResult) return reply.code(200).send(terminalResult);
+        throw new Error('provider_terminal_binding_mismatch');
+      }
       if (binding.bound !== 1) throw new Error('provider_call_binding_lost');
       await providerBoundaryTestHook?.('provider_binding_committed');
       if (await outboundStopped(request.auth.tenantId)) {
