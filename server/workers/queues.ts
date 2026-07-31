@@ -70,7 +70,22 @@ export async function enqueueAutopilotExecution(data: AutopilotExecutionJob) {
       await existing.retry(existingState);
       return { state: 'queued' as const, jobId, dispatchAttemptId: data.dispatchAttemptId, retriedFrom: existingState };
     }
-    return { state: 'queued' as const, jobId, dispatchAttemptId: existing.data.dispatchAttemptId, existingState };
+    if (existing.data.dispatchAttemptId !== data.dispatchAttemptId) {
+      // A fixed-ID job can survive the generation that created it. It is not
+      // evidence that a newer durable attempt was queued, and mutating an
+      // active/waiting job would let the old delivery impersonate the new
+      // generation. Keep the newer database attempt pending until the fenced
+      // old job becomes terminal.
+      return {
+        state: 'generation_conflict' as const,
+        jobId,
+        existingState,
+        requestedDispatchAttemptId: data.dispatchAttemptId,
+        retainedDispatchAttemptId: existing.data.dispatchAttemptId,
+        reason: 'A retained job from an older dispatch generation must finish before this approved action can be retried.',
+      };
+    }
+    return { state: 'queued' as const, jobId, dispatchAttemptId: data.dispatchAttemptId, existingState };
   }
   await autopilotQueue.add(
     'execute-approved-action',

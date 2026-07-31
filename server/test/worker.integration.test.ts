@@ -121,11 +121,33 @@ describe('worker runtime — queues are actually drained', () => {
     } } });
     expect(await db.auditEvent.count({ where: { tenantId, resourceId: approval.id } })).toBe(1);
 
+    // Retry immediately while the old-generation stable-ID job is retained.
+    // The newer durable generation must remain pending instead of borrowing a
+    // queued claim from the stale job.
+    const retryAttemptId = randomUUID();
+    await db.autopilotApproval.update({
+      where: { id: approval.id },
+      data: { payload: {
+        actionType: 'CREATE_STAFF_TASK', task: { title: 'Must not run stale job', priority: 'CRITICAL' },
+        dispatch: { state: 'pending_dispatch', attemptId: retryAttemptId, recordedAt: new Date().toISOString() },
+      } },
+    });
+    expect(await enqueueAutopilotExecution({
+      approvalId: approval.id, tenantId, dispatchAttemptId: retryAttemptId,
+    })).toMatchObject({
+      state: 'generation_conflict', jobId, existingState: 'waiting',
+      requestedDispatchAttemptId: retryAttemptId, retainedDispatchAttemptId: staleAttemptId,
+    });
+    const pendingRetry = await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } });
+    expect(pendingRetry).toMatchObject({ status: 'APPROVED', payload: { dispatch: {
+      state: 'pending_dispatch', attemptId: retryAttemptId,
+    } } });
+
     worker = createAutopilotWorker();
     await waitFor(async () => (await staleJob.getState()) === 'completed' ? staleJob : null);
 
     expect(await db.autopilotApproval.findUniqueOrThrow({ where: { id: approval.id } }))
-      .toEqual(beforeStaleDelivery);
+      .toEqual(pendingRetry);
     expect(await db.staffTask.count({ where: { tenantId } })).toBe(0);
     expect(await db.idempotencyKey.findUnique({ where: {
       scope_key: { scope: 'autopilot.approved-action', key: `${tenantId}:${approval.id}` },
@@ -135,6 +157,27 @@ describe('worker runtime — queues are actually drained', () => {
       tenantId, action: 'autopilot.approval.executed', resourceId: approval.id,
     } })).toBe(0);
     await staleJob.remove();
+
+    // After the fenced stale job is terminal and removed, reuse the exact same
+    // pending generation and execute it once with complete evidence.
+    expect(await enqueueAutopilotExecution({
+      approvalId: approval.id, tenantId, dispatchAttemptId: retryAttemptId,
+    })).toMatchObject({ state: 'queued', jobId, dispatchAttemptId: retryAttemptId });
+    expect(await recordAutopilotDispatchQueued({
+      approvalId: approval.id, tenantId, jobId, dispatchAttemptId: retryAttemptId,
+    })).toMatchObject({ outcome: 'recorded' });
+    await waitFor(async () => {
+      const row = await db.autopilotApproval.findUnique({ where: { id: approval.id }, select: { status: true } });
+      return row?.status === 'EXECUTED' ? row : null;
+    });
+    expect(await db.staffTask.count({ where: { tenantId } })).toBe(1);
+    expect(await db.idempotencyKey.count({ where: {
+      scope: 'autopilot.approved-action', key: `${tenantId}:${approval.id}`,
+    } })).toBe(1);
+    expect(await db.auditEvent.count({ where: {
+      tenantId, action: 'autopilot.approval.executed', resourceId: approval.id,
+    } })).toBe(1);
+    await (await autopilotQueue.getJob(jobId))?.remove();
   }, 20_000);
 
   it('reconciles a terminal worker failure, retries it, and protects later execution evidence', async () => {

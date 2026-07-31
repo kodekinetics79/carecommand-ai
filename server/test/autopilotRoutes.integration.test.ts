@@ -321,6 +321,44 @@ describe('Autopilot approval API execution truthfulness', () => {
     } })).toBe(1);
   });
 
+  it('reports a retained old-generation job as pending conflict, never queued', async () => {
+    queueMocks.enqueue.mockRejectedValueOnce(new Error('initial outage'));
+    const t = await fixture();
+    const approved = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/approve`, headers: t.headers,
+    });
+    expect(approved.json()).toMatchObject({ dispatch: { state: 'dispatch_failed' } });
+
+    queueMocks.enqueue.mockImplementationOnce(async data => ({
+      state: 'generation_conflict',
+      jobId: `autopilot-approval-${t.executableApproval.id}`,
+      existingState: 'waiting',
+      requestedDispatchAttemptId: data.dispatchAttemptId,
+      retainedDispatchAttemptId: 'old-retained-attempt',
+      reason: 'A retained job from an older dispatch generation must finish before retry.',
+    }) as never);
+    const response = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/dispatch`, headers: t.headers,
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({
+      status: 'APPROVED',
+      dispatch: { state: 'pending_dispatch', canRetry: true },
+      dispatchAttempt: {
+        state: 'generation_conflict', existingState: 'waiting',
+        retainedDispatchAttemptId: 'old-retained-attempt',
+      },
+    });
+    expect(JSON.stringify(response.json())).not.toContain('"state":"queued"');
+    const stored = await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.executableApproval.id } });
+    expect(stored).toMatchObject({ status: 'APPROVED', payload: { dispatch: {
+        state: 'pending_dispatch', attemptId: expect.any(String),
+      } } });
+    expect(response.json().dispatchAttempt.requestedDispatchAttemptId)
+      .toBe((stored.payload as { dispatch: { attemptId: string } }).dispatch.attemptId);
+  });
+
   it('reconciles a direct terminal re-dispatch enqueue failure', async () => {
     queueMocks.enqueue.mockRejectedValueOnce(new Error('initial redis outage'));
     const t = await fixture();

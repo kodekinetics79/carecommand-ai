@@ -67,6 +67,12 @@ async function dispatchApprovedAction(approval: { id: string; tenantId: string; 
       approvalId: approval.id, tenantId: approval.tenantId, dispatchAttemptId: boundAttemptId,
     });
     if (result.state === 'disabled') return result;
+    if (result.state === 'generation_conflict') {
+      // The durable attempt remains pending and retryable. Never claim the
+      // retained old-generation job was queued for this attempt; its worker is
+      // fenced and a later retry reuses this same pending attempt ID.
+      return result;
+    }
     try {
       // The APPROVED row is the durable outbox. This marker is evidence that
       // BullMQ accepted the fixed-ID job, but failure to persist it does not
