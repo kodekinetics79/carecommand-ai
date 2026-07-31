@@ -31,6 +31,12 @@ function missingBenefitFields(value: unknown): Set<string> {
   return new Set(Array.isArray(fields) ? fields.filter((field): field is string => typeof field === 'string') : []);
 }
 
+function priorAuthRequirement(value: unknown): boolean | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const requirement = (value as { priorAuthRequired?: unknown }).priorAuthRequired;
+  return requirement === true || requirement === false ? requirement : null;
+}
+
 function safePolicyProjection<T extends {
   memberId: string;
   payerReference?: string | null;
@@ -71,6 +77,7 @@ function safePolicyProjection<T extends {
       source: decision.source,
       expiresAt: decision.expiresAt?.toISOString() ?? null,
       expired: !decision.fresh,
+      priorAuthRequired: priorAuthRequirement(verification.normalizedResponse),
     };
   });
   return {
@@ -241,7 +248,7 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
       include: {
         payer: { select: { name: true } },
         patient: { select: { firstName: true, lastName: true } },
-        verifications: { orderBy: { checkedAt: 'desc' }, take: 1 },
+        verifications: { orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }], take: 1 },
       },
     });
     await audit(request, { action: 'insurance.policy.list', resource: 'patientInsurancePolicy', metadata: { count: rows.length, patientScoped: Boolean(query.patientId) } });
@@ -565,7 +572,7 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
     const q = z.object({ patientId: uuid.optional(), limit: z.coerce.number().min(1).max(100).default(25) }).parse(request.query);
     const rows = await db.eligibilityVerification.findMany({
       where: { tenantId: request.auth.tenantId, ...branchScope(request), ...(q.patientId ? { patientId: q.patientId } : {}) },
-      orderBy: { checkedAt: 'desc' }, take: q.limit,
+      orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }], take: q.limit,
       select: { id: true, patientId: true, coverageStatus: true, coverageActive: true, planName: true, payerName: true, copay: true, deductibleRemaining: true, coinsurance: true, eligibilityMessage: true, providerMode: true, checkedAt: true, reviewedAt: true, reviewedByUserId: true, decisionSource: true, expiresAt: true, normalizedResponse: true },
     });
     const pIds = [...new Set(rows.map(r => r.patientId))];
@@ -588,6 +595,7 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
         source: decision.source,
         expiresAt: decision.expiresAt?.toISOString() ?? null,
         expired: !decision.fresh,
+        priorAuthRequired: priorAuthRequirement(r.normalizedResponse),
         patientName: pmap.get(r.patientId) ?? 'Unknown',
       };
     });

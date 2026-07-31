@@ -118,7 +118,7 @@ export interface EligibilityVerification {
   source?: string | null;
   expiresAt?: string | null;
   expired?: boolean;
-  priorAuthRequired?: boolean;
+  priorAuthRequired?: boolean | null;
   recommendedAction?: string;
   riskLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
   revenueAtRisk?: number | null;

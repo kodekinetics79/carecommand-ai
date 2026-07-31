@@ -21,7 +21,7 @@ const { computeDenialRisk } = await import('../lib/insuranceIntelligence');
 let app: FastifyInstance;
 const tenantIds: string[] = [];
 
-async function fixture() {
+async function fixture(options: { verificationId?: string; checkedAt?: Date; createdAt?: Date } = {}) {
   const tenantId = randomUUID();
   tenantIds.push(tenantId);
   await db.tenant.create({ data: { id: tenantId, name: 'Insurance status safety', slug: `insurance-status-${tenantId.slice(0, 8)}` } });
@@ -39,9 +39,13 @@ async function fixture() {
   const appointment = await db.appointment.create({ data: { tenantId, branchId: branch.id, patientId: patient.id, service: 'Consultation', startsAt, endsAt: new Date(startsAt.getTime() + 1_800_000), status: 'CONFIRMED', channel: 'EMAIL' } });
   const verification = await db.eligibilityVerification.create({
     data: {
+      id: options.verificationId,
       tenantId, branchId: branch.id, patientId: patient.id, appointmentId: appointment.id, payerId: payer.id, policyId: policy.id,
       providerMode: 'live', decisionSource: 'payer_live', coverageStatus: 'uncertain', coverageActive: false, planName: policy.planName, payerName: payer.name,
       copay: 0, deductibleRemaining: 0, coinsurance: 0, eligibilityMessage: 'Needs review', payerReference: 'member 48.291', normalizedResponse: {},
+      checkedAt: options.checkedAt,
+      createdAt: options.createdAt,
+      updatedAt: options.createdAt,
     },
   });
   return {
@@ -165,11 +169,16 @@ describe('manual eligibility status safety', () => {
     expect(await db.auditEvent.count({ where: { tenantId: f.tenantId, resourceId: f.verificationId, action: 'eligibility.status.updated' } })).toBe(0);
   });
 
-  it('rejects a manual change to a historical verification after a newer result exists', async () => {
-    const f = await fixture();
-    const checkedAt = new Date();
+  it('rejects an older verification when checkedAt ties, using creation time rather than UUID order', async () => {
+    const checkedAt = new Date('2026-07-30T12:00:00.000Z');
+    const oldCreatedAt = new Date('2026-07-30T12:01:00.000Z');
+    const oldId = `ffffffff-ffff-4fff-8fff-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    const newerId = `00000000-0000-4000-8000-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    expect(oldId.localeCompare(newerId)).toBeGreaterThan(0);
+    const f = await fixture({ verificationId: oldId, checkedAt, createdAt: oldCreatedAt });
     await db.eligibilityVerification.create({
       data: {
+        id: newerId,
         tenantId: f.tenantId,
         branchId: (await db.patient.findUniqueOrThrow({ where: { id: f.patientId } })).branchId,
         patientId: f.patientId,
@@ -177,9 +186,16 @@ describe('manual eligibility status safety', () => {
         policyId: f.policyId,
         providerMode: 'live', decisionSource: 'payer_live', coverageStatus: 'inactive', coverageActive: false,
         checkedAt, expiresAt: new Date(checkedAt.getTime() + 30 * 86_400_000),
+        createdAt: new Date(oldCreatedAt.getTime() + 1_000),
+        updatedAt: new Date(oldCreatedAt.getTime() + 1_000),
         planName: 'Status Plan', payerName: 'Status Health', eligibilityMessage: 'Newer payer result', normalizedResponse: {},
       },
     });
+    const projected = await app.inject({
+      method: 'GET', url: `/v1/revenue-protection/eligibility?patientId=${f.patientId}`, headers: f.headers,
+    });
+    expect(projected.statusCode).toBe(200);
+    expect(projected.json().eligibilityVerifications[0].id).toBe(newerId);
     const response = await app.inject({
       method: 'PATCH', url: `/v1/revenue-protection/eligibility/${f.verificationId}/status`, headers: f.headers,
       payload: { coverageStatus: 'verified' },

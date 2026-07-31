@@ -49,7 +49,7 @@ export interface ApiPatient {
     expiresAt?: string | null;
     expired?: boolean;
     providerMode: string;
-    priorAuthRequired?: boolean;
+    priorAuthRequired?: boolean | null;
     recommendedAction?: string;
     riskLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
     revenueAtRisk?: number | null;

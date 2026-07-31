@@ -109,7 +109,10 @@ export async function computeDenialRisk(ctx: AssessContext): Promise<DenialRiskA
 
   const [policy, verification, priorAuth, estimate] = await Promise.all([
     patientId ? withInsuranceTenantContext(tenantId, tx => tx.patientInsurancePolicy.findFirst({ where: { tenantId, patientId, active: true }, orderBy: { createdAt: 'desc' } })) : null,
-    withInsuranceTenantContext(tenantId, tx => tx.eligibilityVerification.findFirst({ where: { tenantId, ...(appointmentId ? { appointmentId } : patientId ? { patientId } : {}) }, orderBy: { checkedAt: 'desc' } })),
+    withInsuranceTenantContext(tenantId, tx => tx.eligibilityVerification.findFirst({
+      where: { tenantId, ...(appointmentId ? { appointmentId } : patientId ? { patientId } : {}) },
+      orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }],
+    })),
     withInsuranceTenantContext(tenantId, tx => tx.priorAuthorization.findFirst({ where: { tenantId, ...(appointmentId ? { appointmentId } : patientId ? { patientId } : {}) }, orderBy: { updatedAt: 'desc' } })),
     withInsuranceTenantContext(tenantId, tx => tx.patientResponsibilityEstimate.findFirst({ where: { tenantId, ...(appointmentId ? { appointmentId } : patientId ? { patientId } : {}) }, orderBy: { createdAt: 'desc' } })),
   ]);

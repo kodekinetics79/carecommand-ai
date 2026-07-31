@@ -28,6 +28,12 @@ function missingBenefitFields(value: unknown): Set<string> {
   return new Set(Array.isArray(fields) ? fields.filter((field): field is string => typeof field === 'string') : []);
 }
 
+function priorAuthRequirement(value: unknown): boolean | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const requirement = (value as { priorAuthRequired?: unknown }).priorAuthRequired;
+  return requirement === true || requirement === false ? requirement : null;
+}
+
 const patientQuery = paginationSchema.extend({
   branchId: z.string().uuid().optional(),
   search: z.string().trim().max(120).optional(),
@@ -263,7 +269,7 @@ export const patientRoutes: FastifyPluginAsync = async app => {
         },
         eligibilityVerifications: {
           where: { tenantId: request.auth.tenantId },
-          orderBy: { checkedAt: 'desc' },
+          orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }],
           take: 20,
           include: { payer: { select: { name: true } }, policy: { select: { memberId: true, groupNumber: true } }, appointment: { select: { service: true, startsAt: true } } },
         },
@@ -303,6 +309,7 @@ export const patientRoutes: FastifyPluginAsync = async app => {
           source: decision.source,
           expiresAt: decision.expiresAt?.toISOString() ?? null,
           expired: !decision.fresh,
+          priorAuthRequired: priorAuthRequirement(verification.normalizedResponse),
           recommendedAction: !decision.fresh
             ? 'Eligibility decision expired; re-verify coverage before relying on it.'
             : undefined,

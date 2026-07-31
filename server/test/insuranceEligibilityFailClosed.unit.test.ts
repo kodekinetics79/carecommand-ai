@@ -148,12 +148,57 @@ describe('strict payer coverage normalization', () => {
     { eligibility: '20260101-20261301' },
     { eligibility: '20261231-20260101' },
     { planBegin: '20260229' },
-    { planBegin: '20260801', planEnd: '20260701' },
-  ])('rejects rolled-over, malformed, and conflicting real-calendar payer dates: %j', planDateInformation => {
+    { admission: '20260731-20260730' },
+    { service: '2026-07-31' },
+    { service: ' 20260731' },
+  ])('rejects rolled-over, malformed, and reversed real-calendar payer dates: %j', planDateInformation => {
     expect(normalizeCoverageDisposition({
       planStatus: [{ status: 'Active', serviceTypeCodes: ['30'] }],
       planDateInformation,
     }, { serviceTypeCode: '30', dateOfService: new Date('2026-07-31T12:00:00.000Z') })).toBe('uncertain');
+  });
+
+  it.each(['plan', 'eligibility', 'planBegin', 'admission', 'service'] as const)(
+    'accepts exact single-date and inclusive-range %s plan qualifiers only when the service date matches', qualifier => {
+      const options = { serviceTypeCode: '30', dateOfService: new Date('2026-07-31T18:45:00.000Z') };
+      const payload = (value: string) => ({
+        planStatus: [{ status: 'Active', statusCode: '1', serviceTypeCodes: ['30'] }],
+        planDateInformation: { [qualifier]: value },
+      });
+      expect(normalizeCoverageDisposition(payload('20260731'), options)).toBe('active');
+      expect(normalizeCoverageDisposition(payload('20260701-20260731'), options)).toBe('active');
+      expect(normalizeCoverageDisposition(payload('20260730'), options)).toBe('uncertain');
+      expect(normalizeCoverageDisposition(payload('20260801-20260831'), options)).toBe('uncertain');
+    },
+  );
+
+  it.each(['service', 'admission'] as const)(
+    'applies benefit-level %s date single/range as the authoritative override of plan dates', qualifier => {
+      const options = { serviceTypeCode: '30', dateOfService: new Date('2026-07-31T12:00:00.000Z') };
+      const payload = (benefitDate: string, planDate = '20250101-20251231') => ({
+        planStatus: [{ status: 'Active', statusCode: '1', serviceTypeCodes: ['30'] }],
+        planDateInformation: { eligibility: planDate },
+        benefitsInformation: [{
+          code: 'B', name: 'Co-Payment', serviceTypeCodes: ['30'], benefitAmount: '20',
+          benefitsDateInformation: { [qualifier]: benefitDate },
+        }],
+      });
+      expect(normalizeCoverageDisposition(payload('20260731'), options)).toBe('active');
+      expect(normalizeCoverageDisposition(payload('20260701-20260731'), options)).toBe('active');
+      expect(normalizeCoverageDisposition(payload('20260730', '20260731'), options)).toBe('uncertain');
+      expect(normalizeCoverageDisposition(payload('20260230', '20260731'), options)).toBe('uncertain');
+    },
+  );
+
+  it('ignores a non-applicable benefit date instead of allowing it to override requested-service plan dates', () => {
+    expect(normalizeCoverageDisposition({
+      planStatus: [{ status: 'Active', statusCode: '1', serviceTypeCodes: ['30'] }],
+      planDateInformation: { service: '20260731' },
+      benefitsInformation: [{
+        code: 'B', name: 'Co-Payment', serviceTypeCodes: ['35'],
+        benefitsDateInformation: { service: '20250101' },
+      }],
+    }, { serviceTypeCode: '30', dateOfService: new Date('2026-07-31T12:00:00.000Z') })).toBe('active');
   });
 
   it('uses the submitted transaction time when no date of service is supplied', () => {
@@ -192,6 +237,45 @@ describe('strict payer coverage normalization', () => {
     }, baseContext());
     expect(outcome.priorAuthRequired).toBe(true);
     expect(outcome.needsPriorAuth).toBe(true);
+  });
+
+  it('treats official authOrCertIndicator U as unable to determine and blocks financial action', () => {
+    const outcome = new StediEligibilityProvider().normalizeEligibilityResponse({
+      benefitsInformation: [{
+        status: 'Active Coverage', serviceTypeCodes: ['30'], copay: 20, deductibleRemaining: 100, coinsurance: 0.1,
+        authOrCertIndicator: 'U',
+      }],
+    }, baseContext());
+    expect(outcome).toMatchObject({
+      coverageStatus: 'active', coverageActive: true,
+      priorAuthRequired: null, needsPriorAuth: false,
+      benefitUncertainty: true, riskLevel: 'MEDIUM', revenueAtRisk: null,
+    });
+    expect(outcome.eligibilityMessage).toMatch(/could not determine/i);
+    expect(outcome.recommendedAction).toMatch(/do not quote, request a deposit, or collect/i);
+  });
+
+  it.each([
+    ['copay', -1],
+    ['copay', Number.POSITIVE_INFINITY],
+    ['deductibleRemaining', -0.01],
+    ['deductibleRemaining', Number.NaN],
+    ['coinsurance', -0.1],
+    ['coinsurance', 1.0001],
+    ['coinsurance', 'Infinity'],
+  ] as const)('rejects out-of-domain/nonfinite %s=%s as unknown and uncertain', (field, invalidValue) => {
+    const benefit = { status: 'Active Coverage', serviceTypeCodes: ['30'], copay: 20, deductibleRemaining: 100, coinsurance: 0.1 } as Record<string, unknown>;
+    benefit[field] = invalidValue;
+    const outcome = new StediEligibilityProvider().normalizeEligibilityResponse({ benefitsInformation: [benefit] }, baseContext());
+    expect(outcome).toMatchObject({
+      coverageStatus: 'uncertain', coverageActive: false,
+      benefitDataIncomplete: true, benefitUncertainty: true,
+      revenueAtRisk: null,
+    });
+    expect(outcome[field]).toBeNull();
+    expect(outcome.invalidBenefitFields).toContain(field);
+    expect(outcome.missingBenefitFields).toContain(field);
+    expect(outcome.recommendedAction).toMatch(/do not quote, request a deposit, or collect/i);
   });
 
   it('keeps omitted payer money null and disables monetary recommendations and calculations', () => {

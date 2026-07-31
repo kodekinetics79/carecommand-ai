@@ -47,7 +47,7 @@ export async function unmetPreVisitRequirements(
   if (policy.requireEligibilityForSelfBook) {
     const eligibilityRows = await client.eligibilityVerification.findMany({
       where: { tenantId, patientId },
-      orderBy: { checkedAt: 'desc' },
+      orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }],
       take: 1,
       select: {
         coverageStatus: true,

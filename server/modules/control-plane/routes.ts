@@ -281,7 +281,7 @@ async function buildInsuranceRails(tenantId: string) {
     }),
     db.eligibilityVerification.findMany({
       where: { tenantId },
-      orderBy: { checkedAt: 'desc' },
+      orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }],
       take: 50,
       include: {
         payer: { select: { id: true, name: true, sourceProvider: true } },

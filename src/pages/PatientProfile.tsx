@@ -503,7 +503,7 @@ export default function PatientProfile() {
                   </div>
                   <div className="flex items-center justify-between gap-3 py-2 border-b border-[var(--b1)]">
                     <p className="text-xs text-t3">Auth</p>
-                    <p className="text-xs font-bold text-t1">{latestEligibility.priorAuthRequired ? 'Required' : 'Not Required'}</p>
+                    <p className="text-xs font-bold text-t1">{latestEligibility.priorAuthRequired == null ? 'Unknown — review' : latestEligibility.priorAuthRequired ? 'Required' : 'Not Required'}</p>
                   </div>
                 </>
               )}
