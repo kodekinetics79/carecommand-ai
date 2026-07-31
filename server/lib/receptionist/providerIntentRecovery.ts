@@ -1,5 +1,5 @@
 import { runWithWebhookTenantContext } from '../tenantContext';
-import { resolveIngressTenant } from '../tenantIngressResolvers';
+import { resolveIngressTenant, resolveReceptionistProviderCallOwner } from '../tenantIngressResolvers';
 import {
   parseProviderIntentCorrelationMetadata,
   verifyProviderIntentCorrelation,
@@ -61,6 +61,10 @@ export async function recoverOutboundProviderIntent(input: {
       || resolution.resourceId.toLowerCase() !== metadata.intentId) {
     return { recognized: false, reason: 'intent_resolution_mismatch' };
   }
+  // Resolve the globally unique provider id outside tenant RLS. This returns
+  // only a minimal opaque owner mapping and lets a cross-tenant collision take
+  // the same durable quarantine path instead of surfacing as a unique-key 500.
+  const existingProviderBinding = await resolveReceptionistProviderCallOwner(input.providerCallId);
 
   const recovered = await runWithWebhookTenantContext(resolution.tenantId, async tx => {
     // Match outbound's canonical order. Configuration state is frozen before
@@ -68,7 +72,12 @@ export async function recoverOutboundProviderIntent(input: {
     // cannot admit a provider call against a stale deployment.
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-config:${resolution.tenantId}`}::text, 0))::text AS locked`;
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-outbound-dispatch:${resolution.tenantId}`}::text, 0))::text AS locked`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-provider-call:${input.providerCallId}`}::text, 0))::text AS locked`;
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-call-lifecycle:${resolution.tenantId}:${input.providerCallId}`}::text, 0))::text AS locked`;
+    const providerOwners = await tx.$queryRaw<Array<{ tenant_id: string; resource_id: string }>>`
+      SELECT tenant_id, resource_id FROM app_receptionist_provider_call_owner(${input.providerCallId}::text)
+    `;
+    const providerOwner = providerOwners[0];
 
     const intent = await tx.receptionistOutboundProviderIntent.findFirst({
       where: { id: metadata.intentId, tenantId: resolution.tenantId },
@@ -120,7 +129,15 @@ export async function recoverOutboundProviderIntent(input: {
       where: { tenantId: resolution.tenantId, retellCallId: input.providerCallId },
       select: { id: true },
     });
-    if (callCollision && callCollision.id !== intent.callLogId) {
+    const globalCollision = Boolean(
+      (existingProviderBinding
+        && (existingProviderBinding.tenantId !== resolution.tenantId
+          || existingProviderBinding.resourceId !== intent.callLogId))
+      || (providerOwner
+        && (providerOwner.tenant_id !== resolution.tenantId
+          || providerOwner.resource_id !== intent.callLogId)),
+    );
+    if (globalCollision || (callCollision && callCollision.id !== intent.callLogId)) {
       await requireProviderReconciliation();
       await tx.auditEvent.create({ data: {
         tenantId: resolution.tenantId,
@@ -128,7 +145,11 @@ export async function recoverOutboundProviderIntent(input: {
         resource: 'receptionistOutboundProviderIntent',
         resourceId: intent.id,
         userAgent: 'retell-webhook-recovery',
-        metadata: { callLogId: intent.callLogId, providerCallId: input.providerCallId, collisionCallLogId: callCollision.id },
+        metadata: {
+          callLogId: intent.callLogId,
+          providerCallId: input.providerCallId,
+          collisionScope: globalCollision ? 'global' : 'tenant',
+        },
       } });
       await tx.businessEvent.create({ data: {
         tenantId: resolution.tenantId,

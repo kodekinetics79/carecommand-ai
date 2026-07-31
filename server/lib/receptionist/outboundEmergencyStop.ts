@@ -11,6 +11,7 @@ export type OutboundEmergencyStopResult = {
   failed: number;
   unconfirmed: number;
   unboundIntentsQuarantined: number;
+  preIntentReservationsCancelled: number;
   reconciliationRequired: number;
   signalRecorded: number;
   reviewRecorded: number;
@@ -32,7 +33,7 @@ async function tenantTx<T>(input: EmergencyStopInput, work: (tx: Prisma.Transact
     tenantId: input.tenantId,
     actorId: input.actor.id,
     actorRole: input.actor.role,
-    source: 'platform',
+    source: input.source === 'tenant' ? 'request' : 'platform',
     requestId: input.actor.requestId,
   }, work);
 }
@@ -58,7 +59,10 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
         tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null,
         providerReconciliationStatus: 'NONE',
       },
-      select: { id: true, retellCallId: true, targetId: true, outboundCampaignId: true },
+      select: {
+        id: true, retellCallId: true, targetId: true, outboundCampaignId: true,
+        outboundProviderIntent: { select: { id: true } },
+      },
     });
     const stoppedAt = new Date();
     for (const call of activeCalls) {
@@ -70,23 +74,34 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
         data: call.retellCallId ? {
           providerReconciliationStatus: 'REQUIRED',
           providerReconciliationRequiredAt: stoppedAt,
-        } : {
+        } : call.outboundProviderIntent ? {
           outcome: 'ESCALATED', endedAt: stoppedAt,
           providerReconciliationStatus: 'REQUIRED',
           providerReconciliationRequiredAt: stoppedAt,
+        } : {
+          // No durable provider intent means no provider request was authorized.
+          // This is a definitive local reservation cancellation, not provider
+          // uncertainty, and must never create a permanent admission fence.
+          outcome: 'FAILED', endedAt: stoppedAt,
         },
       });
       if (!call.retellCallId && call.targetId && call.outboundCampaignId) {
         await tx.receptionistCallTarget.updateMany({
           where: { id: call.targetId, tenantId: input.tenantId, campaignId: call.outboundCampaignId, status: 'CALLING' },
-          data: { status: 'FAILED', lastOutcome: 'RECONCILIATION_REQUIRED', lastCallLogId: call.id },
+          data: {
+            status: call.outboundProviderIntent ? 'FAILED' : 'PENDING',
+            ...(!call.outboundProviderIntent ? { attempts: { decrement: 1 } } : {}),
+            lastOutcome: call.outboundProviderIntent ? 'RECONCILIATION_REQUIRED' : 'OUTBOUND_STOPPED',
+            lastCallLogId: call.id,
+          },
         });
       }
     }
     return {
       activeCalls: activeCalls.length,
       bound: activeCalls.filter((call): call is typeof call & { retellCallId: string } => Boolean(call.retellCallId)),
-      unboundIntentsQuarantined: activeCalls.filter(call => !call.retellCallId).length,
+      unboundIntentsQuarantined: activeCalls.filter(call => !call.retellCallId && call.outboundProviderIntent).length,
+      preIntentReservationsCancelled: activeCalls.filter(call => !call.retellCallId && !call.outboundProviderIntent).length,
     };
   });
 
@@ -116,6 +131,7 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
             providerReconciliationEvidence: {
               source: 'provider_stop_confirmation', providerCallId: row.call.retellCallId,
               providerStatus: 'manual_stopped', observedAt: reconciledAt.toISOString(),
+              ...(row.call.outboundProviderIntent ? { providerIntentId: row.call.outboundProviderIntent.id } : {}),
               initiatedBy: input.source,
             },
           },
@@ -205,6 +221,7 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
     failed: failed.length,
     unconfirmed: unconfirmed.length,
     unboundIntentsQuarantined: snapshot.unboundIntentsQuarantined,
+    preIntentReservationsCancelled: snapshot.preIntentReservationsCancelled,
     reconciliationRequired: uncertain.length,
     signalRecorded,
     reviewRecorded,
@@ -244,6 +261,7 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
     failed: failed.length,
     unconfirmed: unconfirmed.length,
     unboundIntentsQuarantined: snapshot.unboundIntentsQuarantined,
+    preIntentReservationsCancelled: snapshot.preIntentReservationsCancelled,
     reconciliationRequired: uncertain.length,
     signalRecorded,
     reviewRecorded,

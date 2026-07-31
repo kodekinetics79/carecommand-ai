@@ -32,6 +32,8 @@ import {
   providerIntentMetadataForRetell,
 } from '../../lib/receptionist/providerIntentCorrelation';
 import { validateProviderTerminalAttestation } from '../../lib/receptionist/providerReconciliation';
+import { stopTenantOutboundEmergency } from '../../lib/receptionist/outboundEmergencyStop';
+import { resolveReceptionistProviderCallOwner } from '../../lib/tenantIngressResolvers';
 
 const uuid = z.string().uuid();
 const idParam = z.object({ id: uuid });
@@ -405,178 +407,20 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
     // control-tower can clear the global AI kill switch, preventing a tenant
     // session from overriding a platform-imposed safety stop.
     const body = z.object({ stopped: z.literal(true), reason: z.string().trim().min(5).max(500) }).parse(request.body);
-    // The launch gate prevents new calls; independently stop every locally
-    // tracked active provider call. A provider failure never reopens outbound,
-    // and mock mode is reported as unconfirmed rather than fabricated success.
-    const stopSnapshot = await db.$transaction(async tx => {
-      await lockOutboundDispatch(tx, request.auth.tenantId);
-      await tx.tenantAiUsage.upsert({
-        where: { tenantId: request.auth.tenantId },
-        update: { killSwitch: true, killSwitchReason: body.reason },
-        create: { tenantId: request.auth.tenantId, killSwitch: true, killSwitchReason: body.reason },
-      });
-      const activeCalls = await tx.receptionistCallLog.findMany({
-        where: { tenantId: request.auth.tenantId, outcome: 'IN_PROGRESS', endedAt: null },
-        select: { id: true, retellCallId: true, targetId: true, outboundCampaignId: true },
-      });
-      const pendingProviderIntents = activeCalls.filter(call => !call.retellCallId);
-      let unboundIntentsQuarantined = 0;
-      if (pendingProviderIntents.length > 0) {
-        const endedAt = new Date();
-        const changed = await tx.receptionistCallLog.updateMany({
-          where: { id: { in: pendingProviderIntents.map(call => call.id) }, tenantId: request.auth.tenantId, outcome: 'IN_PROGRESS', endedAt: null, retellCallId: null },
-          data: {
-            outcome: 'ESCALATED', endedAt,
-            providerReconciliationStatus: 'REQUIRED',
-            providerReconciliationRequiredAt: endedAt,
-          },
-        });
-        for (const call of pendingProviderIntents) {
-          if (!call.targetId || !call.outboundCampaignId) continue;
-          await tx.receptionistCallTarget.updateMany({
-            where: { id: call.targetId, tenantId: request.auth.tenantId, campaignId: call.outboundCampaignId, status: 'CALLING' },
-            data: { status: 'FAILED', lastOutcome: 'RECONCILIATION_REQUIRED', lastCallLogId: call.id },
-          });
-        }
-        unboundIntentsQuarantined = changed.count;
-      }
-      const providerActiveCalls = activeCalls.filter((call): call is typeof call & { retellCallId: string } => Boolean(call.retellCallId));
-      return { activeCalls: activeCalls.length, providerActiveCalls, unboundIntentsQuarantined };
+    // Tenant and platform control planes share one serialized state machine, so
+    // a bound call is claimed before provider I/O and can be stopped at most
+    // once across concurrent requests from either plane.
+    const activeCancellation = await stopTenantOutboundEmergency({
+      tenantId: request.auth.tenantId,
+      reason: body.reason,
+      actor: { id: request.auth.userId, role: request.auth.role, requestId: request.id },
+      source: 'tenant',
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'],
     });
-    const { providerActiveCalls, unboundIntentsQuarantined } = stopSnapshot;
-    const cancellationResults = await Promise.all(providerActiveCalls.map(async call => ({
-      call,
-      result: await stopPhoneCall(call.retellCallId),
-    })));
-    const confirmed = cancellationResults.filter(row => row.result.ok && row.result.applied);
-    if (confirmed.length > 0) {
-      await db.$transaction(async tx => {
-        await lockOutboundDispatch(tx, request.auth.tenantId);
-        await tx.receptionistCallLog.updateMany({
-          where: { id: { in: confirmed.map(row => row.call.id) }, tenantId: request.auth.tenantId, endedAt: null },
-          data: { outcome: 'FAILED', endedAt: new Date() },
-        });
-        for (const row of confirmed) {
-          if (!row.call.targetId || !row.call.outboundCampaignId) continue;
-          await tx.receptionistCallTarget.updateMany({
-            where: { id: row.call.targetId, tenantId: request.auth.tenantId, campaignId: row.call.outboundCampaignId, status: 'CALLING' },
-            data: { status: 'FAILED', lastOutcome: 'OUTBOUND_STOPPED', lastCallLogId: row.call.id },
-          });
-        }
-      });
-    }
-    const failed = cancellationResults.filter(row => !row.result.ok);
-    const unconfirmed = cancellationResults.filter(row => row.result.ok && !row.result.applied);
-    const reconciliationCandidates = [...failed, ...unconfirmed];
-    const reconciliationIds = new Set<string>();
-    if (reconciliationCandidates.length > 0) {
-      // Provider stop uncertainty is itself terminal safety evidence. Commit it
-      // before review/audit plumbing so a worker or request crash cannot leave
-      // a bound call looking healthy and retryable.
-      await db.$transaction(async tx => {
-        await lockOutboundDispatch(tx, request.auth.tenantId);
-        for (const row of reconciliationCandidates) {
-          const changed = await tx.receptionistCallLog.updateMany({
-            where: { id: row.call.id, tenantId: request.auth.tenantId, outcome: 'IN_PROGRESS', endedAt: null },
-            data: {
-              outcome: 'ESCALATED', endedAt: new Date(),
-              providerReconciliationStatus: 'REQUIRED',
-              providerReconciliationRequiredAt: new Date(),
-            },
-          });
-          const latest = changed.count === 1
-            ? { outcome: 'ESCALATED' }
-            : await tx.receptionistCallLog.findFirst({
-              where: { id: row.call.id, tenantId: request.auth.tenantId }, select: { outcome: true },
-            });
-          // Another concurrent stop may already have confirmed cancellation
-          // and committed FAILED/OUTBOUND_STOPPED. Never downgrade that stronger
-          // terminal evidence because this provider request returned 503.
-          if (latest?.outcome !== 'ESCALATED') continue;
-          reconciliationIds.add(row.call.id);
-          if (!row.call.targetId || !row.call.outboundCampaignId) continue;
-          await tx.receptionistCallTarget.updateMany({
-            where: { id: row.call.targetId, tenantId: request.auth.tenantId, campaignId: row.call.outboundCampaignId },
-            data: { status: 'FAILED', lastOutcome: 'RECONCILIATION_REQUIRED', lastCallLogId: row.call.id },
-          });
-        }
-      });
-    }
-    const reconciliationRequired = reconciliationCandidates.filter(row => reconciliationIds.has(row.call.id));
-    let signalRecorded = 0;
-    let reviewRecorded = 0;
-    for (const row of reconciliationRequired) {
-      try {
-        await runWithTenantContext(request.auth.tenantId, tx => tx.operationalSignal.upsert({
-          where: { tenantId_signalType_entityType_entityId: {
-            tenantId: request.auth.tenantId,
-            signalType: 'receptionist_outbound_stop_unconfirmed_after_acceptance',
-            entityType: 'receptionistCallLog', entityId: row.call.id,
-          } },
-          update: { severity: 'critical', score: 100, status: 'open', reason: 'Provider cancellation could not be confirmed after the outbound kill switch was activated.' },
-          create: {
-            tenantId: request.auth.tenantId,
-            signalType: 'receptionist_outbound_stop_unconfirmed_after_acceptance',
-            entityType: 'receptionistCallLog', entityId: row.call.id,
-            severity: 'critical', score: 100,
-            reason: 'Provider cancellation could not be confirmed after the outbound kill switch was activated.',
-          },
-        }));
-        signalRecorded += 1;
-      } catch {
-        // Primary ESCALATED/non-dialable state is already committed.
-      }
-      try {
-        await runWithTenantContext(request.auth.tenantId, tx => tx.staffTask.create({ data: {
-          tenantId: request.auth.tenantId,
-          title: 'Urgent: reconcile outbound call after unconfirmed stop', priority: 'CRITICAL',
-          metadata: {
-            workflow: 'receptionist_outbound_stop_reconciliation', callLogId: row.call.id,
-            providerCallId: row.call.retellCallId, providerStopApplied: false,
-            providerStopError: row.result.ok ? 'provider_stop_unconfirmed' : row.result.error,
-          },
-        } }));
-        reviewRecorded += 1;
-      } catch {
-        // Primary ESCALATED/non-dialable state is already committed.
-      }
-    }
-    const auditRecorded = await (async () => {
-      try {
-        await audit(request, {
-        action: 'receptionist.outbound.stopped',
-        resource: 'tenantAiUsage',
-        resourceId: request.auth.tenantId,
-        metadata: {
-          reason: body.reason,
-          activeCalls: stopSnapshot.activeCalls,
-          unboundIntentsQuarantined,
-          cancellationConfirmed: confirmed.length,
-          cancellationFailed: failed.length,
-          cancellationUnconfirmed: unconfirmed.length,
-          reconciliationRequired: reconciliationRequired.length,
-          signalRecorded,
-          reviewRecorded,
-        },
-        });
-        return true;
-      } catch {
-        return false;
-      }
-    })();
     return {
       stopped: true,
-      activeCancellation: {
-        requested: providerActiveCalls.length,
-        confirmed: confirmed.length,
-        failed: failed.length,
-        unconfirmed: unconfirmed.length,
-        unboundIntentsQuarantined,
-        reconciliationRequired: reconciliationRequired.length,
-        signalRecorded,
-        reviewRecorded,
-        auditRecorded,
-      },
+      activeCancellation,
     };
   });
 
@@ -1065,11 +909,24 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
     const attestation = lookup.calls[0]!;
     const validation = validateProviderTerminalAttestation(attestation, initial);
     if (!validation.ok) return reply.code(409).send({ status: 'blocked', reason: validation.reason });
+    const attestedBinding = await resolveReceptionistProviderCallOwner(attestation.callId);
+    if (attestedBinding && (attestedBinding.tenantId !== request.auth.tenantId
+      || attestedBinding.resourceId !== callLogId)) {
+      return reply.code(409).send({ status: 'blocked', reason: 'provider_call_collision' });
+    }
 
     const resolved = await runWithTenantContext(request.auth.tenantId, async tx => {
       // Serialize with both launch admission and emergency-stop/binding state.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-capacity:${request.auth.tenantId}`})::bigint)`;
       await lockOutboundDispatch(tx, request.auth.tenantId);
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-provider-call:${attestation.callId}`}::text, 0))::text AS locked`;
+      const globalOwners = await tx.$queryRaw<Array<{ tenant_id: string; resource_id: string }>>`
+        SELECT tenant_id, resource_id FROM app_receptionist_provider_call_owner(${attestation.callId}::text)
+      `;
+      const globalOwner = globalOwners[0];
+      if (globalOwner && (globalOwner.tenant_id !== request.auth.tenantId || globalOwner.resource_id !== callLogId)) {
+        throw app.httpErrors.conflict('Provider call is already bound to another local call');
+      }
       const current = await tx.receptionistOutboundProviderIntent.findFirst({
         where: { id: initial.id, tenantId: request.auth.tenantId, outboundCampaignId: id, callLogId },
         include: {
@@ -1358,7 +1215,17 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
           const unresolvedProviderReconciliations = await tx.receptionistCallLog.count({
             where: {
               tenantId: request.auth.tenantId,
-              providerReconciliationStatus: 'REQUIRED',
+              OR: [
+                { providerReconciliationStatus: 'REQUIRED' },
+                {
+                  // Rolling-upgrade writers may have committed the v1 intent
+                  // before the reconciliation column existed. Treat this exact
+                  // provider-acceptance crash window as a fence even if a
+                  // one-shot migration backfill has already completed.
+                  outcome: 'IN_PROGRESS', endedAt: null, retellCallId: null,
+                  outboundProviderIntent: { is: { boundaryVersion: 1 } },
+                },
+              ],
             },
           });
           // A provider-acceptance uncertainty is conservatively an active call
@@ -2121,10 +1988,19 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       });
     }
 
+    // retellCallId is globally unique. Resolve its existing owner through the
+    // minimal SECURITY DEFINER ingress mapping so RLS cannot hide a cross-
+    // tenant collision and turn the bind into an ambiguous unique-key 500.
+    const existingProviderBinding = await resolveReceptionistProviderCallOwner(result.callId);
     try {
       await providerBoundaryTestHook?.('before_provider_binding_lock');
       const binding = await db.$transaction(async tx => {
         await lockOutboundDispatch(tx, request.auth.tenantId);
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-provider-call:${result.callId}`}::text, 0))::text AS locked`;
+        const providerOwners = await tx.$queryRaw<Array<{ tenant_id: string; resource_id: string }>>`
+          SELECT tenant_id, resource_id FROM app_receptionist_provider_call_owner(${result.callId}::text)
+        `;
+        const providerOwner = providerOwners[0];
         const usage = await tx.tenantAiUsage.findUnique({ where: { tenantId: request.auth.tenantId }, select: { killSwitch: true } });
         const latestCampaign = await tx.receptionistOutboundCampaign.findFirst({ where: { id: campaign.id, tenantId: request.auth.tenantId }, select: { status: true } });
         const latestCall = await tx.receptionistCallLog.findFirst({
@@ -2135,6 +2011,14 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
             && latestCall.outcome !== 'IN_PROGRESS'
             && latestCall.endedAt !== null) {
           return { cancelled: false as const, terminal: true as const, call: latestCall };
+        }
+        if ((existingProviderBinding
+          && (existingProviderBinding.tenantId !== request.auth.tenantId
+            || existingProviderBinding.resourceId !== callLog.id))
+          || (providerOwner
+            && (providerOwner.tenant_id !== request.auth.tenantId
+              || providerOwner.resource_id !== callLog.id))) {
+          throw new Error('provider_call_global_binding_collision');
         }
         if (usage?.killSwitch || latestCampaign?.status !== RUNNABLE_CAMPAIGN_STATUS
           || !latestCall || latestCall.outcome !== 'IN_PROGRESS' || latestCall.endedAt) {

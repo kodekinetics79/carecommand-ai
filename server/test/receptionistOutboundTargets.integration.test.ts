@@ -1089,6 +1089,72 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: response.json().callLogId } })).toMatchObject({ outcome: 'ESCALATED' });
   }, 30_000);
 
+  it('fences new admission for a rolling-upgrade v1 intent in the unbound crash window', async () => {
+    const tenant = await makeTenant();
+    const campaignId = await createCampaign(tenant, { status: 'RUNNING' });
+    const firstTarget = await addPatientTarget(tenant, campaignId, 732);
+    const secondTarget = await addPatientTarget(tenant, campaignId, 733);
+    const intentCommitted = deferred();
+    const release = deferred();
+    setProviderBoundaryTestHookForTests(async stage => {
+      if (stage === 'provider_intent_committed') {
+        intentCommitted.resolve();
+        await release.promise;
+      }
+    });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(
+      JSON.stringify({ message: 'definitive rejection after upgrade-window test' }),
+      { status: 422, headers: { 'content-type': 'application/json' } },
+    )));
+
+    const first = app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: firstTarget.id, phone: firstTarget.phone }),
+    });
+    await intentCommitted.promise;
+    const second = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: secondTarget.id, phone: secondTarget.phone }),
+    });
+    expect(second.statusCode).toBe(409);
+    expect(second.json()).toMatchObject({ status: 'blocked', reason: 'unresolved_provider_reconciliation' });
+    release.resolve();
+    expect((await first).statusCode).toBe(502);
+  }, 30_000);
+
+  it('durably quarantines a cross-tenant provider-call id collision instead of returning 500', async () => {
+    const ownerTenant = await makeTenant();
+    const launchingTenant = await makeTenant();
+    const providerCallId = `global-provider-collision-${randomUUID()}`;
+    await db.receptionistCallLog.create({ data: {
+      tenantId: ownerTenant.id, retellCallId: providerCallId,
+      direction: 'outbound', outcome: 'IN_PROGRESS', startedAt: new Date(),
+    } });
+    const campaignId = await createCampaign(launchingTenant, { status: 'RUNNING' });
+    const target = await addPatientTarget(launchingTenant, campaignId, 734);
+    const providerFetch = vi.fn<typeof fetch>(async url => String(url).includes('/v2/create-phone-call')
+      ? new Response(JSON.stringify({
+        call_id: providerCallId,
+        agent_id: launchingTenant.providerAgentId,
+        agent_version: 1,
+      }), { status: 201, headers: { 'content-type': 'application/json' } })
+      : new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', providerFetch);
+
+    const response = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(launchingTenant),
+      payload: await registeredLaunchPayload(launchingTenant, campaignId, { targetId: target.id, phone: target.phone }),
+    });
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({
+      status: 'reconciliation_required', callId: providerCallId, providerStopApplied: true,
+    });
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: response.json().callLogId } })).toMatchObject({
+      tenantId: launchingTenant.id, retellCallId: null, outcome: 'ESCALATED', providerReconciliationStatus: 'REQUIRED',
+    });
+    expect(providerFetch).toHaveBeenCalledTimes(2);
+  }, 30_000);
+
   it('releases target and attempt when campaign pauses after intent but before provider submission', async () => {
     const tenant = await makeTenant();
     const campaignId = await createCampaign(tenant, { status: 'RUNNING' });

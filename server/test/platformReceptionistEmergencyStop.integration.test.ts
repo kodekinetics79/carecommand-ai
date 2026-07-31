@@ -18,6 +18,7 @@ const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { signPlatformToken } = await import('../lib/platformAuth');
 const { generatePasswordHash } = await import('../lib/security');
 const { env } = await import('../config/env');
+const { stopTenantOutboundEmergency } = await import('../lib/receptionist/outboundEmergencyStop');
 
 let app: FastifyInstance;
 const tenantIds: string[] = [];
@@ -47,6 +48,10 @@ async function platformFixture() {
   tenantIds.push(tenantId);
   platformUserIds.push(platformUserId);
   await db.tenant.create({ data: { id: tenantId, name: 'Emergency stop tenant', slug: `stop-${tenantId.slice(0, 8)}` } });
+  const tenantOwner = await db.user.create({ data: {
+    tenantId, email: `tenant-stop-${tenantId.slice(0, 8)}@carecommand.test`,
+    displayName: 'Tenant Emergency Operator', role: 'OWNER', active: true,
+  } });
   await db.platformUser.create({ data: {
     id: platformUserId,
     email: `stop-${platformUserId.slice(0, 8)}@carecommand.test`,
@@ -56,11 +61,79 @@ async function platformFixture() {
   } });
   return {
     tenantId,
+    tenantOwnerId: tenantOwner.id,
+    platformUserId,
     headers: { authorization: `Bearer ${signPlatformToken(app, { id: platformUserId, role: 'PLATFORM_ADMIN' })}` },
   };
 }
 
 describe('platform AI kill switch controls active receptionist calls', () => {
+  it('claims a bound call once across concurrent tenant emergency stops', async () => {
+    const fixture = await platformFixture();
+    await db.receptionistCallLog.create({ data: {
+      tenantId: fixture.tenantId, retellCallId: `tenant-stop-race-${randomUUID()}`,
+      direction: 'outbound', outcome: 'IN_PROGRESS', startedAt: new Date(),
+    } });
+    let releaseProvider!: () => void;
+    const providerRelease = new Promise<void>(resolve => { releaseProvider = resolve; });
+    let providerStarted!: () => void;
+    const providerStart = new Promise<void>(resolve => { providerStarted = resolve; });
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      providerStarted();
+      await providerRelease;
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const input = {
+      tenantId: fixture.tenantId, reason: 'Concurrent tenant stop', source: 'tenant' as const,
+      actor: { id: fixture.tenantOwnerId, role: 'OWNER' },
+    };
+
+    const first = stopTenantOutboundEmergency(input);
+    await providerStart;
+    const second = await stopTenantOutboundEmergency(input);
+    releaseProvider();
+
+    expect(await first).toMatchObject({ requested: 1, confirmed: 1 });
+    expect(second).toMatchObject({ requested: 0, confirmed: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('serializes tenant and platform stop planes before provider I/O', async () => {
+    const fixture = await platformFixture();
+    const providerCallId = `cross-plane-stop-${randomUUID()}`;
+    await db.receptionistCallLog.create({ data: {
+      tenantId: fixture.tenantId, retellCallId: providerCallId,
+      direction: 'outbound', outcome: 'IN_PROGRESS', startedAt: new Date(),
+    } });
+    let releaseProvider!: () => void;
+    const providerRelease = new Promise<void>(resolve => { releaseProvider = resolve; });
+    let providerStarted!: () => void;
+    const providerStart = new Promise<void>(resolve => { providerStarted = resolve; });
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      providerStarted();
+      await providerRelease;
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const tenantStop = stopTenantOutboundEmergency({
+      tenantId: fixture.tenantId, reason: 'Cross-plane tenant stop', source: 'tenant',
+      actor: { id: fixture.tenantOwnerId, role: 'OWNER' },
+    });
+    await providerStart;
+    const platformStop = await stopTenantOutboundEmergency({
+      tenantId: fixture.tenantId, reason: 'Cross-plane platform stop', source: 'platform',
+      actor: { id: fixture.platformUserId, role: 'PLATFORM' },
+    });
+    releaseProvider();
+    const tenantResult = await tenantStop;
+
+    expect(tenantResult).toMatchObject({ requested: 1, confirmed: 1 });
+    expect(platformStop).toMatchObject({ requested: 0, confirmed: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('claims a bound call once across concurrent platform emergency stops', async () => {
     const fixture = await platformFixture();
     const providerCallId = `platform-stop-race-${randomUUID()}`;
@@ -166,7 +239,7 @@ describe('platform AI kill switch controls active receptionist calls', () => {
     } })).toBe(1);
   });
 
-  it('quarantines an unbound in-flight provider intent without issuing a fabricated stop', async () => {
+  it('cancels an unbound pre-intent reservation without creating provider uncertainty', async () => {
     const fixture = await platformFixture();
     const call = await db.receptionistCallLog.create({ data: {
       tenantId: fixture.tenantId, direction: 'outbound', outcome: 'IN_PROGRESS', startedAt: new Date(),
@@ -182,11 +255,16 @@ describe('platform AI kill switch controls active receptionist calls', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
       killSwitch: true,
-      activeCancellation: { requested: 0, unboundIntentsQuarantined: 1 },
+      activeCancellation: {
+        requested: 0,
+        unboundIntentsQuarantined: 0,
+        preIntentReservationsCancelled: 1,
+        reconciliationRequired: 0,
+      },
     });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: call.id } })).toMatchObject({
-      outcome: 'ESCALATED', retellCallId: null, providerReconciliationStatus: 'REQUIRED',
+      outcome: 'FAILED', retellCallId: null, providerReconciliationStatus: 'NONE',
     });
   });
 });

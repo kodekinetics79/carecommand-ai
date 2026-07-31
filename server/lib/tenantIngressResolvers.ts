@@ -32,6 +32,18 @@ export interface IngressTenantResolution {
   resourceId: string;
 }
 
+/** Minimal global owner lookup used only to enforce provider-call uniqueness. */
+export async function resolveReceptionistProviderCallOwner(
+  providerCallId: string,
+): Promise<IngressTenantResolution | null> {
+  const rows = await db.$queryRaw<IngressTenantRow[]>`
+    SELECT tenant_id, resource_id
+    FROM app_receptionist_provider_call_owner(${providerCallId}::text)
+  `;
+  if (rows.length !== 1) return null;
+  return { tenantId: rows[0].tenant_id, resourceId: rows[0].resource_id };
+}
+
 export interface RevokedInactiveRefresh {
   userId: string;
   tenantId: string;
