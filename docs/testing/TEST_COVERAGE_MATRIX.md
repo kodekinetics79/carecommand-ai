@@ -1,12 +1,14 @@
 # Test Coverage Matrix
 
-Evidence reflects the authoritative 2026-07-30 local synthetic-data release review. “External” means the repository behavior is covered but live-provider, legal, or operational evidence is outside this execution.
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=843d083bab302447f7d0bad5bb9374276a917edb; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2154; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+
+Evidence reflects the authoritative 2026-07-31 untagged local synthetic-data candidate. “External” means repository behavior is covered but live-provider, legal, deployed-topology, or operational evidence is outside this execution.
 
 | Module / boundary | Principal risk | Automated coverage | Current status |
 |---|---|---|---|
 | Authentication and staff sessions | takeover, replay, tenant ambiguity, cross-origin CSRF | login/MFA/rotation/replay/logout, memory-held CSRF bootstrap, suspended/archived tenant, duplicate-email selection, RBAC negatives, browser login/reload/logout | Covered locally |
 | Patient portal | replayed bearer, cross-patient access, unsupported guardian authority | short memory-only bearer, HMAC-JTI server session, atomic audited logout/revocation, guardian/minor fail-closed | Covered locally |
-| Tenant context and PostgreSQL RLS | cross-tenant PHI disclosure | catalog, role posture, same/cross/no-context CRUD adapters for 119/119 tables, 962 assertions, pool reuse | Covered locally; deployed topology external |
+| Tenant context and PostgreSQL RLS | cross-tenant PHI disclosure | catalog/role posture; 130 direct adapters plus one function-only protected table; 1,052 assertions; callback tenant binding and pool reuse | Covered locally; deployed topology external |
 | Platform administration | tenant/platform identity or privilege confusion | separate `app_platform` plane, curated grants/functions, negative `app_rls` platform probes, platform auth/provisioning tests | Covered locally |
 | Patients, intake, consent | PHI disclosure, ambiguous acceptance | branch/permission negatives, atomic intake, explicit canonical versioned acknowledgement, audits | Covered locally |
 | Scheduling and appointments | double booking, timezone, false confirmation | availability/time-off/collision engines, exclusion constraint, portal/staff/receptionist paths, confirmation-token and ownership checks | Covered locally |
@@ -18,7 +20,7 @@ Evidence reflects the authoritative 2026-07-30 local synthetic-data release revi
 | Platform privileged authentication | account enumeration or weakened distributed throttling | generic constant-work account-state response, atomic MFA success state/audit, actor/IP/UA evidence, and fail-closed production rate-limit-store coverage | Covered locally; independently accepted |
 | Compliance, audit, privacy | PHI logs/cache, missing evidence | redaction, DSR, retention/legal hold, receptionist artifacts, no runtime PHI translation, append-only evidence | Covered locally; organizational evidence external |
 | Frontend routes/actions/accessibility | dead actions, blank routes, mobile failure | 32 unique staff routes / 93 role-route traversals plus public/platform/patient journeys; desktop/mobile Playwright; console/network checks | Covered locally; full WCAG audit external |
-| Migrations, drift, lifecycle | isolation loss or unrecoverable data | current 69-migration clean/upgrade/seed/teardown, 120 protected tenant FKs, migration-owned index manifest, earlier isolated dump/restore drill | Covered locally; managed production restore external |
+| Migrations, drift, lifecycle | isolation loss or unrecoverable data | current 88-migration clean/upgrade/seed/teardown, 123 protected tenant FKs, 154 managed/137 Prisma-diff-visible indexes, earlier isolated dump/restore drill | Covered locally; managed production restore external |
 | External providers and operations | false connected-state claims, outage/retry failure | deterministic contract/failure adapters and truthful configured/unconfigured states | Live proof and contracts external |
 
-The final-tree regression passes twice at 78 files and 469/469 tests; browser coverage passes 10/10. A committed-state rerun remains part of G20.
+The post-evidence regression passes 118 files and 2,154/2,154 tests. Historical browser evidence remains 10/10; a new connected-provider or production walkthrough is not claimed.

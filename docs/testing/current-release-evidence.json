@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "evidenceDate": "2026-07-31",
+  "candidateLineage": {
+    "evidenceParentCommit": "843d083bab302447f7d0bad5bb9374276a917edb",
+    "state": "untagged_local_candidate",
+    "tagAtCandidate": null,
+    "remotePushOrDeployment": false
+  },
+  "verdicts": {
+    "localEngineeringCandidate": "CONDITIONAL_GO",
+    "supervisedSyntheticPilot": "CONDITIONAL_GO",
+    "productionPhiOrUnattendedAutonomy": "NO_GO"
+  },
+  "database": {
+    "migrations": 88,
+    "applicationTables": 139,
+    "metadataTables": 1,
+    "protectedTables": 131,
+    "exemptApplicationTables": 8,
+    "rlsEnabled": 131,
+    "rlsForced": 131,
+    "policies": 544,
+    "runtimeRole": "app_rls",
+    "runtimeRoleSafe": true,
+    "directBehavioralAdapters": 130,
+    "functionOnlyProtectedTables": 1,
+    "behavioralAssertions": 1052,
+    "compositeTenantForeignKeys": 123,
+    "managedIndexes": 154,
+    "prismaDiffManagedIndexes": 137
+  },
+  "regression": {
+    "testFiles": 118,
+    "tests": 2154
+  },
+  "supplyChain": {
+    "productionVulnerabilities": 0,
+    "signedPackages": 624,
+    "attestations": 209
+  },
+  "scope": {
+    "data": "synthetic_only",
+    "externalProviderTransactions": false,
+    "complianceCertification": false
+  }
+}

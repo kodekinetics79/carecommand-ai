@@ -1,7 +1,14 @@
 # Production Readiness — CareCommand AI
 
 Tracking the move from local engineering release-candidate posture to a
-production-operated service. Status as of the 2026-07-30 convergence run.
+production-operated service. Status as of the 2026-07-31 local candidate.
+
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=843d083bab302447f7d0bad5bb9374276a917edb; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2154; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+
+Current release truth: this is an untagged, unpushed, undeployed local candidate descended
+from evidence parent `843d083bab302447f7d0bad5bb9374276a917edb`. It is conditionally
+ready for a supervised synthetic pilot only and remains NO-GO for real PHI or unattended
+autonomy until the external activation gates below are satisfied.
 
 Legend: ✅ done · 🟡 in progress · ⬜ todo
 
@@ -13,7 +20,7 @@ Legend: ✅ done · 🟡 in progress · ⬜ todo
   is accepted in production only when the explicit break-glass flag
   `PLATFORM_LEGACY_TOKEN_ENABLED=true` is set; prefer PlatformUser login +
   platform JWT. Proof: `server/test/platformLegacyToken.test.ts`.
-- ✅ **RLS / DB-level tenant isolation (local engineering):** 119/119 protected tenant/PHI tables have ENABLE + FORCE RLS; the current catalog has 522 policies and eight documented global/shared exemptions. `app_rls` is non-superuser, has no `BYPASSRLS`, owns no protected tables, and has no platform-table privileges. The table-driven restricted-role harness proves 962 same/cross/no-context CRUD and relationship behaviors across all 119 tables, including connection-pool cleanup. Platform control data uses the separate least-privilege `app_platform` client/role. Evidence: `docs/security/RLS_COVERAGE_MATRIX.md`, `RLS_BEHAVIORAL_EVIDENCE.md`, and `PLATFORM_DATABASE_PLANE.md`.
+- ✅ **RLS / DB-level tenant isolation (local engineering):** 131/131 protected tenant/PHI tables have ENABLE + FORCE RLS; the current catalog has 544 policies and eight documented global/shared exemptions. `app_rls` is non-superuser, has no `BYPASSRLS`, owns no protected tables, and has no platform-table privileges. The restricted-role harness proves 1,052 behaviors through 130 direct adapters and one function-only protected-table contract, including connection-pool cleanup and callback tenant binding. Platform control data uses the separate least-privilege `app_platform` client/role. Evidence: `docs/security/RLS_COVERAGE_MATRIX.md`, `RLS_BEHAVIORAL_EVIDENCE.md`, and `PLATFORM_DATABASE_PLANE.md`.
   - **Production cutover check:** the deployed `DATABASE_URL` must authenticate as `app_rls`, `PLATFORM_DATABASE_URL` as `app_platform`, and migrations as the distinct schema owner. Re-run catalog/behavior probes against the deployed topology before handling PHI; local proof is not deployed evidence.
 - 🟡 **Observability**: backend foundation shipped — **PHI-safe structured logging** (`server/config/logger.ts`: pino `redact` for auth/cookie/token/webhook-signature paths, used app-wide) and a **vendor-neutral error-capture seam** (`server/lib/observability.ts`): the HTTP error handler captures every **5xx with id-only context** (requestId/route/method/tenantId/userId/statusCode — never bodies/PHI) as a structured `event:'exception'` log and forwards to a registered reporter. **Sentry is a ~6-line boot wiring** (`setErrorReporter` + `@sentry/node`, gated by `SENTRY_DSN`) documented in the module — no premature dependency. Proven by `server/test/observability.test.ts` (redaction, capture, reporter forwarding/throw-safety, 5xx-vs-4xx routing). *Remaining:* install + wire Sentry for real, frontend error reporting, uptime + error-rate alerting.
 - ⬜ **Secrets**: rotate the values shared in chat (Neon/Redis/Retell + JWT/encryption); confirm all are Vercel-encrypted env, none in git.

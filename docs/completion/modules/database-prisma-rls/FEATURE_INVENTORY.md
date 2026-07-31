@@ -1,14 +1,18 @@
 # M23 Database, Prisma and Row-Level Security — Feature Inventory
 
-Pod: Database Council Pod. Embedded consultant: PostgreSQL/RLS/data-integrity consultant. Independent reviewer: database security consultant. Data: all classes. Dependencies: M24 environment; all persistent modules depend on this module.
+Date: 2026-07-31. Pod: Database Council Pod. External managed-environment evidence is separate.
 
-| ID | Feature/value | Roles/journeys | UI/API trace | Data/jobs/integrations | Controls/audit/isolation/flags/demo | Evidence/missing/acceptance | Status |
-|---|---|---|---|---|---|---|---|
-| M23-F01 | Migration lifecycle | Release/DBA; clean deploy, upgrade, seed, teardown/failure | Prisma CLI/scripts | 69 migrations/127 models | owner connection separated, deterministic order, no prod demo seed | Current disposable lifecycle passes 69/69 | COMPLETE |
-| M23-F02 | Tenant runtime database role | API/worker; normal/no context/bypass role | Prisma proxy/context | all tenant models | `app_rls` non-super/non-bypass/owns zero, boot guard available | Role posture verification passes | COMPLETE |
-| M23-F03 | Platform database plane | Platform operator/tenant user; allowed/denied cross-plane | platform Prisma client/context | platform models | `app_platform` separate curated grants; tenant role no platform privilege | Independent plane tests accepted | COMPLETE |
-| M23-F04 | RLS policy catalog | Tenant actors; SELECT/INSERT/UPDATE/DELETE/no context | all tenant APIs/direct harness | 119 protected tables, 8 exemptions | ENABLE+FORCE, 522 policies, exact exemptions | Catalog verification passes 119/119 | COMPLETE |
-| M23-F05 | Behavioral RLS | Tenant A/B/no context/pool reuse | disposable DB harness | all protected tables | same tenant allow; cross/no-context deny | 962/962 assertions pass | COMPLETE |
-| M23-F06 | Tenant relationship integrity | Domain writers; foreign parent/reassignment/race | Prisma/SQL mutations | 120 composite tenant FKs | database-level tenant key, not app-only | Behavioral/FK evidence passes | COMPLETE |
-| M23-F07 | Prisma drift guard | DB council/release; schema diff, missing protected object | drift script | migration-owned FKs/indexes | fail on destructive/unexpected drift; no silent removal | Drift verification passes | COMPLETE |
-| M23-F08 | Database backup/restore integrity | DBA/release; backup/encrypt/restore/check/login/RLS/RPO/RTO | operational scripts/runbook | PostgreSQL | isolated target, integrity/RLS/login proof, no shared destructive action | Prior isolated local drill reported; managed production-like restore evidence external | EXTERNAL BLOCKED |
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=843d083bab302447f7d0bad5bb9374276a917edb; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2154; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+
+| ID | Feature | Current repository evidence | Status |
+|---|---|---|---|
+| M23-F01 | Migration lifecycle | Disposable clean/upgrade lifecycle passes all 88 migrations with separate owner/runtime roles | COMPLETE locally |
+| M23-F02 | Tenant runtime role | `app_rls` is non-superuser, non-BYPASSRLS, owns zero protected tables, and fails closed | COMPLETE locally |
+| M23-F03 | Platform database plane | Separate least-privilege `app_platform` plane and negative tenant-role probes pass | COMPLETE locally |
+| M23-F04 | RLS policy catalog | 131 protected and eight exempt application tables; ENABLE+FORCE 131/131; 544 policies | COMPLETE locally |
+| M23-F05 | Behavioral RLS | 130 direct adapters plus one function-only protected table; 1,052/1,052 assertions | COMPLETE locally |
+| M23-F06 | Tenant relationship integrity | 123 composite tenant FKs; callback tenant binding included | COMPLETE locally |
+| M23-F07 | Prisma drift guard | 154 managed indexes, of which 137 are visible to Prisma diff; unexpected drift fails | COMPLETE locally |
+| M23-F08 | Backup/restore integrity | Local lifecycle is evidence; managed encrypted restore, RPO/RTO, and deployed role checks remain | EXTERNAL BLOCKED |
+
+This inventory is local engineering evidence, not HIPAA/SOC 2/GDPR certification.

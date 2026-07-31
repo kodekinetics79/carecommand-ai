@@ -1,5 +1,9 @@
 # Module Result Log
 
+Current evidence date: 2026-07-31.
+
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=843d083bab302447f7d0bad5bb9374276a917edb; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2154; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+
 This log summarizes accepted module-level decisions. Feature-level status remains in
 `MASTER_COMPLETION_LEDGER.md`; a module with any internally actionable P0/P1/P2 or
 unreconciled feature remains `IN DISCOVERY` or `IN CONSULTANT REVIEW`.
@@ -28,8 +32,8 @@ unreconciled feature remains `IN DISCOVERY` or `IN CONSULTANT REVIEW`.
 | M20 Subscription/entitlements | IN DISCOVERY | catalog/enforcement review pending |
 | M21 Observability/workers | IN DISCOVERY | managed alert delivery external; full review pending |
 | M22 Localization/accessibility | IN DISCOVERY | structural sampled routes accepted; formal audit external |
-| M23 Database/Prisma/RLS | COMPLETE for current repository baseline | 69 migrations / 119 protected tables; managed environment activation external |
+| M23 Database/Prisma/RLS | COMPLETE for current repository baseline | 88 migrations; 131 protected tables; 544 policies; 1,052 behavioral assertions; managed environment activation external |
 | M24 Release/infrastructure/DR | IN DISCOVERY | repository production engineering accepted; real deployment/restore evidence external |
 
-No readiness, HIPAA, SOC 2, GDPR, WCAG, or production certification is implied by this
-log.
+The candidate is local and untagged. No readiness, HIPAA, SOC 2, GDPR, WCAG, or
+production certification is implied by this log.

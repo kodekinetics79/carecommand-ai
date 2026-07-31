@@ -1,5 +1,9 @@
 # Cross-Module Contract Matrix
 
+Current evidence date: 2026-07-31.
+
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=843d083bab302447f7d0bad5bb9374276a917edb; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2154; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+
 This matrix is a release control. A consuming module may not substitute a local
 implementation for a canonical provider contract. `PASS` means repository evidence
 has been accepted for the cited contract; it does not activate an external service or
@@ -7,7 +11,7 @@ certify an organization.
 
 | Contract | Canonical owner | Primary consumers | Required invariants | Current gate |
 |---|---|---|---|---|
-| Tenant context and RLS | M23 database/RLS | M01–M22 | authenticated tenant bound to transaction; runtime principals fail closed; platform plane separate | PASS at 69 migrations / 119 protected tables; managed database activation external |
+| Tenant context and RLS | M23 database/RLS | M01–M22 | authenticated tenant bound to transaction; runtime principals fail closed; platform plane separate | PASS at 88 migrations / 131 protected tables / 1,052 assertions; managed database activation external |
 | Staff authentication/session | M02 identity | all staff modules | strong password/session validation, revocation, CSRF, no tenant selection by caller | PASS for reviewed core; SSO/MFA provider activation remains feature-specific |
 | Platform authentication/session | M03 platform | M03, M19, M24 | unique session ID, per-session revocation, separate audit plane | PASS at `75c22db` |
 | Authorization vocabulary | M05 workforce | M01–M22 | server-enforced least privilege; route/action scopes; no UI-only authorization | PASS for reviewed foundation/workforce scope; catalog reconciliation continues |

@@ -1,36 +1,28 @@
 # RLS Test Execution Evidence
 
-Date: 2026-07-30  
-Scope: disposable local PostgreSQL databases and the restricted local runtime role; synthetic data only.
+Date: 2026-07-31
+Scope: disposable local PostgreSQL databases, restricted local roles, and synthetic data only.
 
-The values below are the current completed 69-migration checkpoint, including both RPM evidence-binding migrations.
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=843d083bab302447f7d0bad5bb9374276a917edb; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2154; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
 
-## Current catalog
+## Current catalog and behavior
 
 | Measure | Result |
 |---|---:|
-| Application tables | 127 |
-| Prisma migration-metadata tables | 1 |
-| Tenant/PHI protected tables | 119 |
-| RLS enabled / forced | 119 / 119 |
-| Explicit exemptions | 8 |
-| PostgreSQL policies | 522 |
-| Public views/materialized views | 0 |
-| Protected tables owned by `app_rls` | 0 |
-| Runtime superuser / BYPASSRLS | false / false |
-| Protected tables with behavioral adapters | 119 / 119 |
-| Behavioral assertions | 962 / 962 passing |
-| Runtime platform-table privilege mismatches | 0 |
+| Migrations applied | 88 |
+| Application / Prisma metadata tables | 139 / 1 |
+| Tenant/PHI protected / explicit exemptions | 131 / 8 |
+| RLS enabled / forced | 131 / 131 |
+| PostgreSQL policies | 544 |
+| Protected direct adapters / function-only protected tables | 130 / 1 |
+| Behavioral assertions | 1,052 / 1,052 passing |
+| Composite tenant FKs | 123 |
+| Managed / Prisma-diff-visible managed indexes | 154 / 137 |
+| `app_rls` superuser / BYPASSRLS / protected-table owner | false / false / 0 |
 
-## Reproducible commands
+`npm run rls:verify`, the disposable behavioral command, database lifecycle, and Prisma
+drift guard pass. Unknown/no tenant context fails closed. The platform plane uses its
+separate least-privilege role. Pool-reuse and narrow public-ingress tests prevent tenant
+context inheritance or caller-selected tenant bypass.
 
-| Command | Result |
-|---|---|
-| `npm run rls:verify` | PASS: complete protected/exemption classification, 522 policies, safe runtime posture |
-| `RLS_DISPOSABLE_DB_ACK=CREATE_AND_DROP_LOCAL_RLS_TEST_DATABASE npm run test:rls:behavior` | PASS: all 69 migrations; 1 file, 962/962 restricted-role assertions |
-| `NODE_ENV=test RELEASE_DB_LIFECYCLE_ACK=CREATE_DROP_LOCAL_RELEASE_TEST_DATABASES npm run verify:db-lifecycle` | PASS: 69-migration clean/upgrade lifecycle, 119 forced tables, 120 tenant-integrity FKs |
-| `npm run verify:prisma-drift` | PASS: migration-owned security objects are preserved and unexpected destructive drift fails the guard |
-
-The tenant runtime and platform control plane use separate roles, clients, context setters, and curated grants. Unknown/no context fails closed. Pool-reuse tests verify that transaction-local tenant context does not leak between requests. Narrow public ingress resolvers verify signed provider data and do not grant general tenant bypass.
-
-This is local engineering evidence, not deployed-topology proof or HIPAA, SOC 2, or GDPR certification.
+This is local engineering evidence, not deployed-topology proof or compliance certification.

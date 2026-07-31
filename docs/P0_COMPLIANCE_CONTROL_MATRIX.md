@@ -1,6 +1,10 @@
 # P0 Pilot Control and Evidence Matrix
 
-Last reviewed: 2026-07-30
+Current evidence date: 2026-07-31.
+
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=843d083bab302447f7d0bad5bb9374276a917edb; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2154; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+
+Last reviewed: 2026-07-31
 
 > Current checkpoint: the authoritative release status and current test totals are in `docs/testing/RELEASE_READINESS_REPORT.md` and `docs/testing/TEST_EXECUTION_EVIDENCE.md`. The dated implementation-wave notes below are retained as historical evidence and do not override those files.
 
@@ -40,12 +44,12 @@ data flows and contracts.
 | P0-04 | Canonical appointment confirmation: no success without a persisted appointment | HIPAA integrity 164.312(c); SOC 2 PI1/CC7; GDPR Art. 5(1)(d) | Partial; staff, portal and receptionist now share provider availability/conflict checks, canonical service duration, DB collision protection and appointment-backed replay handling; connected end-to-end behavior remains unproven | Deployed end-to-end tests for success, collision, rollback, webhook replay and no false confirmation; monitored production trace | Blocking for autonomous booking |
 | P0-05 | Human handoff, emergency response, acknowledged message/callback, and safe fallback | HIPAA risk management 164.308(a)(1); SOC 2 CC7; GDPR Art. 25, 32 | Partial; locally implemented acknowledgment-required staff tasks, critical emergency signals, provider-native transfer configuration, replay safety, and focused tests | Deployed transfer success/failure trace; staff alert-delivery/acknowledgment SLA evidence; clinical-operations script approval; production synthetic monitoring | Blocking for unattended autonomy |
 | P0-06 | Patient identity verification before protected patient-specific actions | HIPAA 164.312(d); SOC 2 CC6; GDPR Art. 5(1)(f), 25, 32 | Implemented and focused-tested locally using provider-observed caller number plus DOB, bounded lockout, call-scoped evidence, and human review for proxy/minor/failed verification; connected-provider and approved-policy evidence remain open | Approved verification policy; connected positive/negative trace; attempt/lockout evidence; proxy/minor path approval; operational owner acceptance | Blocking for real PHI |
-| P0-07 | Tenant isolation at application and database layers | HIPAA 164.312(a); SOC 2 CC6; GDPR Art. 25, 32 | Locally implemented: 119/119 protected tables use ENABLE + FORCE RLS; 962 restricted-role behaviors cover same/cross/no-context access; tenant and platform database planes are separated | Re-run role/catalog/behavior probes against the deployed database topology and attach production access review | Blocking for enterprise/real PHI until deployed evidence |
+| P0-07 | Tenant isolation at application and database layers | HIPAA 164.312(a); SOC 2 CC6; GDPR Art. 25, 32 | Locally implemented: 131/131 protected tables use ENABLE + FORCE RLS; 1,052 restricted-role assertions cover 130 direct adapters plus one function-only table; tenant and platform planes are separated | Re-run role/catalog/behavior probes against the deployed database topology and attach production access review | Blocking for enterprise/real PHI until deployed evidence |
 | P0-08 | Retention, deletion, legal hold, and vendor deletion for recordings/transcripts | HIPAA 164.310(d), 164.316; SOC 2 CC8/A1; GDPR Art. 5(1)(e), 17, 28 | Partial; immutable lifecycle evidence, retention deadlines, legal holds and local purge controls are implemented/tested; provider deletion receipts and deployed schedules are unproven | Approved schedule; deployed purge trace; legal-hold operations evidence; vendor deletion receipt; backup/restore behavior | Blocking for real recordings |
 | P0-09 | Clinic kill switch, concurrency/spend limits, quiet hours, opt-out and campaign state enforcement | HIPAA risk management; SOC 2 CC7/A1; GDPR Art. 21, 25, 32 | Partial; provider-boundary kill recheck, active-call stop integration, RUNNING-only campaigns, atomic target claim, replay-safe usage accounting, DNC, quiet hours, tenant concurrency and voice-minute reservations are locally implemented and focused-tested | Deployed kill-switch test under load; live active-call cancellation/provider stop proof; alert delivery and spend evidence; production opt-out and quiet-hours receipts | Blocking for autonomous outbound |
 | P0-10 | Production operations: durable queues, monitoring, incident response, backup restore and vendor BAAs/DPAs | HIPAA 164.308(a)(1),(7), 164.314; SOC 2 CC7/A1; GDPR Art. 28, 32, 33 | Runbooks exist; connected-environment evidence is not current/proven | Deployed worker/Redis health; paging receipt; restore drill; incident exercise; executed BAAs/DPAs/subprocessor review | Blocking for real PHI |
 | P0-11 | Dependency and secure-development risk closure | HIPAA risk management; SOC 2 CC8; GDPR Art. 25, 32 | Locally closed at the configured severity threshold: compatible React/Router upgrade applied and production audit reports zero high/critical findings | Preserve lockfile; repeat audit, signatures, typecheck, build and browser regression from the commit-bound release candidate | Reopens on a high/critical production advisory |
-| P0-12 | Accurate system claims and one commit-bound evidence record | HIPAA documentation 164.316; SOC 2 CC2/CC4; GDPR accountability Art. 5(2), 24 | Locally closed: reconciled evidence, attributed commits, committed-state results, and annotated local RC tag are recorded | Deployment environment, provider modes, operational approvers and external evidence must still be attached before production approval | Local synthetic gate closed; production gate external |
+| P0-12 | Accurate system claims and one candidate-lineage evidence record | HIPAA documentation 164.316; SOC 2 CC2/CC4; GDPR accountability Art. 5(2), 24 | Locally closed: canonical manifest, evidence parent, current results, and automated document-drift guard are recorded; candidate is explicitly untagged | Deployment environment, immutable release tag, provider modes, operational approvers and external evidence must be attached before production approval | Local synthetic gate conditional; production gate external |
 
 ## Delivery order and ownership
 
@@ -60,9 +64,10 @@ No later wave may be used to mark an earlier blocking control complete. Partial
 modules remain explicitly partial until their production behavior and evidence
 meet the closure rule above.
 
-## Required commit-bound evidence record
+## Required candidate-lineage evidence record
 
-For every release candidate, append one record to `docs/EVIDENCE_LEDGER.md` with:
+For every release candidate, append one record to `docs/EVIDENCE_LEDGER.md` with the
+evidence-parent commit and final candidate commit/tag (when one exists), plus:
 
 - commit SHA and clean/dirty worktree statement;
 - test environment and synthetic/real-data classification;
