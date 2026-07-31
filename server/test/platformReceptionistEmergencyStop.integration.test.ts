@@ -61,6 +61,46 @@ async function platformFixture() {
 }
 
 describe('platform AI kill switch controls active receptionist calls', () => {
+  it('claims a bound call once across concurrent platform emergency stops', async () => {
+    const fixture = await platformFixture();
+    const providerCallId = `platform-stop-race-${randomUUID()}`;
+    const call = await db.receptionistCallLog.create({ data: {
+      tenantId: fixture.tenantId, retellCallId: providerCallId,
+      direction: 'outbound', outcome: 'IN_PROGRESS', startedAt: new Date(),
+    } });
+    let releaseProvider!: () => void;
+    const providerRelease = new Promise<void>(resolve => { releaseProvider = resolve; });
+    let providerStarted!: () => void;
+    const providerStart = new Promise<void>(resolve => { providerStarted = resolve; });
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      providerStarted();
+      await providerRelease;
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const request = {
+      method: 'POST' as const,
+      url: `/v1/platform/tenants/${fixture.tenantId}/ai-usage/kill-switch`,
+      headers: fixture.headers,
+      payload: { on: true, reason: 'Concurrent platform emergency stop' },
+    };
+
+    const first = app.inject(request);
+    await providerStart;
+    const second = await app.inject(request);
+    releaseProvider();
+    const firstResponse = await first;
+
+    expect(firstResponse.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+    expect(firstResponse.json()).toMatchObject({ activeCancellation: { requested: 1, confirmed: 1 } });
+    expect(second.json()).toMatchObject({ activeCancellation: { requested: 0, confirmed: 0 } });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: call.id } })).toMatchObject({
+      outcome: 'FAILED', providerReconciliationStatus: 'RESOLVED',
+    });
+  });
+
   it('confirms provider cancellation and persists terminal outbound safety state', async () => {
     const fixture = await platformFixture();
     const providerCallId = `platform-stop-${randomUUID()}`;
