@@ -47,7 +47,7 @@ interface NavSection {
 
 // Domain-grouped IA. Badges are intentionally NOT pre-populated with "New"/fake
 // counts — the product's ethos is no fabricated data; real counts get wired per
-// item when the data exists. `live` marks a genuinely running surface (Autopilot).
+// item when the data exists.
 const nav: NavSection[] = [
   {
     label: 'Command Center',
@@ -74,7 +74,7 @@ const nav: NavSection[] = [
       { label: 'CRM', path: '/crm', icon: Users2 },
       { label: 'Campaigner', path: '/campaigner', icon: Megaphone },
       { label: 'Reactivation', path: '/reactivation', icon: Megaphone },
-      { label: 'Autopilot', path: '/autopilot', icon: Orbit, live: true },
+      { label: 'Autopilot', path: '/autopilot', icon: Orbit },
       { label: 'Reviews', path: '/reviews', icon: Star },
       { label: 'Clinic Radar', path: '/clinic-radar', icon: Radar },
     ],

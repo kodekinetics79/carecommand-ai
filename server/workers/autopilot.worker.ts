@@ -1,6 +1,6 @@
 import { Worker } from 'bullmq';
 import { captureException } from '../lib/observability';
-import { runWithJobTenantContext } from '../lib/tenantContext';
+import { executeAutopilotApproval } from '../modules/autopilot/execution';
 import { observed } from './observedJob';
 import { redisConnection, type AutopilotExecutionJob } from './queues';
 
@@ -12,25 +12,10 @@ export function createAutopilotWorker(): Worker<AutopilotExecutionJob> {
   const worker = new Worker<AutopilotExecutionJob>(
     'autopilot-execution',
     observed('autopilot-execution', async job => {
-      await runWithJobTenantContext(job.data.tenantId, async tx => {
-        const approval = await tx.autopilotApproval.findFirst({
-          where: { id: job.data.approvalId, tenantId: job.data.tenantId, status: 'APPROVED' },
-        });
-        if (!approval) return;
-
-        await tx.autopilotApproval.update({
-          where: { id: approval.id },
-          data: { status: 'EXECUTED' },
-        });
-        await tx.auditEvent.create({
-          data: {
-            tenantId: approval.tenantId,
-            action: 'autopilot.approval.executed',
-            resource: 'autopilotApproval',
-            resourceId: approval.id,
-            metadata: { jobId: job.id },
-          },
-        });
+      await executeAutopilotApproval({
+        approvalId: job.data.approvalId,
+        tenantId: job.data.tenantId,
+        jobId: job.id,
       });
     }),
     { connection: redisConnection, concurrency: 5 },

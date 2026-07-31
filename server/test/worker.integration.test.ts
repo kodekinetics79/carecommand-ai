@@ -7,9 +7,8 @@ import { createAutopilotWorker } from '../workers/autopilot.worker';
 import { enqueueAutopilotExecution } from '../workers/queues';
 
 // Proves the background worker actually CONSUMES an enqueued job end-to-end
-// (real Redis + Postgres, no queue mock): an APPROVED autopilot action becomes
-// EXECUTED with an audit trail after it is enqueued and the worker runs. This
-// closes the "enqueues but nothing consumes" gap.
+// (real Redis + Postgres, no queue mock): an allowlisted APPROVED action creates
+// its domain side effect and only then becomes EXECUTED with audit evidence.
 
 let worker: Worker;
 const tenantIds: string[] = [];
@@ -35,13 +34,20 @@ async function waitFor<T>(probe: () => Promise<T | null>, timeoutMs = 15_000): P
 }
 
 describe('worker runtime — queues are actually drained', () => {
-  it('executes an APPROVED autopilot action enqueued to the queue', async () => {
+  it('executes an allowlisted APPROVED action and creates its real staff task', async () => {
     const tenantId = randomUUID();
     await db.tenant.create({ data: { id: tenantId, name: `wk-${tenantId.slice(0, 6)}`, slug: `wk-${tenantId.slice(0, 8)}` } });
     tenantIds.push(tenantId);
-    const playbook = await db.autopilotPlaybook.create({ data: { tenantId, key: 'recall', name: 'Recall', description: 'demo', config: {} } });
+    const reviewer = await db.user.create({ data: {
+      tenantId, email: `reviewer-${tenantId.slice(0, 8)}@worker.test`, displayName: 'Reviewer', role: 'ADMIN', active: true,
+    } });
+    const playbook = await db.autopilotPlaybook.create({ data: { tenantId, key: 'staff-task', name: 'Staff task', description: 'demo', config: {} } });
     const approval = await db.autopilotApproval.create({
-      data: { tenantId, playbookId: playbook.id, title: 'Send recall', reason: 'overdue', payload: {}, confidence: 90, status: 'APPROVED' },
+      data: {
+        tenantId, playbookId: playbook.id, title: 'Review recall', reason: 'overdue', confidence: 90, status: 'APPROVED',
+        reviewedById: reviewer.id, reviewedAt: new Date(),
+        payload: { actionType: 'CREATE_STAFF_TASK', task: { title: 'Review overdue recall', priority: 'HIGH' } },
+      },
     });
 
     await enqueueAutopilotExecution({ approvalId: approval.id, tenantId });
@@ -52,9 +58,13 @@ describe('worker runtime — queues are actually drained', () => {
     });
     expect(executed.status).toBe('EXECUTED');
 
+    const task = await db.staffTask.findFirst({ where: { tenantId, metadata: { path: ['approvalId'], equals: approval.id } } });
+    expect(task).toMatchObject({ title: 'Review overdue recall', priority: 'HIGH', status: 'OPEN' });
+
     const audit = await db.auditEvent.findFirst({
       where: { tenantId, action: 'autopilot.approval.executed', resourceId: approval.id },
     });
     expect(audit).not.toBeNull();
+    expect(audit?.metadata).toMatchObject({ domainResource: 'staffTask', domainResourceId: task?.id });
   }, 20_000);
 });
