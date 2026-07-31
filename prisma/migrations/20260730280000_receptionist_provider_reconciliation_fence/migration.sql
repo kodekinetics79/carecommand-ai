@@ -5,8 +5,8 @@ CREATE TYPE "ReceptionistProviderReconciliationStatus" AS ENUM ('NONE', 'REQUIRE
 
 ALTER TABLE "ReceptionistCallLog"
   ADD COLUMN "providerReconciliationStatus" "ReceptionistProviderReconciliationStatus" NOT NULL DEFAULT 'NONE',
-  ADD COLUMN "providerReconciliationRequiredAt" TIMESTAMPTZ,
-  ADD COLUMN "providerReconciledAt" TIMESTAMPTZ,
+  ADD COLUMN "providerReconciliationRequiredAt" TIMESTAMP(3),
+  ADD COLUMN "providerReconciledAt" TIMESTAMP(3),
   ADD COLUMN "providerReconciliationEvidence" JSONB;
 
 ALTER TABLE "ReceptionistCallLog"
