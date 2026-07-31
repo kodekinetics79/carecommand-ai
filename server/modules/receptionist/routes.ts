@@ -498,11 +498,9 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
         if (!existing) throw app.httpErrors.notFound('Clinic not found');
         const merged = { ...existing, ...input };
         if (!merged.active) {
-          const [activeCampaigns, runningOutbound, activeCalls] = await Promise.all([
-            tx.receptionistCampaign.count({ where: { tenantId: request.auth.tenantId, clinicId: id, status: 'ACTIVE' } }),
-            tx.receptionistOutboundCampaign.count({ where: { tenantId: request.auth.tenantId, clinicId: id, status: { in: ['SCHEDULED', 'RUNNING'] } } }),
-            tx.receptionistCallLog.count({ where: { tenantId: request.auth.tenantId, clinicId: id, outcome: 'IN_PROGRESS', endedAt: null } }),
-          ]);
+          const activeCampaigns = await tx.receptionistCampaign.count({ where: { tenantId: request.auth.tenantId, clinicId: id, status: 'ACTIVE' } });
+          const runningOutbound = await tx.receptionistOutboundCampaign.count({ where: { tenantId: request.auth.tenantId, clinicId: id, status: { in: ['SCHEDULED', 'RUNNING'] } } });
+          const activeCalls = await tx.receptionistCallLog.count({ where: { tenantId: request.auth.tenantId, clinicId: id, outcome: 'IN_PROGRESS', endedAt: null } });
           if (activeCampaigns || runningOutbound || activeCalls) throw app.httpErrors.conflict('Pause campaigns and finish active calls before deactivating this clinic.');
         }
         const duplicate = await tx.receptionistClinic.findFirst({
@@ -542,14 +540,12 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       const existing = await tx.receptionistClinic.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Clinic not found');
-      const [locations, agents, campaigns, outboundCampaigns, calls, requests] = await Promise.all([
-        tx.receptionistLocation.count({ where: { tenantId: request.auth.tenantId, clinicId: id } }),
-        tx.receptionistAgent.count({ where: { tenantId: request.auth.tenantId, clinicId: id } }),
-        tx.receptionistCampaign.count({ where: { tenantId: request.auth.tenantId, clinicId: id } }),
-        tx.receptionistOutboundCampaign.count({ where: { tenantId: request.auth.tenantId, clinicId: id } }),
-        tx.receptionistCallLog.count({ where: { tenantId: request.auth.tenantId, clinicId: id } }),
-        tx.receptionistAppointmentRequest.count({ where: { tenantId: request.auth.tenantId, clinicId: id } }),
-      ]);
+      const locations = await tx.receptionistLocation.count({ where: { tenantId: request.auth.tenantId, clinicId: id } });
+      const agents = await tx.receptionistAgent.count({ where: { tenantId: request.auth.tenantId, clinicId: id } });
+      const campaigns = await tx.receptionistCampaign.count({ where: { tenantId: request.auth.tenantId, clinicId: id } });
+      const outboundCampaigns = await tx.receptionistOutboundCampaign.count({ where: { tenantId: request.auth.tenantId, clinicId: id } });
+      const calls = await tx.receptionistCallLog.count({ where: { tenantId: request.auth.tenantId, clinicId: id } });
+      const requests = await tx.receptionistAppointmentRequest.count({ where: { tenantId: request.auth.tenantId, clinicId: id } });
       if (locations || agents || campaigns || outboundCampaigns || calls || requests) {
         throw app.httpErrors.conflict('This clinic has receptionist history or dependent configuration. Deactivate it to preserve audit lineage.');
       }
@@ -622,10 +618,10 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       if (!existing) throw app.httpErrors.notFound('Location not found');
       const merged = { ...existing, ...input };
       if (merged.active) {
-        const [clinic, branch] = await Promise.all([
-          tx.receptionistClinic.findFirst({ where: { id: existing.clinicId, tenantId: request.auth.tenantId, active: true }, select: { id: true } }),
-          merged.branchId ? tx.branch.findFirst({ where: { id: merged.branchId, tenantId: request.auth.tenantId, active: true }, select: { id: true } }) : null,
-        ]);
+        const clinic = await tx.receptionistClinic.findFirst({ where: { id: existing.clinicId, tenantId: request.auth.tenantId, active: true }, select: { id: true } });
+        const branch = merged.branchId
+          ? await tx.branch.findFirst({ where: { id: merged.branchId, tenantId: request.auth.tenantId, active: true }, select: { id: true } })
+          : null;
         if (!clinic) throw app.httpErrors.conflict('An active location requires an active receptionist clinic.');
         if (!branch) throw app.httpErrors.conflict('An active location requires an active scheduling branch in this tenant.');
       } else {
@@ -722,10 +718,8 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
         || (input.providerVersionTag !== undefined && input.providerVersionTag !== existing.providerVersionTag);
       const deactivating = input.active === false && existing.active;
       if (providerBindingChanged || deactivating) {
-        const [studioReference, outboundReference] = await Promise.all([
-          tx.receptionistCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id, status: 'ACTIVE' }, select: { id: true } }),
-          tx.receptionistOutboundCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id, status: { in: ['SCHEDULED', 'RUNNING'] } }, select: { id: true } }),
-        ]);
+        const studioReference = await tx.receptionistCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id, status: 'ACTIVE' }, select: { id: true } });
+        const outboundReference = await tx.receptionistOutboundCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id, status: { in: ['SCHEDULED', 'RUNNING'] } }, select: { id: true } });
         if (studioReference || outboundReference) throw app.httpErrors.conflict('Pause active and runnable campaigns before changing or deactivating this provider binding.');
       }
       if (input.name !== undefined) {
@@ -822,10 +816,8 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
                 || current.providerBookToolFingerprint !== probe.snapshot.bookToolFingerprint))
           );
         if (deploymentChanged) {
-          const [studioReference, outboundReference] = await Promise.all([
-            tx.receptionistCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id, status: 'ACTIVE' }, select: { id: true } }),
-            tx.receptionistOutboundCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id, status: { in: ['SCHEDULED', 'RUNNING'] } }, select: { id: true } }),
-          ]);
+          const studioReference = await tx.receptionistCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id, status: 'ACTIVE' }, select: { id: true } });
+          const outboundReference = await tx.receptionistOutboundCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id, status: { in: ['SCHEDULED', 'RUNNING'] } }, select: { id: true } });
           if (studioReference || outboundReference) {
             const row = await tx.receptionistAgent.update({
               where: { id },
@@ -905,10 +897,8 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       const existing = await tx.receptionistAgent.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Agent not found');
-      const [studioReference, outboundReference] = await Promise.all([
-        tx.receptionistCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id }, select: { id: true } }),
-        tx.receptionistOutboundCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id }, select: { id: true } }),
-      ]);
+      const studioReference = await tx.receptionistCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id }, select: { id: true } });
+      const outboundReference = await tx.receptionistOutboundCampaign.findFirst({ where: { tenantId: request.auth.tenantId, agentId: id }, select: { id: true } });
       if (studioReference || outboundReference) throw app.httpErrors.conflict('Agent history is referenced by a campaign. Deactivate the agent instead of deleting it.');
       await tx.receptionistAgent.delete({ where: { id } });
       await auditReceptionistMutation(tx, request, {

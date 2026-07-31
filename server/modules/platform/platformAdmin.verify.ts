@@ -11,8 +11,8 @@ process.env.PLATFORM_OWNER_EMAIL = `owner-${randomUUID().slice(0, 8)}@platform.t
 process.env.PLATFORM_OWNER_NAME = 'Platform Owner';
 process.env.PLATFORM_OWNER_PASSWORD = 'OwnerPass123!';
 
-const { PrismaPg } = await import('@prisma/adapter-pg');
 const { PrismaClient } = await import('../../generated/prisma/client');
+const { createPrismaPgAdapter } = await import('../../lib/prismaPgAdapter');
 const { buildApp } = await import('../../app');
 const { env } = await import('../../config/env');
 const { recomputeEntitlements } = await import('../../lib/entitlements');
@@ -20,7 +20,7 @@ const { ensurePlatformOwnerSeed } = await import('../../lib/platformAuth');
 const { generateTotp } = await import('../../lib/totp');
 const { decryptSecret, generatePasswordHash } = await import('../../lib/security');
 
-const ownerDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL }) });
+const ownerDb = new PrismaClient({ adapter: createPrismaPgAdapter(process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL) });
 let fail = 0;
 const check = (l: string, ok: boolean) => { console.log(`${ok ? '✓' : '✗'} ${l}`); if (!ok) fail++; };
 

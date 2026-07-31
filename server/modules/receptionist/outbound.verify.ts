@@ -15,13 +15,13 @@ import { randomUUID, createHmac } from 'node:crypto';
 process.env.RETELL_API_KEY = (process.env.RETELL_API_KEY ?? '').startsWith('mock') ? process.env.RETELL_API_KEY! : 'mock_verify_secret';
 process.env.RETELL_FROM_NUMBER ||= '+15550100000';
 
-const { PrismaPg } = await import('@prisma/adapter-pg');
 const { PrismaClient } = await import('../../generated/prisma/client');
+const { createPrismaPgAdapter } = await import('../../lib/prismaPgAdapter');
 const { buildApp } = await import('../../app');
 const { env } = await import('../../config/env');
 const { recomputeEntitlements } = await import('../../lib/entitlements');
 
-const ownerDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL }) });
+const ownerDb = new PrismaClient({ adapter: createPrismaPgAdapter(process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL) });
 let fail = 0;
 const check = (l: string, ok: boolean) => { console.log(`${ok ? '✓' : '✗'} ${l}`); if (!ok) fail++; };
 

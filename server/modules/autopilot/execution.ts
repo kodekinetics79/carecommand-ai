@@ -222,13 +222,11 @@ export async function executeAutopilotApproval(input: {
       select: { resultId: true },
     });
     if (prior?.resultId) {
-      const [task, executedAudit] = await Promise.all([
-        tx.staffTask.findFirst({ where: { id: prior.resultId, tenantId: input.tenantId }, select: { id: true } }),
-        tx.auditEvent.findFirst({
-          where: { tenantId: input.tenantId, action: 'autopilot.approval.executed', resourceId: approval.id },
-          select: { id: true },
-        }),
-      ]);
+      const task = await tx.staffTask.findFirst({ where: { id: prior.resultId, tenantId: input.tenantId }, select: { id: true } });
+      const executedAudit = await tx.auditEvent.findFirst({
+        where: { tenantId: input.tenantId, action: 'autopilot.approval.executed', resourceId: approval.id },
+        select: { id: true },
+      });
       if (!task || !executedAudit) return rejectExecution(tx, approval, {
         code: 'idempotency_evidence_invalid', reason: 'Prior action evidence is incomplete and requires review.',
         actionType: parsed.actionType, jobId: input.jobId,

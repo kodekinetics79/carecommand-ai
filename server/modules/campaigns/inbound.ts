@@ -87,20 +87,18 @@ export async function processCampaignInboundEvent(input: {
     // STOP and send intent serialize on the sender/destination fence.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${fenceKey}, 0))`;
 
-    const [patientCountRow, leadCountRow] = await Promise.all([
-      tx.$queryRaw<Array<{ count: bigint }>>`
-        SELECT count(*)::bigint AS count FROM "Patient"
-        WHERE "tenantId"=${input.tenantId}::uuid AND "deletedAt" IS NULL AND "phone" IS NOT NULL
-          AND (CASE WHEN "phone" LIKE '+%' THEN '+' || regexp_replace("phone", '[^0-9]', '', 'g')
-                    WHEN length(regexp_replace("phone", '[^0-9]', '', 'g'))=10 THEN '+1' || regexp_replace("phone", '[^0-9]', '', 'g')
-                    ELSE '+' || regexp_replace("phone", '[^0-9]', '', 'g') END)=${sender}`,
-      tx.$queryRaw<Array<{ count: bigint }>>`
-        SELECT count(*)::bigint AS count FROM "Lead"
-        WHERE "tenantId"=${input.tenantId}::uuid AND "deletedAt" IS NULL AND "phone" IS NOT NULL
-          AND (CASE WHEN "phone" LIKE '+%' THEN '+' || regexp_replace("phone", '[^0-9]', '', 'g')
-                    WHEN length(regexp_replace("phone", '[^0-9]', '', 'g'))=10 THEN '+1' || regexp_replace("phone", '[^0-9]', '', 'g')
-                    ELSE '+' || regexp_replace("phone", '[^0-9]', '', 'g') END)=${sender}`,
-    ]);
+    const patientCountRow = await tx.$queryRaw<Array<{ count: bigint }>>`
+      SELECT count(*)::bigint AS count FROM "Patient"
+      WHERE "tenantId"=${input.tenantId}::uuid AND "deletedAt" IS NULL AND "phone" IS NOT NULL
+        AND (CASE WHEN "phone" LIKE '+%' THEN '+' || regexp_replace("phone", '[^0-9]', '', 'g')
+                  WHEN length(regexp_replace("phone", '[^0-9]', '', 'g'))=10 THEN '+1' || regexp_replace("phone", '[^0-9]', '', 'g')
+                  ELSE '+' || regexp_replace("phone", '[^0-9]', '', 'g') END)=${sender}`;
+    const leadCountRow = await tx.$queryRaw<Array<{ count: bigint }>>`
+      SELECT count(*)::bigint AS count FROM "Lead"
+      WHERE "tenantId"=${input.tenantId}::uuid AND "deletedAt" IS NULL AND "phone" IS NOT NULL
+        AND (CASE WHEN "phone" LIKE '+%' THEN '+' || regexp_replace("phone", '[^0-9]', '', 'g')
+                  WHEN length(regexp_replace("phone", '[^0-9]', '', 'g'))=10 THEN '+1' || regexp_replace("phone", '[^0-9]', '', 'g')
+                  ELSE '+' || regexp_replace("phone", '[^0-9]', '', 'g') END)=${sender}`;
     const exactMatchCount = Number((patientCountRow[0]?.count ?? 0n) + (leadCountRow[0]?.count ?? 0n));
     const evidenceMatchCount = Math.min(exactMatchCount, 1000);
     const committedSubmissionBoundaries = keyword ? await tx.campaignProviderIntent.count({ where: {

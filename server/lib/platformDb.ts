@@ -1,15 +1,15 @@
-import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
 import type { Prisma } from '../generated/prisma/client';
 import { env } from '../config/env';
 import { getPlatformDatabaseContext } from './platformContextStore';
+import { createPrismaPgAdapter } from './prismaPgAdapter';
 
 function connectionString(): string {
   if (env.PLATFORM_DATABASE_URL) return env.PLATFORM_DATABASE_URL;
   throw new Error('PlatformDatabase: PLATFORM_DATABASE_URL is required; the platform plane must never fall back to the tenant runtime role');
 }
 
-const adapter = new PrismaPg({ connectionString: connectionString() });
+const adapter = createPrismaPgAdapter(connectionString());
 const basePlatformDb = new PrismaClient({ adapter });
 
 type DynamicRecord = Record<PropertyKey, unknown>;

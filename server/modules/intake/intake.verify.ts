@@ -6,13 +6,13 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 
-const { PrismaPg } = await import('@prisma/adapter-pg');
 const { PrismaClient } = await import('../../generated/prisma/client');
+const { createPrismaPgAdapter } = await import('../../lib/prismaPgAdapter');
 const { buildApp } = await import('../../app');
 const { recomputeEntitlements } = await import('../../lib/entitlements');
 const { INTAKE_ACKNOWLEDGEMENTS } = await import('../../lib/intake');
 
-const ownerDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL }) });
+const ownerDb = new PrismaClient({ adapter: createPrismaPgAdapter(process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL) });
 let fail = 0;
 const check = (l: string, ok: boolean) => { console.log(`${ok ? '✓' : '✗'} ${l}`); if (!ok) fail++; };
 

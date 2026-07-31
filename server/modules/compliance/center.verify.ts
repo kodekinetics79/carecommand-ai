@@ -8,13 +8,13 @@
  */
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../generated/prisma/client';
 import { buildApp } from '../../app';
 import { recomputeEntitlements } from '../../lib/entitlements';
+import { createPrismaPgAdapter } from '../../lib/prismaPgAdapter';
 
 const ownerUrl = process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL;
-const ownerDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: ownerUrl }) });
+const ownerDb = new PrismaClient({ adapter: createPrismaPgAdapter(ownerUrl) });
 
 let failures = 0;
 function check(label: string, ok: boolean) {

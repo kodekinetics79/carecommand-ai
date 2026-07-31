@@ -14,10 +14,10 @@
  */
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
 import { db } from './db';
 import { runWithTenantContext } from './tenantContext';
+import { createPrismaPgAdapter } from './prismaPgAdapter';
 
 let failures = 0;
 function check(label: string, ok: boolean) {
@@ -38,7 +38,7 @@ if (!ownerUrl) {
   console.error('DATABASE_MIGRATION_URL (owner role) is required for fixtures.');
   process.exit(2);
 }
-const ownerDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: ownerUrl }) });
+const ownerDb = new PrismaClient({ adapter: createPrismaPgAdapter(ownerUrl) });
 
 async function main() {
   // Guard: the runtime connection must NOT be a superuser/bypassrls role.

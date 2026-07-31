@@ -2500,11 +2500,14 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         include: { policy: { select: { coverageOrder: true } } },
       });
       if (!fresh) throw app.httpErrors.notFound('Eligibility verification not found');
-      const latestTargets = await Promise.all([
-        tx.eligibilityVerification.findFirst({ where: { tenantId: request.auth.tenantId, patientId: fresh.patientId }, orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }], select: { id: true } }),
-        fresh.appointmentId ? tx.eligibilityVerification.findFirst({ where: { tenantId: request.auth.tenantId, appointmentId: fresh.appointmentId }, orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }], select: { id: true } }) : null,
-        fresh.policyId ? tx.eligibilityVerification.findFirst({ where: { tenantId: request.auth.tenantId, policyId: fresh.policyId }, orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }], select: { id: true } }) : null,
-      ]);
+      const latestPatientTarget = await tx.eligibilityVerification.findFirst({ where: { tenantId: request.auth.tenantId, patientId: fresh.patientId }, orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }], select: { id: true } });
+      const latestAppointmentTarget = fresh.appointmentId
+        ? await tx.eligibilityVerification.findFirst({ where: { tenantId: request.auth.tenantId, appointmentId: fresh.appointmentId }, orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }], select: { id: true } })
+        : null;
+      const latestPolicyTarget = fresh.policyId
+        ? await tx.eligibilityVerification.findFirst({ where: { tenantId: request.auth.tenantId, policyId: fresh.policyId }, orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }], select: { id: true } })
+        : null;
+      const latestTargets = [latestPatientTarget, latestAppointmentTarget, latestPolicyTarget];
       if (latestTargets.some(target => target && target.id !== fresh.id)) {
         throw app.httpErrors.conflict('A newer eligibility verification exists; refresh before applying a manual status');
       }

@@ -9,10 +9,10 @@
  */
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
 import { db } from './db';
 import { runWithTenantContext, type TenantTxClient } from './tenantContext';
+import { createPrismaPgAdapter } from './prismaPgAdapter';
 
 let failures = 0;
 function check(label: string, ok: boolean) {
@@ -26,7 +26,7 @@ async function expectReject(label: string, fn: () => Promise<unknown>) {
 
 const ownerUrl = process.env.DATABASE_MIGRATION_URL;
 if (!ownerUrl) { console.error('DATABASE_MIGRATION_URL (owner role) is required.'); process.exit(2); }
-const ownerDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: ownerUrl }) });
+const ownerDb = new PrismaClient({ adapter: createPrismaPgAdapter(ownerUrl) });
 
 type Row = { id: string; tenantId: string };
 

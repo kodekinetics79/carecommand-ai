@@ -11,10 +11,8 @@ export async function computeAndStoreRpmReadiness(tenantId: string, patientId: s
   const period = rpmPeriodBounds(now);
   return db.$transaction(async tx => {
     await lockRpmEvidence(tx, tenantId, patientId, period.start);
-    const [evidence, existing] = await Promise.all([
-      buildRpmEvidenceSnapshot(tx, tenantId, patientId, period),
-      tx.rPMBillingReadiness.findFirst({ where: { tenantId, patientId, periodStart: period.start } }),
-    ]);
+    const evidence = await buildRpmEvidenceSnapshot(tx, tenantId, patientId, period);
+    const existing = await tx.rPMBillingReadiness.findFirst({ where: { tenantId, patientId, periodStart: period.start } });
     const providerSignoff = Boolean(
       existing?.providerSignoffAt
         && existing.providerSignoffEvidenceVersion === evidence.version

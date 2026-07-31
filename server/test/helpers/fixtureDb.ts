@@ -1,6 +1,6 @@
 import 'dotenv/config';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../generated/prisma/client';
+import { createPrismaPgAdapter } from '../../lib/prismaPgAdapter';
 
 const migrationUrl = process.env.DATABASE_MIGRATION_URL;
 
@@ -14,5 +14,5 @@ if (!migrationUrl) {
  * this client can never be isolation evidence by itself.
  */
 export const fixtureDb = new PrismaClient({
-  adapter: new PrismaPg({ connectionString: migrationUrl }),
+  adapter: createPrismaPgAdapter(migrationUrl),
 });

@@ -1,9 +1,9 @@
 import 'dotenv/config';
 import { describe, it, expect, afterAll } from 'vitest';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
 import { db } from '../lib/db';
 import { checkRlsRuntimeRole, assertRlsRuntimeRole, rlsRoleMessage } from '../lib/rlsGuard';
+import { createPrismaPgAdapter } from '../lib/prismaPgAdapter';
 
 // Proves the RLS runtime-role guard correctly classifies the connecting role and
 // fails closed when enforcement is on. The bypass paths (superuser / rolbypassrls)
@@ -135,7 +135,7 @@ describe('RLS runtime-role guard', () => {
 
     const ownerUrl = process.env.DATABASE_MIGRATION_URL;
     expect(ownerUrl).toBeTruthy();
-    const owner = new PrismaClient({ adapter: new PrismaPg({ connectionString: ownerUrl! }) });
+    const owner = new PrismaClient({ adapter: createPrismaPgAdapter(ownerUrl) });
     try {
       const ownerStatus = await checkRlsRuntimeRole(owner);
       expect(ownerStatus.checkFailed).not.toBe(true);

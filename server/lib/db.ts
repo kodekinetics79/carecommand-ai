@@ -1,10 +1,10 @@
-import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
 import type { Prisma } from '../generated/prisma/client';
 import { env } from '../config/env';
 import { getTenantContext, type TenantContext } from './tenantContextStore';
+import { createPrismaPgAdapter } from './prismaPgAdapter';
 
-const adapter = new PrismaPg({ connectionString: env.DATABASE_URL });
+const adapter = createPrismaPgAdapter(env.DATABASE_URL);
 const baseDb = new PrismaClient({ adapter });
 
 type DynamicRecord = Record<PropertyKey, unknown>;

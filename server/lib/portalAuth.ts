@@ -82,22 +82,20 @@ export function requirePortalAccess() {
     };
     const sessionIdHash = hashPortalSessionId(payload.jti);
     const state = await runWithTrustedTenantContext(context, async tx => {
-      const [account, session] = await Promise.all([
-        tx.patientPortalAccount.findFirst({
-          where: { id: payload.portalAccountId, tenantId: payload.tenantId, patientId: payload.patientId },
-        }),
-        tx.patientPortalToken.findFirst({
-          where: {
-            tenantId: payload.tenantId,
-            accountId: payload.portalAccountId,
-            tokenHash: sessionIdHash,
-            type: 'session',
-            usedAt: null,
-            expiresAt: { gt: new Date() },
-          },
-          select: { id: true },
-        }),
-      ]);
+      const account = await tx.patientPortalAccount.findFirst({
+        where: { id: payload.portalAccountId, tenantId: payload.tenantId, patientId: payload.patientId },
+      });
+      const session = await tx.patientPortalToken.findFirst({
+        where: {
+          tenantId: payload.tenantId,
+          accountId: payload.portalAccountId,
+          tokenHash: sessionIdHash,
+          type: 'session',
+          usedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        select: { id: true },
+      });
       return { account, session };
     });
     const account = state.account;

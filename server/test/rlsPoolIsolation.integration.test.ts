@@ -1,13 +1,13 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '../generated/prisma/client';
 import { db } from '../lib/db';
 import { runWithTenantContext } from '../lib/tenantContext';
+import { createPrismaPgAdapter } from '../lib/prismaPgAdapter';
 
 const ownerDb = new PrismaClient({
-  adapter: new PrismaPg({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL }),
+  adapter: createPrismaPgAdapter(process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL),
 });
 
 const tenantA = randomUUID();

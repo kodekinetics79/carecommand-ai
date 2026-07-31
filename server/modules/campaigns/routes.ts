@@ -498,10 +498,8 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       const c = await tx.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!c) throw app.httpErrors.notFound('Campaign not found');
       if (c.status !== 'DRAFT') throw app.httpErrors.conflict('Only an evidence-free draft campaign can be deleted');
-      const [deliveryEvidence, legacyApprovalEvidence] = await Promise.all([
-        tx.campaignDelivery.count({ where: { tenantId: request.auth.tenantId, campaignId: id } }),
-        tx.campaignLegacyApprovalSnapshot.count({ where: { tenantId: request.auth.tenantId, campaignId: id } }),
-      ]);
+      const deliveryEvidence = await tx.campaignDelivery.count({ where: { tenantId: request.auth.tenantId, campaignId: id } });
+      const legacyApprovalEvidence = await tx.campaignLegacyApprovalSnapshot.count({ where: { tenantId: request.auth.tenantId, campaignId: id } });
       if (deliveryEvidence > 0 || legacyApprovalEvidence > 0) {
         throw app.httpErrors.conflict('Campaign evidence is immutable; cancel the campaign instead');
       }

@@ -673,8 +673,8 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
     if (!campaign.purpose || !campaign.policyVersion || !campaign.legalBasis) {
       throw app.httpErrors.conflict('Outbound campaign purpose, policy version, and legal basis are required before selecting targets.');
     }
-    const [patients, leads] = await runWithTenantContext(request.auth.tenantId, tx => Promise.all([
-      tx.patient.findMany({
+    const [patients, leads] = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const patients = await tx.patient.findMany({
         where: {
           tenantId: request.auth.tenantId, deletedAt: null, phone: { not: null },
           ...(query ? { OR: [
@@ -684,15 +684,16 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
           ] } : {}),
         },
         select: { id: true, firstName: true, lastName: true, phone: true }, take: 50,
-      }),
-      tx.lead.findMany({
+      });
+      const leads = await tx.lead.findMany({
         where: {
           tenantId: request.auth.tenantId, phone: { not: null },
           ...(query ? { OR: [{ name: { contains: query, mode: 'insensitive' } }, { phone: { contains: query } }] } : {}),
         },
         select: { id: true, name: true, phone: true }, take: 50,
-      }),
-    ]));
+      });
+      return [patients, leads] as const;
+    });
     const identities = [
       ...patients.map(patient => ({ type: 'patient' as const, id: patient.id, name: `${patient.firstName} ${patient.lastName}`, phone: toE164(patient.phone ?? '') })),
       ...leads.map(lead => ({ type: 'lead' as const, id: lead.id, name: lead.name, phone: toE164(lead.phone ?? '') })),
@@ -1967,16 +1968,14 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
               providerLastErrorCode: 'provider_deployment_mismatch',
             },
           });
-          const [pausedOutbound, pausedStudio] = await Promise.all([
-            tx.receptionistOutboundCampaign.updateMany({
-              where: { tenantId: request.auth.tenantId, agentId, status: { in: ['SCHEDULED', 'RUNNING'] } },
-              data: { status: 'PAUSED' },
-            }),
-            tx.receptionistCampaign.updateMany({
-              where: { tenantId: request.auth.tenantId, agentId, status: 'ACTIVE' },
-              data: { status: 'PAUSED' },
-            }),
-          ]);
+          const pausedOutbound = await tx.receptionistOutboundCampaign.updateMany({
+            where: { tenantId: request.auth.tenantId, agentId, status: { in: ['SCHEDULED', 'RUNNING'] } },
+            data: { status: 'PAUSED' },
+          });
+          const pausedStudio = await tx.receptionistCampaign.updateMany({
+            where: { tenantId: request.auth.tenantId, agentId, status: 'ACTIVE' },
+            data: { status: 'PAUSED' },
+          });
           return { agentId, pausedOutboundCampaigns: pausedOutbound.count, pausedStudioCampaigns: pausedStudio.count };
         }
         return { agentId: null, pausedOutboundCampaigns: 0, pausedStudioCampaigns: 0 };

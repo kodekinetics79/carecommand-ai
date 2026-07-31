@@ -136,10 +136,12 @@ export async function ingestCallArtifacts(input: {
       return { recordingStored: false, transcriptStored: false, reason: 'consent_not_granted' as const };
     }
 
-    const [recordingExpiresAt, transcriptExpiresAt] = await Promise.all([
-      input.recordingUrl ? retentionDeadline(tx, input.tenantId, 'receptionist_recording', DEFAULT_RECORDING_RETENTION_DAYS, from) : null,
-      input.transcriptSummary ? retentionDeadline(tx, input.tenantId, 'receptionist_transcript', DEFAULT_TRANSCRIPT_RETENTION_DAYS, from) : null,
-    ]);
+    const recordingExpiresAt = input.recordingUrl
+      ? await retentionDeadline(tx, input.tenantId, 'receptionist_recording', DEFAULT_RECORDING_RETENTION_DAYS, from)
+      : null;
+    const transcriptExpiresAt = input.transcriptSummary
+      ? await retentionDeadline(tx, input.tenantId, 'receptionist_transcript', DEFAULT_TRANSCRIPT_RETENTION_DAYS, from)
+      : null;
     await tx.receptionistCallLog.update({
       where: { id: input.callLogId },
       data: {

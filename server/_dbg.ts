@@ -1,10 +1,10 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
-const { PrismaPg } = await import('@prisma/adapter-pg');
 const { PrismaClient } = await import('./generated/prisma/client');
+const { createPrismaPgAdapter } = await import('./lib/prismaPgAdapter');
 const { buildApp } = await import('./app');
 const { recomputeEntitlements } = await import('./lib/entitlements');
-const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL }) });
+const db = new PrismaClient({ adapter: createPrismaPgAdapter(process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL) });
 const id = randomUUID();
 await db.tenant.create({ data: { id, name: 'dbg', slug: `dbg-${id.slice(0,8)}` } });
 const plan = await db.subscriptionPlan.findUnique({ where: { key: 'enterprise' } });

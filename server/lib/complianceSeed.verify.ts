@@ -7,12 +7,12 @@
  * Uses the owner connection (DATABASE_MIGRATION_URL) for unrestricted reads.
  */
 import 'dotenv/config';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
 import type { UserRole } from '../generated/prisma/enums';
+import { createPrismaPgAdapter } from './prismaPgAdapter';
 
 const url = process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL;
-const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
+const db = new PrismaClient({ adapter: createPrismaPgAdapter(url) });
 
 // Compile-time proof the new roles are part of the generated UserRole union.
 const GENERATED_NEW_ROLES: UserRole[] = ['COMPLIANCE_OFFICER', 'AUDITOR'];
