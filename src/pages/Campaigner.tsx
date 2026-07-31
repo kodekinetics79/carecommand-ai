@@ -79,7 +79,7 @@ export default function Campaigner() {
   const [campaigns, setCampaigns] = useState<Campaign[] | null>(null);
   const [provider, setProvider] = useState<ProviderReadiness | null>(null);
   const [selected, setSelected] = useState<Campaign | null>(null);
-  const [preview, setPreview] = useState<AudiencePreview | null>(null);
+  const [previewState, setPreviewState] = useState<{ campaignId: string; evidence: AudiencePreview } | null>(null);
   const [receipt, setReceipt] = useState<LaunchResult | null>(null);
   const [selectedGoal, setSelectedGoal] = useState(GOALS[0].id);
   const [campaignName, setCampaignName] = useState('');
@@ -91,17 +91,21 @@ export default function Campaigner() {
   const goal = GOALS.find(item => item.id === selectedGoal) ?? GOALS[0];
   const providerLaunchReady = provider?.supportedChannels.includes('sms') === true;
   const selectedChannelSupported = selected?.channel === 'sms';
+  const canCreateCampaign = provider?.permissions?.canCreateCampaign === true;
+  const preview = selected && previewState?.campaignId === selected.id ? previewState.evidence : null;
 
   async function loadAll(preferredId?: string) {
+    const id = preferredId ?? selected?.id;
+    if (id) setPreviewState(null);
     const [campaignRows, readiness] = await Promise.all([crmApi.listCampaigns(), crmApi.providerStatus()]);
     setCampaigns(campaignRows);
     setProvider(readiness);
-    const id = preferredId ?? selected?.id;
     if (id) {
       const current = await crmApi.getCampaign(id);
       setSelected(current);
       if (current.audienceType && current.channel === 'sms') {
-        setPreview(await crmApi.previewAudience(current.audienceType as AudienceType, 'sms'));
+        const evidence = await crmApi.previewAudience(current.audienceType as AudienceType, 'sms');
+        setPreviewState({ campaignId: current.id, evidence });
       }
     }
   }
@@ -132,6 +136,10 @@ export default function Campaigner() {
   }
 
   async function createDraft() {
+    if (!canCreateCampaign) {
+      setError('Your role is not authorized to create campaigns.');
+      return;
+    }
     const name = campaignName.trim();
     if (name.length < 2) {
       setError('Enter a campaign name with at least two characters.');
@@ -141,6 +149,8 @@ export default function Campaigner() {
     setError(null);
     setNotice(null);
     setReceipt(null);
+    setPreviewState(null);
+    setSelected(null);
     let createdId: string | undefined;
     try {
       const created = await crmApi.createCampaign({
@@ -155,7 +165,7 @@ export default function Campaigner() {
         crmApi.listCampaigns(),
       ]);
       setSelected(current);
-      setPreview(audience);
+      setPreviewState({ campaignId: current.id, evidence: audience });
       setCampaigns(campaignRows);
       setCampaignName('');
       setNotice('Draft generated. Review the current content and consent-gated audience before approval.');
@@ -171,12 +181,14 @@ export default function Campaigner() {
     setError(null);
     setNotice(null);
     setReceipt(null);
+    setPreviewState(null);
     try {
       const current = await crmApi.getCampaign(id);
       setSelected(current);
-      setPreview(current.audienceType && current.channel === 'sms'
-        ? await crmApi.previewAudience(current.audienceType as AudienceType, 'sms')
-        : null);
+      if (current.audienceType && current.channel === 'sms') {
+        const evidence = await crmApi.previewAudience(current.audienceType as AudienceType, 'sms');
+        setPreviewState({ campaignId: current.id, evidence });
+      }
     } catch (cause) {
       await recoverAfterFailure(cause, id);
     } finally {
@@ -186,6 +198,24 @@ export default function Campaigner() {
 
   async function mutate(action: 'generate_draft' | 'approve' | 'launch' | 'pause' | 'cancel') {
     if (!selected || !selected.allowedActions.includes(action)) return;
+    if (action === 'launch' || action === 'cancel') {
+      const providerMode = selected.channel && provider
+        ? provider.providerMode[selected.channel as keyof ProviderReadiness['providerMode']] ?? 'unknown'
+        : 'unknown';
+      const audienceSummary = preview
+        ? `Audience preview: ${preview.total} candidates; ${preview.eligible} eligible; ${preview.suppressed} suppressed; ${preview.missingContact} missing contact.`
+        : `Audience preview: unavailable. Recorded campaign audience size: ${selected.audienceSize}.`;
+      const confirmed = window.confirm([
+        `${action === 'launch' ? 'Launch' : 'Cancel'} campaign “${selected.name}”?`,
+        audienceSummary,
+        `Approved revision: ${selected.approvedRevision ?? 'none'}.`,
+        `Provider mode: ${providerMode}.`,
+        action === 'launch'
+          ? 'The server will re-check consent, suppression, approval, quiet hours, and provider readiness.'
+          : 'Cancellation is terminal and prevents future campaign execution.',
+      ].join('\n'));
+      if (!confirmed) return;
+    }
     setPending(action);
     setError(null);
     setNotice(null);
@@ -258,11 +288,11 @@ export default function Campaigner() {
             <span className="mt-1 block text-t3">This context does not select recipients, grant consent, approve content, or authorize launch.</span>
           </div>
         )}
-        <fieldset disabled={pending !== null} className="space-y-4">
+        <fieldset disabled={pending !== null || !canCreateCampaign} className="space-y-4">
           <legend className="sr-only">Campaign objective</legend>
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             {GOALS.map(item => (
-              <label key={item.id} className={`cursor-pointer rounded-xl border p-3 ${selectedGoal === item.id ? 'border-indigo bg-[var(--indigo-soft)]' : 'border-[var(--b1)]'}`}>
+              <label key={item.id} className={`cursor-pointer rounded-xl border p-3 focus-within:outline-none focus-within:ring-2 focus-within:ring-indigo focus-within:ring-offset-2 ${selectedGoal === item.id ? 'border-indigo bg-[var(--indigo-soft)]' : 'border-[var(--b1)]'}`}>
                 <input className="sr-only" type="radio" name="campaign-goal" value={item.id} checked={selectedGoal === item.id} onChange={() => setSelectedGoal(item.id)} />
                 <span className="block text-sm font-semibold text-t1">{item.title}</span>
                 <span className="mt-1 block text-xs text-t3">{item.description}</span>
@@ -274,11 +304,12 @@ export default function Campaigner() {
               Campaign name
               <input value={campaignName} onChange={event => setCampaignName(event.target.value)} maxLength={160} className="mt-1 w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-sm text-t1" placeholder="Example: August inactive-patient outreach" />
             </label>
-            <button type="button" onClick={() => void createDraft()} className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">
+            <button type="button" disabled={pending !== null || !canCreateCampaign} onClick={() => void createDraft()} className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">
               <Sparkles className="h-4 w-4" aria-hidden="true" /> {pending === 'create' ? 'Creating draft…' : 'Create and generate draft'}
             </button>
           </div>
         </fieldset>
+        {provider && !canCreateCampaign && <p className="mt-3 text-xs font-semibold text-amber-v">Your role has read-only campaign access. Campaign creation and mutation controls are unavailable.</p>}
       </BentoCard>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(340px,0.8fr)]">

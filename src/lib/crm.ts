@@ -120,6 +120,11 @@ export interface ProviderReadiness {
   unsupportedChannels: string[];
   schedulerEnforced: boolean;
   liveSendingSupported: boolean;
+  permissions: {
+    canCreateCampaign: boolean;
+    canEditDrafts: boolean;
+    canAuthorizeCampaigns: boolean;
+  };
 }
 
 const base = '/v1/crm';

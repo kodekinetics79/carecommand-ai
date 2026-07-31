@@ -2,7 +2,7 @@ import 'dotenv/config';
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { env } from '../config/env';
-import { channelStatus, isValidEmail } from '../lib/campaigns';
+import { channelStatus, isValidEmail, providerModeFor } from '../lib/campaigns';
 
 const original = {
   NODE_ENV: env.NODE_ENV,
@@ -43,5 +43,22 @@ describe('governed campaign provider validation', () => {
     Object.assign(env, { RETELL_API_KEY: '  ', RETELL_FROM_NUMBER: 'not-e164' });
     expect(channelStatus('voice')).toMatchObject({ configured: false, setupRequired: true });
     expect(channelStatus('voice').missing).toEqual(expect.arrayContaining(['RETELL_API_KEY', 'RETELL_FROM_NUMBER']));
+  });
+
+  it('uses the canonical provider mode for mock, live SMS, and unwired voice configurations', () => {
+    Object.assign(env, {
+      NODE_ENV: 'development', PUBLIC_API_URL: 'https://api.carecommand.test.invalid',
+      TWILIO_ACCOUNT_SID: 'mock_campaign', TWILIO_AUTH_TOKEN: 'mock_auth', TWILIO_FROM_NUMBER: '+15550001111',
+    });
+    expect(providerModeFor('sms')).toBe('mock_dev');
+
+    Object.assign(env, {
+      TWILIO_ACCOUNT_SID: 'AC00000000000000000000000000000000',
+      TWILIO_AUTH_TOKEN: 'non_mock_auth_token',
+    });
+    expect(providerModeFor('sms')).toBe('live_supported');
+
+    Object.assign(env, { RETELL_API_KEY: 'configured_but_not_a_campaign_sender', RETELL_FROM_NUMBER: '+15550002222' });
+    expect(providerModeFor('voice')).toBe('configured_pending_provider');
   });
 });

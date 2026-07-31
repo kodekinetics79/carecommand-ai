@@ -152,6 +152,70 @@ afterAll(async () => {
 });
 
 describe('CRM campaign revision-bound lifecycle', () => {
+  it('returns role-aware permissions and actions for every campaign response, including FAILED cancellation', async () => {
+    const roleNames = ['OWNER', 'ADMIN', 'MANAGER', 'BILLING', 'FRONT_DESK', 'PROVIDER', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR'] as const;
+    const actors = new Map<string, { headers: Record<string, string>; userId: string }>();
+    for (const role of roleNames) {
+      const user = role === 'ADMIN'
+        ? { id: adminId }
+        : await fixtureDb.user.create({ data: {
+            tenantId, role, displayName: `${role} campaign matrix`,
+            email: `${role.toLowerCase()}-${randomUUID()}@test.invalid`,
+          } });
+      const token = app.jwt.sign({ userId: user.id, tenantId, role, type: 'access' });
+      actors.set(role, { userId: user.id, headers: { authorization: `Bearer ${token}` } });
+    }
+
+    const created = await createCampaign(`Role matrix ${randomUUID()}`);
+    for (const role of roleNames) {
+      const actor = actors.get(role)!;
+      const canWrite = ['OWNER', 'ADMIN', 'MANAGER', 'BILLING', 'FRONT_DESK'].includes(role);
+      const canAuthorize = ['OWNER', 'ADMIN', 'MANAGER', 'BILLING'].includes(role);
+      const readinessResponse = await app.inject({ method: 'GET', url: '/v1/crm/provider-status', headers: actor.headers });
+      expect(readinessResponse.statusCode).toBe(200);
+      expect(readinessResponse.json().permissions).toEqual({
+        canCreateCampaign: canWrite,
+        canEditDrafts: canWrite,
+        canAuthorizeCampaigns: canAuthorize,
+      });
+
+      const detailResponse = await app.inject({ method: 'GET', url: `/v1/crm/campaigns/${created.id}`, headers: actor.headers });
+      expect(detailResponse.statusCode).toBe(200);
+      expect(detailResponse.json().allowedActions).toEqual([
+        ...(canWrite ? ['edit', 'generate_draft'] : []),
+        ...(canAuthorize ? ['approve', 'cancel'] : []),
+      ]);
+    }
+
+    const frontDesk = actors.get('FRONT_DESK')!;
+    const frontDeskCreate = await app.inject({
+      method: 'POST', url: '/v1/crm/campaigns', headers: frontDesk.headers,
+      payload: {
+        name: `Front desk draft ${randomUUID()}`, campaignType: 'inactive_patient_reactivation',
+        audienceType: 'inactive_patients', channel: 'sms',
+      },
+    });
+    expect(frontDeskCreate.statusCode).toBe(201);
+    expect(frontDeskCreate.json().allowedActions).toEqual(['edit', 'generate_draft']);
+    expect((await app.inject({
+      method: 'POST', url: '/v1/crm/campaigns', headers: actors.get('PROVIDER')!.headers,
+      payload: { name: 'Provider must not create', campaignType: 'custom', audienceType: 'inactive_patients', channel: 'sms' },
+    })).statusCode).toBe(403);
+
+    expect((await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${created.id}/approve`, headers })).statusCode).toBe(200);
+    await fixtureDb.campaign.update({ where: { id: created.id }, data: { status: 'ACTIVE' } });
+    await fixtureDb.campaign.update({ where: { id: created.id }, data: { status: 'FAILED' } });
+    for (const role of roleNames) {
+      const canAuthorize = ['OWNER', 'ADMIN', 'MANAGER', 'BILLING'].includes(role);
+      const detail = await app.inject({ method: 'GET', url: `/v1/crm/campaigns/${created.id}`, headers: actors.get(role)!.headers });
+      expect(detail.statusCode).toBe(200);
+      expect(detail.json().allowedActions).toEqual(canAuthorize ? ['cancel'] : []);
+    }
+    const failedCancel = await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${created.id}/cancel`, headers: actors.get('BILLING')!.headers });
+    expect(failedCancel.statusCode).toBe(200);
+    expect(failedCancel.json()).toMatchObject({ status: 'CANCELLED', allowedActions: [] });
+  });
+
   it('binds approval to the exact revision and blocks post-approval content mutation', async () => {
     const campaign = await createCampaign('Revision binding');
     const approved = await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/approve`, headers });
@@ -509,6 +573,7 @@ describe('CRM campaign revision-bound lifecycle', () => {
     const launched = await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/launch`, headers, payload: {} });
     setMarketingIntentBoundaryTestHookForTests(null);
     expect(launched.statusCode).toBe(200);
+    expect(launched.json().provider.mode).toBe('mock_dev');
     const intent = await fixtureDb.campaignProviderIntent.findFirstOrThrow({ where: {
       tenantId, campaignDelivery: { campaignId: campaign.id },
     }, orderBy: { claimedAt: 'desc' } });

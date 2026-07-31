@@ -8,6 +8,7 @@ import { requireRoles } from '../../plugins/roles';
 import { requireFeature, isFeatureEnabled } from '../../lib/entitlements';
 import { emitBusinessEvent, upsertSignal, createRecommendation, type WorkflowEventType } from '../../lib/intelligence';
 import type { Campaign, Prisma } from '../../generated/prisma/client';
+import type { UserRole } from '../../generated/prisma/enums';
 import {
   CAMPAIGN_TYPES, AUDIENCE_TYPES, STAFF_FACING_AUDIENCES,
   buildAudience, previewAudience, generateDraft, providerReadiness, countOpenSlots,
@@ -15,6 +16,7 @@ import {
   campaignApprovalContentHash, campaignChannelBlockReason, effectiveCampaignQuietHours,
   campaignDestinationFenceKey, campaignDestinationHash,
   marketingSmsComplianceReason, normalizeMarketingSmsTemplate,
+  providerModeFor,
   isValidE164, setCampaignLockTimeout, toE164,
   type AudienceType, type CommChannel, type CampaignType,
 } from '../../lib/campaigns';
@@ -90,7 +92,18 @@ const AUDIENCE_FEATURE: Record<AudienceType, string> = {
   insurance_update_request: 'insurance_eligibility', appointment_request_followup: 'ai_receptionist',
 };
 
-function mapCampaign(c: Campaign) {
+const CAMPAIGN_WRITE_ROLES = new Set<UserRole>(['OWNER', 'ADMIN', 'MANAGER', 'BILLING', 'FRONT_DESK']);
+const CAMPAIGN_AUTHORIZE_ROLES = new Set<UserRole>(['OWNER', 'ADMIN', 'MANAGER', 'BILLING']);
+
+function campaignPermissions(role: UserRole) {
+  return {
+    canCreateCampaign: CAMPAIGN_WRITE_ROLES.has(role),
+    canEditDrafts: CAMPAIGN_WRITE_ROLES.has(role),
+    canAuthorizeCampaigns: CAMPAIGN_AUTHORIZE_ROLES.has(role),
+  };
+}
+
+function mapCampaign(c: Campaign, role: UserRole) {
   return {
     id: c.id, name: c.name, campaignType: c.campaignType, audienceType: c.audienceType,
     channel: c.campaignChannel, status: c.status, requiresApproval: c.requiresApproval,
@@ -100,20 +113,23 @@ function mapCampaign(c: Campaign) {
     scheduledAt: c.scheduledAt?.toISOString() ?? null, messageSubject: c.messageSubject,
     messageTemplate: c.messageTemplate, draftSource: c.draftSource, audienceSize: c.audienceSize,
     createdAt: c.createdAt.toISOString(),
-    allowedActions: campaignActions(c),
+    allowedActions: campaignActions(c, role),
     deepLinkTarget: `campaign/${c.id}`,
     requiresApprovalPending: c.requiresApproval && !c.approvedByUserId,
   };
 }
 
-function campaignActions(c: Campaign): string[] {
+function campaignActions(c: Campaign, role: UserRole): string[] {
   const a: string[] = [];
-  if (c.status === 'APPROVAL_REQUIRED') a.push('edit', 'generate_draft', 'approve');
-  if (c.status === 'DRAFT') a.push('edit', 'generate_draft');
-  if (c.status === 'SCHEDULED') a.push('launch');
-  if (c.status === 'ACTIVE') a.push('pause');
-  if (c.status === 'PAUSED') a.push('launch');
-  if (!['COMPLETED', 'CANCELLED', 'FAILED'].includes(c.status)) a.push('cancel');
+  if (CAMPAIGN_WRITE_ROLES.has(role) && ['DRAFT', 'APPROVAL_REQUIRED'].includes(c.status)) {
+    a.push('edit', 'generate_draft');
+  }
+  if (CAMPAIGN_AUTHORIZE_ROLES.has(role)) {
+    if (c.status === 'APPROVAL_REQUIRED') a.push('approve');
+    if (['SCHEDULED', 'PAUSED'].includes(c.status)) a.push('launch');
+    if (c.status === 'ACTIVE') a.push('pause');
+    if (['DRAFT', 'APPROVAL_REQUIRED', 'SCHEDULED', 'ACTIVE', 'PAUSED', 'FAILED'].includes(c.status)) a.push('cancel');
+  }
   return a;
 }
 
@@ -121,7 +137,10 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   app.addHook('preHandler', campaignFeature);
 
   // ----- Communications provider readiness (truthful; no secret values) ---
-  app.get('/provider-status', async () => providerReadiness());
+  app.get('/provider-status', async request => ({
+    ...providerReadiness(),
+    permissions: campaignPermissions(request.auth.role),
+  }));
 
   // Explicit provider-account + inbound-destination ownership. These mappings
   // are the only tenant authority accepted by the public inbound webhook.
@@ -190,7 +209,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   // ----- Campaigns CRUD ---------------------------------------------------
   app.get('/campaigns', async request => {
     const rows = await db.campaign.findMany({ where: { tenantId: request.auth.tenantId, campaignType: { not: null } }, orderBy: { createdAt: 'desc' }, take: 100 });
-    return rows.map(mapCampaign);
+    return rows.map(row => mapCampaign(row, request.auth.role));
   });
 
   app.get('/campaigns/:id', async request => {
@@ -198,7 +217,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     const c = await db.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!c) throw app.httpErrors.notFound('Campaign not found');
     const deliveries = await db.campaignDelivery.groupBy({ by: ['status'], where: { tenantId: request.auth.tenantId, campaignId: id }, _count: true });
-    return { ...mapCampaign(c), deliveryCounts: Object.fromEntries(deliveries.map(d => [d.status, d._count])) };
+    return { ...mapCampaign(c, request.auth.role), deliveryCounts: Object.fromEntries(deliveries.map(d => [d.status, d._count])) };
   });
 
   app.post('/campaigns', { preHandler: writeRoles }, async (request, reply) => {
@@ -232,7 +251,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       return created;
     });
     await emitBusinessEvent(request.auth.tenantId, { eventType: 'campaign.created', entityType: 'campaign', entityId: row.id, sourceModule: 'crm', payload: { campaignType: input.campaignType } }).catch(() => {});
-    return reply.code(201).send(mapCampaign(row));
+    return reply.code(201).send(mapCampaign(row, request.auth.role));
   });
 
   app.patch('/campaigns/:id', { preHandler: writeRoles }, async request => {
@@ -276,7 +295,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       } });
       return updated;
     });
-    return mapCampaign(row);
+    return mapCampaign(row, request.auth.role);
   });
 
   // ----- Rule-based draft generation (requires approval before launch) ----
@@ -362,7 +381,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       return approved;
     });
     await emitBusinessEvent(request.auth.tenantId, { eventType: 'campaign.approved', entityType: 'campaign', entityId: id, sourceModule: 'crm', payload: {} }).catch(() => {});
-    return mapCampaign(row);
+    return mapCampaign(row, request.auth.role);
   });
 
   // ----- Launch (build audience → idempotent deliveries) ------------------
@@ -426,7 +445,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     return reply.send({
       campaignId: id, status: finalCampaign.status, setupRequired: false,
       summary: { total: result.total, sent: result.sent, suppressed: result.suppressed, skipped: result.skipped, setupRequired: result.setupRequired, pending: result.pending, failed: result.failed },
-      provider: { channel: result.channel, configured: result.provider.configured, setupRequired: result.provider.setupRequired, missing: result.provider.missing, mode: result.provider.mock ? 'mock_dev' : result.provider.configured ? 'configured_pending_provider' : 'unconfigured' },
+      provider: { channel: result.channel, configured: result.provider.configured, setupRequired: result.provider.setupRequired, missing: result.provider.missing, mode: providerModeFor(result.channel) },
       deepLinkTarget: `campaign/${id}`,
     });
   });
@@ -447,7 +466,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       } });
       return paused;
     });
-    return mapCampaign(row);
+    return mapCampaign(row, request.auth.role);
   });
 
   app.post('/campaigns/:id/cancel', { preHandler: launchRoles }, async request => {
@@ -468,7 +487,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       } });
       return cancelled;
     });
-    return mapCampaign(row);
+    return mapCampaign(row, request.auth.role);
   });
 
   // ----- Delete an evidence-free draft only -------------------------------

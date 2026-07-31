@@ -14,6 +14,7 @@ import type { Campaign, ProviderReadiness } from '../../src/lib/crm';
 afterEach(() => {
   cleanup();
   apiMock.mockReset();
+  vi.restoreAllMocks();
 });
 
 const readiness = (ready = true): ProviderReadiness => ({
@@ -29,6 +30,7 @@ const readiness = (ready = true): ProviderReadiness => ({
   unsupportedChannels: ready ? ['email', 'voice', 'whatsapp'] : ['sms', 'email', 'voice', 'whatsapp'],
   schedulerEnforced: true,
   liveSendingSupported: ready,
+  permissions: { canCreateCampaign: true, canEditDrafts: true, canAuthorizeCampaigns: true },
 });
 
 const campaign = (overrides: Partial<Campaign> = {}): Campaign => ({
@@ -128,6 +130,7 @@ describe('governed Campaigner frontend', () => {
   });
 
   it('uses allowedActions and requires a current approval before the separate launch call', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     let current = campaign();
     apiMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === '/v1/crm/provider-status') return readiness();
@@ -169,6 +172,7 @@ describe('governed Campaigner frontend', () => {
     expect(screen.getByText(/not delivery or conversion estimates/i)).toBeTruthy();
     expect(apiMock).toHaveBeenCalledWith('/v1/crm/campaigns/campaign-1/approve', { method: 'POST' });
     expect(apiMock).toHaveBeenCalledWith('/v1/crm/campaigns/campaign-1/launch', { method: 'POST', body: JSON.stringify({}) });
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/August outreach[\s\S]*Audience preview: 4 candidates; 2 eligible; 1 suppressed; 1 missing contact[\s\S]*Approved revision: 2[\s\S]*Provider mode: live_supported/);
   });
 
   it('blocks launch when provider setup is required even when the server advertises launch as an allowed action', async () => {
@@ -234,6 +238,7 @@ describe('governed Campaigner frontend', () => {
   });
 
   it('fails closed and restores pending state when provider readiness changes during launch', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const scheduled = campaign({ status: 'SCHEDULED', approvedRevision: 2, approvalCurrent: true, allowedActions: ['launch', 'cancel'] });
     let providerReady = true;
     apiMock.mockImplementation(async (url: string) => {
@@ -258,6 +263,92 @@ describe('governed Campaigner frontend', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: 'Launch SMS campaign' }) as HTMLButtonElement).disabled).toBe(true));
     expect(screen.getByText(/Launch blocked: SMS setup required/i)).toBeTruthy();
     expect(screen.queryByText('Launch receipt')).toBeNull();
+  });
+
+  it('binds preview evidence to the selected campaign and never renders a prior campaign sample during failure', async () => {
+    const first = campaign({ id: 'campaign-1', name: 'First campaign' });
+    const second = campaign({ id: 'campaign-2', name: 'Second campaign', audienceType: 'review_request' });
+    apiMock.mockImplementation(async (url: string) => {
+      if (url === '/v1/crm/campaigns') return [first, second];
+      if (url === '/v1/crm/provider-status') return readiness();
+      if (url === '/v1/crm/campaigns/campaign-1') return first;
+      if (url === '/v1/crm/campaigns/campaign-2') return second;
+      if (url === '/v1/crm/audiences/inactive_patients/preview?channel=sms') return audience;
+      if (url === '/v1/crm/audiences/review_request/preview?channel=sms') throw new Error('Second preview unavailable');
+      throw new Error(`unexpected request ${url}`);
+    });
+
+    renderPage();
+    await screen.findByText('First campaign');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Review campaign' })[0]);
+    expect(await screen.findByText('Eligible recipient 1 · +1******0199')).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Review campaign' })[1]);
+    expect(screen.queryByText('Eligible recipient 1 · +1******0199')).toBeNull();
+    expect((await screen.findByRole('alert')).textContent).toContain('Second preview unavailable');
+    expect(screen.queryByText('Eligible recipient 1 · +1******0199')).toBeNull();
+    expect(screen.getByText(/Audience evidence is unavailable until a governed preview succeeds/i)).toBeTruthy();
+  });
+
+  it('uses server creation capability and keeps read-only roles fail-closed', async () => {
+    const readOnly = { ...readiness(), permissions: { canCreateCampaign: false, canEditDrafts: false, canAuthorizeCampaigns: false } };
+    apiMock.mockImplementation(async (url: string) => {
+      if (url === '/v1/crm/campaigns') return [];
+      if (url === '/v1/crm/provider-status') return readOnly;
+      throw new Error(`unexpected request ${url}`);
+    });
+
+    renderPage();
+    expect(await screen.findByText(/read-only campaign access/i)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Create and generate draft' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Create and generate draft' }));
+    expect(apiMock.mock.calls.some(([url, init]) => url === '/v1/crm/campaigns' && init?.method === 'POST')).toBe(false);
+  });
+
+  it('requires confirmation for FAILED cancellation, honors rejection, and executes only after acceptance', async () => {
+    let current = campaign({ status: 'FAILED', allowedActions: ['cancel'] });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    apiMock.mockImplementation(async (url: string) => {
+      if (url === '/v1/crm/campaigns') return [current];
+      if (url === '/v1/crm/provider-status') return readiness();
+      if (url === '/v1/crm/campaigns/campaign-1') return current;
+      if (url.includes('/audiences/')) return audience;
+      if (url === '/v1/crm/campaigns/campaign-1/cancel') {
+        current = campaign({ status: 'CANCELLED', allowedActions: [] });
+        return current;
+      }
+      throw new Error(`unexpected request ${url}`);
+    });
+
+    renderPage();
+    await screen.findByText('August outreach');
+    fireEvent.click(screen.getByRole('button', { name: 'Review campaign' }));
+    const cancel = await screen.findByRole('button', { name: 'Cancel campaign' });
+    fireEvent.click(cancel);
+    expect(apiMock.mock.calls.some(([url]) => String(url).endsWith('/cancel'))).toBe(false);
+    expect((cancel as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(cancel);
+    await waitFor(() => expect(apiMock.mock.calls.some(([url]) => String(url).endsWith('/cancel'))).toBe(true));
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/Cancel campaign “August outreach”[\s\S]*Audience preview: 4 candidates; 2 eligible; 1 suppressed; 1 missing contact[\s\S]*Approved revision: none[\s\S]*Provider mode: live_supported[\s\S]*terminal/);
+    expect(await screen.findByText(/Campaign cancel completed/i)).toBeTruthy();
+  });
+
+  it('provides semantic keyboard radios with a visible focus-within treatment', async () => {
+    apiMock.mockImplementation(async (url: string) => {
+      if (url === '/v1/crm/campaigns') return [];
+      if (url === '/v1/crm/provider-status') return readiness();
+      throw new Error(`unexpected request ${url}`);
+    });
+    renderPage();
+    await screen.findByText('No campaigns match this server-backed filter.');
+    const reviewGoal = screen.getByRole('radio', { name: /Request a review/i });
+    reviewGoal.focus();
+    expect(document.activeElement).toBe(reviewGoal);
+    expect(reviewGoal.closest('label')?.className).toContain('focus-within:ring-2');
+    fireEvent.keyDown(reviewGoal, { key: ' ', code: 'Space' });
+    fireEvent.click(reviewGoal);
+    expect((reviewGoal as HTMLInputElement).checked).toBe(true);
   });
 
   it('contains no legacy campaign endpoint, direct status patch, or fabricated legacy KPI literals', () => {
