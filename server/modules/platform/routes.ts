@@ -11,6 +11,7 @@ import { env } from '../../config/env';
 import { encryptSecret, decryptSecret } from '../../lib/security';
 import { runWithPlatformDatabaseRequest } from '../../lib/platformContextStore';
 import { validateIanaTimezone } from '../../lib/scheduling';
+import { stopTenantOutboundEmergency } from '../../lib/receptionist/outboundEmergencyStop';
 
 const timezoneInput = z.string().trim().min(1).max(80).refine(value => {
   try { validateIanaTimezone(value); return true; } catch { return false; }
@@ -535,11 +536,35 @@ export const platformRoutes: FastifyPluginAsync = async app => {
   app.post('/tenants/:tenantId/ai-usage/kill-switch', { preHandler: tenantManage }, async request => {
     const { tenantId } = z.object({ tenantId: uuid }).parse(request.params);
     const body = z.object({ on: z.boolean(), reason: reasonSchema }).parse(request.body);
+    if (body.on) {
+      if (!request.platformUser || request.platformUser.legacy) {
+        return app.httpErrors.forbidden('A named platform operator session is required for emergency provider cancellation.');
+      }
+      const activeCancellation = await stopTenantOutboundEmergency({
+        tenantId,
+        reason: body.reason,
+        actor: {
+          id: request.platformUser.id,
+          role: 'PLATFORM',
+          requestId: request.id,
+        },
+        source: 'platform',
+        ipAddress: request.ip,
+        userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined,
+      });
+      // The tenant safety state is committed before provider I/O. The separate
+      // platform audit is nevertheless mandatory: a privileged control-plane
+      // action is never acknowledged without its platform-plane receipt.
+      await platformAuditEvent(request, 'ai.kill_switch.enabled', {
+        type: 'tenant', id: tenantId, tenantId,
+      }, { reason: body.reason, activeCancellation });
+      return { killSwitch: true, activeCancellation };
+    }
     const a = await runPlatformAuditedMutation(request, {
-      action: body.on ? 'ai.kill_switch.enabled' : 'ai.kill_switch.disabled', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { reason: body.reason },
+      action: 'ai.kill_switch.disabled', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { reason: body.reason },
     }, async tx => {
       await ensureAiUsage(tenantId, tx);
-      return tx.tenantAiUsage.update({ where: { tenantId }, data: { killSwitch: body.on, killSwitchReason: body.on ? body.reason : null } });
+      return tx.tenantAiUsage.update({ where: { tenantId }, data: { killSwitch: false, killSwitchReason: null } });
     });
     return { killSwitch: a.killSwitch };
   });

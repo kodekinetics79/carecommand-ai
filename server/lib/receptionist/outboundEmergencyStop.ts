@@ -1,0 +1,205 @@
+import type { Prisma } from '../../generated/prisma/client';
+import { stopPhoneCall } from '../retell';
+import { runWithTrustedTenantContext } from '../tenantContext';
+
+const STOP_SIGNAL = 'receptionist_outbound_stop_unconfirmed_after_acceptance';
+
+export type OutboundEmergencyStopResult = {
+  activeCalls: number;
+  requested: number;
+  confirmed: number;
+  failed: number;
+  unconfirmed: number;
+  unboundIntentsQuarantined: number;
+  reconciliationRequired: number;
+  signalRecorded: number;
+  reviewRecorded: number;
+  auditRecorded: boolean;
+  businessEventRecorded: boolean;
+};
+
+type EmergencyStopInput = {
+  tenantId: string;
+  reason: string;
+  actor: { id: string; role: string; requestId?: string };
+  source: 'tenant' | 'platform';
+  ipAddress?: string;
+  userAgent?: string;
+};
+
+async function tenantTx<T>(input: EmergencyStopInput, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  return runWithTrustedTenantContext({
+    tenantId: input.tenantId,
+    actorId: input.actor.id,
+    actorRole: input.actor.role,
+    source: 'platform',
+    requestId: input.actor.requestId,
+  }, work);
+}
+
+/**
+ * Fail-safe emergency stop used by privileged non-tenant control planes.
+ *
+ * Bound calls are first moved to a durable non-active quarantine while the
+ * canonical dispatch lock is held. That prevents a concurrent stop request or
+ * launch from issuing a duplicate provider mutation. Provider confirmation can
+ * then strengthen ESCALATED to FAILED; uncertainty never reopens the call.
+ */
+export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Promise<OutboundEmergencyStopResult> {
+  const snapshot = await tenantTx(input, async tx => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-outbound-dispatch:${input.tenantId}`}::text, 0))::text AS locked`;
+    await tx.tenantAiUsage.upsert({
+      where: { tenantId: input.tenantId },
+      update: { killSwitch: true, killSwitchReason: input.reason },
+      create: { tenantId: input.tenantId, killSwitch: true, killSwitchReason: input.reason },
+    });
+    const activeCalls = await tx.receptionistCallLog.findMany({
+      where: { tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null },
+      select: { id: true, retellCallId: true, targetId: true, outboundCampaignId: true },
+    });
+    const stoppedAt = new Date();
+    for (const call of activeCalls) {
+      await tx.receptionistCallLog.updateMany({
+        where: { id: call.id, tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null },
+        data: { outcome: 'ESCALATED', endedAt: stoppedAt },
+      });
+      if (call.targetId && call.outboundCampaignId) {
+        await tx.receptionistCallTarget.updateMany({
+          where: { id: call.targetId, tenantId: input.tenantId, campaignId: call.outboundCampaignId, status: 'CALLING' },
+          data: { status: 'FAILED', lastOutcome: 'RECONCILIATION_REQUIRED', lastCallLogId: call.id },
+        });
+      }
+    }
+    return {
+      activeCalls: activeCalls.length,
+      bound: activeCalls.filter((call): call is typeof call & { retellCallId: string } => Boolean(call.retellCallId)),
+      unboundIntentsQuarantined: activeCalls.filter(call => !call.retellCallId).length,
+    };
+  });
+
+  const providerResults = await Promise.all(snapshot.bound.map(async call => ({
+    call,
+    result: await stopPhoneCall(call.retellCallId),
+  })));
+  const confirmed = providerResults.filter(row => row.result.ok && row.result.applied);
+  const failed = providerResults.filter(row => !row.result.ok);
+  const unconfirmed = providerResults.filter(row => row.result.ok && !row.result.applied);
+  const uncertain = [...failed, ...unconfirmed];
+
+  if (confirmed.length > 0) {
+    await tenantTx(input, async tx => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-outbound-dispatch:${input.tenantId}`}::text, 0))::text AS locked`;
+      for (const row of confirmed) {
+        await tx.receptionistCallLog.updateMany({
+          where: { id: row.call.id, tenantId: input.tenantId, outcome: 'ESCALATED' },
+          data: { outcome: 'FAILED' },
+        });
+        if (row.call.targetId && row.call.outboundCampaignId) {
+          await tx.receptionistCallTarget.updateMany({
+            where: { id: row.call.targetId, tenantId: input.tenantId, campaignId: row.call.outboundCampaignId, lastCallLogId: row.call.id },
+            data: { status: 'FAILED', lastOutcome: 'OUTBOUND_STOPPED' },
+          });
+        }
+      }
+    });
+  }
+
+  let signalRecorded = 0;
+  let reviewRecorded = 0;
+  for (const row of uncertain) {
+    try {
+      await tenantTx(input, tx => tx.operationalSignal.upsert({
+        where: { tenantId_signalType_entityType_entityId: {
+          tenantId: input.tenantId, signalType: STOP_SIGNAL,
+          entityType: 'receptionistCallLog', entityId: row.call.id,
+        } },
+        update: {
+          severity: 'critical', score: 100, status: 'open',
+          reason: 'Provider cancellation could not be confirmed after the outbound kill switch was activated.',
+        },
+        create: {
+          tenantId: input.tenantId, signalType: STOP_SIGNAL,
+          entityType: 'receptionistCallLog', entityId: row.call.id,
+          severity: 'critical', score: 100,
+          reason: 'Provider cancellation could not be confirmed after the outbound kill switch was activated.',
+        },
+      }));
+      signalRecorded += 1;
+    } catch {
+      // Primary ESCALATED/non-dialable state was committed before provider IO.
+    }
+    try {
+      await tenantTx(input, tx => tx.staffTask.create({ data: {
+        tenantId: input.tenantId,
+        title: 'Urgent: reconcile outbound call after unconfirmed stop',
+        priority: 'CRITICAL',
+        metadata: {
+          workflow: 'receptionist_outbound_stop_reconciliation',
+          callLogId: row.call.id,
+          providerCallId: row.call.retellCallId,
+          providerStopApplied: false,
+          providerStopError: row.result.ok ? 'provider_stop_unconfirmed' : row.result.error,
+          source: input.source,
+        },
+      } }));
+      reviewRecorded += 1;
+    } catch {
+      // Primary ESCALATED/non-dialable state was committed before provider IO.
+    }
+  }
+
+  const metadata: Prisma.InputJsonObject = {
+    source: input.source,
+    reason: input.reason,
+    activeCalls: snapshot.activeCalls,
+    requested: snapshot.bound.length,
+    confirmed: confirmed.length,
+    failed: failed.length,
+    unconfirmed: unconfirmed.length,
+    unboundIntentsQuarantined: snapshot.unboundIntentsQuarantined,
+    reconciliationRequired: uncertain.length,
+    signalRecorded,
+    reviewRecorded,
+  };
+  let auditRecorded = false;
+  try {
+    await tenantTx(input, tx => tx.auditEvent.create({ data: {
+      tenantId: input.tenantId,
+      actorUserId: input.actor.role === 'PLATFORM' ? undefined : input.actor.id,
+      action: 'receptionist.outbound.emergencyStopped',
+      resource: 'tenantAiUsage', resourceId: input.tenantId,
+      requestId: input.actor.requestId,
+      ipAddress: input.ipAddress, userAgent: input.userAgent,
+      metadata,
+    } }));
+    auditRecorded = true;
+  } catch {
+    // Platform-plane audit remains mandatory at the caller.
+  }
+  let businessEventRecorded = false;
+  try {
+    await tenantTx(input, tx => tx.businessEvent.create({ data: {
+      tenantId: input.tenantId,
+      eventType: 'receptionist.outbound.emergency_stopped',
+      entityType: 'TenantAiUsage', entityId: input.tenantId,
+      sourceModule: 'receptionist', payload: metadata,
+    } }));
+    businessEventRecorded = true;
+  } catch {
+    // The safety state is authoritative even if analytics evidence is degraded.
+  }
+
+  return {
+    activeCalls: snapshot.activeCalls,
+    requested: snapshot.bound.length,
+    confirmed: confirmed.length,
+    failed: failed.length,
+    unconfirmed: unconfirmed.length,
+    unboundIntentsQuarantined: snapshot.unboundIntentsQuarantined,
+    reconciliationRequired: uncertain.length,
+    signalRecorded,
+    reviewRecorded,
+    auditRecorded,
+    businessEventRecorded,
+  };
+}
