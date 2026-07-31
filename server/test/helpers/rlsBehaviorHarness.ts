@@ -64,6 +64,7 @@ const APPEND_ONLY = new Set([
   'ReceptionistOutboundProviderIntent',
   'CampaignConsentEvidenceEvent',
   'CampaignInboundEvent',
+  'CampaignLegacyIntegrityEvent',
 ]);
 const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
 const MUTABLE_NO_DELETE = new Set([

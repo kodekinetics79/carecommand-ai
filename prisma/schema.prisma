@@ -200,6 +200,7 @@ model Tenant {
   campaignDestinationSuppressions     CampaignDestinationSuppression[]
   campaignProviderIntents             CampaignProviderIntent[]
   campaignConsentEvidenceEvents       CampaignConsentEvidenceEvent[]
+  campaignLegacyIntegrityEvents       CampaignLegacyIntegrityEvent[]
   intakePackets                       PatientIntakePacket[]
   intakeSections                      PatientIntakeSection[]
   intakeDocuments                     PatientIntakeDocument[]
@@ -367,6 +368,7 @@ model Patient {
   campaignSuppressions  CampaignSuppression[]
   campaignDeliveries   CampaignDelivery[]
   campaignConsentEvidenceEvents CampaignConsentEvidenceEvent[]
+  campaignProviderIntents CampaignProviderIntent[]
   intakePackets         PatientIntakePacket[]
   patientConsentRecords PatientConsentRecord[]
   notificationEvents    NotificationEvent[]
@@ -526,6 +528,7 @@ model Lead {
   campaignSuppressions  CampaignSuppression[]
   campaignDeliveries   CampaignDelivery[]
   campaignConsentEvidenceEvents CampaignConsentEvidenceEvent[]
+  campaignProviderIntents CampaignProviderIntent[]
 
   @@unique([tenantId, id])
   @@index([tenantId, stage, createdAt])
@@ -2659,7 +2662,6 @@ model CommunicationConsent {
   patient    Patient?  @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Cascade, map: "CommunicationConsent_patientId_fkey")
   lead       Lead?     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade, map: "CommunicationConsent_leadId_fkey")
 
-  @@unique([tenantId, patientId, leadId, channel])
   @@index([tenantId, channel, status])
 }
 
@@ -2693,6 +2695,7 @@ model CampaignDelivery {
   providerMessageId String?
   idempotencyKey    String?
   destinationHash   String?
+  contentHash       String?
   failureReason     String?
   sentAt            DateTime?
   createdAt         DateTime  @default(now())
@@ -2703,7 +2706,6 @@ model CampaignDelivery {
   lead              Lead?     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict, map: "CampaignDelivery_leadId_fkey")
   providerIntents   CampaignProviderIntent[]
 
-  @@unique([campaignId, patientId, leadId, channel])
   @@unique([tenantId, id])
   @@index([tenantId, status, createdAt])
   @@index([tenantId, channel, destinationHash, status])
@@ -2782,6 +2784,8 @@ model CampaignProviderIntent {
   id                 String    @id @default(uuid()) @db.Uuid
   tenantId           String    @db.Uuid
   campaignDeliveryId String?   @db.Uuid
+  patientId          String?   @db.Uuid
+  leadId             String?   @db.Uuid
   channel            String
   destinationHash    String
   purpose            String
@@ -2798,6 +2802,8 @@ model CampaignProviderIntent {
   updatedAt          DateTime  @updatedAt
   tenant             Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   campaignDelivery   CampaignDelivery? @relation(fields: [tenantId, campaignDeliveryId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_campaignDeliveryId_fkey")
+  patient            Patient? @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_patient_scope_fkey")
+  lead               Lead? @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_lead_scope_fkey")
 
   @@unique([tenantId, idempotencyKey])
   @@index([tenantId, channel, destinationHash, state], map: "CampaignProviderIntent_tenantId_channel_destinationHash_state_i")
@@ -2830,6 +2836,21 @@ model CampaignConsentEvidenceEvent {
   @@unique([tenantId, id])
   @@index([tenantId, patientId, channel, purpose, occurredAt(sort: Desc)], map: "CampaignConsentEvidenceEvent_patient_lookup_idx")
   @@index([tenantId, leadId, channel, purpose, occurredAt(sort: Desc)], map: "CampaignConsentEvidenceEvent_lead_lookup_idx")
+}
+
+model CampaignLegacyIntegrityEvent {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  resourceType String
+  resourceId   String   @db.Uuid
+  issueCode    String
+  evidenceHash String
+  observedAt   DateTime @default(now())
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "CampaignLegacyIntegrityEvent_tenant_fkey")
+
+  @@unique([resourceType, resourceId, issueCode], map: "CampaignLegacyIntegrityEvent_resource_issue_key")
+  @@unique([tenantId, id])
+  @@index([tenantId, issueCode, observedAt(sort: Desc)], map: "CampaignLegacyIntegrityEvent_tenant_issue_idx")
 }
 
 // ===========================================================================

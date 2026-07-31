@@ -1,6 +1,6 @@
 import 'dotenv/config';
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -12,9 +12,9 @@ import type { AddressInfo } from 'node:net';
 // (tenant context is set either way).
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { env } = await import('../config/env');
-const { sendMessage: sendMessageUnscoped } = await import('../lib/commsProvider');
+const { sendMessage: sendMessageUnscoped, setCampaignProviderBoundaryTestHookForTests } = await import('../lib/commsProvider');
 const { dispatchCampaign: dispatchCampaignUnscoped } = await import('../lib/campaignDispatch');
-const { isDestinationOptedOut: isDestinationOptedOutUnscoped, generateDraft, campaignApprovalContentHash } = await import('../lib/campaigns');
+const { isDestinationOptedOut: isDestinationOptedOutUnscoped, generateDraft, campaignApprovalContentHash, channelStatus } = await import('../lib/campaigns');
 const { runInTenantContext, runWithJobTenantContext } = await import('../lib/tenantContext');
 
 type SendArgs = Parameters<typeof sendMessageUnscoped>;
@@ -49,6 +49,8 @@ const originalEnv = {
   TWILIO_FROM_NUMBER: env.TWILIO_FROM_NUMBER,
   TWILIO_BASE_URL: env.TWILIO_BASE_URL,
   EMAIL_HTTP_API_URL: env.EMAIL_HTTP_API_URL,
+  EMAIL_HTTP_API_KEY: env.EMAIL_HTTP_API_KEY,
+  EMAIL_FROM_ADDRESS: env.EMAIL_FROM_ADDRESS,
 };
 
 function setMockCreds() {
@@ -87,7 +89,7 @@ async function makeInactivePatient(tenantId: string, branchId: string, opts: { p
     }, select: { id: true, phone: true, email: true } });
     await tx.campaignConsentEvidenceEvent.create({ data: {
       tenantId, patientId: patient.id, channel: 'sms', purpose: 'MARKETING', granted: true,
-      policyVersion: 'test-v1', disclosureTextHash: 'b'.repeat(64), evidenceReference: `synthetic-${patient.id}`,
+      policyVersion: 'test-v1', disclosureTextHash: 'b'.repeat(64), evidenceReference: `record:${patient.id}`,
       captureMethod: 'written', source: 'patient_written', jurisdiction: 'US-NY',
     } });
     await tx.communicationConsent.create({ data: {
@@ -130,6 +132,7 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
+  setCampaignProviderBoundaryTestHookForTests(null);
   Object.assign(env as typeof env, originalEnv);
   for (const id of tenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await new Promise<void>(resolve => twilioStub?.close(() => resolve()));
@@ -141,6 +144,28 @@ afterAll(async () => {
 //    abstraction (dev mock + a local Twilio stub on an ephemeral port).
 // ===========================================================================
 describe('commsProvider.sendMessage — truthful delivery', () => {
+  it('rejects operations WhatsApp before provider I/O or durable intent creation', async () => {
+    const t = await makeTenant();
+    setLiveCreds();
+    const beforeHits = stubHits;
+    const beforeIntents = await db.campaignProviderIntent.count({ where: { tenantId: t.id } });
+    const result = await sendMessage('whatsapp', '+15551234567', 'S', 'B', `wa-${randomUUID()}`, { tenantId: t.id });
+    expect(result).toMatchObject({ status: 'failed', failureReason: 'campaign_whatsapp_requires_template_addressing_and_opt_out_contract' });
+    expect(stubHits).toBe(beforeHits);
+    expect(await db.campaignProviderIntent.count({ where: { tenantId: t.id } })).toBe(beforeIntents);
+  });
+
+  it('reports every partial governed-email configuration truthfully', () => {
+    Object.assign(env, { NODE_ENV: 'development', EMAIL_HTTP_API_URL: undefined, EMAIL_HTTP_API_KEY: undefined, EMAIL_FROM_ADDRESS: undefined });
+    expect(channelStatus('email')).toMatchObject({ provider: 'email_http', configured: false, setupRequired: true });
+    Object.assign(env, { EMAIL_HTTP_API_URL: 'http://127.0.0.1:19001', EMAIL_HTTP_API_KEY: 'mock_1234567890123456' });
+    expect(channelStatus('email').missing).toContain('EMAIL_FROM_ADDRESS');
+    Object.assign(env, { EMAIL_FROM_ADDRESS: 'clinic@example.com' });
+    expect(channelStatus('email')).toMatchObject({ provider: 'email_http', configured: true, setupRequired: false, mock: true });
+    Object.assign(env, { EMAIL_HTTP_API_KEY: 'short' });
+    expect(channelStatus('email').missing).toContain('EMAIL_HTTP_API_KEY');
+  });
+
   it('dev mock returns mock_dev with a deterministic id that is stable across a retry', async () => {
     const t = await makeTenant();
     setMockCreds();
@@ -153,26 +178,44 @@ describe('commsProvider.sendMessage — truthful delivery', () => {
     expect(first.providerMessageId).toMatch(/^mock_/);
   });
 
-  it('live provider success ({sid}) → sent with providerMessageId', async () => {
+  it('live provider acceptance ({sid}) remains pending until a signed delivery callback', async () => {
     const t = await makeTenant();
     setLiveCreds();
     stubResponder = () => ({ code: 201, body: { sid: 'SM_success_123' } });
     const before = stubHits;
     const res = await sendMessage('sms', '+15551230000', 'S', 'B', `k-${randomUUID()}`, { tenantId: t.id });
     expect(stubHits).toBe(before + 1);
-    expect(res.status).toBe('sent');
+    expect(res.status).toBe('pending');
     expect(res.mode).toBe('live');
     expect(res.providerMessageId).toBe('SM_success_123');
   });
 
-  it('live provider 4xx → failed with the provider failureReason', async () => {
+  it('live provider 4xx maps raw errors and captures logs without provider text or destination leakage', async () => {
     const t = await makeTenant();
     setLiveCreds();
-    stubResponder = () => ({ code: 400, body: { message: 'The To number is not a valid phone number' } });
-    const res = await sendMessage('sms', '+15551230001', 'S', 'B', `k-${randomUUID()}`, { tenantId: t.id });
+    const rawProviderCanary = 'RAW_PROVIDER_ERROR_DO_NOT_PERSIST_OR_LOG';
+    const destination = '+15551230001';
+    stubResponder = () => ({ code: 400, body: { message: `${rawProviderCanary}: ${destination}` } });
+    const key = `k-${randomUUID()}`;
+    const capturedLogs: string[] = [];
+    const logSpies = (['error', 'warn', 'info', 'log'] as const).map(level =>
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+        capturedLogs.push(args.map(value => String(value)).join(' '));
+      }));
+    let res: Awaited<ReturnType<typeof sendMessage>>;
+    try {
+      res = await sendMessage('sms', destination, 'S', 'B', key, { tenantId: t.id });
+    } finally {
+      for (const spy of logSpies) spy.mockRestore();
+    }
     expect(res.ok).toBe(false);
     expect(res.status).toBe('failed');
-    expect(res.failureReason).toBe('The To number is not a valid phone number');
+    expect(res.failureReason).toBe('twilio_http_400');
+    const stored = await db.campaignProviderIntent.findUniqueOrThrow({ where: { tenantId_idempotencyKey: { tenantId: t.id, idempotencyKey: key } } });
+    const observable = JSON.stringify({ response: res, stored, capturedLogs });
+    expect(observable).not.toContain(rawProviderCanary);
+    expect(observable).not.toContain(destination);
+    expect(JSON.stringify(stored)).not.toContain(destination);
   });
 
   it('live provider 5xx → failed (truthful, never "sent")', async () => {
@@ -181,7 +224,7 @@ describe('commsProvider.sendMessage — truthful delivery', () => {
     stubResponder = () => ({ code: 500, body: {} });
     const res = await sendMessage('sms', '+15551230002', 'S', 'B', `k-${randomUUID()}`, { tenantId: t.id });
     expect(res.status).toBe('failed');
-    expect(res.failureReason).toBe('twilio_error_500');
+    expect(res.failureReason).toBe('twilio_http_500');
   });
 
   it('malformed destination is rejected by the E.164 gate BEFORE any provider call', async () => {
@@ -218,6 +261,51 @@ describe('commsProvider.sendMessage — truthful delivery', () => {
     const conflict = await sendMessage('sms', '+15551239991', 'S', 'changed body', key, { tenantId: t.id });
     expect(conflict.failureReason).toBe('idempotency_conflict');
     expect(stubHits).toBe(before + 1);
+  });
+
+  it('rejects every durable provider-intent binding mismatch as an idempotency conflict with zero provider I/O', async () => {
+    const t = await makeTenant();
+    setMockCreds();
+    Object.assign(env, {
+      EMAIL_HTTP_API_URL: 'http://127.0.0.1:19001',
+      EMAIL_HTTP_API_KEY: 'mock_1234567890123456',
+      EMAIL_FROM_ADDRESS: 'clinic@example.com',
+    });
+    const key = `binding-${randomUUID()}`;
+    const baseline = await sendMessage('sms', '+15551239992', 'Subject', 'same body', key, {
+      tenantId: t.id, purpose: 'care_operations',
+    });
+    expect(baseline.status).toBe('sent');
+    const mismatches: Array<{
+      field: string;
+      channel: 'sms' | 'email';
+      destination: string;
+      subject: string;
+      body: string;
+      context: Parameters<typeof sendMessage>[5];
+    }> = [
+      { field: 'channel', channel: 'email', destination: '+15551239992', subject: 'Subject', body: 'same body', context: { tenantId: t.id, purpose: 'care_operations' } },
+      { field: 'destinationHash', channel: 'sms', destination: '+15551239993', subject: 'Subject', body: 'same body', context: { tenantId: t.id, purpose: 'care_operations' } },
+      { field: 'contentHash', channel: 'sms', destination: '+15551239992', subject: 'Changed', body: 'same body', context: { tenantId: t.id, purpose: 'care_operations' } },
+      { field: 'purpose', channel: 'sms', destination: '+15551239992', subject: 'Subject', body: 'same body', context: { tenantId: t.id, purpose: 'portal_authentication' } },
+      { field: 'campaignDeliveryId', channel: 'sms', destination: '+15551239992', subject: 'Subject', body: 'same body', context: { tenantId: t.id, purpose: 'care_operations', campaignDeliveryId: randomUUID() } },
+      { field: 'patientId', channel: 'sms', destination: '+15551239992', subject: 'Subject', body: 'same body', context: { tenantId: t.id, purpose: 'care_operations', patientId: randomUUID() } },
+      { field: 'leadId', channel: 'sms', destination: '+15551239992', subject: 'Subject', body: 'same body', context: { tenantId: t.id, purpose: 'care_operations', leadId: randomUUID() } },
+    ];
+    let providerBoundaryCalls = 0;
+    setCampaignProviderBoundaryTestHookForTests(async () => { providerBoundaryCalls++; });
+    try {
+      for (const mismatch of mismatches) {
+        const result = await sendMessage(
+          mismatch.channel, mismatch.destination, mismatch.subject, mismatch.body, key, mismatch.context,
+        );
+        expect(result.failureReason, mismatch.field).toBe('idempotency_conflict');
+      }
+    } finally {
+      setCampaignProviderBoundaryTestHookForTests(null);
+    }
+    expect(providerBoundaryCalls).toBe(0);
+    expect(await db.campaignProviderIntent.count({ where: { tenantId: t.id, idempotencyKey: key } })).toBe(1);
   });
 });
 
@@ -328,7 +416,7 @@ describe('opt-out scoping & channel semantics', () => {
     await db.receptionistOptOut.create({ data: { tenantId: t.id, contactPhone: phone, contactEmail: email, channel: 'ALL', reason: 'AI call' } });
 
     expect((await sendMessage('sms', phone, 'S', 'B', `k-${randomUUID()}`, { tenantId: t.id })).status).toBe('suppressed');
-    expect((await sendMessage('whatsapp', phone, 'S', 'B', `k-${randomUUID()}`, { tenantId: t.id })).status).toBe('suppressed');
+    expect((await sendMessage('whatsapp', phone, 'S', 'B', `k-${randomUUID()}`, { tenantId: t.id })).status).toBe('failed');
     expect(await isDestinationOptedOut(t.id, email, 'email')).toBe(true);
   });
 

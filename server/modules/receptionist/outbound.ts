@@ -1147,7 +1147,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       patientId: target?.patientId ?? null,
       leadId: target?.leadId ?? null,
       destination: canonicalDialDestination,
-    }, 'voice', 'marketing_campaign')) {
+    }, 'voice', 'care_operations')) {
       await audit(request, { action: 'receptionist.call.suppressed', resource: target ? 'receptionistCallTarget' : 'receptionistOutboundCampaign', resourceId: target?.id ?? campaign.id, metadata: { campaignId: campaign.id, reason: 'shared_suppression_gate' } });
       return reply.code(200).send({ status: 'skipped', reason: 'opted_out' });
     }
@@ -1412,7 +1412,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       patientId: currentTarget?.patientId ?? null,
       leadId: currentTarget?.leadId ?? null,
       destination: canonicalDialDestination,
-    }, 'voice', 'marketing_campaign')) boundaryAuthorityReason = 'shared_suppression_gate';
+    }, 'voice', 'care_operations')) boundaryAuthorityReason = 'shared_suppression_gate';
     if (stoppedAtBoundary || currentCampaign?.status !== RUNNABLE_CAMPAIGN_STATUS || boundaryAuthorityReason) {
       await releaseReservedAttempt('BLOCKED');
       const reason = stoppedAtBoundary ? 'outbound_stopped'

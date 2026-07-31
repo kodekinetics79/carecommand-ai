@@ -62,6 +62,7 @@ const MATRIX_PATH = resolve('docs/security/RLS_COVERAGE_MATRIX.md');
 const CRUD = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE']);
 const READ_ONLY = new Set(['SELECT']);
 const READ_APPEND = new Set(['SELECT', 'INSERT']);
+const READ_INSERT_UPDATE = new Set(['SELECT', 'INSERT', 'UPDATE']);
 const NO_PRIVILEGES = new Set<string>();
 const FULL_CRUD_EVIDENCE = new Set(['AiGuardrail']);
 const TENANT_APPEND_ONLY_TABLES = new Set([
@@ -69,6 +70,14 @@ const TENANT_APPEND_ONLY_TABLES = new Set([
   'NotificationDeliveryAttempt',
   'ReceptionistOutboundProviderIntent',
   'ReceptionistVoiceConsentEvent',
+  'CampaignConsentEvidenceEvent',
+  'CampaignInboundEvent',
+  'CampaignLegacyIntegrityEvent',
+]);
+const TENANT_MUTABLE_NO_DELETE_TABLES = new Set([
+  'CampaignDestinationSuppression',
+  'CampaignProviderIngressMapping',
+  'CampaignProviderIntent',
 ]);
 
 const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
@@ -187,6 +196,7 @@ function classify(table: TableRow): Classification | null {
   }
   if (table.has_tenant_id && table.tenant_id_not_null) {
     const appendOnly = TENANT_APPEND_ONLY_TABLES.has(table.table_name);
+    const mutableNoDelete = TENANT_MUTABLE_NO_DELETE_TABLES.has(table.table_name);
     return {
       category: appendOnly ? 'F' : 'A',
       purpose: appendOnly ? `${table.table_name} tenant append-only evidence.` : `${table.table_name} tenant application data.`,
@@ -200,9 +210,11 @@ function classify(table: TableRow): Classification | null {
       supportBehavior: 'Only explicit, reasoned, time-bounded support context; policy validation and audit required.',
       requiredTest: appendOnly
         ? 'Same-tenant SELECT/INSERT; cross/no-context denial; UPDATE/DELETE privilege denial.'
+        : mutableNoDelete
+          ? 'Same-tenant SELECT/INSERT/UPDATE; cross/no-context denial; DELETE privilege denial.'
         : 'Table-driven same-tenant CRUD plus cross/no/inactive-context denial.',
       exemption: '',
-      expectedPrivileges: appendOnly ? READ_APPEND : CRUD,
+      expectedPrivileges: appendOnly ? READ_APPEND : mutableNoDelete ? READ_INSERT_UPDATE : CRUD,
     };
   }
   return null;

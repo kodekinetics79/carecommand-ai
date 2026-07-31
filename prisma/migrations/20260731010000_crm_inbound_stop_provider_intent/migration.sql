@@ -1,7 +1,37 @@
 -- CRM inbound STOP and provider-submission safety boundary.
 -- Additive only: existing delivery/audit evidence is retained.
 
-ALTER TABLE "CampaignDelivery" ADD COLUMN "destinationHash" TEXT;
+-- Handwritten Prisma migrations are not guaranteed an outer transaction.
+-- Keep every catalog/data mutation atomic so a failed dirty-upgrade preflight
+-- leaves the database exactly at schema 82 and can be repaired then retried.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '5min';
+
+-- Only an unrecoverable catalog collision blocks the upgrade. Legacy data
+-- defects are preserved and catalogued below; NOT VALID constraints and
+-- new-write guards prevent them from being repeated without rewriting history.
+-- This check intentionally runs before the first DDL statement.
+DO $preflight$
+BEGIN
+  IF to_regclass('public."CampaignProviderIntent"') IS NOT NULL
+     OR to_regclass('public."CampaignInboundEvent"') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='Campaign' AND column_name='contentRevision')
+  THEN
+    RAISE EXCEPTION USING MESSAGE='CRM messaging catalog collision preflight failed',
+      DETAIL='A schema-83 object already exists without migration history. Remove or reconcile the conflicting catalog object, then retry; no migration DDL was applied.';
+  END IF;
+END
+$preflight$;
+
+ALTER TABLE "CampaignDelivery"
+  ADD COLUMN "destinationHash" TEXT,
+  ADD COLUMN "contentHash" TEXT;
+-- Replace legacy uniqueness indexes with the serialized new-write guard below.
+-- This preserves any catalog-drift duplicates and permits non-key remediation
+-- without forcing source-row deletion or consolidation.
+DROP INDEX IF EXISTS "CommunicationConsent_tenantId_patientId_leadId_channel_key";
+DROP INDEX IF EXISTS "CampaignDelivery_campaignId_patientId_leadId_channel_key";
 CREATE UNIQUE INDEX "Campaign_tenantId_id_key" ON "Campaign"("tenantId", "id");
 CREATE UNIQUE INDEX "CampaignDelivery_tenantId_id_key" ON "CampaignDelivery"("tenantId", "id");
 CREATE INDEX "CampaignDelivery_tenantId_channel_destinationHash_status_idx"
@@ -96,6 +126,8 @@ CREATE TABLE "CampaignProviderIntent" (
   "id" UUID NOT NULL,
   "tenantId" UUID NOT NULL,
   "campaignDeliveryId" UUID,
+  "patientId" UUID,
+  "leadId" UUID,
   "channel" TEXT NOT NULL,
   "destinationHash" TEXT NOT NULL,
   "purpose" TEXT NOT NULL,
@@ -114,6 +146,10 @@ CREATE TABLE "CampaignProviderIntent" (
   CONSTRAINT "CampaignProviderIntent_hash_check" CHECK ("destinationHash" ~ '^[0-9a-f]{64}$' AND "contentHash" ~ '^[0-9a-f]{64}$'),
   CONSTRAINT "CampaignProviderIntent_channel_check" CHECK ("channel" IN ('sms', 'email', 'voice', 'whatsapp')),
   CONSTRAINT "CampaignProviderIntent_purpose_check" CHECK ("purpose" IN ('marketing_campaign', 'crm_manual', 'care_operations', 'portal_authentication')),
+  CONSTRAINT "CampaignProviderIntent_identity_check" CHECK (
+    num_nonnulls("patientId","leadId") <= 1
+    AND ("purpose" NOT IN ('marketing_campaign','crm_manual') OR num_nonnulls("patientId","leadId") = 1)
+  ),
   CONSTRAINT "CampaignProviderIntent_state_check" CHECK ("state" IN ('CLAIMED', 'SUBMITTED', 'FAILED', 'SUPPRESSED', 'PENDING_PROVIDER')),
   CONSTRAINT "CampaignProviderIntent_bounded_check" CHECK (
     length("idempotencyKey") BETWEEN 1 AND 240
@@ -130,6 +166,93 @@ CREATE INDEX "CampaignProviderIntent_tenantId_channel_destinationHash_state_idx"
 CREATE INDEX "CampaignProviderIntent_campaignDeliveryId_idx"
   ON "CampaignProviderIntent"("campaignDeliveryId");
 
+-- Append-only, non-PHI evidence of legacy rows that cannot be made compliant
+-- without inventing identity/consent or deleting history. Source rows remain
+-- untouched; these markers give operators an explicit remediation ledger.
+CREATE TABLE "CampaignLegacyIntegrityEvent" (
+  "id" UUID NOT NULL,
+  "tenantId" UUID NOT NULL,
+  "resourceType" TEXT NOT NULL,
+  "resourceId" UUID NOT NULL,
+  "issueCode" TEXT NOT NULL,
+  "evidenceHash" TEXT NOT NULL,
+  "observedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "CampaignLegacyIntegrityEvent_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "CampaignLegacyIntegrityEvent_bounded_check" CHECK (
+    length("resourceType") BETWEEN 3 AND 80
+    AND length("issueCode") BETWEEN 3 AND 80
+    AND "evidenceHash" ~ '^[0-9a-f]{64}$'
+  ),
+  CONSTRAINT "CampaignLegacyIntegrityEvent_tenant_fkey"
+    FOREIGN KEY ("tenantId") REFERENCES "Tenant"(id) ON DELETE RESTRICT ON UPDATE CASCADE
+);
+CREATE UNIQUE INDEX "CampaignLegacyIntegrityEvent_resource_issue_key"
+  ON "CampaignLegacyIntegrityEvent"("resourceType","resourceId","issueCode");
+CREATE UNIQUE INDEX "CampaignLegacyIntegrityEvent_tenantId_id_key"
+  ON "CampaignLegacyIntegrityEvent"("tenantId",id);
+CREATE INDEX "CampaignLegacyIntegrityEvent_tenant_issue_idx"
+  ON "CampaignLegacyIntegrityEvent"("tenantId","issueCode","observedAt" DESC);
+
+WITH issues AS (
+  SELECT "tenantId",'CommunicationConsent'::text AS resource_type,id AS resource_id,
+    CASE WHEN num_nonnulls("patientId","leadId")=0 THEN 'identity_missing' ELSE 'identity_ambiguous' END AS issue_code
+  FROM "CommunicationConsent" WHERE num_nonnulls("patientId","leadId")<>1
+  UNION ALL
+  SELECT "tenantId",'CampaignSuppression',id,
+    CASE WHEN num_nonnulls("patientId","leadId")=0 THEN 'identity_missing' ELSE 'identity_ambiguous' END
+  FROM "CampaignSuppression" WHERE num_nonnulls("patientId","leadId")<>1
+  UNION ALL
+  SELECT "tenantId",'CampaignDelivery',id,
+    CASE WHEN num_nonnulls("patientId","leadId")=0 THEN 'identity_missing' ELSE 'identity_ambiguous' END
+  FROM "CampaignDelivery" WHERE num_nonnulls("patientId","leadId")<>1
+  UNION ALL
+  SELECT row."tenantId",'CommunicationConsent',row.id,'tenant_reference_mismatch'
+  FROM "CommunicationConsent" row
+  LEFT JOIN "Patient" p ON p."tenantId"=row."tenantId" AND p.id=row."patientId"
+  LEFT JOIN "Lead" l ON l."tenantId"=row."tenantId" AND l.id=row."leadId"
+  WHERE (row."patientId" IS NOT NULL AND p.id IS NULL) OR (row."leadId" IS NOT NULL AND l.id IS NULL)
+  UNION ALL
+  SELECT row."tenantId",'CampaignSuppression',row.id,'tenant_reference_mismatch'
+  FROM "CampaignSuppression" row
+  LEFT JOIN "Patient" p ON p."tenantId"=row."tenantId" AND p.id=row."patientId"
+  LEFT JOIN "Lead" l ON l."tenantId"=row."tenantId" AND l.id=row."leadId"
+  WHERE (row."patientId" IS NOT NULL AND p.id IS NULL) OR (row."leadId" IS NOT NULL AND l.id IS NULL)
+  UNION ALL
+  SELECT row."tenantId",'CampaignDelivery',row.id,'tenant_reference_mismatch'
+  FROM "CampaignDelivery" row
+  LEFT JOIN "Campaign" c ON c."tenantId"=row."tenantId" AND c.id=row."campaignId"
+  LEFT JOIN "Patient" p ON p."tenantId"=row."tenantId" AND p.id=row."patientId"
+  LEFT JOIN "Lead" l ON l."tenantId"=row."tenantId" AND l.id=row."leadId"
+  WHERE c.id IS NULL OR (row."patientId" IS NOT NULL AND p.id IS NULL) OR (row."leadId" IS NOT NULL AND l.id IS NULL)
+  UNION ALL
+  SELECT "tenantId",'Campaign',id,'legacy_approval_reset'
+  FROM "Campaign" WHERE "campaignType" IS NOT NULL AND (
+    "approvedByUserId" IS NOT NULL OR "approvedAt" IS NOT NULL OR status IN ('SCHEDULED','ACTIVE','PAUSED')
+  )
+), duplicate_rows AS (
+  SELECT "tenantId",'CommunicationConsent'::text AS resource_type,id AS resource_id,'legacy_duplicate_key'::text AS issue_code,
+    count(*) OVER (PARTITION BY "tenantId","patientId","leadId",channel) AS copies
+  FROM "CommunicationConsent"
+  UNION ALL
+  SELECT "tenantId",'CampaignSuppression',id,'legacy_duplicate_key',
+    count(*) OVER (PARTITION BY "tenantId","patientId","leadId",channel) AS copies
+  FROM "CampaignSuppression" WHERE active
+  UNION ALL
+  SELECT "tenantId",'CampaignDelivery',id,'legacy_duplicate_key',
+    count(*) OVER (PARTITION BY "tenantId","campaignId","patientId","leadId",channel) AS copies
+  FROM "CampaignDelivery"
+), all_issues AS (
+  SELECT "tenantId",resource_type,resource_id,issue_code FROM issues
+  UNION ALL
+  SELECT "tenantId",resource_type,resource_id,issue_code FROM duplicate_rows WHERE copies>1
+)
+INSERT INTO "CampaignLegacyIntegrityEvent" (id,"tenantId","resourceType","resourceId","issueCode","evidenceHash")
+SELECT gen_random_uuid(),"tenantId",resource_type,resource_id,issue_code,
+  md5("tenantId"::text||':'||resource_type||':'||resource_id::text||':'||issue_code)
+    || md5('crm-integrity:'||"tenantId"::text||':'||resource_type||':'||resource_id::text||':'||issue_code)
+FROM all_issues
+ON CONFLICT ("resourceType","resourceId","issueCode") DO NOTHING;
+
 -- Existing nullable identity uniqueness did not work as intended in PostgreSQL:
 -- NULL values are distinct. Enforce exactly one identity and unique active rows.
 ALTER TABLE "CommunicationConsent"
@@ -141,22 +264,90 @@ ALTER TABLE "CampaignSuppression"
 ALTER TABLE "CampaignDelivery"
   ADD CONSTRAINT "CampaignDelivery_identity_xor_check"
   CHECK (num_nonnulls("patientId", "leadId") = 1) NOT VALID;
-ALTER TABLE "CommunicationConsent" VALIDATE CONSTRAINT "CommunicationConsent_identity_xor_check";
-ALTER TABLE "CampaignSuppression" VALIDATE CONSTRAINT "CampaignSuppression_identity_xor_check";
-ALTER TABLE "CampaignDelivery" VALIDATE CONSTRAINT "CampaignDelivery_identity_xor_check";
 
-CREATE UNIQUE INDEX "CommunicationConsent_active_patient_channel_key"
-  ON "CommunicationConsent"("tenantId", "patientId", "channel") WHERE "patientId" IS NOT NULL;
-CREATE UNIQUE INDEX "CommunicationConsent_active_lead_channel_key"
-  ON "CommunicationConsent"("tenantId", "leadId", "channel") WHERE "leadId" IS NOT NULL;
-CREATE UNIQUE INDEX "CampaignSuppression_active_patient_channel_key"
-  ON "CampaignSuppression"("tenantId", "patientId", "channel") WHERE "active" AND "patientId" IS NOT NULL;
-CREATE UNIQUE INDEX "CampaignSuppression_active_lead_channel_key"
-  ON "CampaignSuppression"("tenantId", "leadId", "channel") WHERE "active" AND "leadId" IS NOT NULL;
-CREATE UNIQUE INDEX "CampaignDelivery_campaign_patient_channel_key"
-  ON "CampaignDelivery"("tenantId", "campaignId", "patientId", "channel") WHERE "patientId" IS NOT NULL;
-CREATE UNIQUE INDEX "CampaignDelivery_campaign_lead_channel_key"
-  ON "CampaignDelivery"("tenantId", "campaignId", "leadId", "channel") WHERE "leadId" IS NOT NULL;
+-- Preserve legacy duplicates while preventing every new duplicate. The guard
+-- serializes on the logical key and only checks when a key/active field changes
+-- (or on INSERT), so non-key remediation of an already duplicated legacy row
+-- remains possible without deleting evidence.
+CREATE FUNCTION app_campaign_identity_uniqueness_guard()
+RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+DECLARE lock_key text; duplicate_exists boolean;
+BEGIN
+  IF TG_OP='UPDATE' THEN
+    -- Keep table-specific record fields in nested branches. PostgreSQL resolves
+    -- NEW/OLD record fields before boolean short-circuiting, so a combined
+    -- `TG_TABLE_NAME = ... AND NEW.active` expression breaks on tables that do
+    -- not have that field.
+    IF TG_TABLE_NAME='CommunicationConsent' THEN
+      IF ROW(OLD."tenantId",OLD."patientId",OLD."leadId",OLD.channel) IS NOT DISTINCT FROM
+         ROW(NEW."tenantId",NEW."patientId",NEW."leadId",NEW.channel) THEN RETURN NEW; END IF;
+    ELSIF TG_TABLE_NAME='CampaignSuppression' THEN
+      IF ROW(OLD."tenantId",OLD."patientId",OLD."leadId",OLD.channel,OLD.active) IS NOT DISTINCT FROM
+         ROW(NEW."tenantId",NEW."patientId",NEW."leadId",NEW.channel,NEW.active) THEN RETURN NEW; END IF;
+    ELSIF TG_TABLE_NAME='CampaignDelivery' THEN
+      IF ROW(OLD."tenantId",OLD."campaignId",OLD."patientId",OLD."leadId",OLD.channel) IS NOT DISTINCT FROM
+         ROW(NEW."tenantId",NEW."campaignId",NEW."patientId",NEW."leadId",NEW.channel) THEN RETURN NEW; END IF;
+    END IF;
+  END IF;
+  IF TG_TABLE_NAME='CampaignSuppression' THEN
+    IF NOT NEW.active THEN RETURN NEW; END IF;
+  END IF;
+  IF TG_TABLE_NAME='CampaignDelivery' THEN
+    lock_key='crm-identity-unique:'||TG_TABLE_NAME||':'||NEW."tenantId"::text||':'
+      ||NEW."campaignId"::text||':'||coalesce(NEW."patientId"::text,'')||':'
+      ||coalesce(NEW."leadId"::text,'')||':'||NEW.channel;
+  ELSE
+    lock_key='crm-identity-unique:'||TG_TABLE_NAME||':'||NEW."tenantId"::text||':'
+      ||coalesce(NEW."patientId"::text,'')||':'||coalesce(NEW."leadId"::text,'')||':'||NEW.channel;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(lock_key,0));
+  IF TG_TABLE_NAME='CommunicationConsent' THEN
+    SELECT EXISTS(SELECT 1 FROM "CommunicationConsent" row WHERE row.id<>NEW.id
+      AND row."tenantId"=NEW."tenantId" AND row."patientId" IS NOT DISTINCT FROM NEW."patientId"
+      AND row."leadId" IS NOT DISTINCT FROM NEW."leadId" AND row.channel=NEW.channel) INTO duplicate_exists;
+  ELSIF TG_TABLE_NAME='CampaignSuppression' THEN
+    SELECT EXISTS(SELECT 1 FROM "CampaignSuppression" row WHERE row.id<>NEW.id AND row.active
+      AND row."tenantId"=NEW."tenantId" AND row."patientId" IS NOT DISTINCT FROM NEW."patientId"
+      AND row."leadId" IS NOT DISTINCT FROM NEW."leadId" AND row.channel=NEW.channel) INTO duplicate_exists;
+  ELSE
+    SELECT EXISTS(SELECT 1 FROM "CampaignDelivery" row WHERE row.id<>NEW.id
+      AND row."tenantId"=NEW."tenantId" AND row."campaignId"=NEW."campaignId"
+      AND row."patientId" IS NOT DISTINCT FROM NEW."patientId"
+      AND row."leadId" IS NOT DISTINCT FROM NEW."leadId" AND row.channel=NEW.channel) INTO duplicate_exists;
+  END IF;
+  IF duplicate_exists THEN RAISE EXCEPTION 'CRM identity key already exists' USING ERRCODE='23505'; END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app_campaign_identity_uniqueness_guard() FROM PUBLIC;
+CREATE TRIGGER "CommunicationConsent_new_write_uniqueness" BEFORE INSERT OR UPDATE ON "CommunicationConsent"
+  FOR EACH ROW EXECUTE FUNCTION app_campaign_identity_uniqueness_guard();
+CREATE TRIGGER "CampaignSuppression_new_write_uniqueness" BEFORE INSERT OR UPDATE ON "CampaignSuppression"
+  FOR EACH ROW EXECUTE FUNCTION app_campaign_identity_uniqueness_guard();
+CREATE TRIGGER "CampaignDelivery_new_write_uniqueness" BEFORE INSERT OR UPDATE ON "CampaignDelivery"
+  FOR EACH ROW EXECUTE FUNCTION app_campaign_identity_uniqueness_guard();
+
+-- Provider authorization is bound to the immutable recipient/destination,
+-- rendered approved content, provider, and idempotency tuple. Delivery outcome
+-- fields remain mutable for reconciliation and signed callbacks.
+CREATE FUNCTION app_campaign_delivery_binding_guard()
+RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF ROW(OLD."tenantId",OLD."campaignId",OLD."patientId",OLD."leadId",OLD.channel,
+         OLD."destinationHash",OLD."contentHash",OLD."idempotencyKey",OLD.provider)
+     IS DISTINCT FROM
+     ROW(NEW."tenantId",NEW."campaignId",NEW."patientId",NEW."leadId",NEW.channel,
+         NEW."destinationHash",NEW."contentHash",NEW."idempotencyKey",NEW.provider) THEN
+    RAISE EXCEPTION 'CampaignDelivery authorization binding is immutable' USING ERRCODE='42501';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app_campaign_delivery_binding_guard() FROM PUBLIC;
+CREATE TRIGGER "CampaignDelivery_binding_guard" BEFORE UPDATE ON "CampaignDelivery"
+  FOR EACH ROW EXECUTE FUNCTION app_campaign_delivery_binding_guard();
 
 ALTER TABLE "CampaignProviderIngressMapping"
   ADD CONSTRAINT "CampaignProviderIngressMapping_tenantId_fkey"
@@ -179,33 +370,39 @@ ALTER TABLE "CampaignProviderIntent"
 ALTER TABLE "CampaignProviderIntent"
   ADD CONSTRAINT "CampaignProviderIntent_campaignDeliveryId_fkey"
   FOREIGN KEY ("tenantId", "campaignDeliveryId") REFERENCES "CampaignDelivery"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "CampaignProviderIntent"
+  ADD CONSTRAINT "CampaignProviderIntent_patient_scope_fkey"
+  FOREIGN KEY ("tenantId", "patientId") REFERENCES "Patient"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "CampaignProviderIntent"
+  ADD CONSTRAINT "CampaignProviderIntent_lead_scope_fkey"
+  FOREIGN KEY ("tenantId", "leadId") REFERENCES "Lead"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 ALTER TABLE "CampaignDelivery" DROP CONSTRAINT "CampaignDelivery_campaignId_fkey";
 ALTER TABLE "CampaignDelivery"
   ADD CONSTRAINT "CampaignDelivery_campaignId_fkey"
-  FOREIGN KEY ("tenantId", "campaignId") REFERENCES "Campaign"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE;
+  FOREIGN KEY ("tenantId", "campaignId") REFERENCES "Campaign"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE NOT VALID;
 
 -- Tenant-safe identity and delivery ownership constraints.
 ALTER TABLE "CommunicationConsent" DROP CONSTRAINT "CommunicationConsent_patientId_fkey";
 ALTER TABLE "CommunicationConsent"
   ADD CONSTRAINT "CommunicationConsent_patientId_fkey"
-  FOREIGN KEY ("tenantId", "patientId") REFERENCES "Patient"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE;
+  FOREIGN KEY ("tenantId", "patientId") REFERENCES "Patient"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE NOT VALID;
 ALTER TABLE "CommunicationConsent"
   ADD CONSTRAINT "CommunicationConsent_leadId_fkey"
-  FOREIGN KEY ("tenantId", "leadId") REFERENCES "Lead"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE;
+  FOREIGN KEY ("tenantId", "leadId") REFERENCES "Lead"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE NOT VALID;
 ALTER TABLE "CampaignSuppression" DROP CONSTRAINT "CampaignSuppression_patientId_fkey";
 ALTER TABLE "CampaignSuppression"
   ADD CONSTRAINT "CampaignSuppression_patientId_fkey"
-  FOREIGN KEY ("tenantId", "patientId") REFERENCES "Patient"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE;
+  FOREIGN KEY ("tenantId", "patientId") REFERENCES "Patient"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE NOT VALID;
 ALTER TABLE "CampaignSuppression"
   ADD CONSTRAINT "CampaignSuppression_leadId_fkey"
-  FOREIGN KEY ("tenantId", "leadId") REFERENCES "Lead"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE;
+  FOREIGN KEY ("tenantId", "leadId") REFERENCES "Lead"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE NOT VALID;
 ALTER TABLE "CampaignDelivery"
   ADD CONSTRAINT "CampaignDelivery_patientId_fkey"
-  FOREIGN KEY ("tenantId", "patientId") REFERENCES "Patient"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+  FOREIGN KEY ("tenantId", "patientId") REFERENCES "Patient"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE NOT VALID;
 ALTER TABLE "CampaignDelivery"
   ADD CONSTRAINT "CampaignDelivery_leadId_fkey"
-  FOREIGN KEY ("tenantId", "leadId") REFERENCES "Lead"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE;
+  FOREIGN KEY ("tenantId", "leadId") REFERENCES "Lead"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE NOT VALID;
 
 -- Append-only at the database boundary. Tenant deletion is intentionally
 -- blocked while inbound/provider evidence exists.
@@ -223,6 +420,49 @@ CREATE TRIGGER "CampaignInboundEvent_immutable"
 BEFORE UPDATE OR DELETE ON "CampaignInboundEvent"
 FOR EACH ROW EXECUTE FUNCTION app_campaign_inbound_event_immutable();
 
+CREATE FUNCTION app_campaign_provider_intent_guard()
+RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF TG_OP='DELETE' THEN
+    RAISE EXCEPTION 'CampaignProviderIntent cannot be deleted' USING ERRCODE='42501';
+  END IF;
+  IF ROW(OLD."tenantId",OLD."campaignDeliveryId",OLD."patientId",OLD."leadId",OLD.channel,
+         OLD."destinationHash",OLD.purpose,OLD."contentHash",OLD."idempotencyKey",OLD.provider,OLD."claimedAt")
+     IS DISTINCT FROM
+     ROW(NEW."tenantId",NEW."campaignDeliveryId",NEW."patientId",NEW."leadId",NEW.channel,
+         NEW."destinationHash",NEW.purpose,NEW."contentHash",NEW."idempotencyKey",NEW.provider,NEW."claimedAt") THEN
+    RAISE EXCEPTION 'CampaignProviderIntent binding is immutable' USING ERRCODE='42501';
+  END IF;
+  IF OLD.state IS DISTINCT FROM NEW.state AND NOT (
+    (OLD.state='CLAIMED' AND NEW.state IN ('SUBMITTED','FAILED','SUPPRESSED','PENDING_PROVIDER')) OR
+    (OLD.state='PENDING_PROVIDER' AND NEW.state IN ('SUBMITTED','FAILED'))
+  ) THEN
+    RAISE EXCEPTION 'CampaignProviderIntent state transition is not forward-only' USING ERRCODE='23514';
+  END IF;
+  IF NEW.state='SUBMITTED' AND (NEW."providerMessageId" IS NULL OR NEW."submittedAt" IS NULL) THEN
+    RAISE EXCEPTION 'SUBMITTED intent requires provider acceptance evidence' USING ERRCODE='23514';
+  END IF;
+  IF NEW.state IN ('FAILED','SUPPRESSED') AND NEW."completedAt" IS NULL THEN
+    RAISE EXCEPTION 'terminal intent requires completedAt' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app_campaign_provider_intent_guard() FROM PUBLIC;
+CREATE TRIGGER "CampaignProviderIntent_binding_state_guard"
+BEFORE UPDATE OR DELETE ON "CampaignProviderIntent"
+FOR EACH ROW EXECUTE FUNCTION app_campaign_provider_intent_guard();
+
+CREATE FUNCTION app_campaign_legacy_integrity_immutable()
+RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path = pg_catalog, public
+AS $$ BEGIN RAISE EXCEPTION 'CampaignLegacyIntegrityEvent is immutable' USING ERRCODE='42501'; END $$;
+REVOKE ALL ON FUNCTION app_campaign_legacy_integrity_immutable() FROM PUBLIC;
+CREATE TRIGGER "CampaignLegacyIntegrityEvent_immutable"
+BEFORE UPDATE OR DELETE ON "CampaignLegacyIntegrityEvent"
+FOR EACH ROW EXECUTE FUNCTION app_campaign_legacy_integrity_immutable();
+
 -- New tables are tenant-enforced. The SECURITY DEFINER resolver below is the
 -- sole pre-context read and returns only tenant/resource UUIDs.
 ALTER TABLE "CampaignProviderIngressMapping" ENABLE ROW LEVEL SECURITY;
@@ -233,21 +473,30 @@ ALTER TABLE "CampaignDestinationSuppression" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "CampaignDestinationSuppression" FORCE ROW LEVEL SECURITY;
 ALTER TABLE "CampaignProviderIntent" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "CampaignProviderIntent" FORCE ROW LEVEL SECURITY;
+ALTER TABLE "CampaignLegacyIntegrityEvent" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "CampaignLegacyIntegrityEvent" FORCE ROW LEVEL SECURITY;
 
-CREATE POLICY "CampaignProviderIngressMapping_tenant_isolation" ON "CampaignProviderIngressMapping"
-  USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
-CREATE POLICY "CampaignInboundEvent_tenant_isolation" ON "CampaignInboundEvent"
-  USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
-CREATE POLICY "CampaignDestinationSuppression_tenant_isolation" ON "CampaignDestinationSuppression"
-  USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
-CREATE POLICY "CampaignProviderIntent_tenant_isolation" ON "CampaignProviderIntent"
-  USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignProviderIngressMapping_select" ON "CampaignProviderIngressMapping" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignProviderIngressMapping_insert" ON "CampaignProviderIngressMapping" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignProviderIngressMapping_update" ON "CampaignProviderIngressMapping" FOR UPDATE TO app_rls USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignInboundEvent_select" ON "CampaignInboundEvent" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignInboundEvent_insert" ON "CampaignInboundEvent" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignDestinationSuppression_select" ON "CampaignDestinationSuppression" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignDestinationSuppression_insert" ON "CampaignDestinationSuppression" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignDestinationSuppression_update" ON "CampaignDestinationSuppression" FOR UPDATE TO app_rls USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignProviderIntent_select" ON "CampaignProviderIntent" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignProviderIntent_insert" ON "CampaignProviderIntent" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignProviderIntent_update" ON "CampaignProviderIntent" FOR UPDATE TO app_rls USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignLegacyIntegrityEvent_select" ON "CampaignLegacyIntegrityEvent" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignLegacyIntegrityEvent_insert" ON "CampaignLegacyIntegrityEvent" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
 
+REVOKE ALL ON TABLE "CampaignProviderIngressMapping", "CampaignInboundEvent", "CampaignDestinationSuppression", "CampaignProviderIntent", "CampaignLegacyIntegrityEvent" FROM PUBLIC, app_rls;
 GRANT SELECT, INSERT, UPDATE ON TABLE "CampaignProviderIngressMapping" TO app_rls;
 GRANT SELECT, INSERT ON TABLE "CampaignInboundEvent" TO app_rls;
 GRANT SELECT, INSERT, UPDATE ON TABLE "CampaignDestinationSuppression" TO app_rls;
 GRANT SELECT, INSERT, UPDATE ON TABLE "CampaignProviderIntent" TO app_rls;
 GRANT SELECT, INSERT, UPDATE ON TABLE "CampaignDelivery" TO app_rls;
+GRANT SELECT, INSERT ON TABLE "CampaignLegacyIntegrityEvent" TO app_rls;
 
 -- Exact active provider-account + destination resolver. lookup_value is a
 -- digest calculated only after the event HMAC has been verified.
@@ -330,7 +579,7 @@ CREATE TABLE "CampaignConsentEvidenceEvent" (
     "channel" IN ('sms', 'email', 'whatsapp') AND "purpose" = 'MARKETING'
     AND length("captureMethod") BETWEEN 3 AND 40 AND length("source") BETWEEN 3 AND 40
     AND ("policyVersion" IS NULL OR length("policyVersion") BETWEEN 1 AND 100)
-    AND ("evidenceReference" IS NULL OR length("evidenceReference") BETWEEN 3 AND 200)
+    AND ("evidenceReference" IS NULL OR "evidenceReference" ~ '^(consent|import|document|form|record):[A-Za-z0-9_-]{8,160}$')
     AND ("jurisdiction" IS NULL OR length("jurisdiction") BETWEEN 2 AND 100)
     AND ("disclosureTextHash" IS NULL OR "disclosureTextHash" ~ '^[0-9a-f]{64}$')
     AND (NOT "granted" OR (
@@ -352,8 +601,9 @@ CREATE INDEX "CampaignConsentEvidenceEvent_lead_lookup_idx" ON "CampaignConsentE
 
 ALTER TABLE "CampaignConsentEvidenceEvent" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "CampaignConsentEvidenceEvent" FORCE ROW LEVEL SECURITY;
-CREATE POLICY "CampaignConsentEvidenceEvent_tenant_isolation" ON "CampaignConsentEvidenceEvent"
-  USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignConsentEvidenceEvent_select" ON "CampaignConsentEvidenceEvent" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "CampaignConsentEvidenceEvent_insert" ON "CampaignConsentEvidenceEvent" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
+REVOKE ALL ON TABLE "CampaignConsentEvidenceEvent" FROM PUBLIC, app_rls;
 GRANT SELECT, INSERT ON TABLE "CampaignConsentEvidenceEvent" TO app_rls;
 
 CREATE FUNCTION app_campaign_consent_evidence_immutable()
@@ -454,3 +704,5 @@ $$;
 CREATE TRIGGER "Campaign_crm_lifecycle_guard"
 BEFORE INSERT OR UPDATE ON "Campaign"
 FOR EACH ROW EXECUTE FUNCTION "enforce_crm_campaign_lifecycle"();
+
+COMMIT;

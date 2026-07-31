@@ -1,5 +1,5 @@
 import { db } from './db';
-import { buildAudience, campaignChannelBlockReason, campaignDestinationHash, channelStatus, maskDestination, type AudienceType, type CommChannel } from './campaigns';
+import { buildAudience, campaignChannelBlockReason, campaignDestinationHash, campaignMessageContentHash, channelStatus, maskDestination, type AudienceType, type CommChannel } from './campaigns';
 import { campaignApprovalIsCurrent } from './campaignLifecycle';
 import { sendMessage } from './commsProvider';
 import { emitBusinessEvent } from './intelligence';
@@ -48,6 +48,8 @@ export async function dispatchCampaign(tenantId: string, campaignId: string, opt
     const authority = await db.campaign.findFirst({ where: { id: campaignId, tenantId } });
     if (!authority || authority.status !== 'ACTIVE' || !campaignApprovalIsCurrent(authority)) break;
     const contact = channel === 'email' ? cand.email : cand.phone;
+    const rendered = renderBody(campaign.messageTemplate, cand.name, clinicName);
+    const contentHash = campaignMessageContentHash('marketing_campaign', rendered.subject, rendered.body);
     const key = `${campaignId}:${cand.patientId ?? cand.leadId ?? 'x'}:${channel}`;
     let existing = await db.campaignDelivery.findFirst({ where: { tenantId, campaignId, patientId: cand.patientId, leadId: cand.leadId, channel } });
     // Idempotent and non-bypassable: a client cannot force a second provider
@@ -71,21 +73,20 @@ export async function dispatchCampaign(tenantId: string, campaignId: string, opt
         return tx.campaignDelivery.create({ data: {
           tenantId, campaignId, patientId: cand.patientId, leadId: cand.leadId,
           channel, destinationMasked: maskDestination(contact), destinationHash,
-          status: 'pending', provider: status.provider, idempotencyKey: key,
+          contentHash, status: 'pending', provider: status.provider, idempotencyKey: key,
         } });
       });
       if (existing.status === 'sent') { s.sent++; continue; }
       // sendMessage is the SINGLE consent/suppression + destination gate: it
       // returns 'suppressed' (no provider call) for an opted-out/suppressed
       // recipient — including a receptionist-call opt-out (ReceptionistOptOut).
-      const { subject, body } = renderBody(campaign.messageTemplate, cand.name, clinicName);
-      const result = await sendMessage(channel, contact, subject, body, key, { tenantId, purpose: 'marketing_campaign', patientId: cand.patientId, leadId: cand.leadId, campaignDeliveryId: existing.id }); // real provider / dev mock / setup_required / suppressed
+      const result = await sendMessage(channel, contact, rendered.subject, rendered.body, key, { tenantId, purpose: 'marketing_campaign', patientId: cand.patientId, leadId: cand.leadId, campaignDeliveryId: existing.id }); // real provider / dev mock / setup_required / suppressed
       deliveryStatus = result.status; // sent | pending | failed | setup_required | suppressed
       providerMessageId = result.providerMessageId ?? providerMessageId;
       failureReason = deliveryStatus === 'failed' ? (result.failureReason ?? null) : null;
     }
 
-    const data = { status: deliveryStatus, destinationMasked: maskDestination(contact), destinationHash: contact ? campaignDestinationHash(contact, channel) : null, provider: status.provider, providerMessageId, failureReason, idempotencyKey: key, sentAt: deliveryStatus === 'sent' ? new Date() : existing?.sentAt ?? null };
+    const data = { status: deliveryStatus, destinationMasked: maskDestination(contact), destinationHash: contact ? campaignDestinationHash(contact, channel) : null, contentHash, provider: status.provider, providerMessageId, failureReason, idempotencyKey: key, sentAt: deliveryStatus === 'sent' ? new Date() : existing?.sentAt ?? null };
     const delivery = existing
       ? await db.campaignDelivery.update({ where: { id: existing.id }, data })
       : await db.campaignDelivery.create({ data: { tenantId, campaignId, patientId: cand.patientId, leadId: cand.leadId, channel, ...data } });

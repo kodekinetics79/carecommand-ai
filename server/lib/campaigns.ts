@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 import { db } from './db';
 import { env } from '../config/env';
 import { runWithTenantContext } from './tenantContext';
@@ -33,6 +34,7 @@ export type CommChannel = 'sms' | 'email' | 'voice' | 'whatsapp';
 export type CommunicationPurpose = 'marketing_campaign' | 'crm_manual' | 'care_operations' | 'portal_authentication';
 const INACTIVE_DAYS_DEFAULT = 180;
 export const DEFAULT_MARKETING_QUIET_HOURS = Object.freeze({ start: '21:00', end: '08:00' });
+const STRICT_HH_MM = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 export function effectiveCampaignQuietHours(value: unknown): { start: string; end: string } {
   if (value && typeof value === 'object') {
@@ -42,6 +44,35 @@ export function effectiveCampaignQuietHours(value: unknown): { start: string; en
     }
   }
   return { ...DEFAULT_MARKETING_QUIET_HOURS };
+}
+
+function campaignLocalMinute(now: Date, timezone: string): number | null {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(now);
+    const hour = Number(parts.find(part => part.type === 'hour')?.value);
+    const minute = Number(parts.find(part => part.type === 'minute')?.value);
+    return Number.isInteger(hour) && Number.isInteger(minute) ? hour * 60 + minute : null;
+  } catch { return null; }
+}
+
+export function campaignIsWithinQuietHours(quietHours: unknown, now: Date, timezone?: string | null): boolean {
+  if (!quietHours || typeof quietHours !== 'object') return true;
+  const q = quietHours as { start?: string; end?: string };
+  if (!q.start || !q.end || !STRICT_HH_MM.test(q.start) || !STRICT_HH_MM.test(q.end) || q.start === q.end || !timezone) return true;
+  const current = campaignLocalMinute(now, timezone);
+  if (current === null) return true;
+  const toMinute = (value: string) => { const [hour, minute] = value.split(':').map(Number); return hour! * 60 + minute!; };
+  const start = toMinute(q.start);
+  const end = toMinute(q.end);
+  return start <= end ? current >= start && current < end : current >= start || current < end;
+}
+
+export async function campaignTenantTimezoneTx(tx: Prisma.TransactionClient, tenantId: string, at: Date): Promise<string | null> {
+  const branches = await tx.branch.findMany({ where: { tenantId, active: true }, select: { timezone: true } });
+  const zones = [...new Set(branches.map(branch => branch.timezone).filter((zone): zone is string => Boolean(zone)))];
+  return zones.length === 1 && campaignLocalMinute(at, zones[0]!) !== null ? zones[0]! : null;
 }
 
 export type CampaignApprovalContent = {
@@ -110,16 +141,36 @@ function channelField(channel: CommChannel): 'phone' | 'email' {
 // --- Provider configuration status (truthful; never fakes a send) ----------
 export interface ChannelStatus { channel: CommChannel; provider: string; configured: boolean; mock: boolean; setupRequired: boolean; missing: string[] }
 
+function governedEmailHttpConfiguration(): { configured: boolean; mock: boolean; missing: string[] } {
+  const missing: string[] = [];
+  let url: URL | null = null;
+  try { if (env.EMAIL_HTTP_API_URL) url = new URL(env.EMAIL_HTTP_API_URL); } catch { /* invalid is reported below */ }
+  const host = url?.hostname.toLowerCase().replace(/\.$/, '') ?? '';
+  const mock = env.NODE_ENV !== 'production'
+    && Boolean(url && ['localhost', '127.0.0.1', '::1'].includes(host))
+    && Boolean(env.EMAIL_HTTP_API_KEY?.startsWith('mock'));
+  if (!url || (!mock && (url.protocol !== 'https:' || Boolean(url.username || url.password || url.hash)
+      || isIP(host) !== 0 || !host.includes('.')
+      || ['localhost', '.local', '.internal', '.test', '.example', '.invalid'].some(suffix => host === suffix.slice(1) || host.endsWith(suffix))))) {
+    missing.push('EMAIL_HTTP_API_URL');
+  }
+  if (!env.EMAIL_HTTP_API_KEY?.trim() || env.EMAIL_HTTP_API_KEY.trim().length < 16) missing.push('EMAIL_HTTP_API_KEY');
+  if (!env.EMAIL_FROM_ADDRESS || !isValidEmail(env.EMAIL_FROM_ADDRESS)) missing.push('EMAIL_FROM_ADDRESS');
+  return { configured: missing.length === 0, mock, missing };
+}
+
 export function channelStatus(channel: CommChannel): ChannelStatus {
-  if (channel === 'sms' || channel === 'whatsapp') {
+  if (channel === 'whatsapp') {
+    return { channel, provider: 'unsupported', configured: false, mock: false, setupRequired: true, missing: [] };
+  }
+  if (channel === 'sms') {
     const missing = ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER'].filter(k => !env[k as keyof typeof env]);
     const configured = missing.length === 0;
     return { channel, provider: 'twilio', configured, mock: (env.TWILIO_ACCOUNT_SID ?? '').startsWith('mock'), setupRequired: !configured, missing };
   }
   if (channel === 'email') {
-    const missing = ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS'].filter(k => !env[k as keyof typeof env]);
-    const configured = missing.length === 0;
-    return { channel, provider: 'smtp', configured, mock: (env.SMTP_HOST ?? '').startsWith('mock'), setupRequired: !configured, missing };
+    const status = governedEmailHttpConfiguration();
+    return { channel, provider: 'email_http', configured: status.configured, mock: status.mock, setupRequired: !status.configured, missing: status.missing };
   }
   // voice reuses the Retell receptionist configuration.
   const missing = ['RETELL_API_KEY', 'RETELL_FROM_NUMBER'].filter(k => !env[k as keyof typeof env]);
@@ -134,10 +185,10 @@ export function providerModeFor(channel: CommChannel): ProviderMode {
   const s = channelStatus(channel);
   if (!s.configured) return 'unconfigured';
   if (s.mock && env.NODE_ENV !== 'production') return 'mock_dev';
-  // SMS/WhatsApp have a real Twilio sender wired; email is live only with an HTTP
+  // SMS has a real Twilio sender wired; email is live only with the governed HTTP
   // email API; voice campaign sending is not wired (Retell is receptionist-only).
-  if (channel === 'sms' || channel === 'whatsapp') return 'live_supported';
-  if (channel === 'email') return env.EMAIL_HTTP_API_URL ? 'live_supported' : 'configured_pending_provider';
+  if (channel === 'sms') return 'live_supported';
+  if (channel === 'email') return 'live_supported';
   return 'configured_pending_provider';
 }
 
@@ -257,6 +308,14 @@ export function campaignDestinationHash(destination: string, channel: CommChanne
   return createHash('sha256').update(canonicalCampaignDestination(destination, channel)).digest('hex');
 }
 
+export function campaignMessageContentHash(
+  purpose: CommunicationPurpose,
+  subject: string,
+  body: string,
+): string {
+  return createHash('sha256').update(`${purpose}\n${subject}\n${body}`).digest('hex');
+}
+
 export function campaignProviderIngressLookupKey(provider: string, providerAccountId: string, inboundDestination: string): string {
   const canonicalProvider = provider.trim().toLowerCase();
   const canonicalAccount = providerAccountId.trim();
@@ -270,6 +329,13 @@ export function campaignDestinationFenceKey(tenantId: string, channel: CommChann
   // SMS and WhatsApp share a phone-addressable STOP fence.
   const fenceChannel = channel === 'whatsapp' ? 'sms' : channel;
   return `crm-destination:${tenantId}:${fenceChannel}:${destinationHash}`;
+}
+
+export async function setCampaignLockTimeout(tx: Prisma.TransactionClient): Promise<void> {
+  // A contention bug must fail closed in bounded time instead of pinning an API
+  // or worker transaction indefinitely. Deadlock detection still applies;
+  // lock_timeout additionally bounds non-cyclic waits.
+  await tx.$executeRawUnsafe("SET LOCAL lock_timeout = '3s'");
 }
 
 // A comm channel maps to the ReceptionistOptOut channels that suppress it.

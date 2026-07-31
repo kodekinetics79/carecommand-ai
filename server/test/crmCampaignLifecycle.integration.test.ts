@@ -8,11 +8,11 @@ const { buildApp } = await import('../app');
 const { fixtureDb } = await import('./helpers/fixtureDb');
 const { db } = await import('../lib/db');
 const { env } = await import('../config/env');
-const { campaignApprovalContentHash, effectiveCampaignQuietHours } = await import('../lib/campaigns');
-const { isWithinQuietHours, runScheduledCampaigns } = await import('../modules/campaigns/jobs');
-const { setMarketingIntentBoundaryTestHookForTests } = await import('../lib/commsProvider');
+const { campaignApprovalContentHash, campaignDestinationFenceKey, campaignDestinationHash, campaignMessageContentHash, effectiveCampaignQuietHours, campaignIsWithinQuietHours } = await import('../lib/campaigns');
+const { isWithinQuietHours, runScheduledCampaigns, reconcileCampaignProviderIntents } = await import('../modules/campaigns/jobs');
+const { setMarketingIntentBoundaryTestHookForTests, setCampaignProviderBoundaryTestHookForTests } = await import('../lib/commsProvider');
 const { sendMessage } = await import('../lib/commsProvider');
-const { setCampaignDispatchTestHookForTests } = await import('../lib/campaignDispatch');
+const { dispatchCampaign, setCampaignDispatchTestHookForTests } = await import('../lib/campaignDispatch');
 const { runInTenantContext } = await import('../lib/tenantContext');
 
 let app: FastifyInstance;
@@ -49,6 +49,34 @@ function quietWindowOutsideNow(): { start: string; end: string } {
   return { start: format((now + 60) % 1440), end: format((now + 61) % 1440) };
 }
 
+async function withDeadline<T>(operation: Promise<T>, label: string, timeoutMs = 2_500): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label}_deadlock_timeout`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function waitForAdvisoryLockHeld(key: string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const held = await fixtureDb.$transaction(async tx => {
+      const [result] = await tx.$queryRaw<Array<{ acquired: boolean }>>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS acquired
+      `;
+      return result?.acquired === false;
+    });
+    if (held) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error(`advisory_lock_not_observed:${key}`);
+}
+
 async function withRejectedAudit(action: string, operation: () => Promise<void>): Promise<void> {
   const suffix = randomUUID().replaceAll('-', '');
   const fn = `crm_test_reject_audit_${suffix}`;
@@ -71,6 +99,10 @@ function marketingSend(leadId: string, destination: string, key = `marketing-${r
   return runInTenantContext({ tenantId, actorId: 'worker:test-marketing', actorRole: 'WORKER', source: 'worker' }, () =>
     sendMessage('sms', destination, 'Reminder', 'Message from CRM lifecycle. Please contact us.\nReply STOP to opt out.', key, {
       tenantId, leadId, purpose: 'crm_manual',
+      authorizationAudit: {
+        actorUserId: adminId, action: 'crm.lead.send_requested', resource: 'lead', resourceId: leadId,
+        metadata: { test: true },
+      },
     }));
 }
 
@@ -95,7 +127,7 @@ beforeAll(async () => {
   } });
   await fixtureDb.campaignConsentEvidenceEvent.create({ data: {
     tenantId, patientId: patient.id, channel: 'sms', purpose: 'MARKETING', granted: true,
-    policyVersion: 'pilot-v1', disclosureTextHash: 'c'.repeat(64), evidenceReference: `synthetic-${patient.id}`,
+    policyVersion: 'pilot-v1', disclosureTextHash: 'c'.repeat(64), evidenceReference: `record:${patient.id}`,
     captureMethod: 'written', source: 'patient_written', jurisdiction: 'US-NY', actorUserId: adminId,
   } });
   await fixtureDb.communicationConsent.create({ data: {
@@ -107,6 +139,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   setMarketingIntentBoundaryTestHookForTests(null);
+  setCampaignProviderBoundaryTestHookForTests(null);
   setCampaignDispatchTestHookForTests(null);
   Object.assign(env, {
     NODE_ENV: originalTwilio.nodeEnv, TWILIO_ACCOUNT_SID: originalTwilio.accountSid,
@@ -175,7 +208,7 @@ describe('CRM campaign revision-bound lifecycle', () => {
     expect((await fixtureDb.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).status).toBe('ACTIVE');
   });
 
-  it('reconciles a scheduler dispatch exception to FAILED with mandatory evidence', async () => {
+  it('leaves an interrupted scheduler campaign recoverable with mandatory evidence', async () => {
     const campaign = await createCampaign('Scheduled failure', { scheduledAt: new Date(Date.now() - 60_000).toISOString() });
     expect((await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/approve`, headers })).statusCode).toBe(200);
     setCampaignDispatchTestHookForTests(async () => {
@@ -185,11 +218,11 @@ describe('CRM campaign revision-bound lifecycle', () => {
     const result = await runScheduledCampaigns(new Date(), tenantId);
     setCampaignDispatchTestHookForTests(null);
     expect(result.skipped).toBeGreaterThanOrEqual(1);
-    expect((await fixtureDb.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).status).toBe('FAILED');
-    expect(await fixtureDb.auditEvent.count({ where: { tenantId, resourceId: campaign.id, action: 'campaign.scheduled_run_failed' } })).toBe(1);
+    expect((await fixtureDb.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).status).toBe('ACTIVE');
+    expect(await fixtureDb.auditEvent.count({ where: { tenantId, resourceId: campaign.id, action: 'campaign.scheduled_run_interrupted' } })).toBe(1);
   });
 
-  it('reconciles a manual launch exception to FAILED with mandatory evidence', async () => {
+  it('leaves an interrupted manual launch recoverable with mandatory evidence', async () => {
     const campaign = await createCampaign('Manual failure');
     expect((await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/approve`, headers })).statusCode).toBe(200);
     setCampaignDispatchTestHookForTests(async () => {
@@ -198,8 +231,8 @@ describe('CRM campaign revision-bound lifecycle', () => {
     });
     expect((await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/launch`, headers, payload: {} })).statusCode).toBe(500);
     setCampaignDispatchTestHookForTests(null);
-    expect((await fixtureDb.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).status).toBe('FAILED');
-    expect(await fixtureDb.auditEvent.count({ where: { tenantId, resourceId: campaign.id, action: 'campaign.launch_failed' } })).toBe(1);
+    expect((await fixtureDb.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).status).toBe('ACTIVE');
+    expect(await fixtureDb.auditEvent.count({ where: { tenantId, resourceId: campaign.id, action: 'campaign.launch_interrupted' } })).toBe(1);
   });
 
   it('linearizes pause before marketing provider-intent creation', async () => {
@@ -234,6 +267,153 @@ describe('CRM campaign revision-bound lifecycle', () => {
     const deliveries = await fixtureDb.campaignDelivery.findMany({ where: { tenantId, campaignId: campaign.id }, select: { id: true } });
     expect(await fixtureDb.campaignProviderIntent.count({ where: { tenantId, campaignDeliveryId: { in: deliveries.map(row => row.id) } } })).toBe(0);
   });
+
+  it.each(['pause', 'cancel'] as const)(
+    'completes claim-before-%s with the global campaign-first lock order and no deadlock timeout',
+    async action => {
+      const campaign = await createCampaign(`Claim before ${action}`);
+      expect((await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/approve`, headers })).statusCode).toBe(200);
+      let mutationStatus = 0;
+      let mutationStarted = false;
+      setCampaignProviderBoundaryTestHookForTests(async stage => {
+        if (stage !== 'claim_committed' || mutationStarted) return;
+        mutationStarted = true;
+        const response = await withDeadline(
+          app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/${action}`, headers }),
+          `${action}_while_claim_committed`,
+        );
+        mutationStatus = response.statusCode;
+      });
+      try {
+        const launch = await withDeadline(
+          app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/launch`, headers, payload: {} }),
+          `launch_racing_${action}`,
+        );
+        expect(launch.statusCode).toBe(200);
+      } finally {
+        setCampaignProviderBoundaryTestHookForTests(null);
+      }
+      expect(mutationStatus).toBe(200);
+      expect((await fixtureDb.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).status)
+        .toBe(action === 'pause' ? 'PAUSED' : 'CANCELLED');
+      expect(await fixtureDb.campaignProviderIntent.count({ where: {
+        tenantId, campaignDelivery: { campaignId: campaign.id },
+      } })).toBe(1);
+    },
+  );
+
+  it.each(['pause', 'cancel'] as const)(
+    'releases the destination→claim→%s wait chain without 40P01, 55P03, or the bounded lock timeout',
+    async action => {
+      const campaign = await createCampaign(`Wait chain ${action}`);
+      expect((await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/approve`, headers })).statusCode).toBe(200);
+      const patient = await fixtureDb.patient.findFirstOrThrow({ where: { tenantId, phone: '+15550123456' } });
+      const destinationKey = campaignDestinationFenceKey(
+        tenantId, 'sms', campaignDestinationHash(patient.phone!, 'sms'),
+      );
+      let releaseDestination!: () => void;
+      let destinationHeld!: () => void;
+      const releasePromise = new Promise<void>(resolve => { releaseDestination = resolve; });
+      const heldPromise = new Promise<void>(resolve => { destinationHeld = resolve; });
+      const blocker = fixtureDb.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${destinationKey}, 0))`;
+        destinationHeld();
+        await releasePromise;
+      });
+      await heldPromise;
+
+      let boundaryReached!: () => void;
+      const boundaryPromise = new Promise<void>(resolve => { boundaryReached = resolve; });
+      setMarketingIntentBoundaryTestHookForTests(async () => {
+        setMarketingIntentBoundaryTestHookForTests(null);
+        boundaryReached();
+      });
+      const launchPromise = app.inject({
+        method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/launch`, headers, payload: {},
+      });
+      try {
+        await boundaryPromise;
+        await waitForAdvisoryLockHeld(`crm-campaign:${campaign.id}`);
+        const mutationPromise = app.inject({
+          method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/${action}`, headers,
+        });
+        releaseDestination();
+        const [launch, mutation] = await withDeadline(
+          Promise.all([launchPromise, mutationPromise]), `destination_claim_${action}_wait_chain`,
+        );
+        expect(launch.statusCode).toBe(200);
+        expect(mutation.statusCode).toBe(200);
+        expect(`${launch.body}\n${mutation.body}`).not.toMatch(/40P01|55P03|lock timeout/i);
+      } finally {
+        setMarketingIntentBoundaryTestHookForTests(null);
+        releaseDestination();
+        await blocker;
+      }
+      expect(await fixtureDb.campaignProviderIntent.count({ where: {
+        tenantId, campaignDelivery: { campaignId: campaign.id },
+      } })).toBe(1);
+    },
+  );
+
+  it.each(['channel', 'destinationHash', 'contentHash', 'patientId', 'leadId', 'idempotencyKey', 'provider', 'status', 'campaignDeliveryId'] as const)(
+    'rejects the exact marketing delivery binding when %s mismatches before provider submission',
+    async field => {
+      const lead = await fixtureDb.lead.create({ data: {
+        tenantId, name: `Binding ${field}`, phone: `+1555${randomUUID().replace(/\D/g, '').slice(0, 7).padEnd(7, '0')}`,
+        channel: 'SMS', service: 'General', stage: 'NEW', source: 'test',
+      } });
+      const alternateLead = await fixtureDb.lead.create({ data: {
+        tenantId, name: `Alternate ${field}`, phone: '+15550770998',
+        channel: 'SMS', service: 'General', stage: 'NEW', source: 'test',
+      } });
+      const patient = await fixtureDb.patient.findFirstOrThrow({ where: { tenantId } });
+      const approvalContent = {
+        campaignType: 'inactive_patient_reactivation', audienceType: 'inactive_patients', campaignChannel: 'sms',
+        messageSubject: 'Binding', messageTemplate: 'Message from Test Clinic. Binding.\nReply STOP to opt out.',
+        scheduledAt: null, quietHours: quietWindowOutsideNow(), contentRevision: 1,
+      };
+      const campaign = await fixtureDb.campaign.create({ data: {
+        tenantId, name: `Binding ${field}`, goal: 'binding', status: 'ACTIVE', channels: [], ...approvalContent,
+        requiresApproval: true, approvedByUserId: adminId, approvedAt: new Date(), approvedRevision: 1,
+        approvedContentHash: campaignApprovalContentHash(approvalContent),
+      } });
+      const key = `binding-${field}-${randomUUID()}`;
+      const destinationHash = campaignDestinationHash(lead.phone!, 'sms');
+      const contentHash = campaignMessageContentHash(
+        'marketing_campaign', 'Binding', 'Message from Test Clinic. Binding.\nReply STOP to opt out.',
+      );
+      const delivery = await fixtureDb.campaignDelivery.create({ data: {
+        tenantId, campaignId: campaign.id,
+        patientId: field === 'patientId' ? patient.id : null,
+        leadId: field === 'patientId' ? null : field === 'leadId' ? alternateLead.id : lead.id,
+        channel: field === 'channel' ? 'email' : 'sms',
+        destinationHash: field === 'destinationHash' ? 'f'.repeat(64) : destinationHash,
+        contentHash: field === 'contentHash' ? 'e'.repeat(64) : contentHash,
+        idempotencyKey: field === 'idempotencyKey' ? `other-${key}` : key,
+        provider: field === 'provider' ? 'other-provider' : 'twilio',
+        status: field === 'status' ? 'sent' : 'pending',
+      } });
+      let providerBoundaryCalls = 0;
+      setCampaignProviderBoundaryTestHookForTests(async () => { providerBoundaryCalls++; });
+      try {
+        const result = await runInTenantContext(
+          { tenantId, actorId: 'worker:test-binding', actorRole: 'WORKER', source: 'worker' },
+          () => sendMessage(
+            'sms', lead.phone!, 'Binding', 'Message from Test Clinic. Binding.\nReply STOP to opt out.', key,
+            {
+              tenantId, purpose: 'marketing_campaign', leadId: lead.id,
+              campaignDeliveryId: field === 'campaignDeliveryId' ? randomUUID() : delivery.id,
+            },
+          ),
+        );
+        expect(result).toMatchObject({ status: 'failed', failureReason: 'campaign_delivery_binding_invalid' });
+      } finally {
+        setCampaignProviderBoundaryTestHookForTests(null);
+      }
+      expect(providerBoundaryCalls).toBe(0);
+      expect(await fixtureDb.campaignProviderIntent.count({ where: { tenantId, idempotencyKey: key } })).toBe(0);
+    },
+  );
 
   it('rolls back approval and mapping authority when mandatory audit persistence fails', async () => {
     const campaign = await createCampaign('Audit rollback');
@@ -286,6 +466,9 @@ describe('CRM campaign revision-bound lifecycle', () => {
     expect(isWithinQuietHours({ start: '20:00', end: '22:00' }, instant, 'America/Los_Angeles')).toBe(false);
     expect(isWithinQuietHours({ start: '20:00', end: '22:00' }, instant, null)).toBe(true);
     expect(effectiveCampaignQuietHours(null)).toEqual({ start: '21:00', end: '08:00' });
+    expect(campaignIsWithinQuietHours({ start: '02:00', end: '04:00' }, new Date('2026-03-08T07:30:00Z'), 'America/New_York')).toBe(true);
+    expect(campaignIsWithinQuietHours({ start: '01:00', end: '02:00' }, new Date('2026-11-01T05:30:00Z'), 'America/New_York')).toBe(true);
+    expect(campaignIsWithinQuietHours({ start: '01:00', end: '02:00' }, new Date('2026-11-01T06:30:00Z'), 'America/New_York')).toBe(true);
 
     for (const channel of ['email', 'whatsapp', 'voice']) {
       const response = await app.inject({
@@ -315,6 +498,23 @@ describe('CRM campaign revision-bound lifecycle', () => {
     }
   });
 
+  it('takes each marketing intent clock after more than 500ms of admission latency', async () => {
+    const campaign = await createCampaign('Per-intent database clock');
+    expect((await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/approve`, headers })).statusCode).toBe(200);
+    const boundaryStartedAt = Date.now();
+    setMarketingIntentBoundaryTestHookForTests(async () => {
+      setMarketingIntentBoundaryTestHookForTests(null);
+      await new Promise(resolve => setTimeout(resolve, 550));
+    });
+    const launched = await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/launch`, headers, payload: {} });
+    setMarketingIntentBoundaryTestHookForTests(null);
+    expect(launched.statusCode).toBe(200);
+    const intent = await fixtureDb.campaignProviderIntent.findFirstOrThrow({ where: {
+      tenantId, campaignDelivery: { campaignId: campaign.id },
+    }, orderBy: { claimedAt: 'desc' } });
+    expect(intent.claimedAt.getTime() - boundaryStartedAt).toBeGreaterThanOrEqual(500);
+  });
+
   it('requires retained marketing proof, honors revocation, and never shares consent by destination', async () => {
     const phone = '+15550770001';
     const lead = await fixtureDb.lead.create({ data: {
@@ -325,7 +525,7 @@ describe('CRM campaign revision-bound lifecycle', () => {
     } });
     expect(forged.statusCode).toBe(400);
     const commonEvidence = {
-      policyVersion: 'purpose-test-v1', disclosureTextHash: '7'.repeat(64), evidenceReference: `purpose-${lead.id}`,
+      policyVersion: 'purpose-test-v1', disclosureTextHash: '7'.repeat(64), evidenceReference: `record:${lead.id}`,
       captureMethod: 'written', evidenceSource: 'patient_written', jurisdiction: 'US-NY',
     };
     expect((await app.inject({ method: 'POST', url: '/v1/crm/consent', headers, payload: {
@@ -338,7 +538,7 @@ describe('CRM campaign revision-bound lifecycle', () => {
 
     const grantPayload = {
       leadId: lead.id, channel: 'sms', status: 'opted_in', purpose: 'MARKETING',
-      policyVersion: 'sms-marketing-v1', disclosureTextHash: 'd'.repeat(64), evidenceReference: `written-${lead.id}`,
+      policyVersion: 'sms-marketing-v1', disclosureTextHash: 'd'.repeat(64), evidenceReference: `consent:${lead.id}`,
       captureMethod: 'written', evidenceSource: 'patient_written', jurisdiction: 'US-NY',
       occurredAt: new Date().toISOString(),
     };
@@ -370,6 +570,10 @@ describe('CRM campaign revision-bound lifecycle', () => {
     const legacyResult = await runInTenantContext({ tenantId, actorId: 'worker:test-marketing', actorRole: 'WORKER', source: 'worker' }, () =>
       sendMessage('sms', legacyPatient.phone!, 'Reminder', 'Message from CRM lifecycle. Hello.\nReply STOP to opt out.', `legacy-${randomUUID()}`, {
         tenantId, patientId: legacyPatient.id, purpose: 'crm_manual',
+        authorizationAudit: {
+          actorUserId: adminId, action: 'crm.lead.send_requested', resource: 'patient', resourceId: legacyPatient.id,
+          metadata: { test: true },
+        },
       }));
     expect(legacyResult.status).toBe('suppressed');
 
@@ -392,17 +596,229 @@ describe('CRM campaign revision-bound lifecycle', () => {
     } });
     expect((await app.inject({ method: 'POST', url: '/v1/crm/consent', headers, payload: {
       leadId: lead.id, channel: 'sms', status: 'opted_in', purpose: 'MARKETING',
-      policyVersion: 'sms-marketing-v1', disclosureTextHash: 'e'.repeat(64), evidenceReference: `written-${lead.id}`,
+      policyVersion: 'sms-marketing-v1', disclosureTextHash: 'e'.repeat(64), evidenceReference: `consent:${lead.id}`,
       captureMethod: 'written', evidenceSource: 'patient_written', jurisdiction: 'US-NY',
     } })).statusCode).toBe(201);
     const before = await fixtureDb.campaignProviderIntent.count({ where: { tenantId } });
     await withRejectedAudit('crm.lead.send_requested', async () => {
       const response = await app.inject({
-        method: 'POST', url: `/v1/crm/leads/${lead.id}/send`, headers,
+        method: 'POST', url: `/v1/crm/leads/${lead.id}/send`, headers: { ...headers, 'idempotency-key': randomUUID() },
         payload: { cta: 'send_follow_up', channel: 'sms' },
       });
       expect(response.statusCode).toBe(500);
     });
     expect(await fixtureDb.campaignProviderIntent.count({ where: { tenantId } })).toBe(before);
+  });
+
+  it.each(['claim_committed', 'before_provider', 'provider_returned_before_intent_result'] as const)(
+    'quarantines a stale %s crash boundary without automatic provider resend',
+    async stage => {
+      const lead = await fixtureDb.lead.create({ data: {
+        tenantId, name: `Crash ${stage}`, phone: `+1555${String(Math.floor(Math.random() * 10_000_000)).padStart(7, '0')}`,
+        channel: 'SMS', service: 'General', stage: 'NEW', source: 'test',
+      } });
+      await fixtureDb.campaignConsentEvidenceEvent.create({ data: {
+        tenantId, leadId: lead.id, channel: 'sms', purpose: 'MARKETING', granted: true,
+        policyVersion: 'crash-v1', disclosureTextHash: '6'.repeat(64), evidenceReference: `record:${lead.id}`,
+        captureMethod: 'written', source: 'patient_written', jurisdiction: 'US-NY', actorUserId: adminId,
+      } });
+      await fixtureDb.communicationConsent.create({ data: {
+        tenantId, leadId: lead.id, channel: 'sms', status: 'opted_in', source: 'patient_written',
+      } });
+      const key = `crash-${stage}-${randomUUID()}`;
+      setCampaignProviderBoundaryTestHookForTests(async current => {
+        if (current === stage) throw new Error(`synthetic_${stage}`);
+      });
+      await expect(marketingSend(lead.id, lead.phone!, key)).rejects.toThrow(`synthetic_${stage}`);
+      setCampaignProviderBoundaryTestHookForTests(null);
+      const claimed = await fixtureDb.campaignProviderIntent.findUniqueOrThrow({ where: {
+        tenantId_idempotencyKey: { tenantId, idempotencyKey: key },
+      } });
+      expect(claimed).toMatchObject({ state: 'CLAIMED', providerMessageId: null });
+      expect(await reconcileCampaignProviderIntents(tenantId, new Date(Date.now() + 10 * 60_000))).toMatchObject({ quarantined: 1 });
+      let providerBoundaryCalls = 0;
+      setCampaignProviderBoundaryTestHookForTests(async () => { providerBoundaryCalls++; });
+      const retry = await marketingSend(lead.id, lead.phone!, key);
+      setCampaignProviderBoundaryTestHookForTests(null);
+      expect(retry).toMatchObject({ status: 'pending', failureReason: 'provider_submission_outcome_unknown_manual_review' });
+      expect(providerBoundaryCalls).toBe(0);
+    },
+  );
+
+  it('replays a crash after the durable intent result without resubmitting to the provider', async () => {
+    const lead = await fixtureDb.lead.create({ data: {
+      tenantId, name: 'Post-result crash', phone: '+15550770019', channel: 'SMS', service: 'General', stage: 'NEW', source: 'test',
+    } });
+    await fixtureDb.campaignConsentEvidenceEvent.create({ data: {
+      tenantId, leadId: lead.id, channel: 'sms', purpose: 'MARKETING', granted: true,
+      policyVersion: 'crash-v1', disclosureTextHash: '5'.repeat(64), evidenceReference: `record:${lead.id}`,
+      captureMethod: 'written', source: 'patient_written', jurisdiction: 'US-NY', actorUserId: adminId,
+    } });
+    await fixtureDb.communicationConsent.create({ data: {
+      tenantId, leadId: lead.id, channel: 'sms', status: 'opted_in', source: 'patient_written',
+    } });
+    const key = `post-result-${randomUUID()}`;
+    setCampaignProviderBoundaryTestHookForTests(async current => {
+      if (current === 'intent_result_committed') throw new Error('synthetic_post_result_crash');
+    });
+    await expect(marketingSend(lead.id, lead.phone!, key)).rejects.toThrow('synthetic_post_result_crash');
+    setCampaignProviderBoundaryTestHookForTests(null);
+    expect((await fixtureDb.campaignProviderIntent.findUniqueOrThrow({ where: {
+      tenantId_idempotencyKey: { tenantId, idempotencyKey: key },
+    } })).state).toBe('SUBMITTED');
+    let providerBoundaryCalls = 0;
+    setCampaignProviderBoundaryTestHookForTests(async () => { providerBoundaryCalls++; });
+    expect(await marketingSend(lead.id, lead.phone!, key)).toMatchObject({ status: 'sent', mode: 'mock_dev' });
+    setCampaignProviderBoundaryTestHookForTests(null);
+    expect(providerBoundaryCalls).toBe(0);
+  });
+
+  it('repairs the distinct SUBMITTED-before-delivery-update crash and never resubmits the provider request', async () => {
+    const campaign = await createCampaign('Submitted delivery repair');
+    expect((await app.inject({ method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/approve`, headers })).statusCode).toBe(200);
+    setCampaignProviderBoundaryTestHookForTests(async stage => {
+      if (stage === 'intent_result_committed') throw new Error('synthetic_submitted_before_delivery_update');
+    });
+    try {
+      const interrupted = await app.inject({
+        method: 'POST', url: `/v1/crm/campaigns/${campaign.id}/launch`, headers, payload: {},
+      });
+      expect(interrupted.statusCode).toBe(500);
+    } finally {
+      setCampaignProviderBoundaryTestHookForTests(null);
+    }
+    const intent = await fixtureDb.campaignProviderIntent.findFirstOrThrow({ where: {
+      tenantId, campaignDelivery: { campaignId: campaign.id },
+    } });
+    const beforeRepair = await fixtureDb.campaignDelivery.findUniqueOrThrow({ where: { id: intent.campaignDeliveryId! } });
+    expect(intent).toMatchObject({ state: 'SUBMITTED', resultStatus: 'sent' });
+    expect(intent.providerMessageId).toMatch(/^mock_/);
+    expect(beforeRepair).toMatchObject({ status: 'pending', providerMessageId: null, sentAt: null });
+
+    expect(await reconcileCampaignProviderIntents(tenantId)).toEqual({ repaired: 1, quarantined: 0 });
+    const repaired = await fixtureDb.campaignDelivery.findUniqueOrThrow({ where: { id: beforeRepair.id } });
+    expect(repaired).toMatchObject({ status: 'sent', providerMessageId: intent.providerMessageId });
+    expect(repaired.sentAt).toBeInstanceOf(Date);
+    expect(await fixtureDb.auditEvent.count({ where: {
+      tenantId, resourceId: repaired.id, action: 'campaign.delivery.repaired_from_provider_intent',
+    } })).toBe(1);
+
+    let providerBoundaryCalls = 0;
+    setCampaignProviderBoundaryTestHookForTests(async () => { providerBoundaryCalls++; });
+    try {
+      const replay = await runInTenantContext(
+        { tenantId, actorId: 'worker:test-delivery-repair', actorRole: 'WORKER', source: 'worker' },
+        () => dispatchCampaign(tenantId, campaign.id),
+      );
+      expect(replay.sent).toBeGreaterThanOrEqual(1);
+    } finally {
+      setCampaignProviderBoundaryTestHookForTests(null);
+    }
+    expect(providerBoundaryCalls).toBe(0);
+    expect(await fixtureDb.campaignProviderIntent.count({ where: { id: intent.id } })).toBe(1);
+  });
+
+  it('ACTIVE recovery skips a prior submission, quarantines CLAIMED ambiguity, and resumes only never-claimed work', async () => {
+    const recoveryTenantId = randomUUID();
+    try {
+      await fixtureDb.tenant.create({ data: {
+        id: recoveryTenantId, name: 'CRM recovery isolation', slug: `crm-recovery-${recoveryTenantId.slice(0, 8)}`,
+      } });
+      const branch = await fixtureDb.branch.create({ data: {
+        tenantId: recoveryTenantId, name: 'Main', location: 'Synthetic', timezone: 'America/New_York',
+      } });
+      const recoveryAdmin = await fixtureDb.user.create({ data: {
+        tenantId: recoveryTenantId, email: `recovery-${recoveryTenantId}@test.invalid`, displayName: 'Recovery', role: 'ADMIN',
+      } });
+      const patients = [];
+      for (let index = 0; index < 3; index++) {
+        const patient = await fixtureDb.patient.create({ data: {
+          tenantId: recoveryTenantId, branchId: branch.id, firstName: `Recovery${index}`, lastName: 'Patient',
+          phone: `+15550880${String(index).padStart(3, '0')}`, lifecycleStage: 'AT_RISK',
+          lastVisitAt: new Date('2020-01-01T00:00:00Z'),
+        } });
+        patients.push(patient);
+        await fixtureDb.campaignConsentEvidenceEvent.create({ data: {
+          tenantId: recoveryTenantId, patientId: patient.id, channel: 'sms', purpose: 'MARKETING', granted: true,
+          policyVersion: 'recovery-v1', disclosureTextHash: '4'.repeat(64), evidenceReference: `record:${patient.id}`,
+          captureMethod: 'written', source: 'patient_written', jurisdiction: 'US-NY', actorUserId: recoveryAdmin.id,
+        } });
+        await fixtureDb.communicationConsent.create({ data: {
+          tenantId: recoveryTenantId, patientId: patient.id, channel: 'sms', status: 'opted_in', source: 'patient_written',
+        } });
+      }
+      const approvalContent = {
+        campaignType: 'inactive_patient_reactivation', audienceType: 'inactive_patients', campaignChannel: 'sms',
+        messageSubject: null, messageTemplate: 'Message from {{clinicName}}. Recovery {{firstName}}.\nReply STOP to opt out.',
+        scheduledAt: null, quietHours: quietWindowOutsideNow(), contentRevision: 1,
+      };
+      const campaign = await fixtureDb.campaign.create({ data: {
+        tenantId: recoveryTenantId, name: 'Three phase recovery', goal: 'recovery', status: 'ACTIVE', channels: [],
+        ...approvalContent, requiresApproval: true, approvedByUserId: recoveryAdmin.id, approvedAt: new Date(),
+        approvedRevision: 1, approvedContentHash: campaignApprovalContentHash(approvalContent),
+      } });
+
+      let initialClaims = 0;
+      setCampaignProviderBoundaryTestHookForTests(async stage => {
+        if (stage === 'claim_committed' && ++initialClaims === 2) throw new Error('synthetic_second_recipient_claim_crash');
+      });
+      try {
+        await expect(runInTenantContext(
+          { tenantId: recoveryTenantId, actorId: 'worker:test-active-recovery', actorRole: 'WORKER', source: 'worker' },
+          () => dispatchCampaign(recoveryTenantId, campaign.id),
+        )).rejects.toThrow('synthetic_second_recipient_claim_crash');
+      } finally {
+        setCampaignProviderBoundaryTestHookForTests(null);
+      }
+      expect(initialClaims).toBe(2);
+      const before = await fixtureDb.campaignProviderIntent.findMany({
+        where: { tenantId: recoveryTenantId }, orderBy: { claimedAt: 'asc' },
+      });
+      expect(before.map(intent => intent.state).sort()).toEqual(['CLAIMED', 'SUBMITTED']);
+      const prior = before.find(intent => intent.state === 'SUBMITTED')!;
+      const ambiguous = before.find(intent => intent.state === 'CLAIMED')!;
+      const priorProviderMessageId = prior.providerMessageId;
+
+      let recoveryClaims = 0;
+      setCampaignProviderBoundaryTestHookForTests(async stage => {
+        if (stage === 'claim_committed') recoveryClaims++;
+      });
+      const future = new Date(Date.now() + 10 * 60_000);
+      try {
+        const recovered = await runScheduledCampaigns(future, recoveryTenantId);
+        expect(recovered.dispatched).toBe(1);
+      } finally {
+        setCampaignProviderBoundaryTestHookForTests(null);
+      }
+      expect(recoveryClaims).toBe(1);
+      const after = await fixtureDb.campaignProviderIntent.findMany({ where: { tenantId: recoveryTenantId } });
+      expect(after).toHaveLength(3);
+      expect(after.find(intent => intent.id === prior.id)).toMatchObject({
+        state: 'SUBMITTED', providerMessageId: priorProviderMessageId,
+      });
+      expect(after.find(intent => intent.id === ambiguous.id)).toMatchObject({
+        state: 'PENDING_PROVIDER', failureReason: 'provider_submission_outcome_unknown_manual_review',
+      });
+      expect(after.filter(intent => intent.state === 'SUBMITTED')).toHaveLength(2);
+      expect(await fixtureDb.auditEvent.count({ where: {
+        tenantId: recoveryTenantId, resourceId: ambiguous.id,
+        action: 'campaign.provider_intent.manual_review_required',
+      } })).toBe(1);
+
+      let secondRecoveryClaims = 0;
+      setCampaignProviderBoundaryTestHookForTests(async stage => {
+        if (stage === 'claim_committed') secondRecoveryClaims++;
+      });
+      try {
+        await runScheduledCampaigns(new Date(future.getTime() + 60_000), recoveryTenantId);
+      } finally {
+        setCampaignProviderBoundaryTestHookForTests(null);
+      }
+      expect(secondRecoveryClaims).toBe(0);
+      expect(await fixtureDb.campaignProviderIntent.count({ where: { tenantId: recoveryTenantId } })).toBe(3);
+    } finally {
+      setCampaignProviderBoundaryTestHookForTests(null);
+      await fixtureDb.tenant.delete({ where: { id: recoveryTenantId } }).catch(() => {});
+    }
   });
 });

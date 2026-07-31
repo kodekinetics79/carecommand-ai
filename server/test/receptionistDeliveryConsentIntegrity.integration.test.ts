@@ -73,7 +73,7 @@ function staffVoicePayload(item: Fixture, overrides: Record<string, unknown> = {
   return {
     patientId: item.patient.id, channel: 'voice', status: 'opted_in',
     purpose: 'PATIENT_REACTIVATION', policyVersion: 'voice-policy-v1',
-    disclosureTextHash: DISCLOSURE_HASH, evidenceReference: `recording:${randomUUID()}`,
+    disclosureTextHash: DISCLOSURE_HASH, evidenceReference: `record:${randomUUID()}`,
     captureMethod: 'staff_attestation', evidenceSource: 'staff_attested', jurisdiction: 'US-NY',
     ...overrides,
   };
@@ -128,7 +128,7 @@ describeDisposable('receptionist delivery/consent database integrity', () => {
 
   it('rolls back voice evidence when mandatory business evidence fails', async () => {
     const item = await fixture();
-    const evidenceReference = `rollback:${randomUUID()}`;
+    const evidenceReference = `record:${randomUUID()}`;
     await db.$executeRawUnsafe(`
       CREATE FUNCTION test_fail_voice_business_event() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN

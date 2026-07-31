@@ -1,5 +1,5 @@
 import type { Campaign, CampaignStatus } from '../generated/prisma/client';
-import { campaignApprovalContentHash, campaignChannelBlockReason, type CommChannel } from './campaigns';
+import { campaignApprovalContentHash, campaignChannelBlockReason, setCampaignLockTimeout, type CommChannel } from './campaigns';
 import { runWithTenantContext } from './tenantContext';
 
 type ExecutionClaimAudit = {
@@ -32,6 +32,7 @@ export function claimCampaignExecution(
   audit?: ExecutionClaimAudit,
 ): Promise<CampaignExecutionClaim> {
   return runWithTenantContext(tenantId, async tx => {
+    await setCampaignLockTimeout(tx);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + campaignId}, 0))`;
     const campaign = await tx.campaign.findFirst({ where: { id: campaignId, tenantId } });
     if (!campaign) return { ok: false, reason: 'not_found' } as const;

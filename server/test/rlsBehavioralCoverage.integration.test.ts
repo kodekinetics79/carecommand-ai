@@ -7,13 +7,14 @@ const REASSIGNMENT_DENIALS = ['42501', '23503', '23505', '23514', '55000', 'P000
 const STRICT_APPEND_ONLY_RLS = new Set([
   'NotificationDeliveryAttempt', 'ReceptionistVoiceConsentEvent', 'ReceptionistOutboundProviderIntent',
   'CampaignConsentEvidenceEvent', 'CampaignInboundEvent',
+  'CampaignLegacyIntegrityEvent',
 ]);
 
 if (!process.env.RLS_DISPOSABLE_DB) {
   describe('RLS behavioral evidence execution guard', () => {
     it('requires the explicit disposable-database lifecycle', () => {
       expect(process.env.RLS_DISPOSABLE_DB).toBeUndefined();
-      expect(RLS_TABLE_ADAPTERS).toHaveLength(127);
+      expect(RLS_TABLE_ADAPTERS).toHaveLength(128);
     });
   });
 } else {
@@ -28,9 +29,9 @@ if (!process.env.RLS_DISPOSABLE_DB) {
   });
 
   describe('RLS behavioral adapter inventory', () => {
-    it('contains exactly one adapter for all 127 deployed protected tables', () => {
-      expect(RLS_TABLE_ADAPTERS).toHaveLength(127);
-      expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(127);
+    it('contains exactly one adapter for all 128 deployed protected tables', () => {
+      expect(RLS_TABLE_ADAPTERS).toHaveLength(128);
+      expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(128);
     });
   });
 

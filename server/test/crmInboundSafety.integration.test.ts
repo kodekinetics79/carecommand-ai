@@ -19,6 +19,7 @@ let tenantId: string;
 let otherTenantId: string;
 let mappingId: string;
 let branchId: string;
+let adminId: string;
 const provider = 'internal_hmac_gateway';
 const inboundWebhookUrl = '/v1/crm/webhooks/inbound-gateway';
 const twilioAccountSid = 'AC11111111111111111111111111111111';
@@ -58,6 +59,9 @@ beforeAll(async () => {
   await fixtureDb.tenant.create({ data: { id: otherTenantId, name: 'CRM inbound B', slug: `crm-in-b-${otherTenantId.slice(0, 8)}` } });
   const branch = await fixtureDb.branch.create({ data: { tenantId, name: 'Main', location: 'Synthetic' } });
   branchId = branch.id;
+  adminId = (await fixtureDb.user.create({ data: {
+    tenantId, email: `crm-inbound-${tenantId}@test.invalid`, displayName: 'CRM Inbound Admin', role: 'ADMIN',
+  } })).id;
   await fixtureDb.patient.create({ data: { tenantId, branchId, firstName: 'Shared', lastName: 'Patient', phone: sharedSender, lifecycleStage: 'NEW' } });
   await fixtureDb.lead.createMany({ data: [
     { tenantId, name: 'Shared Lead One', phone: sharedSender, channel: 'SMS', service: 'General', stage: 'NEW', source: 'synthetic' },
@@ -225,11 +229,159 @@ describe('signed inbound STOP webhook', () => {
       `);
     }
   });
+
+  it('rolls back delivery callback state and its replay claim when mandatory audit persistence fails', async () => {
+    const patient = await fixtureDb.patient.findFirstOrThrow({ where: { tenantId, phone: sharedSender } });
+    const campaign = await fixtureDb.campaign.create({ data: { tenantId, name: 'Callback atomicity', goal: 'synthetic', channels: [] } });
+    const providerMessageId = `SM${randomUUID().replaceAll('-', '').slice(0, 32)}`;
+    const delivery = await fixtureDb.campaignDelivery.create({ data: {
+      tenantId, campaignId: campaign.id, patientId: patient.id, channel: 'sms', status: 'pending',
+      destinationHash: campaignDestinationHash(sharedSender, 'sms'), providerMessageId,
+    } });
+    const intent = await fixtureDb.campaignProviderIntent.create({ data: {
+      tenantId, campaignDeliveryId: delivery.id, patientId: patient.id, channel: 'sms',
+      destinationHash: campaignDestinationHash(sharedSender, 'sms'), purpose: 'care_operations',
+      contentHash: '7'.repeat(64), idempotencyKey: `callback-${randomUUID()}`, provider: 'twilio',
+    } });
+    await fixtureDb.campaignProviderIntent.update({ where: { id: intent.id }, data: {
+      state: 'SUBMITTED', resultStatus: 'pending', providerMessageId, submittedAt: new Date(),
+    } });
+    await fixtureDb.$executeRawUnsafe(`
+      CREATE FUNCTION crm_test_reject_delivery_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.action = 'campaign.delivery.failed' THEN RAISE EXCEPTION 'synthetic callback audit failure'; END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER crm_test_reject_delivery_audit BEFORE INSERT ON "AuditEvent"
+      FOR EACH ROW EXECUTE FUNCTION crm_test_reject_delivery_audit();
+    `);
+    const eventId = `delivery-${randomUUID()}`;
+    const raw = JSON.stringify({ eventId, providerMessageId, status: 'failed' });
+    const deliveryHeaders = {
+      'content-type': 'application/json',
+      'x-provider-signature': createHmac('sha256', env.CAMPAIGN_WEBHOOK_SECRET!).update(raw).digest('hex'),
+    };
+    try {
+      const rejected = await app.inject({ method: 'POST', url: '/v1/crm/webhooks/delivery', headers: deliveryHeaders, payload: raw });
+      expect(rejected.statusCode).toBe(500);
+      expect((await fixtureDb.campaignDelivery.findUniqueOrThrow({ where: { id: delivery.id } })).status).toBe('pending');
+      expect((await fixtureDb.campaignProviderIntent.findUniqueOrThrow({ where: { id: intent.id } })).resultStatus).toBe('pending');
+      expect(await fixtureDb.idempotencyKey.count({ where: { scope: 'campaign.delivery.webhook', key: eventId } })).toBe(0);
+    } finally {
+      await fixtureDb.$executeRawUnsafe(`
+        DROP TRIGGER crm_test_reject_delivery_audit ON "AuditEvent";
+        DROP FUNCTION crm_test_reject_delivery_audit();
+      `);
+    }
+    const accepted = await app.inject({ method: 'POST', url: '/v1/crm/webhooks/delivery', headers: deliveryHeaders, payload: raw });
+    expect(accepted.statusCode).toBe(200);
+    expect((await fixtureDb.campaignDelivery.findUniqueOrThrow({ where: { id: delivery.id } })).failureReason).toBe('provider_delivery_failed');
+    expect((await fixtureDb.campaignProviderIntent.findUniqueOrThrow({ where: { id: intent.id } })).failureReason).toBe('provider_delivery_failed');
+  });
+
+  it('completes a successful live callback atomically with sentAt, intent evidence, audit, and idempotent replay', async () => {
+    const patient = await fixtureDb.patient.findFirstOrThrow({ where: { tenantId, phone: sharedSender } });
+    const campaign = await fixtureDb.campaign.create({ data: {
+      tenantId, name: 'Callback success', goal: 'synthetic', channels: [],
+    } });
+    const providerMessageId = `SM${randomUUID().replaceAll('-', '').slice(0, 32)}`;
+    const delivery = await fixtureDb.campaignDelivery.create({ data: {
+      tenantId, campaignId: campaign.id, patientId: patient.id, channel: 'sms', status: 'pending', provider: 'twilio',
+      destinationHash: campaignDestinationHash(sharedSender, 'sms'), providerMessageId,
+    } });
+    const intent = await fixtureDb.campaignProviderIntent.create({ data: {
+      tenantId, campaignDeliveryId: delivery.id, patientId: patient.id, channel: 'sms',
+      destinationHash: campaignDestinationHash(sharedSender, 'sms'), purpose: 'care_operations',
+      contentHash: '6'.repeat(64), idempotencyKey: `callback-success-${randomUUID()}`, provider: 'twilio',
+    } });
+    await fixtureDb.campaignProviderIntent.update({ where: { id: intent.id }, data: {
+      state: 'SUBMITTED', resultStatus: 'pending', providerMessageId, submittedAt: new Date(),
+    } });
+    const eventId = `delivery-success-${randomUUID()}`;
+    const raw = JSON.stringify({ eventId, providerMessageId, status: 'delivered' });
+    const deliveryHeaders = {
+      'content-type': 'application/json',
+      'x-provider-signature': createHmac('sha256', env.CAMPAIGN_WEBHOOK_SECRET!).update(raw).digest('hex'),
+    };
+    const accepted = await app.inject({
+      method: 'POST', url: '/v1/crm/webhooks/delivery', headers: deliveryHeaders, payload: raw,
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json()).toMatchObject({ received: true, duplicate: false, matched: true });
+    const completedDelivery = await fixtureDb.campaignDelivery.findUniqueOrThrow({ where: { id: delivery.id } });
+    const completedIntent = await fixtureDb.campaignProviderIntent.findUniqueOrThrow({ where: { id: intent.id } });
+    expect(completedDelivery).toMatchObject({
+      status: 'sent', providerMessageId, failureReason: null,
+    });
+    expect(completedDelivery.sentAt).toBeInstanceOf(Date);
+    expect(completedIntent).toMatchObject({
+      state: 'SUBMITTED', resultStatus: 'sent', providerMessageId, failureReason: null,
+    });
+    expect(completedIntent.completedAt).toBeInstanceOf(Date);
+    expect(await fixtureDb.auditEvent.count({ where: {
+      tenantId, action: 'campaign.delivery.sent', resource: 'campaignDelivery', resourceId: delivery.id,
+      metadata: { equals: { providerStatusCode: 'sent' } },
+    } })).toBe(1);
+    expect(await fixtureDb.idempotencyKey.findUniqueOrThrow({
+      where: { scope_key: { scope: 'campaign.delivery.webhook', key: eventId } },
+    })).toMatchObject({ tenantId, resultId: delivery.id });
+
+    const replay = await app.inject({
+      method: 'POST', url: '/v1/crm/webhooks/delivery', headers: deliveryHeaders, payload: raw,
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ received: true, duplicate: true, matched: true });
+    expect(await fixtureDb.auditEvent.count({ where: {
+      tenantId, action: 'campaign.delivery.sent', resourceId: delivery.id,
+    } })).toBe(1);
+
+    const distinctEventRaw = JSON.stringify({
+      eventId: `delivery-success-distinct-${randomUUID()}`, providerMessageId, status: 'sent',
+    });
+    expect((await app.inject({
+      method: 'POST', url: '/v1/crm/webhooks/delivery',
+      headers: {
+        'content-type': 'application/json',
+        'x-provider-signature': createHmac('sha256', env.CAMPAIGN_WEBHOOK_SECRET!).update(distinctEventRaw).digest('hex'),
+      },
+      payload: distinctEventRaw,
+    })).statusCode).toBe(200);
+    expect(await fixtureDb.auditEvent.count({ where: {
+      tenantId, action: 'campaign.delivery.sent', resourceId: delivery.id,
+    } })).toBe(1);
+  });
 });
 
 describe('durable provider intent and tenant ownership', () => {
+  it('enforces immutable intent bindings and forward-only provider states in PostgreSQL', async () => {
+    const patient = await fixtureDb.patient.findFirstOrThrow({ where: { tenantId, phone: sharedSender } });
+    const intent = await fixtureDb.campaignProviderIntent.create({ data: {
+      tenantId, patientId: patient.id, channel: 'sms', destinationHash: '1'.repeat(64), purpose: 'care_operations',
+      contentHash: '2'.repeat(64), idempotencyKey: `guard-${randomUUID()}`, provider: 'twilio',
+    } });
+    await expect(fixtureDb.campaignProviderIntent.update({ where: { id: intent.id }, data: {
+      destinationHash: '3'.repeat(64),
+    } })).rejects.toBeTruthy();
+    await expect(fixtureDb.campaignProviderIntent.update({ where: { id: intent.id }, data: {
+      state: 'SUBMITTED',
+    } })).rejects.toBeTruthy();
+    await fixtureDb.campaignProviderIntent.update({ where: { id: intent.id }, data: {
+      state: 'SUBMITTED', resultStatus: 'pending', providerMessageId: `SM${'8'.repeat(32)}`, submittedAt: new Date(),
+    } });
+    await expect(fixtureDb.campaignProviderIntent.update({ where: { id: intent.id }, data: {
+      state: 'CLAIMED',
+    } })).rejects.toBeTruthy();
+    await expect(fixtureDb.campaignProviderIntent.delete({ where: { id: intent.id } })).rejects.toBeTruthy();
+  });
+
   it('STOP-before-intent makes zero provider submissions and purpose policy distinguishes identity marketing consent from provider DNC', async () => {
-    const marketing = await runWithJobTenantContext(tenantId, () => sendMessageUnscoped('sms', sharedSender, 'S', 'Message from Test Clinic. Marketing.\nReply STOP to opt out.', `m-${randomUUID()}`, { tenantId, purpose: 'crm_manual' }), 'worker:test-crm-stop');
+    const sharedPatient = await fixtureDb.patient.findFirstOrThrow({ where: { tenantId, phone: sharedSender } });
+    const auditFor = (resourceId: string) => ({
+      actorUserId: adminId, action: 'crm.lead.send_requested', resource: 'patient', resourceId, metadata: { test: true },
+    });
+    const marketing = await runWithJobTenantContext(tenantId, () => sendMessageUnscoped('sms', sharedSender, 'S', 'Message from Test Clinic. Marketing.\nReply STOP to opt out.', `m-${randomUUID()}`, {
+      tenantId, purpose: 'crm_manual', patientId: sharedPatient.id, authorizationAudit: auditFor(sharedPatient.id),
+    }), 'worker:test-crm-stop');
     expect(marketing.status).toBe('suppressed');
     expect(marketing.providerMessageId).toBeUndefined();
     const portalDnc = await runWithJobTenantContext(tenantId, () => sendMessageUnscoped('sms', sharedSender, 'OTP', 'synthetic code', `p-dnc-${randomUUID()}`, { tenantId, purpose: 'portal_authentication' }), 'worker:test-crm-stop');
@@ -238,7 +390,9 @@ describe('durable provider intent and tenant ownership', () => {
     const identityOnlyPhone = '+15557770001';
     const identityOnly = await fixtureDb.patient.create({ data: { tenantId, branchId, firstName: 'Identity', lastName: 'Only', phone: identityOnlyPhone, lifecycleStage: 'NEW' } });
     await fixtureDb.communicationConsent.create({ data: { tenantId, patientId: identityOnly.id, channel: 'sms', status: 'opted_out', source: 'marketing_preference' } });
-    const marketingIdentity = await runWithJobTenantContext(tenantId, () => sendMessageUnscoped('sms', identityOnlyPhone, 'S', 'Message from Test Clinic. Marketing.\nReply STOP to opt out.', `m-id-${randomUUID()}`, { tenantId, purpose: 'crm_manual', patientId: identityOnly.id }), 'worker:test-crm-stop');
+    const marketingIdentity = await runWithJobTenantContext(tenantId, () => sendMessageUnscoped('sms', identityOnlyPhone, 'S', 'Message from Test Clinic. Marketing.\nReply STOP to opt out.', `m-id-${randomUUID()}`, {
+      tenantId, purpose: 'crm_manual', patientId: identityOnly.id, authorizationAudit: auditFor(identityOnly.id),
+    }), 'worker:test-crm-stop');
     const portalIdentity = await runWithJobTenantContext(tenantId, () => sendMessageUnscoped('sms', identityOnlyPhone, 'OTP', 'synthetic code', `p-id-${randomUUID()}`, { tenantId, purpose: 'portal_authentication', patientId: identityOnly.id }), 'worker:test-crm-stop');
     expect(marketingIdentity.status).toBe('suppressed');
     expect(portalIdentity.status).toBe('sent');
@@ -298,17 +452,17 @@ describe('durable provider intent and tenant ownership', () => {
     } })).rejects.toMatchObject({ code: 'P2003' });
     const deliveryA = await fixtureDb.campaignDelivery.create({ data: { tenantId, campaignId: campaignA.id, patientId: tenantAPatient.id, channel: 'sms', status: 'pending' } });
     await expect(fixtureDb.campaignProviderIntent.create({ data: {
-      tenantId: otherTenantId, campaignDeliveryId: deliveryA.id, channel: 'sms', destinationHash: 'f'.repeat(64),
+      tenantId: otherTenantId, campaignDeliveryId: deliveryA.id, patientId: tenantAPatient.id, channel: 'sms', destinationHash: 'f'.repeat(64),
       purpose: 'crm_manual', contentHash: '1'.repeat(64), idempotencyKey: `foreign-${randomUUID()}`, provider: 'twilio',
     } })).rejects.toMatchObject({ code: 'P2003' });
     await expect(fixtureDb.campaignConsentEvidenceEvent.create({ data: {
       tenantId: otherTenantId, patientId: tenantAPatient.id, channel: 'sms', purpose: 'MARKETING', granted: true,
-      policyVersion: 'cross-tenant', disclosureTextHash: '9'.repeat(64), evidenceReference: 'cross-tenant-proof',
+      policyVersion: 'cross-tenant', disclosureTextHash: '9'.repeat(64), evidenceReference: 'record:cross-tenant-proof',
       captureMethod: 'written', source: 'patient_written', jurisdiction: 'US-NY',
     } })).rejects.toMatchObject({ code: 'P2003' });
     const evidence = await fixtureDb.campaignConsentEvidenceEvent.create({ data: {
       tenantId, patientId: tenantAPatient.id, channel: 'sms', purpose: 'MARKETING', granted: true,
-      policyVersion: 'immutable', disclosureTextHash: '8'.repeat(64), evidenceReference: 'immutable-proof',
+      policyVersion: 'immutable', disclosureTextHash: '8'.repeat(64), evidenceReference: 'record:immutable-proof',
       captureMethod: 'written', source: 'patient_written', jurisdiction: 'US-NY',
     } });
     await expect(fixtureDb.campaignConsentEvidenceEvent.update({ where: { id: evidence.id }, data: { jurisdiction: 'US-CA' } })).rejects.toBeTruthy();

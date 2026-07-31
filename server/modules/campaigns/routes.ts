@@ -4,18 +4,18 @@ import { z } from 'zod';
 import { db } from '../../lib/db';
 import { env } from '../../config/env';
 import { audit } from '../../lib/audit';
-import { claimIdempotency } from '../revenue-protection';
 import { requireRoles } from '../../plugins/roles';
 import { requireFeature, isFeatureEnabled } from '../../lib/entitlements';
 import { emitBusinessEvent, upsertSignal, createRecommendation, type WorkflowEventType } from '../../lib/intelligence';
-import type { Campaign } from '../../generated/prisma/client';
+import type { Campaign, Prisma } from '../../generated/prisma/client';
 import {
   CAMPAIGN_TYPES, AUDIENCE_TYPES, STAFF_FACING_AUDIENCES,
   buildAudience, previewAudience, generateDraft, providerReadiness, countOpenSlots,
   campaignProviderIngressLookupKey, channelStatus, maskDestination, isSuppressed,
   campaignApprovalContentHash, campaignChannelBlockReason, effectiveCampaignQuietHours,
+  campaignDestinationFenceKey, campaignDestinationHash,
   marketingSmsComplianceReason, normalizeMarketingSmsTemplate,
-  isValidE164, toE164,
+  isValidE164, setCampaignLockTimeout, toE164,
   type AudienceType, type CommChannel, type CampaignType,
 } from '../../lib/campaigns';
 import { dispatchCampaign } from '../../lib/campaignDispatch';
@@ -28,6 +28,7 @@ import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 import { hashInboundPayload, processCampaignInboundEvent } from './inbound';
 import { campaignApprovalIsCurrent, claimCampaignExecution } from '../../lib/campaignLifecycle';
 import { campaignTenantTimezone, isWithinQuietHours } from './jobs';
+import { lockSuppressionFences } from '../../lib/receptionist/dncFence';
 
 // ===========================================================================
 // CRM Campaign / Reactivation engine routes (mounted at /v1/crm — distinct from
@@ -49,6 +50,10 @@ const quietHoursSchema = z.object({
 const voicePurpose = z.enum(['CARE_COORDINATION', 'APPOINTMENT_REMINDER', 'PATIENT_REACTIVATION']);
 const voiceCaptureMethod = z.enum(['verbal_recorded', 'written', 'staff_attestation', 'import_verified']);
 const voiceEvidenceSource = z.enum(['patient_verbal', 'patient_written', 'staff_attested', 'verified_import']);
+const opaqueEvidenceReference = z.string().trim().regex(
+  /^(?:consent|import|document|form|record):[A-Za-z0-9_-]{8,160}$/,
+  'Evidence reference must be an opaque governed record identifier',
+);
 
 const VOICE_SOURCE_BY_METHOD: Record<z.infer<typeof voiceCaptureMethod>, z.infer<typeof voiceEvidenceSource>> = {
   verbal_recorded: 'patient_verbal',
@@ -56,6 +61,27 @@ const VOICE_SOURCE_BY_METHOD: Record<z.infer<typeof voiceCaptureMethod>, z.infer
   staff_attestation: 'staff_attested',
   import_verified: 'verified_import',
 };
+
+async function lockIdentitySuppressionBoundary(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  identity: { patientId?: string | null; leadId?: string | null },
+  channel: CommChannel,
+): Promise<{ exists: boolean; destination: string | null }> {
+  const row = identity.patientId
+    ? await tx.patient.findFirst({ where: { tenantId, id: identity.patientId, deletedAt: null }, select: { phone: true, email: true } })
+    : await tx.lead.findFirst({ where: { tenantId, id: identity.leadId!, deletedAt: null }, select: { phone: true, email: true } });
+  if (!row) return { exists: false, destination: null };
+  const destination = channel === 'email' ? row.email : row.phone;
+  if (destination) {
+    const hash = campaignDestinationHash(destination, channel);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${campaignDestinationFenceKey(tenantId, channel, hash)}, 0))`;
+  }
+  await lockSuppressionFences(tx, {
+    tenantId, destinations: [destination], patientId: identity.patientId, leadId: identity.leadId,
+  });
+  return { exists: true, destination: destination ?? null };
+}
 
 // Which entitlement each audience source requires (beyond campaign_automation).
 const AUDIENCE_FEATURE: Record<AudienceType, string> = {
@@ -385,15 +411,11 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     } catch (error) {
       await runWithTenantContext(request.auth.tenantId, async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
-        const changed = await tx.campaign.updateMany({
-          where: { id, tenantId: request.auth.tenantId, status: 'ACTIVE' }, data: { status: 'FAILED' },
-        });
-        if (changed.count !== 1) throw new Error('campaign_launch_failure_reconciliation_conflict');
         await tx.auditEvent.create({ data: {
           tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
-          action: 'campaign.launch_failed', resource: 'campaign', resourceId: id,
+          action: 'campaign.launch_interrupted', resource: 'campaign', resourceId: id,
           requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
-          metadata: { reason: error instanceof Error ? error.message.slice(0, 160) : 'dispatch_failed' },
+          metadata: { reasonCode: error instanceof Error ? 'dispatch_interrupted' : 'dispatch_failed', recoverable: true },
         } });
       });
       throw error;
@@ -412,6 +434,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   app.post('/campaigns/:id/pause', { preHandler: launchRoles }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await setCampaignLockTimeout(tx);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
       const c = await tx.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!c) throw app.httpErrors.notFound('Campaign not found');
@@ -430,6 +453,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   app.post('/campaigns/:id/cancel', { preHandler: launchRoles }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await setCampaignLockTimeout(tx);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'crm-campaign:' + id}, 0))`;
       const c = await tx.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!c) throw app.httpErrors.notFound('Campaign not found');
@@ -495,6 +519,10 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   app.post('/leads/:id/send', { preHandler: writeRoles }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const body = z.object({ cta: z.enum(LEAD_SEND_CTAS), channel: z.enum(['sms', 'email', 'whatsapp']).optional() }).parse(request.body);
+    const idempotencyRaw = request.headers['idempotency-key'];
+    const idempotency = z.string().trim().min(8).max(160).regex(/^[A-Za-z0-9._:-]+$/)
+      .safeParse(Array.isArray(idempotencyRaw) ? idempotencyRaw[0] : idempotencyRaw);
+    if (!idempotency.success) throw app.httpErrors.badRequest('A valid Idempotency-Key header is required for manual outreach');
     const lead = await db.lead.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!lead) throw app.httpErrors.notFound('Lead not found');
 
@@ -524,20 +552,19 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     const subject = tpl.subject;
     const sender = tenant?.name ?? 'your clinic';
     const message = `Message from ${sender}. ${tpl.body(lead.name.split(' ')[0], lead.service, sender)}\nReply STOP to opt out.`;
-    const idempotencyKey = `lead-send:${id}:${body.cta}:${new Date().toISOString().slice(0, 10)}`;
+    const idempotencyKey = `lead-send:${idempotency.data}`;
+    const result = await sendMessage(channel, destination, subject, message, idempotencyKey, {
+      tenantId: request.auth.tenantId, purpose: 'crm_manual', leadId: id,
+      authorizationAudit: {
+        actorUserId: request.auth.userId,
+        action: 'crm.lead.send_requested', resource: 'lead', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { cta: body.cta, channel },
+      },
+    });
 
-    // This actor-attributed authorization evidence commits before the provider
-    // intent boundary. Failure is fail-closed: no provider request is possible.
-    await runWithTenantContext(request.auth.tenantId, tx => tx.auditEvent.create({ data: {
-      tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
-      action: 'crm.lead.send_requested', resource: 'lead', resourceId: id,
-      requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
-      metadata: { cta: body.cta, channel },
-    } }));
-
-    const result = await sendMessage(channel, destination, subject, message, idempotencyKey, { tenantId: request.auth.tenantId, purpose: 'crm_manual', leadId: id });
-
-    return reply.code(result.status === 'suppressed' ? 409 : result.ok ? 200 : 502).send({
+    const conflict = result.failureReason === 'idempotency_conflict';
+    return reply.code(result.status === 'suppressed' || conflict ? 409 : result.ok ? 200 : 502).send({
       status: result.status, channel, destinationMasked: maskDestination(destination),
       mode: result.mode, providerMessageId: result.providerMessageId ?? null, failureReason: result.failureReason ?? null,
     });
@@ -659,7 +686,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       status: z.enum(['opted_in', 'opted_out', 'unknown']), source: z.string().trim().max(80).default('staff'),
       purpose: z.union([voicePurpose, z.literal('MARKETING')]).optional(), policyVersion: z.string().trim().min(1).max(100).optional(),
       disclosureTextHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
-      evidenceReference: z.string().trim().min(3).max(200).optional(),
+      evidenceReference: opaqueEvidenceReference.optional(),
       captureMethod: voiceCaptureMethod.optional(), evidenceSource: voiceEvidenceSource.optional(),
       jurisdiction: z.string().trim().min(2).max(100).optional(),
       occurredAt: z.coerce.date().optional(), expiresAt: z.coerce.date().optional(),
@@ -687,10 +714,8 @@ export const crmRoutes: FastifyPluginAsync = async app => {
         throw app.httpErrors.badRequest('Marketing evidence timestamps are invalid');
       }
       const result = await runWithTenantContext(request.auth.tenantId, async tx => {
-        const identityExists = input.patientId
-          ? await tx.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null } })
-          : await tx.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId } });
-        if (identityExists !== 1) throw app.httpErrors.notFound('Consent identity not found in this tenant');
+        const identity = await lockIdentitySuppressionBoundary(tx, request.auth.tenantId, input, input.channel);
+        if (!identity.exists) throw app.httpErrors.notFound('Consent identity not found in this tenant');
         const evidence = await tx.campaignConsentEvidenceEvent.create({ data: {
           tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
           channel: input.channel, purpose: 'MARKETING', granted: granting,
@@ -702,21 +727,26 @@ export const crmRoutes: FastifyPluginAsync = async app => {
           actorUserId: request.auth.userId, jurisdiction: granting ? input.jurisdiction : null,
           occurredAt, expiresAt: granting ? input.expiresAt : null,
         } });
-        const existing = await tx.communicationConsent.findFirst({ where: {
+        const consentWhere = {
           tenantId: request.auth.tenantId, patientId: input.patientId ?? null,
           leadId: input.leadId ?? null, channel: input.channel,
-        } });
+        };
+        const existing = await tx.communicationConsent.findFirst({ where: consentWhere, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }] });
         const consentData = {
           status: input.status, source: evidence.source, capturedAt: occurredAt,
           revokedAt: granting ? null : occurredAt,
           metadata: { evidenceEventId: evidence.id, purpose: 'MARKETING', policyVersion: evidence.policyVersion },
         };
-        const row = existing
-          ? await tx.communicationConsent.update({ where: { id: existing.id }, data: consentData })
-          : await tx.communicationConsent.create({ data: {
+        let row;
+        if (existing) {
+          await tx.communicationConsent.updateMany({ where: consentWhere, data: consentData });
+          row = await tx.communicationConsent.findFirstOrThrow({ where: consentWhere, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }] });
+        } else {
+          row = await tx.communicationConsent.create({ data: {
             tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
             channel: input.channel, ...consentData,
           } });
+        }
         await tx.auditEvent.create({ data: {
           tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
           action: granting ? 'consent.marketing_granted' : 'consent.marketing_revoked',
@@ -747,12 +777,9 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     if (occurredAt > new Date(Date.now() + 5 * 60_000) || (input.expiresAt && input.expiresAt <= occurredAt)) {
       throw app.httpErrors.badRequest('Voice evidence timestamps are invalid');
     }
-    const identityExists = input.patientId
-      ? await db.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null } })
-      : await db.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId } });
-    if (identityExists !== 1) throw app.httpErrors.notFound('Consent identity not found in this tenant');
-
-    const result = await db.$transaction(async tx => {
+    const result = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const identity = await lockIdentitySuppressionBoundary(tx, request.auth.tenantId, input, 'voice');
+      if (!identity.exists) throw app.httpErrors.notFound('Consent identity not found in this tenant');
       const voiceEvent = await tx.receptionistVoiceConsentEvent.create({ data: {
         tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
         purpose: input.purpose!, granted: input.status === 'opted_in', policyVersion: input.policyVersion!,
@@ -786,14 +813,23 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     const input = z.object({ patientId: uuid.optional(), leadId: uuid.optional(), channel: channelEnum, reason: z.string().min(2).max(240) }).parse(request.body);
     if (Boolean(input.patientId) === Boolean(input.leadId)) throw app.httpErrors.badRequest('Exactly one patientId or leadId is required');
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
-      const identityExists = input.patientId
-        ? await tx.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null } })
-        : await tx.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId } });
-      if (identityExists !== 1) throw app.httpErrors.notFound('Suppression identity not found in this tenant');
-      const suppression = await tx.campaignSuppression.create({ data: {
-        tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
-        channel: input.channel, reason: input.reason, active: true,
-      } });
+      const identity = await lockIdentitySuppressionBoundary(tx, request.auth.tenantId, input, input.channel);
+      if (!identity.exists) throw app.httpErrors.notFound('Suppression identity not found in this tenant');
+      const suppressionWhere = {
+        tenantId: request.auth.tenantId, patientId: input.patientId ?? null,
+        leadId: input.leadId ?? null, channel: input.channel, active: true,
+      };
+      const existing = await tx.campaignSuppression.findFirst({ where: suppressionWhere, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+      let suppression;
+      if (existing) {
+        await tx.campaignSuppression.updateMany({ where: suppressionWhere, data: { reason: input.reason } });
+        suppression = await tx.campaignSuppression.findFirstOrThrow({ where: suppressionWhere, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+      } else {
+        suppression = await tx.campaignSuppression.create({ data: {
+          tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
+          channel: input.channel, reason: input.reason, active: true,
+        } });
+      }
       await tx.auditEvent.create({ data: {
         tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
         action: 'suppression.created', resource: 'campaignSuppression', resourceId: suppression.id,
@@ -970,27 +1006,66 @@ export const crmWebhookRoutes: FastifyPluginAsync = async app => {
       request.log.warn({ ip: request.ip }, 'Campaign delivery webhook signature verification failed');
       return reply.code(401).send({ error: 'INVALID_SIGNATURE' });
     }
-    const event = z.object({ eventId: z.string().min(1), providerMessageId: z.string().min(1), status: z.string().min(1) }).safeParse(request.body ?? {});
+    const event = z.object({
+      eventId: z.string().min(1).max(200),
+      providerMessageId: z.string().min(1).max(200),
+      status: z.string().min(1).max(80),
+    }).safeParse(request.body ?? {});
     if (!event.success) return reply.code(400).send({ error: 'INVALID_EVENT' });
 
     const resolved = await resolveIngressTenant('campaign_provider_message', event.data.providerMessageId);
     if (!resolved) return reply.code(200).send({ received: true, matched: false });
     enterTenantContext({ tenantId: resolved.tenantId, actorId: `webhook:campaign:${resolved.resourceId}`, actorRole: 'WEBHOOK', source: 'webhook', requestId: request.id });
 
-    // Idempotent on the provider event id — duplicate callbacks are acknowledged.
-    const claim = await claimIdempotency('campaign.delivery.webhook', event.data.eventId, resolved.tenantId);
-    if (!claim.claimed) return reply.code(200).send({ received: true, duplicate: true });
-
-    const delivery = await db.campaignDelivery.findFirst({ where: { id: resolved.resourceId, providerMessageId: event.data.providerMessageId } });
-    if (!delivery) return reply.code(200).send({ received: true, matched: false });
-
     const s = event.data.status.toLowerCase();
     const mapped = ['delivered', 'sent'].includes(s) ? 'sent' : ['failed', 'undelivered', 'bounced'].includes(s) ? 'failed' : null;
-    // Only transition a non-terminal-from-callback state; never regress a recorded failure.
-    if (mapped && delivery.status !== 'failed') {
-      await db.campaignDelivery.update({ where: { id: delivery.id }, data: { status: mapped, failureReason: mapped === 'failed' ? event.data.status : delivery.failureReason } });
-      await db.auditEvent.create({ data: { tenantId: delivery.tenantId, action: mapped === 'failed' ? 'campaign.delivery.failed' : 'campaign.delivery.sent', resource: 'campaignDelivery', resourceId: delivery.id, ipAddress: request.ip, metadata: { providerStatus: s } } }).catch(() => {});
-    }
-    return reply.code(200).send({ received: true });
+    const callback = await runWithTenantContext(resolved.tenantId, async tx => {
+      const scope = 'campaign.delivery.webhook';
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${scope}:${event.data.eventId}`}, 0))`;
+      const prior = await tx.idempotencyKey.findUnique({ where: { scope_key: { scope, key: event.data.eventId } } });
+      if (prior?.resultId) return { duplicate: true, matched: prior.resultId !== 'unmatched' };
+      if (!prior) await tx.idempotencyKey.create({ data: { scope, key: event.data.eventId, tenantId: resolved.tenantId } });
+
+      const delivery = await tx.campaignDelivery.findFirst({ where: {
+        id: resolved.resourceId, tenantId: resolved.tenantId, providerMessageId: event.data.providerMessageId,
+      } });
+      if (!delivery) {
+        await tx.idempotencyKey.update({ where: { scope_key: { scope, key: event.data.eventId } }, data: { resultId: 'unmatched' } });
+        return { duplicate: false, matched: false };
+      }
+
+      // Delivery mutation, intent completion evidence, callback claim, and
+      // mandatory AuditEvent share one transaction. Audit failure rolls all of
+      // them back so the provider can retry the same event id.
+      if (mapped && ['pending', 'setup_required'].includes(delivery.status)) {
+        const completedAt = new Date();
+        await tx.campaignDelivery.update({ where: { id: delivery.id }, data: {
+          status: mapped,
+          failureReason: mapped === 'failed' ? 'provider_delivery_failed' : null,
+          sentAt: mapped === 'sent' ? (delivery.sentAt ?? completedAt) : delivery.sentAt,
+        } });
+        await tx.campaignProviderIntent.updateMany({ where: {
+          tenantId: resolved.tenantId, campaignDeliveryId: delivery.id,
+          providerMessageId: event.data.providerMessageId, state: 'SUBMITTED',
+        }, data: {
+          resultStatus: mapped,
+          failureReason: mapped === 'failed' ? 'provider_delivery_failed' : null,
+          completedAt,
+        } });
+        await tx.auditEvent.create({ data: {
+          tenantId: delivery.tenantId,
+          action: mapped === 'failed' ? 'campaign.delivery.failed' : 'campaign.delivery.sent',
+          resource: 'campaignDelivery', resourceId: delivery.id, ipAddress: request.ip,
+          requestId: request.id, userAgent: request.headers['user-agent'],
+          metadata: { providerStatusCode: mapped },
+        } });
+      }
+      await tx.idempotencyKey.update({
+        where: { scope_key: { scope, key: event.data.eventId } },
+        data: { resultId: delivery.id },
+      });
+      return { duplicate: false, matched: true };
+    });
+    return reply.code(200).send({ received: true, ...callback });
   });
 };

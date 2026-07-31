@@ -4,6 +4,7 @@ import {
   campaignDestinationFenceKey,
   campaignDestinationHash,
   campaignProviderIngressLookupKey,
+  setCampaignLockTimeout,
   toE164,
 } from '../../lib/campaigns';
 import { runWithWebhookTenantContext } from '../../lib/tenantContext';
@@ -59,6 +60,7 @@ export async function processCampaignInboundEvent(input: {
   const fenceKey = campaignDestinationFenceKey(input.tenantId, 'sms', senderHash);
 
   return runWithWebhookTenantContext(input.tenantId, async tx => {
+    await setCampaignLockTimeout(tx);
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`crm-inbound-event:${provider}:${providerAccountId}:${input.payload.eventId}`}, 0))`;
     const duplicate = await tx.campaignInboundEvent.findUnique({
       where: { provider_providerAccountId_providerEventId: { provider, providerAccountId, providerEventId: input.payload.eventId } },
@@ -101,8 +103,15 @@ export async function processCampaignInboundEvent(input: {
     ]);
     const exactMatchCount = Number((patientCountRow[0]?.count ?? 0n) + (leadCountRow[0]?.count ?? 0n));
     const evidenceMatchCount = Math.min(exactMatchCount, 1000);
+    const committedSubmissionBoundaries = keyword ? await tx.campaignProviderIntent.count({ where: {
+      tenantId: input.tenantId,
+      channel: { in: ['sms', 'whatsapp'] },
+      destinationHash: senderHash,
+      state: { in: ['CLAIMED', 'SUBMITTED', 'PENDING_PROVIDER'] },
+    } }) : 0;
     const outcome = keyword
-      ? (exactMatchCount > 1000 ? 'suppressed_identity_count_capped' : 'suppressed')
+      ? (committedSubmissionBoundaries > 0 ? 'suppressed_future_only'
+        : exactMatchCount > 1000 ? 'suppressed_identity_count_capped' : 'suppressed')
       : providerStartRequiresReview ? 'provider_start_requires_review' : 'ignored_non_keyword';
 
     const inboundEvent = await tx.campaignInboundEvent.create({ data: {
@@ -137,16 +146,23 @@ export async function processCampaignInboundEvent(input: {
         await suppressLeadIdentities(tx, input.tenantId, sender, channel);
       }
 
-      const deliveries = await tx.campaignDelivery.updateMany({
-        where: {
-          tenantId: input.tenantId,
-          channel: { in: ['sms', 'whatsapp'] },
-          destinationHash: senderHash,
-          status: { in: ['pending', 'setup_required'] },
-        },
-        data: { status: 'suppressed', failureReason: 'inbound_stop_before_submission' },
-      });
-      suppressedDeliveries = deliveries.count;
+      // Never relabel a delivery as suppressed after its durable provider
+      // boundary committed: acceptance may already have occurred. STOP still
+      // suppresses every future intent, while the callback/reconciliation path
+      // remains authoritative for the in-flight delivery.
+      suppressedDeliveries = await tx.$executeRaw`
+        UPDATE "CampaignDelivery" delivery
+        SET status='suppressed', "failureReason"='inbound_stop_before_submission', "updatedAt"=statement_timestamp()
+        WHERE delivery."tenantId"=${input.tenantId}::uuid
+          AND delivery.channel IN ('sms','whatsapp')
+          AND delivery."destinationHash"=${senderHash}
+          AND delivery.status IN ('pending','setup_required')
+          AND NOT EXISTS (
+            SELECT 1 FROM "CampaignProviderIntent" intent
+            WHERE intent."tenantId"=delivery."tenantId"
+              AND intent."campaignDeliveryId"=delivery.id
+              AND intent.state IN ('CLAIMED','SUBMITTED','PENDING_PROVIDER')
+          )`;
     }
 
     const evidenceAction = keyword ? 'crm.inbound.opt_out_recorded'
@@ -159,7 +175,7 @@ export async function processCampaignInboundEvent(input: {
       requestId: input.requestId,
       ipAddress: input.ipAddress,
       userAgent: input.userAgent,
-      metadata: { provider, keyword: keyword ?? null, providerOptOutType: providerOptOutType ?? null, identityMatchCount: evidenceMatchCount, countCapped: exactMatchCount > 1000 },
+      metadata: { provider, keyword: keyword ?? null, providerOptOutType: providerOptOutType ?? null, identityMatchCount: evidenceMatchCount, countCapped: exactMatchCount > 1000, committedSubmissionBoundaries },
     } });
     await tx.businessEvent.create({ data: {
       tenantId: input.tenantId,
@@ -167,7 +183,7 @@ export async function processCampaignInboundEvent(input: {
       entityType: 'campaignInboundEvent',
       entityId: inboundEvent.id,
       sourceModule: 'crm',
-      payload: { provider, identityMatchCount: evidenceMatchCount, suppressedDeliveries },
+      payload: { provider, identityMatchCount: evidenceMatchCount, suppressedDeliveries, committedSubmissionBoundaries },
     } });
     return { duplicate: false, eventId: inboundEvent.id, outcome, identityMatchCount: evidenceMatchCount, suppressedDeliveries };
   }, `webhook:campaign-inbound:${input.ingressMappingId}`);
@@ -175,42 +191,60 @@ export async function processCampaignInboundEvent(input: {
 
 async function suppressPatientIdentities(tx: Prisma.TransactionClient, tenantId: string, canonicalPhone: string, channel: 'sms' | 'whatsapp') {
   await tx.$executeRaw`
-    INSERT INTO "CommunicationConsent" ("id","tenantId","patientId","leadId","channel","status","source","capturedAt","revokedAt","createdAt","updatedAt")
-    SELECT gen_random_uuid(), p."tenantId", p.id, NULL, ${channel}, 'opted_out', 'provider_inbound_stop', statement_timestamp(), statement_timestamp(), statement_timestamp(), statement_timestamp()
-    FROM "Patient" p WHERE p."tenantId"=${tenantId}::uuid AND p."deletedAt" IS NULL AND p."phone" IS NOT NULL
+    UPDATE "CommunicationConsent" consent SET "status"='opted_out', "source"='provider_inbound_stop',
+      "revokedAt"=statement_timestamp(), "updatedAt"=statement_timestamp()
+    FROM "Patient" p WHERE consent."tenantId"=${tenantId}::uuid AND consent."patientId"=p.id
+      AND consent.channel=${channel} AND p."tenantId"=${tenantId}::uuid AND p."deletedAt" IS NULL AND p."phone" IS NOT NULL
       AND (CASE WHEN p."phone" LIKE '+%' THEN '+' || regexp_replace(p."phone", '[^0-9]', '', 'g')
                 WHEN length(regexp_replace(p."phone", '[^0-9]', '', 'g'))=10 THEN '+1' || regexp_replace(p."phone", '[^0-9]', '', 'g')
-                ELSE '+' || regexp_replace(p."phone", '[^0-9]', '', 'g') END)=${canonicalPhone}
-    ON CONFLICT ("tenantId","patientId","channel") WHERE "patientId" IS NOT NULL
-    DO UPDATE SET "status"='opted_out', "source"='provider_inbound_stop', "revokedAt"=statement_timestamp(), "updatedAt"=statement_timestamp()`;
+                ELSE '+' || regexp_replace(p."phone", '[^0-9]', '', 'g') END)=${canonicalPhone}`;
+  await tx.$executeRaw`
+    INSERT INTO "CommunicationConsent" ("id","tenantId","patientId","leadId","channel","status","source","capturedAt","revokedAt","createdAt","updatedAt")
+    SELECT gen_random_uuid(),p."tenantId",p.id,NULL,${channel},'opted_out','provider_inbound_stop',statement_timestamp(),statement_timestamp(),statement_timestamp(),statement_timestamp()
+    FROM "Patient" p WHERE p."tenantId"=${tenantId}::uuid AND p."deletedAt" IS NULL AND p."phone" IS NOT NULL
+      AND (CASE WHEN p."phone" LIKE '+%' THEN '+'||regexp_replace(p."phone",'[^0-9]','','g') WHEN length(regexp_replace(p."phone",'[^0-9]','','g'))=10 THEN '+1'||regexp_replace(p."phone",'[^0-9]','','g') ELSE '+'||regexp_replace(p."phone",'[^0-9]','','g') END)=${canonicalPhone}
+      AND NOT EXISTS (SELECT 1 FROM "CommunicationConsent" c WHERE c."tenantId"=p."tenantId" AND c."patientId"=p.id AND c.channel=${channel})`;
+  await tx.$executeRaw`
+    UPDATE "CampaignSuppression" suppression SET reason='inbound_stop',active=true,"updatedAt"=statement_timestamp()
+    FROM "Patient" p WHERE suppression."tenantId"=${tenantId}::uuid AND suppression."patientId"=p.id
+      AND suppression.channel=${channel} AND p."tenantId"=${tenantId}::uuid AND p."deletedAt" IS NULL AND p."phone" IS NOT NULL
+      AND (CASE WHEN p."phone" LIKE '+%' THEN '+' || regexp_replace(p."phone", '[^0-9]', '', 'g')
+                WHEN length(regexp_replace(p."phone", '[^0-9]', '', 'g'))=10 THEN '+1' || regexp_replace(p."phone", '[^0-9]', '', 'g')
+                ELSE '+' || regexp_replace(p."phone", '[^0-9]', '', 'g') END)=${canonicalPhone}`;
   await tx.$executeRaw`
     INSERT INTO "CampaignSuppression" ("id","tenantId","patientId","leadId","channel","reason","active","createdAt","updatedAt")
-    SELECT gen_random_uuid(), p."tenantId", p.id, NULL, ${channel}, 'inbound_stop', true, statement_timestamp(), statement_timestamp()
+    SELECT gen_random_uuid(),p."tenantId",p.id,NULL,${channel},'inbound_stop',true,statement_timestamp(),statement_timestamp()
     FROM "Patient" p WHERE p."tenantId"=${tenantId}::uuid AND p."deletedAt" IS NULL AND p."phone" IS NOT NULL
-      AND (CASE WHEN p."phone" LIKE '+%' THEN '+' || regexp_replace(p."phone", '[^0-9]', '', 'g')
-                WHEN length(regexp_replace(p."phone", '[^0-9]', '', 'g'))=10 THEN '+1' || regexp_replace(p."phone", '[^0-9]', '', 'g')
-                ELSE '+' || regexp_replace(p."phone", '[^0-9]', '', 'g') END)=${canonicalPhone}
-    ON CONFLICT ("tenantId","patientId","channel") WHERE "active" AND "patientId" IS NOT NULL
-    DO UPDATE SET "reason"='inbound_stop', "active"=true, "updatedAt"=statement_timestamp()`;
+      AND (CASE WHEN p."phone" LIKE '+%' THEN '+'||regexp_replace(p."phone",'[^0-9]','','g') WHEN length(regexp_replace(p."phone",'[^0-9]','','g'))=10 THEN '+1'||regexp_replace(p."phone",'[^0-9]','','g') ELSE '+'||regexp_replace(p."phone",'[^0-9]','','g') END)=${canonicalPhone}
+      AND NOT EXISTS (SELECT 1 FROM "CampaignSuppression" s WHERE s."tenantId"=p."tenantId" AND s."patientId"=p.id AND s.channel=${channel} AND s.active)`;
 }
 
 async function suppressLeadIdentities(tx: Prisma.TransactionClient, tenantId: string, canonicalPhone: string, channel: 'sms' | 'whatsapp') {
   await tx.$executeRaw`
-    INSERT INTO "CommunicationConsent" ("id","tenantId","patientId","leadId","channel","status","source","capturedAt","revokedAt","createdAt","updatedAt")
-    SELECT gen_random_uuid(), l."tenantId", NULL, l.id, ${channel}, 'opted_out', 'provider_inbound_stop', statement_timestamp(), statement_timestamp(), statement_timestamp(), statement_timestamp()
-    FROM "Lead" l WHERE l."tenantId"=${tenantId}::uuid AND l."deletedAt" IS NULL AND l."phone" IS NOT NULL
+    UPDATE "CommunicationConsent" consent SET "status"='opted_out',"source"='provider_inbound_stop',
+      "revokedAt"=statement_timestamp(),"updatedAt"=statement_timestamp()
+    FROM "Lead" l WHERE consent."tenantId"=${tenantId}::uuid AND consent."leadId"=l.id
+      AND consent.channel=${channel} AND l."tenantId"=${tenantId}::uuid AND l."deletedAt" IS NULL AND l."phone" IS NOT NULL
       AND (CASE WHEN l."phone" LIKE '+%' THEN '+' || regexp_replace(l."phone", '[^0-9]', '', 'g')
                 WHEN length(regexp_replace(l."phone", '[^0-9]', '', 'g'))=10 THEN '+1' || regexp_replace(l."phone", '[^0-9]', '', 'g')
-                ELSE '+' || regexp_replace(l."phone", '[^0-9]', '', 'g') END)=${canonicalPhone}
-    ON CONFLICT ("tenantId","leadId","channel") WHERE "leadId" IS NOT NULL
-    DO UPDATE SET "status"='opted_out', "source"='provider_inbound_stop', "revokedAt"=statement_timestamp(), "updatedAt"=statement_timestamp()`;
+                ELSE '+' || regexp_replace(l."phone", '[^0-9]', '', 'g') END)=${canonicalPhone}`;
+  await tx.$executeRaw`
+    INSERT INTO "CommunicationConsent" ("id","tenantId","patientId","leadId","channel","status","source","capturedAt","revokedAt","createdAt","updatedAt")
+    SELECT gen_random_uuid(),l."tenantId",NULL,l.id,${channel},'opted_out','provider_inbound_stop',statement_timestamp(),statement_timestamp(),statement_timestamp(),statement_timestamp()
+    FROM "Lead" l WHERE l."tenantId"=${tenantId}::uuid AND l."deletedAt" IS NULL AND l."phone" IS NOT NULL
+      AND (CASE WHEN l."phone" LIKE '+%' THEN '+'||regexp_replace(l."phone",'[^0-9]','','g') WHEN length(regexp_replace(l."phone",'[^0-9]','','g'))=10 THEN '+1'||regexp_replace(l."phone",'[^0-9]','','g') ELSE '+'||regexp_replace(l."phone",'[^0-9]','','g') END)=${canonicalPhone}
+      AND NOT EXISTS (SELECT 1 FROM "CommunicationConsent" c WHERE c."tenantId"=l."tenantId" AND c."leadId"=l.id AND c.channel=${channel})`;
+  await tx.$executeRaw`
+    UPDATE "CampaignSuppression" suppression SET reason='inbound_stop',active=true,"updatedAt"=statement_timestamp()
+    FROM "Lead" l WHERE suppression."tenantId"=${tenantId}::uuid AND suppression."leadId"=l.id
+      AND suppression.channel=${channel} AND l."tenantId"=${tenantId}::uuid AND l."deletedAt" IS NULL AND l."phone" IS NOT NULL
+      AND (CASE WHEN l."phone" LIKE '+%' THEN '+' || regexp_replace(l."phone", '[^0-9]', '', 'g')
+                WHEN length(regexp_replace(l."phone", '[^0-9]', '', 'g'))=10 THEN '+1' || regexp_replace(l."phone", '[^0-9]', '', 'g')
+                ELSE '+' || regexp_replace(l."phone", '[^0-9]', '', 'g') END)=${canonicalPhone}`;
   await tx.$executeRaw`
     INSERT INTO "CampaignSuppression" ("id","tenantId","patientId","leadId","channel","reason","active","createdAt","updatedAt")
-    SELECT gen_random_uuid(), l."tenantId", NULL, l.id, ${channel}, 'inbound_stop', true, statement_timestamp(), statement_timestamp()
+    SELECT gen_random_uuid(),l."tenantId",NULL,l.id,${channel},'inbound_stop',true,statement_timestamp(),statement_timestamp()
     FROM "Lead" l WHERE l."tenantId"=${tenantId}::uuid AND l."deletedAt" IS NULL AND l."phone" IS NOT NULL
-      AND (CASE WHEN l."phone" LIKE '+%' THEN '+' || regexp_replace(l."phone", '[^0-9]', '', 'g')
-                WHEN length(regexp_replace(l."phone", '[^0-9]', '', 'g'))=10 THEN '+1' || regexp_replace(l."phone", '[^0-9]', '', 'g')
-                ELSE '+' || regexp_replace(l."phone", '[^0-9]', '', 'g') END)=${canonicalPhone}
-    ON CONFLICT ("tenantId","leadId","channel") WHERE "active" AND "leadId" IS NOT NULL
-    DO UPDATE SET "reason"='inbound_stop', "active"=true, "updatedAt"=statement_timestamp()`;
+      AND (CASE WHEN l."phone" LIKE '+%' THEN '+'||regexp_replace(l."phone",'[^0-9]','','g') WHEN length(regexp_replace(l."phone",'[^0-9]','','g'))=10 THEN '+1'||regexp_replace(l."phone",'[^0-9]','','g') ELSE '+'||regexp_replace(l."phone",'[^0-9]','','g') END)=${canonicalPhone}
+      AND NOT EXISTS (SELECT 1 FROM "CampaignSuppression" s WHERE s."tenantId"=l."tenantId" AND s."leadId"=l.id AND s.channel=${channel} AND s.active)`;
 }

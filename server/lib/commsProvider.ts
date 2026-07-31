@@ -1,16 +1,20 @@
-import { createHash } from 'node:crypto';
 import { env } from '../config/env';
 import { db } from './db';
 import {
   campaignDestinationFenceKey,
   campaignDestinationHash,
+  campaignIsWithinQuietHours,
+  campaignMessageContentHash,
+  campaignTenantTimezoneTx,
   campaignChannelBlockReason,
   channelStatus,
+  effectiveCampaignQuietHours,
   isSuppressedInTransaction,
   toE164,
   isValidE164,
   isValidEmail,
   marketingSmsComplianceReason,
+  setCampaignLockTimeout,
   type CommChannel, type CommunicationPurpose,
 } from './campaigns';
 import { runWithTenantContext } from './tenantContext';
@@ -20,8 +24,9 @@ import { campaignApprovalIsCurrent } from './campaignLifecycle';
 // Real communications send abstraction. Dependency-free (raw HTTP, matching the
 // Stripe/Stedi/Retell pattern). A message is marked "sent" ONLY when the
 // provider call succeeds (or in an explicit dev mock). Never fakes delivery.
-//   - sms / whatsapp: real Twilio Messages API (Basic auth).
-//   - email: optional HTTP email API (e.g. SendGrid); else pending (no SMTP dep).
+//   - sms: real Twilio Messages API (Basic auth).
+//   - email: governed HTTP email API only (no unused SMTP readiness path).
+//   - whatsapp: unsupported until a governed template/addressing/opt-out adapter exists.
 //   - voice: pending (reuses Retell config for status; campaign voice not wired).
 //
 // Every send passes through ONE consent/suppression + destination gate before a
@@ -42,6 +47,16 @@ export interface SendContext {
   patientId?: string | null;
   leadId?: string | null;
   campaignDeliveryId?: string | null;
+  authorizationAudit?: {
+    actorUserId: string;
+    action: string;
+    resource: string;
+    resourceId: string;
+    requestId?: string | null;
+    ipAddress?: string | null;
+    userAgent?: string | null;
+    metadata?: Record<string, string | number | boolean | null>;
+  };
 }
 
 type ConfirmationAuthorization = {
@@ -53,6 +68,18 @@ type ConfirmationAuthorization = {
 let beforeMarketingCampaignLockHook: (() => Promise<void>) | null = null;
 export function setMarketingIntentBoundaryTestHookForTests(hook: (() => Promise<void>) | null): void {
   beforeMarketingCampaignLockHook = hook;
+}
+
+export type CampaignProviderBoundaryTestStage =
+  | 'claim_committed'
+  | 'before_provider'
+  | 'provider_returned_before_intent_result'
+  | 'intent_result_committed';
+let campaignProviderBoundaryTestHook: ((stage: CampaignProviderBoundaryTestStage) => Promise<void>) | null = null;
+export function setCampaignProviderBoundaryTestHookForTests(
+  hook: ((stage: CampaignProviderBoundaryTestStage) => Promise<void>) | null,
+): void {
+  campaignProviderBoundaryTestHook = hook;
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 8000): Promise<Response> {
@@ -69,11 +96,14 @@ async function sendTwilio(toNumber: string, body: string): Promise<SendResult> {
     const res = await fetchWithTimeout(`${env.TWILIO_BASE_URL}/2010-04-01/Accounts/${sid}/Messages.json`, {
       method: 'POST', headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: form,
     });
-    const payload = await res.json().catch(() => null) as { sid?: string; message?: string } | null;
-    if (!res.ok || !payload?.sid) return { ok: false, status: 'failed', mode: 'live', failureReason: payload?.message ?? `twilio_error_${res.status}` };
-    return { ok: true, status: 'sent', providerMessageId: payload.sid, mode: 'live' };
-  } catch (error) {
-    return { ok: false, status: 'failed', mode: 'live', failureReason: error instanceof Error ? error.message : 'twilio_request_failed' };
+    const payload = await res.json().catch(() => null) as { sid?: string } | null;
+    if (!res.ok) return { ok: false, status: 'failed', mode: 'live', failureReason: `twilio_http_${res.status}` };
+    if (!payload?.sid) return { ok: false, status: 'failed', mode: 'live', failureReason: 'twilio_invalid_response' };
+    // Provider acceptance is not delivery. The signed callback owns the final
+    // sent/failed transition and sentAt timestamp.
+    return { ok: false, status: 'pending', providerMessageId: payload.sid, mode: 'live' };
+  } catch {
+    return { ok: false, status: 'failed', mode: 'live', failureReason: 'twilio_network_error' };
   }
 }
 
@@ -84,12 +114,13 @@ async function sendEmailHttp(to: string, subject: string, body: string): Promise
       method: 'POST', headers: { Authorization: `Bearer ${env.EMAIL_HTTP_API_KEY ?? ''}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ to, from: env.EMAIL_FROM_ADDRESS, subject, text: body }),
     });
-    const payload = await res.json().catch(() => null) as { id?: string; messageId?: string; message?: string } | null;
+    const payload = await res.json().catch(() => null) as { id?: string; messageId?: string } | null;
     const id = payload?.id ?? payload?.messageId;
-    if (!res.ok || !id) return { ok: false, status: 'failed', mode: 'live', failureReason: payload?.message ?? `email_error_${res.status}` };
-    return { ok: true, status: 'sent', providerMessageId: id, mode: 'live' };
-  } catch (error) {
-    return { ok: false, status: 'failed', mode: 'live', failureReason: error instanceof Error ? error.message : 'email_request_failed' };
+    if (!res.ok) return { ok: false, status: 'failed', mode: 'live', failureReason: `email_http_${res.status}` };
+    if (!id) return { ok: false, status: 'failed', mode: 'live', failureReason: 'email_invalid_response' };
+    return { ok: false, status: 'pending', providerMessageId: id, mode: 'live' };
+  } catch {
+    return { ok: false, status: 'failed', mode: 'live', failureReason: 'email_network_error' };
   }
 }
 
@@ -98,6 +129,10 @@ async function sendEmailHttp(to: string, subject: string, body: string): Promise
 // tenant + recipient identity used by the consent/suppression gate below.
 export async function sendMessage(channel: CommChannel, destination: string, subject: string, body: string, idempotencyKey: string, context: SendContext): Promise<SendResult> {
   if (!context.purpose) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'communication_purpose_required' };
+  // Global capability boundary: WhatsApp is not governed for any purpose yet.
+  // This return must precede readiness checks, tenant reads, intent creation,
+  // and provider I/O so operations/portal callers cannot bypass CRM policy.
+  if (channel === 'whatsapp') return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'campaign_whatsapp_requires_template_addressing_and_opt_out_contract' };
   if (context.purpose === 'marketing_campaign' || context.purpose === 'crm_manual') {
     const channelBlock = campaignChannelBlockReason(channel);
     if (channelBlock) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: channelBlock };
@@ -108,16 +143,17 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
   if (status.setupRequired) return { ok: false, status: 'setup_required', mode: 'setup_required' };
 
   const destinationHash = campaignDestinationHash(destination, channel);
-  const contentHash = createHash('sha256').update(`${context.purpose}\n${subject}\n${body}`).digest('hex');
+  const contentHash = campaignMessageContentHash(context.purpose, subject, body);
   const fenceKey = campaignDestinationFenceKey(context.tenantId, channel, destinationHash);
   const claim = await runWithTenantContext(context.tenantId, async tx => {
+    await setCampaignLockTimeout(tx);
     let campaignId: string | null = null;
     if (context.purpose === 'marketing_campaign') {
-      if (!context.campaignDeliveryId) return { ownsSubmission: false, intent: null, idempotencyConflict: false, authorityInvalid: true } as const;
+      if (!context.campaignDeliveryId) return { ownsSubmission: false, intent: null, idempotencyConflict: false, authorityInvalid: true, authorityReason: 'campaign_delivery_binding_required' } as const;
       const initialDelivery = await tx.campaignDelivery.findFirst({
         where: { id: context.campaignDeliveryId, tenantId: context.tenantId }, select: { campaignId: true },
       });
-      if (!initialDelivery) return { ownsSubmission: false, intent: null, idempotencyConflict: false, authorityInvalid: true } as const;
+      if (!initialDelivery) return { ownsSubmission: false, intent: null, idempotencyConflict: false, authorityInvalid: true, authorityReason: 'campaign_delivery_binding_invalid' } as const;
       campaignId = initialDelivery.campaignId;
       if (beforeMarketingCampaignLockHook) await beforeMarketingCampaignLockHook();
       // Global order for campaign sends: campaign authority, then destination
@@ -137,9 +173,11 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
         && existing.destinationHash === destinationHash
         && existing.purpose === context.purpose
         && existing.contentHash === contentHash
-        && existing.campaignDeliveryId === (context.campaignDeliveryId ?? null);
+        && existing.campaignDeliveryId === (context.campaignDeliveryId ?? null)
+        && existing.patientId === (context.patientId ?? null)
+        && existing.leadId === (context.leadId ?? null);
       if (!bindingMatches || ['SUBMITTED', 'FAILED', 'SUPPRESSED', 'PENDING_PROVIDER'].includes(existing.state)) {
-        return { ownsSubmission: false, intent: existing, idempotencyConflict: !bindingMatches, authorityInvalid: false } as const;
+        return { ownsSubmission: false, intent: existing, idempotencyConflict: !bindingMatches, authorityInvalid: false, authorityReason: null } as const;
       }
     }
 
@@ -148,12 +186,40 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
         where: { id: context.campaignDeliveryId!, tenantId: context.tenantId, campaignId },
         include: { campaign: true },
       });
+      if (delivery) {
+        await tx.$queryRaw`SELECT id FROM "CampaignDelivery" WHERE id=${delivery.id}::uuid FOR UPDATE`;
+      }
+      const exactDeliveryBinding = delivery
+        && delivery.channel === channel
+        && delivery.destinationHash === destinationHash
+        && delivery.contentHash === contentHash
+        && delivery.patientId === (context.patientId ?? null)
+        && delivery.leadId === (context.leadId ?? null)
+        && delivery.idempotencyKey === idempotencyKey
+        && delivery.provider === status.provider
+        && ['pending', 'setup_required'].includes(delivery.status);
+      if (!exactDeliveryBinding) {
+        return { ownsSubmission: false, intent: existing, idempotencyConflict: false, authorityInvalid: true, authorityReason: 'campaign_delivery_binding_invalid' } as const;
+      }
       if (!delivery || delivery.campaign.status !== 'ACTIVE' || !campaignApprovalIsCurrent(delivery.campaign)) {
-        return { ownsSubmission: false, intent: existing, idempotencyConflict: false, authorityInvalid: true } as const;
+        return { ownsSubmission: false, intent: existing, idempotencyConflict: false, authorityInvalid: true, authorityReason: 'campaign_execution_authority_invalid' } as const;
+      }
+      const [{ databaseNow }] = await tx.$queryRaw<Array<{ databaseNow: Date }>>`SELECT clock_timestamp() AS "databaseNow"`;
+      const timezone = await campaignTenantTimezoneTx(tx, context.tenantId, databaseNow);
+      if (!timezone || campaignIsWithinQuietHours(effectiveCampaignQuietHours(delivery.campaign.quietHours), databaseNow, timezone)) {
+        return { ownsSubmission: false, intent: existing, idempotencyConflict: false, authorityInvalid: true, authorityReason: 'campaign_quiet_hours_or_timezone_invalid' } as const;
       }
     }
     if (existing) {
-      return { ownsSubmission: false, intent: existing, idempotencyConflict: false, authorityInvalid: false } as const;
+      return { ownsSubmission: false, intent: existing, idempotencyConflict: false, authorityInvalid: false, authorityReason: null } as const;
+    }
+
+    if ((context.purpose === 'marketing_campaign' || context.purpose === 'crm_manual')
+      && (Number(Boolean(context.patientId)) + Number(Boolean(context.leadId))) !== 1) {
+      return { ownsSubmission: false, intent: null, idempotencyConflict: false, authorityInvalid: true, authorityReason: 'communication_identity_binding_required' } as const;
+    }
+    if (context.purpose === 'crm_manual' && !context.authorizationAudit) {
+      return { ownsSubmission: false, intent: null, idempotencyConflict: false, authorityInvalid: true, authorityReason: 'manual_authorization_evidence_required' } as const;
     }
 
     const suppressed = await isSuppressedInTransaction(
@@ -166,6 +232,8 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
     const intent = await tx.campaignProviderIntent.create({ data: {
       tenantId: context.tenantId,
       campaignDeliveryId: context.campaignDeliveryId ?? null,
+      patientId: context.patientId ?? null,
+      leadId: context.leadId ?? null,
       channel,
       destinationHash,
       purpose: context.purpose,
@@ -177,11 +245,24 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
       failureReason: suppressed ? 'suppressed_or_opted_out' : null,
       completedAt: suppressed ? new Date() : null,
     } });
-    return { ownsSubmission: !suppressed, intent, idempotencyConflict: false, authorityInvalid: false } as const;
+    if (context.authorizationAudit) {
+      await tx.auditEvent.create({ data: {
+        tenantId: context.tenantId,
+        actorUserId: context.authorizationAudit.actorUserId,
+        action: context.authorizationAudit.action,
+        resource: context.authorizationAudit.resource,
+        resourceId: context.authorizationAudit.resourceId,
+        requestId: context.authorizationAudit.requestId ?? null,
+        ipAddress: context.authorizationAudit.ipAddress ?? null,
+        userAgent: context.authorizationAudit.userAgent ?? null,
+        metadata: context.authorizationAudit.metadata ?? {},
+      } });
+    }
+    return { ownsSubmission: !suppressed, intent, idempotencyConflict: false, authorityInvalid: false, authorityReason: null } as const;
   });
 
   if (!claim.ownsSubmission) {
-    if (claim.authorityInvalid || !claim.intent) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'campaign_execution_authority_invalid' };
+    if (claim.authorityInvalid || !claim.intent) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: claim.authorityReason ?? 'campaign_execution_authority_invalid' };
     if (claim.idempotencyConflict) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'idempotency_conflict' };
     const intent = claim.intent;
     if (intent.state === 'SUPPRESSED') return { ok: false, status: 'suppressed', mode: 'suppressed', failureReason: intent.failureReason ?? 'suppressed_or_opted_out' };
@@ -201,8 +282,11 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
   }
 
   // The provider call is deliberately outside the transaction/lock.
+  await campaignProviderBoundaryTestHook?.('claim_committed');
+  await campaignProviderBoundaryTestHook?.('before_provider');
   const result = await sendToConfiguredProvider(channel, destination, subject, body, idempotencyKey, status);
-  const intentState = result.status === 'sent' ? 'SUBMITTED'
+  await campaignProviderBoundaryTestHook?.('provider_returned_before_intent_result');
+  const intentState = result.status === 'sent' || (result.status === 'pending' && result.providerMessageId) ? 'SUBMITTED'
     : result.status === 'pending' ? 'PENDING_PROVIDER'
       : result.status === 'suppressed' ? 'SUPPRESSED' : 'FAILED';
   await runWithTenantContext(context.tenantId, tx => tx.campaignProviderIntent.update({
@@ -216,6 +300,7 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
       completedAt: result.status === 'pending' ? null : new Date(),
     },
   }));
+  await campaignProviderBoundaryTestHook?.('intent_result_committed');
   return result;
 }
 
@@ -280,7 +365,7 @@ async function sendToConfiguredProvider(
     return { ok: true, status: 'sent', providerMessageId: `mock_${idempotencyKey.slice(0, 40)}`, mode: 'mock_dev' };
   }
 
-  if (channel === 'sms' || channel === 'whatsapp') {
+  if (channel === 'sms') {
     // E.164 destination gate — never dial the provider with a malformed number.
     const to = toE164(destination);
     if (!isValidE164(to)) return { ok: false, status: 'failed', mode: 'live', failureReason: 'invalid_destination' };
