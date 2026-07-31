@@ -15,7 +15,7 @@ describe('RLS enforcement', () => {
   it('production + unsafe role + flag unset throws', async () => {
     await expect(
       assertRlsRuntimeRole({ isProduction: true, client: roleClient('owner', false, true) }),
-    ).rejects.toThrow(/BYPASSES row-level security/);
+    ).rejects.toThrow(/unsafe runtime posture/);
   });
 
   it('production + unsafe role + RLS_ENFORCE_RUNTIME_ROLE=false still throws', async () => {
@@ -25,7 +25,7 @@ describe('RLS enforcement', () => {
         enforce: false,
         client: roleClient('postgres', true, false),
       }),
-    ).rejects.toThrow(/BYPASSES row-level security/);
+    ).rejects.toThrow(/unsafe runtime posture/);
   });
 
   it('production + verification failure throws', async () => {
@@ -50,8 +50,10 @@ describe('RLS enforcement', () => {
     });
 
     expect(status.bypassesRls).toBe(true);
+    expect(status.unsafeRuntimeRole).toBe(true);
     expect(warns).toHaveLength(1);
-    expect(warns[0]).toContain('BYPASSES row-level security');
+    expect(warns[0]).toContain('unsafe runtime posture');
+    expect(warns[0]).toContain('role is not exactly app_rls');
   });
 
   it('development + unsafe role + RLS_ENFORCE_RUNTIME_ROLE=true throws', async () => {
@@ -61,7 +63,7 @@ describe('RLS enforcement', () => {
         enforce: true,
         client: roleClient('postgres', true, false),
       }),
-    ).rejects.toThrow(/BYPASSES row-level security/);
+    ).rejects.toThrow(/unsafe runtime posture/);
   });
 
   it('worker boot path uses the same guard behavior', async () => {

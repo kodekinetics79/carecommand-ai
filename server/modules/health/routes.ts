@@ -7,12 +7,18 @@ const BOOTED_AT = Date.now();
 
 function communicationsReadiness() {
   // These are configuration-completeness predicates, not reachability claims.
-  // Keep them aligned with the governed sender contracts in campaigns.ts:
-  // partial credentials are always reported as unconfigured.
-  const emailHttpReady = Boolean(env.EMAIL_HTTP_API_URL);
-  const emailSmtpReady = Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
+  // Email has one executable adapter: the governed HTTP sender. SMTP variables
+  // are retained for future provider work but cannot make this channel ready.
+  let emailHttpUrlReady = false;
+  try {
+    const url = new URL(env.EMAIL_HTTP_API_URL ?? '');
+    emailHttpUrlReady = url.protocol === 'https:' || url.protocol === 'http:';
+  } catch { /* malformed or absent URLs are not configured */ }
+  const emailHttpReady = emailHttpUrlReady
+    && Boolean(env.EMAIL_HTTP_API_KEY?.trim())
+    && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.EMAIL_FROM_ADDRESS?.trim() ?? '');
   return [
-    emailHttpReady || emailSmtpReady,
+    emailHttpReady,
     Boolean(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM_NUMBER),
     Boolean(env.RETELL_API_KEY && env.RETELL_FROM_NUMBER),
   ];

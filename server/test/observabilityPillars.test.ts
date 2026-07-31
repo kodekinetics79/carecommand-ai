@@ -98,7 +98,8 @@ describe('slo — objectives are well-formed and discoverable', () => {
 
   it('counts a communications channel only when its complete governed credential set is present', async () => {
     const keys = [
-      'EMAIL_HTTP_API_URL', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS',
+      'EMAIL_HTTP_API_URL', 'EMAIL_HTTP_API_KEY', 'EMAIL_FROM_ADDRESS',
+      'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS',
       'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_FROM_NUMBER',
       'RETELL_API_KEY', 'RETELL_FROM_NUMBER',
     ] as const;
@@ -116,16 +117,28 @@ describe('slo — objectives are well-formed and discoverable', () => {
     };
 
     try {
-      // Exhaust every present/absent combination. HTTP email is a complete
-      // contract by itself; SMTP, SMS, and voice require their entire tuple.
-      for (let mask = 0; mask < 16; mask += 1) {
+      // Exhaust all 64 HTTP/SMTP presence combinations. Only a complete HTTP
+      // tuple is executable; even a complete SMTP tuple remains unconfigured.
+      for (let mask = 0; mask < 64; mask += 1) {
         clear();
-        if (mask & 1) mutableEnv.EMAIL_HTTP_API_URL = 'https://email.test/send';
-        if (mask & 2) mutableEnv.SMTP_HOST = 'smtp.test';
-        if (mask & 4) mutableEnv.SMTP_USER = 'mailer';
-        if (mask & 8) mutableEnv.SMTP_PASS = 'test-secret';
-        const expected = Boolean(mask & 1) || (mask & 14) === 14 ? 1 : 0;
+        if (mask & 1) mutableEnv.EMAIL_HTTP_API_URL = 'https://api.sendgrid.com/v3/mail/send';
+        if (mask & 2) mutableEnv.EMAIL_HTTP_API_KEY = 'test-http-api-key';
+        if (mask & 4) mutableEnv.EMAIL_FROM_ADDRESS = 'clinic@example.com';
+        if (mask & 8) mutableEnv.SMTP_HOST = 'smtp.test';
+        if (mask & 16) mutableEnv.SMTP_USER = 'mailer';
+        if (mask & 32) mutableEnv.SMTP_PASS = 'test-secret';
+        const expected = (mask & 7) === 7 ? 1 : 0;
         expect(await configuredCount(), `email credential mask ${mask}`).toBe(expected);
+      }
+      for (const invalidFrom of ['', 'clinic', 'clinic@', '@example.com', 'clinic@example']) {
+        clear();
+        mutableEnv.EMAIL_HTTP_API_URL = 'https://api.sendgrid.com/v3/mail/send';
+        mutableEnv.EMAIL_HTTP_API_KEY = 'test-http-api-key';
+        mutableEnv.EMAIL_FROM_ADDRESS = invalidFrom;
+        mutableEnv.SMTP_HOST = 'smtp.test';
+        mutableEnv.SMTP_USER = 'mailer';
+        mutableEnv.SMTP_PASS = 'test-secret';
+        expect(await configuredCount(), `invalid From address ${JSON.stringify(invalidFrom)}`).toBe(0);
       }
       for (let mask = 0; mask < 8; mask += 1) {
         clear();
