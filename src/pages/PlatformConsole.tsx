@@ -508,7 +508,7 @@ function TenantDrawer({ tenant, canManage, onClose }: { tenant: TenantSummary; c
 
           {tab === 'usage' && <UsageTab tid={tid} canManage={canManage} />}
           {tab === 'billing' && <BillingTab tid={tid} canManage={canManage} />}
-          {tab === 'ai' && <AiTab tid={tid} canManage={canManage} />}
+          {tab === 'ai' && <AiTab key={tid} tid={tid} canManage={canManage} />}
           {tab === 'security' && <SecurityTab tid={tid} canManage={canManage} />}
 
           {tab === 'audit' && (

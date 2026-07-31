@@ -154,10 +154,12 @@ describe('rendered platform AI safety interactions', () => {
     vi.spyOn(platformAdmin, 'getAiUsage')
       .mockResolvedValueOnce(usage(false))
       .mockResolvedValueOnce(usage(true))
-      .mockResolvedValueOnce(usage(true));
-    vi.spyOn(platformAdmin, 'aiKillSwitch')
+      .mockResolvedValueOnce(usage(true))
+      .mockResolvedValueOnce(usage(false));
+    const kill = vi.spyOn(platformAdmin, 'aiKillSwitch')
       .mockRejectedValueOnce(new Error('first response lost'))
-      .mockResolvedValueOnce({ killSwitch: true, activeCancellation: newReceipt });
+      .mockResolvedValueOnce({ killSwitch: true, activeCancellation: newReceipt })
+      .mockResolvedValueOnce({ killSwitch: false });
 
     render(<AiTab tid="tenant-idempotent-retry" canManage />);
     await screen.findByText('Emergency AI kill switch');
@@ -173,6 +175,41 @@ describe('rendered platform AI safety interactions', () => {
     expect(await screen.findByText('Outbound provider cancellation receipt')).toBeTruthy();
     expect(screen.getByText(/Active 9; requested 9; confirmed 9/i)).toBeTruthy();
     expect(screen.queryByText('Kill-switch response requires operator review')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Disable kill switch' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disable kill switch' }));
+    fireEvent.change(screen.getByPlaceholderText('Reason (required, audited)…'), { target: { value: 'Reviewed safe resume' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm disable kill switch' }));
+    await waitFor(() => expect(kill).toHaveBeenNthCalledWith(3, 'tenant-idempotent-retry', false, 'Reviewed safe resume'));
+  });
+
+  it('remounts tenant-scoped state so tenant A evidence never renders for tenant B', async () => {
+    let resolveTenantB!: (value: AiUsageView) => void;
+    const tenantBPending = new Promise<AiUsageView>(resolve => { resolveTenantB = resolve; });
+    vi.spyOn(platformAdmin, 'getAiUsage')
+      .mockResolvedValueOnce(usage(false))
+      .mockResolvedValueOnce(usage(true))
+      .mockImplementationOnce(() => tenantBPending);
+    vi.spyOn(platformAdmin, 'aiKillSwitch').mockResolvedValueOnce({ killSwitch: true, activeCancellation: receipt });
+
+    const view = render(<AiTab key="tenant-A" tid="tenant-A" canManage />);
+    await screen.findByText('Emergency AI kill switch');
+    fireEvent.click(screen.getByRole('button', { name: 'Enable kill switch' }));
+    fireEvent.change(screen.getByPlaceholderText('Reason (required, audited)…'), { target: { value: 'Tenant A safety stop' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm enable kill switch' }));
+    expect(await screen.findByText('Outbound provider cancellation receipt')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Disable kill switch' })).toBeTruthy();
+
+    view.rerender(<AiTab key="tenant-B" tid="tenant-B" canManage />);
+    expect(screen.getByLabelText('Loading AI safety status')).toBeTruthy();
+    expect(screen.queryByText('Outbound provider cancellation receipt')).toBeNull();
+    expect(screen.queryByText('Kill-switch response requires operator review')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Disable kill switch' })).toBeNull();
+
+    resolveTenantB(usage(false));
+    expect(await screen.findByText('Emergency AI kill switch')).toBeTruthy();
+    expect(screen.queryByText('Outbound provider cancellation receipt')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Disable kill switch' })).toBeNull();
   });
 });
 
