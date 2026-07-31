@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
   Activity, AlertTriangle, ArrowRight, Bot, CheckCircle2, Clock3,
-  DollarSign, FileCheck2, Loader2, ShieldCheck, Sparkles, Users,
+  DollarSign, FileCheck2, Loader2, RefreshCw, ShieldCheck, Sparkles, Users,
   WandSparkles, Zap,
 } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
@@ -34,6 +34,11 @@ interface ApiApproval {
     mode: 'allowlisted_internal_action' | 'manual_review_only';
     reason: string | null;
   };
+  dispatch: {
+    state: 'not_approved' | 'pending_dispatch' | 'queued' | 'executed' | 'failed' | 'not_applicable';
+    capability: { available: boolean; mode: 'background_queue' | 'manual_retry_required'; reason: string | null };
+    canRetry: boolean;
+  };
 }
 
 const ICONS: Record<string, React.ElementType> = {
@@ -55,31 +60,35 @@ export default function Autopilot() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [pb, pending, executed, approved, failed] = await Promise.all([
+        apiRequest<ApiPlaybook[]>('/v1/autopilot/playbooks'),
+        apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=PENDING'),
+        apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=EXECUTED'),
+        apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=APPROVED'),
+        apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=FAILED'),
+      ]);
+      setPlaybooks(pb);
+      setApprovals(pending);
+      setTrail([...executed, ...approved, ...failed].sort((a, b) => (b.reviewedAt ?? '').localeCompare(a.reviewedAt ?? '')).slice(0, 6));
+      setSelectedId(current => current || pb[0]?.id || '');
+      setLoadError(null);
+      return true;
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Autopilot review data could not be loaded.');
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        const [pb, pending, executed, approved, failed] = await Promise.all([
-          apiRequest<ApiPlaybook[]>('/v1/autopilot/playbooks'),
-          apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=PENDING'),
-          apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=EXECUTED'),
-          apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=APPROVED'),
-          apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=FAILED'),
-        ]);
-        if (!active) return;
-        setPlaybooks(pb);
-        setApprovals(pending);
-        setTrail([...executed, ...approved, ...failed].sort((a, b) => (b.reviewedAt ?? '').localeCompare(a.reviewedAt ?? '')).slice(0, 6));
-        setSelectedId(pb[0]?.id ?? '');
-      } catch (error) {
-        if (active) setLoadError(error instanceof Error ? error.message : 'Autopilot review data could not be loaded.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => { active = false; };
-  }, []);
+    const initialLoad = window.setTimeout(() => { void loadData(); }, 0);
+    return () => window.clearTimeout(initialLoad);
+  }, [loadData]);
 
   const kpis = useMemo(() => {
     const sum = (f: (c: PlaybookConfig) => number) => playbooks.reduce((s, p) => s + (f(p.config) || 0), 0);
@@ -97,26 +106,54 @@ export default function Autopilot() {
 
   const updateApproval = async (id: string, decision: 'approve' | 'dismiss') => {
     setActionError(null);
+    setActionBusy(id);
     try {
       await apiRequest(`/v1/autopilot/approvals/${id}/${decision}`, { method: 'POST' });
-      setApprovals(cur => cur.map(a => a.id === id ? { ...a, status: decision === 'approve' ? 'APPROVED' : 'DISMISSED' } : a));
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'The review decision was not recorded.');
+    } finally {
+      await loadData();
+      setActionBusy(null);
+    }
+  };
+
+  const retryDispatch = async (id: string) => {
+    setActionError(null);
+    setActionBusy(id);
+    try {
+      await apiRequest(`/v1/autopilot/approvals/${id}/dispatch`, { method: 'POST' });
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Dispatch could not be confirmed; the approved action remains available for retry.');
+    } finally {
+      await loadData();
+      setActionBusy(null);
     }
   };
 
   if (loading) return <div className="cc-card p-12 text-center"><Loader2 className="inline w-6 h-6 animate-spin text-indigo" /></div>;
+
+  if (loadError) return (
+    <div className="space-y-6 pb-8">
+      <PageHeader
+        title="CareFlow Autopilot"
+        subtitle="Supervised AI review with human approval and narrowly allowlisted internal actions."
+        badge="Data unavailable"
+        badgeColor="red"
+      />
+      <div role="alert" className="rounded-xl border border-red-v/40 bg-[var(--red-soft)] p-3 text-xs font-semibold text-red-v">
+        {loadError} No execution state, KPI value, or empty-state claim is inferred from missing data.
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-6 pb-8">
       <PageHeader
         title="CareFlow Autopilot"
         subtitle="Supervised AI review with human approval and narrowly allowlisted internal actions."
-        badge={loadError ? 'Data unavailable' : 'Supervised advisory'}
-        badgeColor={loadError ? 'red' : 'blue'}
+        badge="Supervised advisory"
+        badgeColor="blue"
       />
-
-      {loadError && <div role="alert" className="rounded-xl border border-red-v/40 bg-[var(--red-soft)] p-3 text-xs font-semibold text-red-v">{loadError} No execution state is inferred from missing data.</div>}
 
       <div className="autopilot-hero">
         <div className="relative grid gap-6 lg:grid-cols-[1fr_auto] lg:items-center">
@@ -237,8 +274,8 @@ export default function Autopilot() {
                   </p>
                   {item.status === 'PENDING' ? (
                     <div className="mt-3 flex gap-2">
-                      <button type="button" disabled={!item.executionCapability.executable} title={item.executionCapability.reason ?? 'Approve allowlisted action'} onClick={() => void updateApproval(item.id, 'approve')} className="flex-1 rounded-lg bg-[var(--indigo)] px-2 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40">Approve allowlisted action</button>
-                      <button type="button" onClick={() => void updateApproval(item.id, 'dismiss')} className="rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t3 hover:bg-[var(--s3)]">Dismiss</button>
+                      <button type="button" disabled={!item.executionCapability.executable || actionBusy === item.id} title={item.executionCapability.reason ?? 'Approve allowlisted action'} onClick={() => void updateApproval(item.id, 'approve')} className="flex-1 rounded-lg bg-[var(--indigo)] px-2 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40">Approve allowlisted action</button>
+                      <button type="button" disabled={actionBusy === item.id} onClick={() => void updateApproval(item.id, 'dismiss')} className="rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t3 hover:bg-[var(--s3)] disabled:opacity-40">Dismiss</button>
                     </div>
                   ) : (
                     <p className={`mt-3 flex items-center gap-1 text-[11px] font-bold ${item.status === 'APPROVED' ? 'text-emerald-v' : 'text-t3'}`}>
@@ -255,15 +292,27 @@ export default function Autopilot() {
           <BentoCard title="Execution Evidence" subtitle="Executed, queued, and failed states stay distinct" headerRight={<Activity className="w-4 h-4 text-indigo" />}>
             <div className="space-y-3">
               {trail.map(item => {
-                const kind = item.status === 'EXECUTED' ? 'success' : item.status === 'FAILED' ? 'guardrail' : 'queued';
+                const kind = item.status === 'EXECUTED' ? 'success' : item.status === 'FAILED' ? 'guardrail' : item.dispatch.state === 'queued' ? 'queued' : 'pending';
+                const stateLabel = item.status === 'EXECUTED' ? 'Executed'
+                  : item.status === 'FAILED' ? 'Failed safely'
+                    : item.dispatch.state === 'queued' ? 'Queued'
+                      : 'Approved · Pending dispatch';
                 return (
-                  <div key={item.id} className="flex items-start gap-2.5">
+                  <div key={item.id} className="flex items-start gap-2.5 rounded-lg border border-[var(--b1)] p-2.5">
                     <div className={`mt-1 h-2 w-2 shrink-0 rounded-full ${kind === 'success' ? 'bg-[var(--emerald)]' : kind === 'guardrail' ? 'bg-[var(--amber)]' : 'bg-[var(--indigo)]'}`} />
                     <div className="min-w-0 flex-1">
                       <p className="text-[11px] font-semibold leading-tight text-t1">{item.title}</p>
                       <p className="mt-0.5 text-[10px] text-t3">{fmtTime(item.reviewedAt)} · {item.playbook?.name ?? 'Autopilot'}</p>
+                      {item.status === 'APPROVED' && !item.dispatch.capability.available && (
+                        <p className="mt-1 text-[10px] text-amber-v">{item.dispatch.capability.reason}</p>
+                      )}
+                      {item.status === 'APPROVED' && item.dispatch.canRetry && (
+                        <button type="button" disabled={actionBusy === item.id} onClick={() => void retryDispatch(item.id)} className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-bold text-indigo disabled:opacity-40">
+                          <RefreshCw className="h-3 w-3" /> Retry dispatch
+                        </button>
+                      )}
                     </div>
-                    <span className={`text-[10px] font-bold shrink-0 ${kind === 'success' ? 'text-emerald-v' : kind === 'guardrail' ? 'text-amber-v' : 'text-indigo'}`}>{item.status === 'EXECUTED' ? 'Executed' : item.status === 'FAILED' ? 'Failed safely' : 'Queued'}</span>
+                    <span className={`text-[10px] font-bold shrink-0 ${kind === 'success' ? 'text-emerald-v' : kind === 'guardrail' || kind === 'pending' ? 'text-amber-v' : 'text-indigo'}`}>{stateLabel}</span>
                   </div>
                 );
               })}

@@ -2,6 +2,7 @@ import { Queue, type ConnectionOptions } from 'bullmq';
 import { env } from '../config/env';
 import { currentTraceCarrier, type TraceCarrier } from '../lib/traceContext';
 import { createTenantJobEnvelope, tenantJobId, type TenantJobEnvelope } from '../lib/jobEnvelope';
+import { getAutopilotDispatchCapability } from '../modules/autopilot/dispatch';
 
 export interface AutopilotExecutionJob {
   approvalId: string;
@@ -52,11 +53,29 @@ export const autopilotQueue: Queue<AutopilotExecutionJob, void, 'execute-approve
   : disabledQueue('autopilot-execution');
 
 export async function enqueueAutopilotExecution(data: AutopilotExecutionJob) {
+  const capability = getAutopilotDispatchCapability();
+  if (!capability.available) {
+    return { state: 'disabled' as const, reason: capability.reason };
+  }
+  const jobId = `autopilot-approval-${data.approvalId}`;
+  const existing = await autopilotQueue.getJob(jobId);
+  if (existing) {
+    const existingState = await existing.getState();
+    if (existingState === 'failed' || existingState === 'completed') {
+      // BullMQ add() alone returns a retained terminal job without re-running
+      // it. Explicit retry is safe because the database handler is locked and
+      // idempotent, and /dispatch accepts only still-APPROVED rows.
+      await existing.retry(existingState);
+      return { state: 'queued' as const, jobId, retriedFrom: existingState };
+    }
+    return { state: 'queued' as const, jobId, existingState };
+  }
   await autopilotQueue.add(
     'execute-approved-action',
     { ...data, _otel: data._otel ?? currentTraceCarrier() },
-    { jobId: `autopilot-approval-${data.approvalId}` },
+    { jobId },
   );
+  return { state: 'queued' as const, jobId };
 }
 
 // ---- Compliance maintenance queue -----------------------------------------

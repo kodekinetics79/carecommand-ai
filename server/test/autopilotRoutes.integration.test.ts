@@ -1,9 +1,12 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const queueMocks = vi.hoisted(() => ({ enqueue: vi.fn(async () => undefined) }));
+const queueMocks = vi.hoisted(() => ({
+  enqueue: vi.fn(async () => ({ state: 'queued' as const, jobId: 'autopilot-test-job' })),
+  available: true,
+}));
 vi.mock('../workers/queues', () => ({
   redisConnection: {},
   autopilotQueue: { client: Promise.resolve(undefined), add: async () => undefined },
@@ -13,12 +16,18 @@ vi.mock('../workers/queues', () => ({
   campaignQueue: { add: async () => undefined },
   registerCampaignSchedules: async () => undefined,
 }));
+vi.mock('../modules/autopilot/dispatch', () => ({
+  getAutopilotDispatchCapability: () => queueMocks.available
+    ? { available: true, mode: 'background_queue', reason: null }
+    : { available: false, mode: 'manual_retry_required', reason: 'Background execution is disabled for this deployment.' },
+}));
 
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 
 let app: FastifyInstance;
 const tenantIds: string[] = [];
+const cleanupFaults: Array<() => Promise<void>> = [];
 
 async function fixture() {
   const tenantId = randomUUID();
@@ -65,7 +74,13 @@ async function fixture() {
 }
 
 beforeAll(async () => { app = await buildApp(); }, 60_000);
+beforeEach(() => {
+  queueMocks.available = true;
+  queueMocks.enqueue.mockReset();
+  queueMocks.enqueue.mockResolvedValue({ state: 'queued', jobId: 'autopilot-test-job' });
+});
 afterAll(async () => {
+  for (const remove of cleanupFaults.splice(0)) await remove().catch(() => {});
   for (const tenantId of tenantIds) await db.tenant.delete({ where: { id: tenantId } }).catch(() => {});
   await app.close();
   await db.$disconnect();
@@ -92,16 +107,184 @@ describe('Autopilot approval API execution truthfulness', () => {
   });
 
   it('approves and enqueues only the allowlisted action without claiming it executed', async () => {
-    queueMocks.enqueue.mockClear();
     const t = await fixture();
     const approved = await app.inject({
       method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/approve`, headers: t.headers,
     });
     expect(approved.statusCode).toBe(200);
-    expect(approved.json()).toMatchObject({ id: t.executableApproval.id, status: 'APPROVED' });
+    expect(approved.json()).toMatchObject({
+      id: t.executableApproval.id,
+      status: 'APPROVED',
+      dispatch: { state: 'queued', capability: { available: true }, canRetry: true },
+      dispatchAttempt: { state: 'queued', jobId: 'autopilot-test-job' },
+    });
     expect(queueMocks.enqueue).toHaveBeenCalledWith({ approvalId: t.executableApproval.id, tenantId: t.tenantId });
     expect(await db.staffTask.count({ where: { tenantId: t.tenantId } })).toBe(0);
     expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'autopilot.approval.executed' } })).toBe(0);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'autopilot.approval.approved', resourceId: t.executableApproval.id } })).toBe(1);
+  });
+
+  it('retains a durable approved pending-dispatch row when enqueue fails', async () => {
+    queueMocks.enqueue.mockRejectedValueOnce(new Error('injected redis outage'));
+    const t = await fixture();
+    const response = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/approve`, headers: t.headers,
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({
+      status: 'APPROVED',
+      dispatch: { state: 'pending_dispatch', canRetry: true },
+      dispatchAttempt: { state: 'failed' },
+    });
+    const stored = await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.executableApproval.id } });
+    expect(stored.status).toBe('APPROVED');
+    expect(stored.payload).toMatchObject({ dispatch: { state: 'pending_dispatch' } });
+    expect(await db.auditEvent.count({ where: {
+      tenantId: t.tenantId, action: 'autopilot.approval.approved', resourceId: t.executableApproval.id,
+    } })).toBe(1);
+  });
+
+  it('does not turn successful enqueue into an ambiguous API error when the queued marker cannot persist', async () => {
+    const t = await fixture();
+    const suffix = randomUUID().replaceAll('-', '');
+    const functionName = `test_autopilot_dispatch_marker_${suffix}`;
+    const triggerName = `${functionName}_trg`;
+    await db.$executeRawUnsafe(`
+      CREATE FUNCTION public."${functionName}"() RETURNS trigger LANGUAGE plpgsql AS $fn$
+      BEGIN
+        IF NEW."tenantId" = '${t.tenantId}'::uuid AND NEW.payload #>> '{dispatch,state}' = 'queued' THEN
+          RAISE EXCEPTION 'injected queued marker failure';
+        END IF;
+        RETURN NEW;
+      END $fn$
+    `);
+    await db.$executeRawUnsafe(`CREATE TRIGGER "${triggerName}" BEFORE UPDATE ON public."AutopilotApproval" FOR EACH ROW EXECUTE FUNCTION public."${functionName}"()`);
+    const removeFault = async () => {
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}" ON public."AutopilotApproval"`);
+      await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS public."${functionName}"()`);
+    };
+    cleanupFaults.push(removeFault);
+
+    const response = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/approve`, headers: t.headers,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      status: 'APPROVED', dispatch: { state: 'queued' },
+      dispatchAttempt: { state: 'queued', markerPersisted: false },
+    });
+    const stored = await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.executableApproval.id } });
+    expect(stored).toMatchObject({ status: 'APPROVED', payload: { dispatch: { state: 'pending_dispatch' } } });
+    expect(await db.auditEvent.count({ where: {
+      tenantId: t.tenantId, action: 'autopilot.approval.approved', resourceId: t.executableApproval.id,
+    } })).toBe(1);
+    await removeFault(); cleanupFaults.pop();
+  });
+
+  it('never reports Queued when background dispatch is disabled', async () => {
+    queueMocks.available = false;
+    queueMocks.enqueue.mockResolvedValueOnce({
+      state: 'disabled', reason: 'Background execution is disabled for this deployment.',
+    } as never);
+    const t = await fixture();
+    const response = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/approve`, headers: t.headers,
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({
+      status: 'APPROVED',
+      dispatch: {
+        state: 'pending_dispatch', canRetry: false,
+        capability: { available: false, mode: 'manual_retry_required' },
+      },
+      dispatchAttempt: { state: 'disabled' },
+    });
+    expect(JSON.stringify(response.json())).not.toContain('"state":"queued"');
+  });
+
+  it('rolls approval back and never dispatches when its mandatory audit receipt fails', async () => {
+    const t = await fixture();
+    const suffix = randomUUID().replaceAll('-', '');
+    const functionName = `test_autopilot_approval_audit_${suffix}`;
+    const triggerName = `${functionName}_trg`;
+    await db.$executeRawUnsafe(`
+      CREATE FUNCTION public."${functionName}"() RETURNS trigger LANGUAGE plpgsql AS $fn$
+      BEGIN
+        IF NEW."tenantId" = '${t.tenantId}'::uuid AND NEW.action = 'autopilot.approval.approved' THEN
+          RAISE EXCEPTION 'injected approval audit failure';
+        END IF;
+        RETURN NEW;
+      END $fn$
+    `);
+    await db.$executeRawUnsafe(`CREATE TRIGGER "${triggerName}" BEFORE INSERT ON public."AuditEvent" FOR EACH ROW EXECUTE FUNCTION public."${functionName}"()`);
+    const removeFault = async () => {
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}" ON public."AuditEvent"`);
+      await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS public."${functionName}"()`);
+    };
+    cleanupFaults.push(removeFault);
+
+    const response = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/approve`, headers: t.headers,
+    });
+    expect(response.statusCode).toBe(500);
+    expect((await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.executableApproval.id } })).status).toBe('PENDING');
+    expect(queueMocks.enqueue).not.toHaveBeenCalled();
+    expect(await db.auditEvent.count({ where: {
+      tenantId: t.tenantId, action: 'autopilot.approval.approved', resourceId: t.executableApproval.id,
+    } })).toBe(0);
+    await removeFault(); cleanupFaults.pop();
+  });
+
+  it('safely re-dispatches an approved row with the same deterministic job identity', async () => {
+    queueMocks.enqueue.mockRejectedValueOnce(new Error('initial outage'));
+    const t = await fixture();
+    const approved = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/approve`, headers: t.headers,
+    });
+    expect(approved.statusCode).toBe(202);
+    queueMocks.enqueue.mockReset();
+    queueMocks.enqueue.mockResolvedValue({ state: 'queued', jobId: `autopilot-approval-${t.executableApproval.id}` });
+
+    const first = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/dispatch`, headers: t.headers,
+    });
+    const replay = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/dispatch`, headers: t.headers,
+    });
+    expect(first.statusCode).toBe(200);
+    expect(replay.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({ status: 'APPROVED', dispatch: { state: 'queued' } });
+    expect(queueMocks.enqueue).toHaveBeenCalledTimes(2);
+    expect(queueMocks.enqueue).toHaveBeenNthCalledWith(1, { approvalId: t.executableApproval.id, tenantId: t.tenantId });
+    expect(queueMocks.enqueue).toHaveBeenNthCalledWith(2, { approvalId: t.executableApproval.id, tenantId: t.tenantId });
+    expect(await db.auditEvent.count({ where: {
+      tenantId: t.tenantId, action: 'autopilot.approval.redispatchRequested', resourceId: t.executableApproval.id,
+    } })).toBe(2);
+  });
+
+  it('refuses re-dispatch after execution and preserves executed audit evidence', async () => {
+    const t = await fixture();
+    await db.autopilotApproval.update({
+      where: { id: t.executableApproval.id },
+      data: { status: 'EXECUTED', reviewedAt: new Date(), payload: {
+        actionType: 'CREATE_STAFF_TASK', task: { title: 'Call patient', priority: 'HIGH' },
+        execution: { state: 'executed', resource: 'staffTask', resourceId: randomUUID() },
+      } },
+    });
+    const evidence = await db.auditEvent.create({ data: {
+      tenantId: t.tenantId, action: 'autopilot.approval.executed', resource: 'autopilotApproval',
+      resourceId: t.executableApproval.id, metadata: { preserved: true },
+    } });
+
+    const response = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.executableApproval.id}/dispatch`, headers: t.headers,
+    });
+    expect(response.statusCode).toBe(409);
+    expect(queueMocks.enqueue).not.toHaveBeenCalled();
+    expect(await db.auditEvent.findUnique({ where: { id: evidence.id } })).not.toBeNull();
+    expect((await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.executableApproval.id } })).status).toBe('EXECUTED');
   });
 
   it.each([

@@ -2,9 +2,10 @@ import 'dotenv/config';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { Worker } from 'bullmq';
+import { Worker as BullWorker } from 'bullmq';
 import { fixtureDb as db } from './helpers/fixtureDb';
 import { createAutopilotWorker } from '../workers/autopilot.worker';
-import { enqueueAutopilotExecution } from '../workers/queues';
+import { autopilotQueue, enqueueAutopilotExecution, redisConnection } from '../workers/queues';
 
 // Proves the background worker actually CONSUMES an enqueued job end-to-end
 // (real Redis + Postgres, no queue mock): an allowlisted APPROVED action creates
@@ -66,5 +67,34 @@ describe('worker runtime — queues are actually drained', () => {
     });
     expect(audit).not.toBeNull();
     expect(audit?.metadata).toMatchObject({ domainResource: 'staffTask', domainResourceId: task?.id });
+  }, 20_000);
+
+  it('explicitly retries a retained terminal failed BullMQ job with the stable approval job ID', async () => {
+    await worker.close();
+    const approvalId = randomUUID();
+    const tenantId = randomUUID();
+    const jobId = `autopilot-approval-${approvalId}`;
+    const failedJob = await autopilotQueue.add(
+      'execute-approved-action',
+      { approvalId, tenantId },
+      { jobId, attempts: 1, removeOnFail: false },
+    );
+    const failingWorker = new BullWorker(
+      'autopilot-execution',
+      async () => { throw new Error('injected terminal queue failure'); },
+      { connection: redisConnection },
+    );
+    try {
+      await waitFor(async () => (await failedJob.getState()) === 'failed' ? failedJob : null);
+    } finally {
+      await failingWorker.close();
+    }
+
+    const result = await enqueueAutopilotExecution({ approvalId, tenantId });
+    expect(result).toMatchObject({ state: 'queued', jobId, retriedFrom: 'failed' });
+    const recovered = await autopilotQueue.getJob(jobId);
+    expect(await recovered?.getState()).toBe('waiting');
+    await recovered?.remove();
+    worker = createAutopilotWorker();
   }, 20_000);
 });

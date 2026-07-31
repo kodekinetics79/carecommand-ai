@@ -20,6 +20,21 @@ const capability = (executable: boolean) => ({
   reason: executable ? null : 'This playbook has no production action handler and requires manual handling.',
 });
 
+const dispatch = (
+  state: 'not_approved' | 'pending_dispatch' | 'queued' | 'executed' | 'failed' = 'not_approved',
+  available = true,
+) => ({
+  state,
+  capability: available
+    ? { available: true, mode: 'background_queue' as const, reason: null }
+    : {
+        available: false,
+        mode: 'manual_retry_required' as const,
+        reason: 'Background execution is disabled. The approved action is retained for later dispatch.',
+      },
+  canRetry: state === 'pending_dispatch' || state === 'queued' ? available : false,
+});
+
 const playbook = {
   id: 'playbook-1', key: 'staff-task', name: 'Staff task review', description: 'Create reviewed work', status: 'LIVE' as const,
   config: { action: 'Propose an internal task', runs: 12, outcomeValue: 4500, monthlyHoursSaved: 8, successRate: 75, guardrailBlocks: 3 },
@@ -28,25 +43,44 @@ const playbook = {
 const supported = {
   id: 'approval-supported', title: 'Create follow-up task', reason: 'Patient needs staff review',
   payload: { scope: 'Front desk', value: 'High priority' }, confidence: 92, status: 'PENDING' as const,
-  reviewedAt: null, playbook: { key: 'staff-task', name: 'Staff task review' }, executionCapability: capability(true),
+  reviewedAt: null, playbook: { key: 'staff-task', name: 'Staff task review' }, executionCapability: capability(true), dispatch: dispatch(),
 };
 
 const unsupported = {
   id: 'approval-unsupported', title: 'Send a recall message', reason: 'No provider is configured',
   payload: { scope: 'Recall', value: '1 patient' }, confidence: 88, status: 'PENDING' as const,
-  reviewedAt: null, playbook: { key: 'recall', name: 'Recall' }, executionCapability: capability(false),
+  reviewedAt: null, playbook: { key: 'recall', name: 'Recall' }, executionCapability: capability(false), dispatch: dispatch(),
 };
 
-function mockReads() {
+function mockReads(options?: { approveFailsAfterCommit?: boolean; initialApproved?: boolean; dispatchAvailable?: boolean }) {
+  let approved = options?.initialApproved ?? false;
+  let dispatchState: 'pending_dispatch' | 'queued' = 'pending_dispatch';
+  const dispatchAvailable = options?.dispatchAvailable ?? true;
   apiMock.mockImplementation(async (url: string) => {
     if (url === '/v1/autopilot/playbooks') return [playbook];
-    if (url.endsWith('status=PENDING')) return [supported, unsupported];
+    if (url.endsWith('status=PENDING')) return approved ? [unsupported] : [supported, unsupported];
     if (url.endsWith('status=EXECUTED')) return [{
       ...supported, id: 'approval-executed', status: 'EXECUTED', reviewedAt: '2026-07-31T12:00:00.000Z',
       payload: { execution: { state: 'executed', actionType: 'CREATE_STAFF_TASK', resource: 'staffTask', resourceId: 'task-1' } },
+      dispatch: dispatch('executed'),
     }];
-    if (url.endsWith('status=APPROVED') || url.endsWith('status=FAILED')) return [];
-    if (url === '/v1/autopilot/approvals/approval-supported/approve') return { ...supported, status: 'APPROVED' };
+    if (url.endsWith('status=APPROVED')) return approved ? [{
+      ...supported,
+      status: 'APPROVED',
+      reviewedAt: '2026-07-31T12:10:00.000Z',
+      dispatch: dispatch(dispatchState, dispatchAvailable),
+    }] : [];
+    if (url.endsWith('status=FAILED')) return [];
+    if (url === '/v1/autopilot/approvals/approval-supported/approve') {
+      approved = true;
+      if (options?.approveFailsAfterCommit) throw new Error('Response interrupted after approval');
+      dispatchState = 'queued';
+      return { ...supported, status: 'APPROVED', dispatch: dispatch('queued') };
+    }
+    if (url === '/v1/autopilot/approvals/approval-supported/dispatch') {
+      dispatchState = 'queued';
+      return { ...supported, status: 'APPROVED', dispatch: dispatch('queued') };
+    }
     throw new Error(`unexpected request ${url}`);
   });
 }
@@ -78,7 +112,44 @@ describe('rendered Autopilot truthfulness and execution controls', () => {
     fireEvent.click(approveButtons.find(button => !(button as HTMLButtonElement).disabled)!);
 
     await waitFor(() => expect(apiMock).toHaveBeenCalledWith('/v1/autopilot/approvals/approval-supported/approve', { method: 'POST' }));
-    expect(await screen.findByText('Queued; execution is not yet confirmed')).toBeTruthy();
+    expect(await screen.findByText('Queued')).toBeTruthy();
     expect(apiMock).not.toHaveBeenCalledWith('/v1/autopilot/approvals/approval-unsupported/approve', expect.anything());
+  });
+
+  it('refetches after an ambiguous approve response and offers idempotent retry for pending dispatch', async () => {
+    mockReads({ approveFailsAfterCommit: true });
+    render(<MemoryRouter><Autopilot /></MemoryRouter>);
+    await screen.findAllByText('Create follow-up task');
+
+    const approve = screen.getAllByRole('button', { name: 'Approve allowlisted action' })
+      .find(button => !(button as HTMLButtonElement).disabled)!;
+    fireEvent.click(approve);
+
+    expect(await screen.findByText('Approved · Pending dispatch')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/response interrupted/i);
+    fireEvent.click(screen.getByRole('button', { name: /Retry dispatch/i }));
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith('/v1/autopilot/approvals/approval-supported/dispatch', { method: 'POST' }));
+    expect(await screen.findByText('Queued')).toBeTruthy();
+  });
+
+  it('shows queue-disabled approval as pending dispatch without a queued claim or retry control', async () => {
+    mockReads({ initialApproved: true, dispatchAvailable: false });
+    render(<MemoryRouter><Autopilot /></MemoryRouter>);
+
+    expect(await screen.findByText('Approved · Pending dispatch')).toBeTruthy();
+    expect(screen.getByText(/background execution is disabled/i)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Retry dispatch/i })).toBeNull();
+    expect(screen.queryByText('Queued')).toBeNull();
+  });
+
+  it('suppresses KPI and empty-state claims when source data fails to load', async () => {
+    apiMock.mockRejectedValue(new Error('Injected read failure'));
+    render(<MemoryRouter><Autopilot /></MemoryRouter>);
+
+    expect(await screen.findByText('Data unavailable')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/no execution state, KPI value, or empty-state claim/i);
+    expect(screen.queryByText('Estimated Opportunity')).toBeNull();
+    expect(screen.queryByText('No playbooks configured.')).toBeNull();
+    expect(screen.queryByText('No decisions awaiting approval.')).toBeNull();
   });
 });
