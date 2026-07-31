@@ -528,19 +528,38 @@ export async function buildAudience(tenantId: string, audienceType: AudienceType
         return out;
       }
       case 'insurance_update_request': {
-        // Patient-facing "please update your insurance" — uses ineligible checks.
-        const vers = await tx.eligibilityVerification.findMany({
-          where: { tenantId },
-          select: { patientId: true, coverageActive: true, patient: { select: { firstName: true, lastName: true, email: true, phone: true } } },
-          orderBy: [{ checkedAt: 'desc' }, { createdAt: 'desc' }, { updatedAt: 'desc' }],
-          distinct: ['patientId'], take: 500,
-        });
-        const out: AudienceCandidate[] = [];
-        for (const v of vers) {
-          if (v.coverageActive !== false) continue;
-          out.push({ patientId: v.patientId, leadId: null, name: `${v.patient.firstName} ${v.patient.lastName}`, email: v.patient.email, phone: v.patient.phone, reason: 'Insurance needs update' });
-        }
-        return out;
+        // Select the latest decision by the complete business-time rank. UUID
+        // order must never manufacture a winner: if active and inactive rows
+        // tie on checkedAt + createdAt + updatedAt, bool_and fails closed and
+        // excludes that patient until the ambiguity is reviewed.
+        const rows = await tx.$queryRaw<Array<{
+          patientId: string; firstName: string; lastName: string; email: string | null; phone: string | null;
+        }>>`
+          WITH ranked AS (
+            SELECT e."patientId", e."coverageActive",
+                   dense_rank() OVER (
+                     PARTITION BY e."patientId"
+                     ORDER BY e."checkedAt" DESC, e."createdAt" DESC, e."updatedAt" DESC
+                   ) AS recency_rank
+            FROM "EligibilityVerification" e
+            WHERE e."tenantId" = ${tenantId}::uuid
+          ), safely_inactive AS (
+            SELECT "patientId"
+            FROM ranked
+            WHERE recency_rank = 1
+            GROUP BY "patientId"
+            HAVING bool_and("coverageActive" = false)
+          )
+          SELECT p.id AS "patientId", p."firstName", p."lastName", p.email, p.phone
+          FROM safely_inactive s
+          JOIN "Patient" p ON p."tenantId" = ${tenantId}::uuid AND p.id = s."patientId"
+          ORDER BY p.id ASC
+          LIMIT 500
+        `;
+        return rows.map(row => ({
+          patientId: row.patientId, leadId: null, name: `${row.firstName} ${row.lastName}`,
+          email: row.email, phone: row.phone, reason: 'Insurance needs update',
+        }));
       }
       case 'appointment_request_followup': {
         const reqs = await tx.appointmentRequest.findMany({ where: { tenantId, status: { in: ['PENDING_REVIEW', 'MISSING_INFO'] } }, select: { id: true, patientId: true, leadId: true, collectedName: true, collectedPhone: true, collectedEmail: true, patient: { select: { firstName: true, lastName: true, email: true, phone: true } } }, take: 500 });

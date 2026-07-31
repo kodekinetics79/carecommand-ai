@@ -442,7 +442,9 @@ describe('insurance-update audience latest-per-patient selection', () => {
     } });
     const excludedByNewerActive = await patient('ExcludedNewerActive');
     const includedByNewerInactive = await patient('IncludedNewerInactive');
+    const includedByCreatedAtTieBreak = await patient('IncludedCreatedAtTieBreak');
     const excludedByUpdatedAtTieBreak = await patient('ExcludedTieBreak');
+    const excludedByExactConflict = await patient('ExcludedExactConflict');
 
     const verification = (patientId: string, coverageActive: boolean, checkedAt: Date, createdAt: Date, updatedAt: Date) => ({
       tenantId: t.id, branchId: t.branchId, patientId,
@@ -456,13 +458,18 @@ describe('insurance-update audience latest-per-patient selection', () => {
     const newCheckedAt = new Date('2026-07-02T12:00:00.000Z');
     const tiedCheckedAt = new Date('2026-07-03T12:00:00.000Z');
     const tiedCreatedAt = new Date('2026-07-03T12:01:00.000Z');
+    const exactTie = new Date('2026-07-04T12:00:00.000Z');
     await db.eligibilityVerification.createMany({ data: [
       verification(excludedByNewerActive.id, false, oldCheckedAt, new Date('2026-07-01T12:01:00.000Z'), new Date('2026-07-01T12:02:00.000Z')),
       verification(excludedByNewerActive.id, true, newCheckedAt, new Date('2026-07-02T12:01:00.000Z'), new Date('2026-07-02T12:02:00.000Z')),
       verification(includedByNewerInactive.id, true, oldCheckedAt, new Date('2026-07-01T12:03:00.000Z'), new Date('2026-07-01T12:04:00.000Z')),
       verification(includedByNewerInactive.id, false, newCheckedAt, new Date('2026-07-02T12:03:00.000Z'), new Date('2026-07-02T12:04:00.000Z')),
+      verification(includedByCreatedAtTieBreak.id, true, tiedCheckedAt, new Date('2026-07-03T12:00:30.000Z'), new Date('2026-07-03T12:04:00.000Z')),
+      verification(includedByCreatedAtTieBreak.id, false, tiedCheckedAt, tiedCreatedAt, new Date('2026-07-03T12:02:00.000Z')),
       verification(excludedByUpdatedAtTieBreak.id, false, tiedCheckedAt, tiedCreatedAt, new Date('2026-07-03T12:02:00.000Z')),
       verification(excludedByUpdatedAtTieBreak.id, true, tiedCheckedAt, tiedCreatedAt, new Date('2026-07-03T12:03:00.000Z')),
+      verification(excludedByExactConflict.id, false, exactTie, exactTie, exactTie),
+      verification(excludedByExactConflict.id, true, exactTie, exactTie, exactTie),
     ] });
 
     const audience = await runWithJobTenantContext(
@@ -470,7 +477,10 @@ describe('insurance-update audience latest-per-patient selection', () => {
       () => buildAudience(t.id, 'insurance_update_request'),
       'worker:test-comms',
     );
-    expect(audience.map(candidate => candidate.patientId)).toEqual([includedByNewerInactive.id]);
+    expect(audience.map(candidate => candidate.patientId).sort()).toEqual([
+      includedByNewerInactive.id,
+      includedByCreatedAtTieBreak.id,
+    ].sort());
   });
 });
 

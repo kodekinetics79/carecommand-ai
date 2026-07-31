@@ -54,6 +54,22 @@ export type MutationEvidence = {
   tenantReassignmentError?: string;
 };
 
+export type CallbackTenantBindingEvidence = {
+  sameTenant: string;
+  duplicate: string;
+  collision: string;
+  crossTenantError: string | undefined;
+  noContextError: string | undefined;
+  nonWebhookError: string | undefined;
+  crossTenantEvidenceDelta: number;
+  crossTenantAuditDelta: number;
+  noContextEvidenceDelta: number;
+  noContextAuditDelta: number;
+  nonWebhookEvidenceDelta: number;
+  nonWebhookAuditDelta: number;
+  collisionAuditCount: number;
+};
+
 const APPEND_ONLY = new Set([
   'AuditEvent',
   'ConsentEvent',
@@ -481,6 +497,123 @@ export class RlsBehaviorHarness {
       valid: await probe(this.tenantA, actorId),
       wrongTenant: await probe(this.tenantB, actorId),
       forged: await probe(this.tenantA, input.actorRole === 'WEBHOOK' ? 'webhook:INVALID!' : randomUUID()),
+    };
+  }
+
+  async campaignCallbackTenantBinding(): Promise<CallbackTenantBindingEvidence> {
+    const campaignA = this.fixtures.get(key('Campaign', this.tenantA));
+    const campaignB = this.fixtures.get(key('Campaign', this.tenantB));
+    const patientA = this.fixtures.get(key('Patient', this.tenantA));
+    const patientB = this.fixtures.get(key('Patient', this.tenantB));
+    if (!campaignA || !campaignB || !patientA || !patientB) throw new Error('Missing callback tenant-binding fixtures');
+
+    const deliveryA = randomUUID();
+    const deliveryB = randomUUID();
+    const nonce = randomUUID().replaceAll('-', '');
+    const providerMessageA = `SM${nonce}`;
+    const providerMessageB = `SM${nonce.split('').reverse().join('')}`;
+    await this.owner.query(
+      `INSERT INTO "CampaignDelivery"
+        (id,"tenantId","campaignId","patientId",channel,status,provider,"providerMessageId","idempotencyKey","destinationHash","contentHash","updatedAt")
+       VALUES
+        ($1,$2,$3,$4,'sms','pending','twilio',$5,$6,$7,$8,statement_timestamp()),
+        ($9,$10,$11,$12,'sms','pending','twilio',$13,$14,$15,$16,statement_timestamp())`,
+      [
+        deliveryA, this.tenantA, campaignA.row.id, patientA.row.id, providerMessageA,
+        `callback-a-${nonce}`, 'a'.repeat(64), 'b'.repeat(64),
+        deliveryB, this.tenantB, campaignB.row.id, patientB.row.id, providerMessageB,
+        `callback-b-${nonce}`, 'c'.repeat(64), 'd'.repeat(64),
+      ],
+    );
+
+    const event = `evt-${nonce}`;
+    const crossEvent = `cross-${nonce}`;
+    const noContextEvent = `none-${nonce}`;
+    const nonWebhookEvent = `request-${nonce}`;
+    const invoke = (
+      context: { tenantId: string; actorId: string; actorRole: string; source: string } | null,
+      tenantId: string, deliveryId: string, providerEventId: string, providerMessageId: string, payloadHash: string,
+      commit = false,
+    ) => this.customContextTransaction(context, async client => {
+      const result = await client.query<{ result: string }>(
+        `SELECT app_claim_campaign_delivery_callback($1,$2,'twilio','AC-rls-evidence',$3,$4,$5,'delivered') result`,
+        [tenantId, deliveryId, providerEventId, providerMessageId, payloadHash],
+      );
+      return result.rows[0]?.result ?? '';
+    }, commit);
+    const webhookA = { tenantId: this.tenantA, actorId: 'webhook:campaign-binding-test', actorRole: 'WEBHOOK', source: 'webhook' };
+
+    const sameTenant = await invoke(webhookA, this.tenantA, deliveryA, event, providerMessageA, 'e'.repeat(64), true);
+    const duplicate = await invoke(webhookA, this.tenantA, deliveryA, event, providerMessageA, 'e'.repeat(64), true);
+    const collision = await invoke(webhookA, this.tenantA, deliveryA, event, providerMessageA, 'f'.repeat(64), true);
+
+    const crossBefore = await this.owner.query<{ evidence: number; audits: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM "CampaignDeliveryCallbackEvent" WHERE "providerEventId"=$1) evidence,
+         (SELECT count(*)::int FROM "AuditEvent" WHERE "tenantId"=$2 AND "resourceId"=$3) audits`,
+      [crossEvent, this.tenantB, deliveryB],
+    );
+    let crossTenantError: string | undefined;
+    try {
+      await invoke(webhookA, this.tenantB, deliveryB, crossEvent, providerMessageB, '1'.repeat(64), true);
+    } catch (error) { crossTenantError = sqlState(error); }
+    const crossAfter = await this.owner.query<{ evidence: number; audits: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM "CampaignDeliveryCallbackEvent" WHERE "providerEventId"=$1) evidence,
+         (SELECT count(*)::int FROM "AuditEvent" WHERE "tenantId"=$2 AND "resourceId"=$3) audits`,
+      [crossEvent, this.tenantB, deliveryB],
+    );
+
+    const noneBefore = await this.owner.query<{ evidence: number; audits: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM "CampaignDeliveryCallbackEvent" WHERE "providerEventId"=$1) evidence,
+         (SELECT count(*)::int FROM "AuditEvent" WHERE "tenantId"=$2 AND "resourceId"=$3) audits`,
+      [noContextEvent, this.tenantA, deliveryA],
+    );
+    let noContextError: string | undefined;
+    try {
+      await invoke(null, this.tenantA, deliveryA, noContextEvent, providerMessageA, '2'.repeat(64), true);
+    } catch (error) { noContextError = sqlState(error); }
+    const noneAfter = await this.owner.query<{ evidence: number; audits: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM "CampaignDeliveryCallbackEvent" WHERE "providerEventId"=$1) evidence,
+         (SELECT count(*)::int FROM "AuditEvent" WHERE "tenantId"=$2 AND "resourceId"=$3) audits`,
+      [noContextEvent, this.tenantA, deliveryA],
+    );
+    const nonWebhookBefore = await this.owner.query<{ evidence: number; audits: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM "CampaignDeliveryCallbackEvent" WHERE "providerEventId"=$1) evidence,
+         (SELECT count(*)::int FROM "AuditEvent" WHERE "tenantId"=$2 AND "resourceId"=$3) audits`,
+      [nonWebhookEvent, this.tenantA, deliveryA],
+    );
+    let nonWebhookError: string | undefined;
+    try {
+      await invoke(
+        { tenantId: this.tenantA, actorId: this.actorA, actorRole: 'OWNER', source: 'request' },
+        this.tenantA, deliveryA, nonWebhookEvent, providerMessageA, '3'.repeat(64), true,
+      );
+    } catch (error) { nonWebhookError = sqlState(error); }
+    const nonWebhookAfter = await this.owner.query<{ evidence: number; audits: number }>(
+      `SELECT
+         (SELECT count(*)::int FROM "CampaignDeliveryCallbackEvent" WHERE "providerEventId"=$1) evidence,
+         (SELECT count(*)::int FROM "AuditEvent" WHERE "tenantId"=$2 AND "resourceId"=$3) audits`,
+      [nonWebhookEvent, this.tenantA, deliveryA],
+    );
+    const collisionAudit = await this.owner.query<{ count: number }>(
+      `SELECT count(*)::int count FROM "AuditEvent"
+       WHERE "tenantId"=$1 AND action='campaign.delivery.callback_collision_rejected' AND "resourceId"=$2`,
+      [this.tenantA, deliveryA],
+    );
+
+    return {
+      sameTenant, duplicate, collision, crossTenantError, noContextError, nonWebhookError,
+      crossTenantEvidenceDelta: Number(crossAfter.rows[0]?.evidence ?? 0) - Number(crossBefore.rows[0]?.evidence ?? 0),
+      crossTenantAuditDelta: Number(crossAfter.rows[0]?.audits ?? 0) - Number(crossBefore.rows[0]?.audits ?? 0),
+      noContextEvidenceDelta: Number(noneAfter.rows[0]?.evidence ?? 0) - Number(noneBefore.rows[0]?.evidence ?? 0),
+      noContextAuditDelta: Number(noneAfter.rows[0]?.audits ?? 0) - Number(noneBefore.rows[0]?.audits ?? 0),
+      nonWebhookEvidenceDelta: Number(nonWebhookAfter.rows[0]?.evidence ?? 0) - Number(nonWebhookBefore.rows[0]?.evidence ?? 0),
+      nonWebhookAuditDelta: Number(nonWebhookAfter.rows[0]?.audits ?? 0) - Number(nonWebhookBefore.rows[0]?.audits ?? 0),
+      collisionAuditCount: Number(collisionAudit.rows[0]?.count ?? 0),
     };
   }
 

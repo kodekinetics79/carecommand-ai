@@ -201,6 +201,26 @@ if (!process.env.RLS_DISPOSABLE_DB) {
     });
   });
 
+  describe('SECURITY DEFINER callback tenant binding', () => {
+    it('accepts same-tenant webhook claims and denies cross/no-context claims without evidence side effects', async () => {
+      await expect(harness.campaignCallbackTenantBinding()).resolves.toEqual({
+        sameTenant: 'claimed',
+        duplicate: 'duplicate',
+        collision: 'collision',
+        crossTenantError: '42501',
+        noContextError: '42501',
+        nonWebhookError: '42501',
+        crossTenantEvidenceDelta: 0,
+        crossTenantAuditDelta: 0,
+        noContextEvidenceDelta: 0,
+        noContextAuditDelta: 0,
+        nonWebhookEvidenceDelta: 0,
+        nonWebhookAuditDelta: 0,
+        collisionAuditCount: 1,
+      });
+    });
+  });
+
   describe('pooled connection transaction cleanup', () => {
     it('does not retain tenant settings after the authorized transaction is released', async () => {
       await expect(harness.poolCleanupProbe()).resolves.toEqual({ first: 1, residualSetting: '', second: 0, sameBackend: true });

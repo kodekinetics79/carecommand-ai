@@ -13,6 +13,7 @@ import {
 
 const TARGET = '20260731010000_crm_inbound_stop_provider_intent';
 const HARDENING = '20260731040000_crm_provider_evidence_hardening';
+const CALLBACK_TENANT_BINDING = '20260731060000_campaign_callback_tenant_context';
 const MIGRATIONS = join(process.cwd(), 'prisma', 'migrations');
 
 function invariant(value: unknown, message: string): asserts value {
@@ -66,6 +67,42 @@ async function applyTarget(owner: Pool) {
 
 async function applyHardening(owner: Pool) {
   await owner.query(await readFile(join(MIGRATIONS, HARDENING, 'migration.sql'), 'utf8'));
+}
+
+async function applyCallbackTenantBinding(owner: Pool) {
+  await owner.query(await readFile(join(MIGRATIONS, CALLBACK_TENANT_BINDING, 'migration.sql'), 'utf8'));
+}
+
+async function claimCallbackAsRuntime(
+  owner: Pool,
+  contextTenantId: string | null,
+  input: { tenantId: string; deliveryId: string; eventId: string; payloadHash: string },
+): Promise<string> {
+  const client = await owner.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL ROLE app_rls');
+    if (contextTenantId) {
+      await client.query(
+        `SELECT set_config('app.current_tenant_id',$1,true),
+                set_config('app.current_actor_id','webhook:crm-upgrade-verifier',true),
+                set_config('app.current_actor_role','WEBHOOK',true),
+                set_config('app.current_context_source','webhook',true)`,
+        [contextTenantId],
+      );
+    }
+    const result = await client.query<{ result: string }>(
+      `SELECT app_claim_campaign_delivery_callback($1,$2,'twilio','ACtest',$3,'SM1234567890123456',$4,'delivered') result`,
+      [input.tenantId, input.deliveryId, input.eventId, input.payloadHash],
+    );
+    await client.query('COMMIT');
+    return result.rows[0]?.result ?? '';
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function verifyDirtyUpgrade() {
@@ -188,6 +225,7 @@ async function verifyDirtyUpgrade() {
     invariant(rejected, 'New invalid identity write was not rejected');
 
     await applyHardening(owner);
+    await applyCallbackTenantBinding(owner);
     const deliveryId = randomUUID();
     const destinationHash = 'a'.repeat(64);
     const contentHash = 'b'.repeat(64);
@@ -214,14 +252,40 @@ async function verifyDirtyUpgrade() {
     [intent, tenantA, deliveryId, patientA, destinationHash, contentHash]);
     await owner.query(`UPDATE "CampaignProviderIntent" SET state='SUBMITTED',"providerMessageId"='SM1234567890123456',"resultStatus"='pending',"submittedAt"=now(),"updatedAt"=now() WHERE id=$1`, [intent]);
     await owner.query(`UPDATE "CampaignDelivery" SET "providerMessageId"='SM1234567890123456',"updatedAt"=now() WHERE id=$1`, [deliveryId]);
-    const firstClaim = await owner.query<{ result: string }>(`SELECT app_claim_campaign_delivery_callback($1,$2,'twilio','ACtest','evt-1','SM1234567890123456',$3,'delivered') result`,
-      [tenantA, deliveryId, 'c'.repeat(64)]);
-    const duplicateClaim = await owner.query<{ result: string }>(`SELECT app_claim_campaign_delivery_callback($1,$2,'twilio','ACtest','evt-1','SM1234567890123456',$3,'delivered') result`,
-      [tenantA, deliveryId, 'c'.repeat(64)]);
-    const collisionClaim = await owner.query<{ result: string }>(`SELECT app_claim_campaign_delivery_callback($1,$2,'twilio','ACtest','evt-1','SM1234567890123456',$3,'delivered') result`,
-      [tenantA, deliveryId, 'd'.repeat(64)]);
-    invariant(firstClaim.rows[0]?.result === 'claimed' && duplicateClaim.rows[0]?.result === 'duplicate'
-      && collisionClaim.rows[0]?.result === 'collision', 'Callback exact replay/collision claim semantics failed');
+    const forbiddenEvents = ['evt-cross-tenant', 'evt-no-context'];
+    for (const attempt of [
+      { contextTenantId: tenantB, eventId: forbiddenEvents[0]! },
+      { contextTenantId: null, eventId: forbiddenEvents[1]! },
+    ]) {
+      let denialCode: string | undefined;
+      try {
+        await claimCallbackAsRuntime(owner, attempt.contextTenantId, {
+          tenantId: tenantA, deliveryId, eventId: attempt.eventId, payloadHash: 'c'.repeat(64),
+        });
+      } catch (error) {
+        denialCode = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : undefined;
+      }
+      invariant(denialCode === '42501', `${attempt.eventId} callback claim did not fail closed with 42501`);
+    }
+    const forbiddenSideEffects = await owner.query<{ evidence: string; audits: string }>(`
+      SELECT
+        (SELECT count(*)::text FROM "CampaignDeliveryCallbackEvent" WHERE "providerEventId"=ANY($1::text[])) evidence,
+        (SELECT count(*)::text FROM "AuditEvent" WHERE "tenantId"=$2 AND "resourceId"=$3) audits
+    `, [forbiddenEvents, tenantA, deliveryId]);
+    invariant(forbiddenSideEffects.rows[0]?.evidence === '0' && forbiddenSideEffects.rows[0]?.audits === '0',
+      'Denied callback tenant-context claims created evidence or audit side effects');
+
+    const firstClaim = await claimCallbackAsRuntime(owner, tenantA, {
+      tenantId: tenantA, deliveryId, eventId: 'evt-1', payloadHash: 'c'.repeat(64),
+    });
+    const duplicateClaim = await claimCallbackAsRuntime(owner, tenantA, {
+      tenantId: tenantA, deliveryId, eventId: 'evt-1', payloadHash: 'c'.repeat(64),
+    });
+    const collisionClaim = await claimCallbackAsRuntime(owner, tenantA, {
+      tenantId: tenantA, deliveryId, eventId: 'evt-1', payloadHash: 'd'.repeat(64),
+    });
+    invariant(firstClaim === 'claimed' && duplicateClaim === 'duplicate' && collisionClaim === 'collision',
+      'Callback exact replay/collision claim semantics failed');
     const collisionAudit = await owner.query<{ count: string }>(`SELECT count(*)::text count FROM "AuditEvent"
       WHERE "tenantId"=$1 AND action='campaign.delivery.callback_collision_rejected' AND "resourceId"=$2`, [tenantA, deliveryId]);
     invariant(collisionAudit.rows[0]?.count === '1', 'Rejected callback collision was not durably audited');
