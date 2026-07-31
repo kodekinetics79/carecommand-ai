@@ -34,7 +34,7 @@ import {
 import { validateProviderTerminalAttestation } from '../../lib/receptionist/providerReconciliation';
 import { stopTenantOutboundEmergency } from '../../lib/receptionist/outboundEmergencyStop';
 import { resolveReceptionistProviderCallOwner } from '../../lib/tenantIngressResolvers';
-import { promoteLegacyProviderIntentUncertainty } from '../../lib/receptionist/providerReconciliationFence';
+import { promoteProviderIntentUncertainty } from '../../lib/receptionist/providerReconciliationFence';
 
 const uuid = z.string().uuid();
 const idParam = z.object({ id: uuid });
@@ -876,7 +876,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   app.post('/outbound-campaigns/:id/reconciliations/:callLogId/resolve', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { id, callLogId } = z.object({ id: uuid, callLogId: uuid }).parse(request.params);
     const { reason } = z.object({ reason: z.string().trim().min(5).max(500) }).strict().parse(request.body);
-    await runWithTenantContext(request.auth.tenantId, tx => promoteLegacyProviderIntentUncertainty(tx, request.auth.tenantId, id));
+    await runWithTenantContext(request.auth.tenantId, tx => promoteProviderIntentUncertainty(tx, request.auth.tenantId, id));
     const initial = await db.receptionistOutboundProviderIntent.findFirst({
       where: {
         tenantId: request.auth.tenantId,
@@ -1226,7 +1226,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
           }
           await finishClientAttempt('dispatching');
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-capacity:${request.auth.tenantId}`})::bigint)`;
-          await promoteLegacyProviderIntentUncertainty(tx, request.auth.tenantId);
+          await promoteProviderIntentUncertainty(tx, request.auth.tenantId);
           const unresolvedProviderReconciliations = await tx.receptionistCallLog.count({
             where: {
               tenantId: request.auth.tenantId,
@@ -1910,29 +1910,32 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
           && current.providerReconciliationStatus === 'REQUIRED'
           && current.outboundProviderIntent !== null
           && !result.callId;
-        await tx.receptionistCallLog.update({
-          where: { id: callLog.id },
-          data: {
-            outcome: acceptanceUnknown ? 'ESCALATED' : 'FAILED',
-            endedAt: reconciliationRequiredAt,
-            ...(result.callId ? { retellCallId: result.callId } : {}),
-            ...(definitiveRejectionResolvesClaim ? {
-              providerReconciliationStatus: 'RESOLVED' as const,
-              providerReconciledAt: reconciliationRequiredAt,
-              providerReconciliationEvidence: {
-                source: 'provider_submission_rejected',
-                providerIntentId: current.outboundProviderIntent!.id,
-                providerStatus: 'rejected',
-                errorCode: result.error,
-                observedAt: reconciliationRequiredAt.toISOString(),
-              },
-            } : {}),
-            ...(acceptanceUnknown && current.providerReconciliationStatus === 'NONE' ? {
-              providerReconciliationStatus: 'REQUIRED',
-              providerReconciliationRequiredAt: reconciliationRequiredAt,
-            } : {}),
-          },
-        });
+        if (definitiveRejectionResolvesClaim) {
+          const rows = await tx.$queryRaw<Array<{ resolved: boolean }>>`
+            SELECT app_resolve_receptionist_provider_submission_rejected(
+              ${callLog.id}::uuid,
+              ${current.outboundProviderIntent!.id}::uuid,
+              ${providerCorrelation.nonce}::text,
+              ${result.error}::text
+            ) AS resolved
+          `;
+          if (rows[0]?.resolved !== true) {
+            throw new Error('provider_rejection_resolution_not_authorized');
+          }
+        } else {
+          await tx.receptionistCallLog.update({
+            where: { id: callLog.id },
+            data: {
+              outcome: acceptanceUnknown ? 'ESCALATED' : 'FAILED',
+              endedAt: reconciliationRequiredAt,
+              ...(result.callId ? { retellCallId: result.callId } : {}),
+              ...(acceptanceUnknown && current.providerReconciliationStatus === 'NONE' ? {
+                providerReconciliationStatus: 'REQUIRED',
+                providerReconciliationRequiredAt: reconciliationRequiredAt,
+              } : {}),
+            },
+          });
+        }
         if (body.targetId) {
           await tx.receptionistCallTarget.updateMany({
             where: { id: body.targetId, tenantId: request.auth.tenantId, campaignId: campaign.id, status: 'CALLING' },

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { ApiError, apiRequest } from '../../src/lib/api';
 import { clearSession, setAccessTokenOnly } from '../../src/lib/session';
 import {
@@ -8,6 +9,7 @@ import {
   TRANSPORT_AMBIGUITY_STORAGE_UNAVAILABLE, writeTransportAmbiguityToken,
   type OutboundReconciliationEvidence,
 } from '../../src/lib/receptionist';
+import { platformAdmin, setPlatformToken } from '../../src/lib/platformAdmin';
 
 const realFetch = globalThis.fetch;
 
@@ -84,13 +86,70 @@ describe('front-desk launch response contract', () => {
       { status: 'skipped', reason: 'quiet_hours' },
       { status: 'blocked', reason: 'outbound_stopped' },
       { status: 'cancelled', reason: 'outbound_stopped', providerStopApplied: true },
+      { status: 'provider_stop_pending', reason: 'outbound_stopped', callLogId: 'l-pending', callId: 'c-pending', providerStopApplied: false },
       { status: 'reconciliation_required', callLogId: 'l3', callId: 'c3', providerStopApplied: false, reviewRecorded: false },
       { status: 'failed', callLogId: 'l4', error: 'retell_error_422', reviewRecorded: false },
     ].map(parseLaunchResult);
     for (const result of cases) expect(presentLaunchResult(result).text.length).toBeGreaterThan(20);
     expect(presentLaunchResult(cases[1]).kind).toBe('warn');
     expect(presentLaunchResult(cases[7])).toMatchObject({ kind: 'err', refresh: true });
-    expect(presentLaunchResult(cases[7]).text).toMatch(/do not retry/i);
+    expect(presentLaunchResult(cases[7]).text).toMatch(/already in progress|do not retry/i);
+    expect(presentLaunchResult(cases[8])).toMatchObject({ kind: 'err', refresh: true });
+    expect(presentLaunchResult(cases[8]).text).toMatch(/do not retry/i);
+  });
+
+  it('preserves zero-call provider activation blockers for the OWNER/ADMIN reconciliation workflow', async () => {
+    vi.stubGlobal('window', { dispatchEvent: vi.fn() });
+    setAccessTokenOnly('owner-token');
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      if (init?.method === 'POST') return new Response(JSON.stringify({
+        status: 'blocked', reason: 'provider_submission_unconfirmed',
+        activationBlocker: 'terminal_provider_evidence_required',
+      }), { status: 409, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    await expect(receptionistApi.listOutboundReconciliations('campaign-1')).resolves.toEqual([]);
+    await expect(receptionistApi.resolveOutboundReconciliation('campaign-1', 'call-1', 'Provider state reviewed.')).rejects.toMatchObject({
+      details: {
+        status: 'blocked', reason: 'provider_submission_unconfirmed',
+        activationBlocker: 'terminal_provider_evidence_required',
+      },
+    });
+    const studio = readFileSync(new URL('../../src/pages/ReceptionistStudio.tsx', import.meta.url), 'utf8');
+    expect(studio).toContain('canResolveReconciliation={canStop}');
+    expect(studio).toContain('Only an OWNER or ADMIN may request provider-evidence resolution.');
+    expect(studio).toContain('Activation blocker:');
+    expect(studio).toContain('setLogs(refreshedLogs)');
+    expect(studio).toContain('setTargets(refreshedTargets)');
+  });
+});
+
+describe('platform kill-switch cancellation truthfulness', () => {
+  it('types and retains the full active-cancellation receipt for prominent operator review', async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => { storage.set(key, value); },
+      removeItem: (key: string) => { storage.delete(key); },
+    });
+    setPlatformToken('platform-token');
+    const receipt = {
+      activeCalls: 3, requested: 2, confirmed: 1, failed: 1, unconfirmed: 0,
+      unboundIntentsQuarantined: 1, preIntentReservationsCancelled: 2,
+      reconciliationRequired: 2, signalRecorded: 1, reviewRecorded: 1,
+      auditRecorded: true, businessEventRecorded: false,
+    };
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      killSwitch: true, activeCancellation: receipt,
+    }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+    await expect(platformAdmin.aiKillSwitch('tenant-1', true, 'Pilot safety stop')).resolves.toEqual({
+      killSwitch: true, activeCancellation: receipt,
+    });
+    const consoleSource = readFileSync(new URL('../../src/pages/PlatformConsole.tsx', import.meta.url), 'utf8');
+    expect(consoleSource).toContain('setLastKillResult(result)');
+    expect(consoleSource).toContain('Outbound provider cancellation receipt');
+    expect(consoleSource).toContain('pre-submission reservations cancelled');
+    expect(consoleSource).toContain("const unsafe = c.reconciliationRequired > 0");
   });
 });
 

@@ -1862,6 +1862,7 @@ model ReceptionistOutboundProviderIntent {
   providerSubmission    ReceptionistOutboundProviderSubmission?
 
   @@unique([tenantId, callLogId])
+  @@unique([id, tenantId, callLogId], map: "ReceptionistOutboundProviderIntent_id_tenant_call_key")
   @@unique([tenantId, outboundCampaignId, callLogId], map: "ReceptionistOutboundProviderIntent_call_campaign_key")
   @@unique([tenantId, correlationNonceHash], map: "ReceptionistOutboundProviderIntent_nonce_hash_key")
   @@index([tenantId, outboundCampaignId, authorizedAt], map: "ReceptionistOutboundProviderIntent_campaign_idx")
@@ -1875,10 +1876,11 @@ model ReceptionistOutboundProviderSubmission {
   tenantId  String   @db.Uuid
   callLogId String   @db.Uuid
   startedAt DateTime @default(now()) @db.Timestamp(3)
-  intent    ReceptionistOutboundProviderIntent @relation(fields: [intentId], references: [id], onDelete: Restrict)
+  intent    ReceptionistOutboundProviderIntent @relation(fields: [intentId, tenantId, callLogId], references: [id, tenantId, callLogId], onDelete: Restrict, map: "ReceptionistOutboundProviderSubmission_intent_scope_fkey")
   tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   callLog   ReceptionistCallLog @relation(fields: [tenantId, callLogId], references: [tenantId, id], onDelete: Restrict)
 
+  @@unique([intentId, tenantId, callLogId], map: "ReceptionistOutboundProviderSubmission_intent_scope_key")
   @@index([tenantId, callLogId], map: "ReceptionistOutboundProviderSubmission_tenant_call_idx")
 }
 

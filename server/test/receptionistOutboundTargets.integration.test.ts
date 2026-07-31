@@ -1141,6 +1141,183 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     });
   }, 30_000);
 
+  it('recovers a restart-marked v2 intent tenant-wide and rejects forged or cross-tenant rejection resolution', async () => {
+    const tenant = await makeTenant();
+    const foreignTenant = await makeTenant();
+    const campaignId = await createCampaign(tenant, { status: 'RUNNING' });
+    const otherCampaignId = await createCampaign(tenant, { status: 'RUNNING' });
+    const firstTarget = await addPatientTarget(tenant, campaignId, 735);
+    const secondTarget = await addPatientTarget(tenant, otherCampaignId, 736);
+    await db.receptionistCallTarget.update({
+      where: { id: firstTarget.id }, data: { status: 'CALLING', attempts: 1 },
+    });
+    const call = await db.receptionistCallLog.create({ data: {
+      tenantId: tenant.id, clinicId: tenant.clinicId, outboundCampaignId: campaignId,
+      targetId: firstTarget.id, callerPhone: firstTarget.phone, direction: 'outbound',
+      outcome: 'IN_PROGRESS', startedAt: new Date(),
+    } });
+    const mismatchedCall = await db.receptionistCallLog.create({ data: {
+      tenantId: tenant.id, clinicId: tenant.clinicId, outboundCampaignId: campaignId,
+      callerPhone: firstTarget.phone, direction: 'outbound', outcome: 'FAILED', endedAt: new Date(),
+    } });
+    const nonce = randomUUID();
+    const intentId = randomUUID();
+    await db.$transaction(tx => authorizeOutboundProviderIntentTx(tx, {
+      id: intentId, correlationNonceHash: createHash('sha256').update(nonce).digest('hex'),
+      tenantId: tenant.id, callLogId: call.id, outboundCampaignId: campaignId,
+      targetId: firstTarget.id, destination: firstTarget.phone,
+      purpose: 'CARE_COORDINATION', policyVersion: 'OUTBOUND-TEST-1', legalBasis: 'TREATMENT_OPERATIONS',
+      preSubmissionCancellable: true,
+    }));
+
+    // Composite referential integrity forbids mixing a valid intent with a
+    // different call tuple, even for a privileged migration/test connection.
+    await expect(db.$executeRaw`
+      INSERT INTO "ReceptionistOutboundProviderSubmission"("intentId","tenantId","callLogId")
+      VALUES (${intentId}::uuid,${tenant.id}::uuid,${mismatchedCall.id}::uuid)
+    `).rejects.toThrow(/foreign key|violates/i);
+    const marker = await runWithJobTenantContext(tenant.id, tx => tx.$queryRaw<Array<{ started: boolean }>>`
+      SELECT app_mark_receptionist_provider_submission_started(${intentId}::uuid) AS started
+    `);
+    expect(marker).toEqual([{ started: true }]);
+
+    // A post-restart list promotes the marked ambiguity without any provider
+    // call and exposes it as durable operator evidence.
+    const listed = await app.inject({
+      method: 'GET', url: `/v1/receptionist/outbound-campaigns/${campaignId}/reconciliations`, headers: auth(tenant),
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toEqual([expect.objectContaining({ localCallLogId: call.id })]);
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: call.id } })).toMatchObject({
+      outcome: 'ESCALATED', providerReconciliationStatus: 'REQUIRED', retellCallId: null,
+    });
+    expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: firstTarget.id } })).toMatchObject({
+      status: 'FAILED', lastOutcome: 'RECONCILIATION_REQUIRED', lastCallLogId: call.id,
+    });
+    expect((await app.inject({
+      method: 'GET', url: `/v1/receptionist/outbound-campaigns/${campaignId}/reconciliations`, headers: auth(foreignTenant),
+    })).statusCode).toBe(404);
+
+    const providerFetch = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', providerFetch);
+    const blocked = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${otherCampaignId}/call`, headers: auth(tenant),
+      payload: await registeredLaunchPayload(tenant, otherCampaignId, { targetId: secondTarget.id, phone: secondTarget.phone }),
+    });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json()).toMatchObject({ status: 'blocked', reason: 'unresolved_provider_reconciliation' });
+    expect(providerFetch).not.toHaveBeenCalled();
+
+    const rejectedAt = new Date();
+    await expect(runWithJobTenantContext(tenant.id, tx => tx.$executeRaw`
+      UPDATE "ReceptionistCallLog"
+      SET "providerReconciliationStatus"='RESOLVED', "providerReconciledAt"=${rejectedAt},
+          "providerReconciliationEvidence"=${JSON.stringify({
+            source: 'provider_submission_rejected', providerIntentId: intentId,
+            providerStatus: 'rejected', errorCode: 'forged', observedAt: rejectedAt.toISOString(),
+          })}::jsonb
+      WHERE id=${call.id}::uuid
+    `)).rejects.toThrow(/trusted marked-submission resolution/i);
+    const wrongNonce = await runWithJobTenantContext(tenant.id, tx => tx.$queryRaw<Array<{ resolved: boolean }>>`
+      SELECT app_resolve_receptionist_provider_submission_rejected(
+        ${call.id}::uuid,${intentId}::uuid,${randomUUID()}::text,'retell_error_422'::text
+      ) AS resolved
+    `);
+    expect(wrongNonce).toEqual([{ resolved: false }]);
+    const crossTenant = await runWithJobTenantContext(foreignTenant.id, tx => tx.$queryRaw<Array<{ resolved: boolean }>>`
+      SELECT app_resolve_receptionist_provider_submission_rejected(
+        ${call.id}::uuid,${intentId}::uuid,${nonce}::text,'retell_error_422'::text
+      ) AS resolved
+    `);
+    expect(crossTenant).toEqual([{ resolved: false }]);
+    const resolved = await runWithJobTenantContext(tenant.id, tx => tx.$queryRaw<Array<{ resolved: boolean }>>`
+      SELECT app_resolve_receptionist_provider_submission_rejected(
+        ${call.id}::uuid,${intentId}::uuid,${nonce}::text,'retell_error_422'::text
+      ) AS resolved
+    `);
+    expect(resolved).toEqual([{ resolved: true }]);
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: call.id } })).toMatchObject({
+      outcome: 'ESCALATED', providerReconciliationStatus: 'RESOLVED',
+      providerReconciliationEvidence: expect.objectContaining({
+        source: 'provider_submission_rejected', providerIntentId: intentId, providerStatus: 'rejected',
+      }),
+    });
+  }, 30_000);
+
+  it('releases an unmarked restart-stale v2 intent exactly once without creating reconciliation', async () => {
+    const tenant = await makeTenant();
+    const campaignId = await createCampaign(tenant, { status: 'RUNNING' });
+    const target = await addPatientTarget(tenant, campaignId, 737);
+    await db.receptionistCallTarget.update({ where: { id: target.id }, data: { status: 'CALLING', attempts: 1 } });
+    const call = await db.receptionistCallLog.create({ data: {
+      tenantId: tenant.id, clinicId: tenant.clinicId, outboundCampaignId: campaignId,
+      targetId: target.id, callerPhone: target.phone, direction: 'outbound', outcome: 'IN_PROGRESS', startedAt: new Date(),
+    } });
+    await db.$transaction(tx => authorizeOutboundProviderIntentTx(tx, {
+      id: randomUUID(), correlationNonceHash: createHash('sha256').update(randomUUID()).digest('hex'),
+      tenantId: tenant.id, callLogId: call.id, outboundCampaignId: campaignId,
+      targetId: target.id, destination: target.phone,
+      purpose: 'CARE_COORDINATION', policyVersion: 'OUTBOUND-TEST-1', legalBasis: 'TREATMENT_OPERATIONS',
+      preSubmissionCancellable: true,
+    }));
+    const list = () => app.inject({
+      method: 'GET', url: `/v1/receptionist/outbound-campaigns/${campaignId}/reconciliations`, headers: auth(tenant),
+    });
+    expect((await list()).json()).toEqual([]);
+    expect((await list()).json()).toEqual([]);
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: call.id } })).toMatchObject({
+      outcome: 'FAILED', providerReconciliationStatus: 'NONE', retellCallId: null,
+    });
+    expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: target.id } })).toMatchObject({
+      status: 'PENDING', attempts: 0, lastOutcome: 'OUTBOUND_STOPPED', lastCallLogId: call.id,
+    });
+  }, 30_000);
+
+  it('serializes the opposite lock ordering by cancelling an unmarked intent before a competing admission submits', async () => {
+    const tenant = await makeTenant();
+    const firstCampaignId = await createCampaign(tenant, { status: 'RUNNING' });
+    const secondCampaignId = await createCampaign(tenant, { status: 'RUNNING' });
+    const firstTarget = await addPatientTarget(tenant, firstCampaignId, 738);
+    const secondTarget = await addPatientTarget(tenant, secondCampaignId, 739);
+    const firstIntentCommitted = deferred();
+    const releaseFirst = deferred();
+    let firstHookClaimed = false;
+    setProviderBoundaryTestHookForTests(async stage => {
+      if (stage === 'provider_intent_committed' && !firstHookClaimed) {
+        firstHookClaimed = true;
+        firstIntentCommitted.resolve();
+        await releaseFirst.promise;
+      }
+    });
+    const providerFetch = vi.fn<typeof fetch>(async () => new Response(
+      JSON.stringify({ message: 'second launch definitively rejected' }),
+      { status: 422, headers: { 'content-type': 'application/json' } },
+    ));
+    vi.stubGlobal('fetch', providerFetch);
+    const first = app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${firstCampaignId}/call`, headers: auth(tenant),
+      payload: await registeredLaunchPayload(tenant, firstCampaignId, { targetId: firstTarget.id, phone: firstTarget.phone }),
+    });
+    await firstIntentCommitted.promise;
+    const second = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${secondCampaignId}/call`, headers: auth(tenant),
+      payload: await registeredLaunchPayload(tenant, secondCampaignId, { targetId: secondTarget.id, phone: secondTarget.phone }),
+    });
+    expect(second.statusCode, second.body).toBe(502);
+    expect(second.json()).toMatchObject({ status: 'failed', error: 'retell_error_422' });
+    expect(providerFetch).toHaveBeenCalledTimes(1);
+    releaseFirst.resolve();
+    const firstResponse = await first;
+    expect(firstResponse.statusCode, firstResponse.body).toBe(423);
+    expect(firstResponse.json()).toMatchObject({ status: 'cancelled', reason: 'provider_intent_cancelled' });
+    expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: firstTarget.id } })).toMatchObject({
+      status: 'PENDING', attempts: 0, lastOutcome: 'OUTBOUND_STOPPED',
+    });
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: firstResponse.json().callLogId } })).toMatchObject({
+      outcome: 'FAILED', providerReconciliationStatus: 'NONE', retellCallId: null,
+    });
+  }, 30_000);
+
   it('durably quarantines a cross-tenant provider-call id collision instead of returning 500', async () => {
     const ownerTenant = await makeTenant();
     const launchingTenant = await makeTenant();
@@ -1256,6 +1433,50 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: target.id } })).toMatchObject({
       status: 'FAILED', lastOutcome: 'OUTBOUND_STOPPED',
     });
+  }, 30_000);
+
+  it('uses nonce-bound database provenance when a definitive provider rejection resolves an in-flight stop fence', async () => {
+    const tenant = await makeTenant();
+    const campaignId = await createCampaign(tenant, { status: 'RUNNING' });
+    const target = await addPatientTarget(tenant, campaignId, 742);
+    const providerStarted = deferred();
+    const releaseProvider = deferred();
+    const providerFetch = vi.fn<typeof fetch>(async url => {
+      if (String(url).includes('/v2/create-phone-call')) {
+        providerStarted.resolve();
+        await releaseProvider.promise;
+        return new Response(JSON.stringify({ message: 'definitive provider validation rejection' }), {
+          status: 422, headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', providerFetch);
+    const call = app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
+    });
+    await providerStarted.promise;
+    const stopped = await app.inject({
+      method: 'POST', url: '/v1/receptionist/outbound-control', headers: auth(tenant),
+      payload: { stopped: true, reason: 'Fence provider submission before definitive rejection' },
+    });
+    expect(stopped.statusCode).toBe(200);
+    expect(stopped.json()).toMatchObject({ activeCancellation: {
+      unboundIntentsQuarantined: 1, reconciliationRequired: 1,
+    } });
+    releaseProvider.resolve();
+    const response = await call;
+    expect(response.statusCode, response.body).toBe(502);
+    expect(response.json()).toMatchObject({ status: 'failed', error: 'retell_error_422' });
+    const row = await db.receptionistCallLog.findUniqueOrThrow({ where: { id: response.json().callLogId } });
+    expect(row).toMatchObject({
+      outcome: 'ESCALATED', retellCallId: null, providerReconciliationStatus: 'RESOLVED',
+      providerReconciliationEvidence: expect.objectContaining({
+        source: 'provider_submission_rejected', providerStatus: 'rejected', errorCode: 'retell_error_422',
+      }),
+    });
+    expect(await db.receptionistOutboundProviderSubmission.count({ where: { callLogId: row.id } })).toBe(1);
   }, 30_000);
 
   it('quarantines a late provider acceptance and creates critical review evidence when stop is unconfirmed', async () => {
@@ -1612,6 +1833,83 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     expect(response.statusCode).toBe(202);
     expect(response.json()).toMatchObject({ status: 'reconciliation_required', providerStopApplied: false });
     expect(providerFetch).toHaveBeenCalledTimes(2);
+  }, 30_000);
+
+  it('does not overwrite or report stale reconciliation when a signed terminal callback wins during stop I/O', async () => {
+    const tenant = await makeTenant();
+    const campaignId = await createCampaign(tenant, { status: 'RUNNING', maxRetryAttempts: 2 });
+    const target = await addPatientTarget(tenant, campaignId, 749);
+    const providerCallId = `retell_terminal_stop_race_${randomUUID()}`;
+    const stopStarted = deferred();
+    const releaseStop = deferred();
+    let providerMetadata: Record<string, unknown> | null = null;
+    const providerFetch = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).includes('/v2/create-phone-call')) {
+        providerMetadata = (JSON.parse(String(init?.body)) as { metadata: Record<string, unknown> }).metadata;
+        return new Response(JSON.stringify({
+          call_id: providerCallId, agent_id: tenant.providerAgentId, agent_version: 1,
+        }), { status: 201, headers: { 'content-type': 'application/json' } });
+      }
+      if (String(url).includes(`/v2/stop-call/${providerCallId}`)) {
+        stopStarted.resolve();
+        await releaseStop.promise;
+        return new Response(JSON.stringify({ message: 'stop result arrived after terminal callback' }), {
+          status: 503, headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', providerFetch);
+    const launched = await app.inject({
+      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
+      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: target.id, phone: target.phone }),
+    });
+    expect(launched.statusCode, launched.body).toBe(201);
+    const callLogId = launched.json().callLogId as string;
+    const stop = app.inject({
+      method: 'POST', url: '/v1/receptionist/outbound-control', headers: auth(tenant),
+      payload: { stopped: true, reason: 'Terminal callback must win over stale stop result' },
+    });
+    await stopStarted.promise;
+    const rawTerminal = JSON.stringify({
+      event: 'call_ended',
+      call: {
+        call_id: providerCallId, agent_id: tenant.providerAgentId, agent_version: 1,
+        call_status: 'ended', end_timestamp: Date.now(), direction: 'outbound',
+        to_number: target.phone, metadata: providerMetadata, duration_ms: 5_000,
+        call_analysis: { custom_analysis_data: { outcome: 'FAILED' } },
+      },
+    });
+    const terminal = await app.inject({
+      method: 'POST', url: '/v1/receptionist/webhooks/retell',
+      headers: {
+        'content-type': 'application/json',
+        'x-retell-signature': signRetell(rawTerminal, env.RETELL_API_KEY!),
+      },
+      payload: rawTerminal,
+    });
+    expect(terminal.statusCode, terminal.body).toBe(200);
+    const targetAfterTerminal = await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: target.id } });
+    releaseStop.resolve();
+    const stopped = await stop;
+    expect(stopped.statusCode, stopped.body).toBe(200);
+    expect(stopped.json()).toMatchObject({ activeCancellation: {
+      requested: 1, failed: 1, reconciliationRequired: 0, signalRecorded: 0, reviewRecorded: 0,
+    } });
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: callLogId } })).toMatchObject({
+      providerReconciliationStatus: 'RESOLVED',
+      providerReconciliationEvidence: expect.objectContaining({
+        source: 'signed_retell_terminal_webhook', providerCallId, providerStatus: 'ended',
+      }),
+    });
+    expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: target.id } })).toEqual(targetAfterTerminal);
+    expect(await db.operationalSignal.count({ where: {
+      tenantId: tenant.id, entityId: callLogId,
+      signalType: 'receptionist_outbound_stop_unconfirmed_after_acceptance',
+    } })).toBe(0);
+    expect(await db.staffTask.count({ where: {
+      tenantId: tenant.id, metadata: { path: ['callLogId'], equals: callLogId },
+    } })).toBe(0);
   }, 30_000);
 });
 

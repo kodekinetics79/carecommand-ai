@@ -9,6 +9,7 @@ import {
 import {
   platformAdmin, setPlatformToken, downloadAuditCsv, TENANT_STATUS_BADGE, SUB_STATUS_BADGE, FEATURE_LABELS,
   type PlatformMe, type TenantSummary, type SystemHealth, type TenantBilling, type AiUsageView, type SecurityView, type IntegrationView,
+  type PlatformKillSwitchResult,
 } from '../lib/platformAdmin';
 import { healthScore } from '../lib/platformServices';
 import PlatformPilot from './PlatformPilot';
@@ -669,6 +670,7 @@ function BillingTab({ tid, canManage }: { tid: string; canManage: boolean }) {
 
 function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
   const [a, setA] = useState<AiUsageView | null>(null);
+  const [lastKillResult, setLastKillResult] = useState<PlatformKillSwitchResult | null>(null);
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => setA(await platformAdmin.getAiUsage(tid)), [tid]);
   useEffect(() => { let a = true; void (async () => { const r = await platformAdmin.getAiUsage(tid); if (a) setA(r); })(); return () => { a = false; }; }, [tid]);
@@ -690,7 +692,31 @@ function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
           <label className="flex items-center justify-between"><span className="text-[12px] font-semibold text-t1">Allow overage</span>
             <Toggle on={a.overageAllowed} onToggle={() => patch({ overageAllowed: !a.overageAllowed })} label="Allow overage" />
           </label>
-          <ReasonAction label={a.killSwitch ? 'AI kill switch is ON' : 'Emergency AI kill switch'} desc={a.killSwitch ? 'All AI features are disabled for this tenant.' : 'Immediately disables all AI features for this tenant.'} action={a.killSwitch ? 'Disable kill switch' : 'Enable kill switch'} tone={a.killSwitch ? 'amber' : 'red'} onConfirm={async (reason) => { await platformAdmin.aiKillSwitch(tid, !a.killSwitch, reason); await load(); }} />
+          <ReasonAction
+            label={a.killSwitch ? 'AI kill switch is ON' : 'Emergency AI kill switch'}
+            desc={a.killSwitch
+              ? 'New AI work is blocked. Active outbound provider calls are safe only when cancellation is confirmed; review the cancellation receipt below.'
+              : 'Blocks new AI work and attempts to cancel active outbound receptionist calls. Provider cancellation may require reconciliation.'}
+            action={a.killSwitch ? 'Disable kill switch' : 'Enable kill switch'}
+            tone={a.killSwitch ? 'amber' : 'red'}
+            onConfirm={async (reason) => {
+              const result = await platformAdmin.aiKillSwitch(tid, !a.killSwitch, reason);
+              setLastKillResult(result);
+              await load();
+            }}
+          />
+          {lastKillResult?.activeCancellation && (() => {
+            const c = lastKillResult.activeCancellation;
+            const unsafe = c.reconciliationRequired > 0;
+            return (
+              <div role={unsafe ? 'alert' : 'status'} className={`rounded-xl border p-3 text-xs ${unsafe ? 'border-red-v/40 bg-red-soft text-red-v' : 'border-emerald-v/30 bg-emerald-soft text-t2'}`}>
+                <p className="font-bold">Outbound provider cancellation receipt</p>
+                <p className="mt-1">Active {c.activeCalls}; requested {c.requested}; confirmed {c.confirmed}; failed {c.failed}; unconfirmed {c.unconfirmed}; reconciliation required {c.reconciliationRequired}.</p>
+                <p className="mt-1">Unbound intents quarantined {c.unboundIntentsQuarantined}; pre-submission reservations cancelled {c.preIntentReservationsCancelled}; signals {c.signalRecorded}; review tasks {c.reviewRecorded}; tenant audit {c.auditRecorded ? 'recorded' : 'degraded'}; business event {c.businessEventRecorded ? 'recorded' : 'degraded'}.</p>
+                {unsafe && <p className="mt-1 font-semibold">Do not represent active calls as stopped until provider confirmation or reconciliation closes every uncertain call.</p>}
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

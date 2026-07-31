@@ -165,18 +165,24 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
     });
   }
 
-  if (uncertain.length > 0) {
-    await tenantTx(input, async tx => {
+  const reconciliationRows = uncertain.length > 0
+    ? await tenantTx(input, async tx => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-outbound-dispatch:${input.tenantId}`}::text, 0))::text AS locked`;
       const endedAt = new Date();
+      const won: typeof uncertain = [];
       for (const row of uncertain) {
-        await tx.receptionistCallLog.updateMany({
+        const transition = await tx.receptionistCallLog.updateMany({
           where: {
             id: row.call.id, tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null,
             providerReconciliationStatus: 'REQUIRED',
           },
           data: { outcome: 'ESCALATED', endedAt },
         });
+        // A signed terminal webhook may have resolved the REQUIRED call while
+        // provider stop I/O was in flight. Only the winner of this exact state
+        // transition owns target quarantine and operator-review evidence.
+        if (transition.count !== 1) continue;
+        won.push(row);
         if (row.call.targetId && row.call.outboundCampaignId) {
           await tx.receptionistCallTarget.updateMany({
             where: { id: row.call.targetId, tenantId: input.tenantId, campaignId: row.call.outboundCampaignId },
@@ -184,12 +190,13 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
           });
         }
       }
-    });
-  }
+      return won;
+    })
+    : [];
 
   let signalRecorded = 0;
   let reviewRecorded = 0;
-  for (const row of uncertain) {
+  for (const row of reconciliationRows) {
     try {
       await tenantTx(input, tx => tx.operationalSignal.upsert({
         where: { tenantId_signalType_entityType_entityId: {
@@ -241,7 +248,7 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
     unconfirmed: unconfirmed.length,
     unboundIntentsQuarantined: snapshot.unboundIntentsQuarantined,
     preIntentReservationsCancelled: snapshot.preIntentReservationsCancelled,
-    reconciliationRequired: uncertain.length,
+    reconciliationRequired: snapshot.unboundIntentsQuarantined + reconciliationRows.length,
     signalRecorded,
     reviewRecorded,
   };
@@ -281,7 +288,7 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
     unconfirmed: unconfirmed.length,
     unboundIntentsQuarantined: snapshot.unboundIntentsQuarantined,
     preIntentReservationsCancelled: snapshot.preIntentReservationsCancelled,
-    reconciliationRequired: uncertain.length,
+    reconciliationRequired: snapshot.unboundIntentsQuarantined + reconciliationRows.length,
     signalRecorded,
     reviewRecorded,
     auditRecorded,

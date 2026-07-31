@@ -180,7 +180,7 @@ export const platformAdmin = {
 
   getAiUsage: (id: string) => pf<AiUsageView>(`/v1/platform/tenants/${id}/ai-usage`),
   updateAiUsage: (id: string, body: { aiCreditsLimit?: number | null; modelTier?: string; overageAllowed?: boolean }) => pf<unknown>(`/v1/platform/tenants/${id}/ai-usage`, { method: 'PATCH', body: JSON.stringify(body) }),
-  aiKillSwitch: (id: string, on: boolean, reason: string) => pf<{ killSwitch: boolean }>(`/v1/platform/tenants/${id}/ai-usage/kill-switch`, { method: 'POST', body: JSON.stringify({ on, reason }) }),
+  aiKillSwitch: (id: string, on: boolean, reason: string) => pf<PlatformKillSwitchResult>(`/v1/platform/tenants/${id}/ai-usage/kill-switch`, { method: 'POST', body: JSON.stringify({ on, reason }) }),
 
   getSecurity: (id: string) => pf<SecurityView>(`/v1/platform/tenants/${id}/security`),
   updateSecurity: (id: string, body: { forceMfa?: boolean; passwordExpiryDays?: number | null; sessionTimeoutMinutes?: number; failedLoginLockout?: boolean; ipAllowlist?: string[]; reason: string }) =>
@@ -250,6 +250,13 @@ export interface IntegrationView {
 
 export interface TenantBilling { status: string; cycle: 'monthly' | 'annual'; currency: string; mrr: number; arr: number; renewalDate: string | null; paymentStatus: string; gracePeriodDays: number; provider: string | null }
 export interface AiUsageView { aiCreditsUsed: number; aiCreditsLimit: number | null; receptionistMinutes: number; campaignGenerations: number; reportGenerations: number; modelTier: string; overageAllowed: boolean; killSwitch: boolean }
+export interface PlatformActiveCancellation {
+  activeCalls: number; requested: number; confirmed: number; failed: number; unconfirmed: number;
+  unboundIntentsQuarantined: number; preIntentReservationsCancelled: number;
+  reconciliationRequired: number; signalRecorded: number; reviewRecorded: number;
+  auditRecorded: boolean; businessEventRecorded: boolean;
+}
+export interface PlatformKillSwitchResult { killSwitch: boolean; activeCancellation?: PlatformActiveCancellation }
 export interface SecurityView { forceMfa: boolean; passwordExpiryDays: number | null; sessionTimeoutMinutes: number; ipAllowlist: string[]; failedLoginLockout: boolean; sessionsRevokedAt: string | null }
 
 // Authenticated CSV download (pf parses JSON, so audit export needs a raw fetch).

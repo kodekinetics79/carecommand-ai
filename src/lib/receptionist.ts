@@ -403,6 +403,7 @@ export type LaunchCallResult =
   | ({ status: 'skipped'; reason: 'opted_out' | 'quiet_hours'; callLogId?: string } & LaunchEvidence)
   | ({ status: 'blocked'; reason: LaunchBlockReason } & LaunchEvidence)
   | ({ status: 'cancelled'; reason: 'outbound_stopped' | 'provider_intent_cancelled' } & LaunchEvidence)
+  | ({ status: 'provider_stop_pending'; reason: 'outbound_stopped' } & LaunchEvidence)
   | ({ status: 'reconciliation_required'; reason?: string; error?: string } & LaunchEvidence)
   | ({ status: 'failed'; error: string } & LaunchEvidence)
   | { status: 'transport_ambiguous'; clientAttemptToken: string }
@@ -410,7 +411,7 @@ export type LaunchCallResult =
 
 const LAUNCH_RESULT_STATUSES = new Set([
   'launched', 'completed', 'setup_required', 'skipped', 'blocked', 'cancelled',
-  'reconciliation_required', 'failed',
+  'provider_stop_pending', 'reconciliation_required', 'failed',
 ]);
 const LAUNCH_BLOCK_REASONS = new Set<LaunchBlockReason>([
   'campaign_not_running', 'outbound_authority_unapproved', 'outbound_stopped',
@@ -488,6 +489,8 @@ export function parseLaunchResult(value: unknown): LaunchCallResult {
   if (value.status === 'skipped' && (value.reason === 'opted_out' || value.reason === 'quiet_hours')) return value as LaunchCallResult;
   if (value.status === 'blocked' && typeof value.reason === 'string' && LAUNCH_BLOCK_REASONS.has(value.reason as LaunchBlockReason)) return value as LaunchCallResult;
   if (value.status === 'cancelled' && (value.reason === 'outbound_stopped' || value.reason === 'provider_intent_cancelled')) return value as LaunchCallResult;
+  if (value.status === 'provider_stop_pending' && value.reason === 'outbound_stopped'
+    && typeof value.callLogId === 'string' && typeof value.callId === 'string') return value as LaunchCallResult;
   if (value.status === 'reconciliation_required' && typeof value.callLogId === 'string'
     && (value.reason === undefined || typeof value.reason === 'string') && (value.error === undefined || typeof value.error === 'string')) return value as LaunchCallResult;
   if (value.status === 'failed' && typeof value.error === 'string' && typeof value.callLogId === 'string') return value as LaunchCallResult;
@@ -525,6 +528,8 @@ export function presentLaunchResult(result: LaunchCallResult): LaunchPresentatio
       return { kind: 'err', text: `No call was placed. Launch was blocked: ${launchWords(result.reason)}. Correct the authority or safety condition before retrying.`, refresh: true };
     case 'cancelled':
       return { kind: 'warn', text: `The launch was cancelled (${launchWords(result.reason)}).${result.providerStopApplied === true ? ' Provider stop was confirmed.' : ' Do not assume provider submission; check the call log before retrying.'}`, refresh: true };
+    case 'provider_stop_pending':
+      return { kind: 'err', text: `Provider cancellation is already in progress for call ${result.callId ?? result.callLogId}. Do not retry or issue another stop. Refresh durable reconciliation evidence until the provider stop is confirmed or staff review is required.`, refresh: true };
     case 'reconciliation_required': {
       const missingEvidence = [
         result.providerStopApplied === false ? 'provider stop unconfirmed' : null,
@@ -577,10 +582,12 @@ export interface OutboundStopResult {
     failed: number;
     unconfirmed: number;
     unboundIntentsQuarantined: number;
+    preIntentReservationsCancelled: number;
     reconciliationRequired: number;
     signalRecorded: number;
     reviewRecorded: number;
     auditRecorded: boolean;
+    businessEventRecorded: boolean;
   };
 }
 

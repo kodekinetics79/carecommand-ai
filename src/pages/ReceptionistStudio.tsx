@@ -7,6 +7,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
+import { ApiError } from '../lib/api';
 import StatCard from '../components/ui/StatCard';
 import { Field, TextInput, TextArea, Select, Toggle } from '../components/ui/Field';
 import { useSession } from '../hooks/useSession';
@@ -1332,7 +1333,7 @@ function OutboundPanel({ clinic }: { clinic: Clinic }) {
             />
           )}
           {!creating && selected && (
-            <CampaignDetail key={selected.id} campaign={selected} status={status} outboundStopped={control?.stopped !== false} onChanged={reload} />
+            <CampaignDetail key={selected.id} campaign={selected} status={status} outboundStopped={control?.stopped !== false} canResolveReconciliation={canStop} onChanged={reload} />
           )}
           {!creating && !selected && (
             <div className="cc-card p-10 text-center text-sm text-t3">Select a campaign or create one to configure outbound calls.</div>
@@ -1379,8 +1380,8 @@ function OutboundStopCard({ control, result, canStop, stopping, error, onStop, o
       </div>
       {result && (
         <div className="mt-3 rounded-lg border border-[var(--b1)] p-3 text-xs text-t2">
-          Cancellation requested for {result.activeCancellation.requested}; confirmed {result.activeCancellation.confirmed}; failed {result.activeCancellation.failed}; unconfirmed {result.activeCancellation.unconfirmed}; unbound intents quarantined {result.activeCancellation.unboundIntentsQuarantined}; reconciliation required {result.activeCancellation.reconciliationRequired}.
-          <span className="block mt-1 text-t3">Review tasks {result.activeCancellation.reviewRecorded}/{result.activeCancellation.reconciliationRequired}; signals {result.activeCancellation.signalRecorded}/{result.activeCancellation.reconciliationRequired}; stop audit {result.activeCancellation.auditRecorded ? 'recorded' : 'degraded'}.</span>
+          Cancellation requested for {result.activeCancellation.requested}; confirmed {result.activeCancellation.confirmed}; failed {result.activeCancellation.failed}; unconfirmed {result.activeCancellation.unconfirmed}; unbound intents quarantined {result.activeCancellation.unboundIntentsQuarantined}; pre-submission reservations cancelled {result.activeCancellation.preIntentReservationsCancelled}; reconciliation required {result.activeCancellation.reconciliationRequired}.
+          <span className="block mt-1 text-t3">Review tasks {result.activeCancellation.reviewRecorded}/{result.activeCancellation.reconciliationRequired}; signals {result.activeCancellation.signalRecorded}/{result.activeCancellation.reconciliationRequired}; stop audit {result.activeCancellation.auditRecorded ? 'recorded' : 'degraded'}; business event {result.activeCancellation.businessEventRecorded ? 'recorded' : 'degraded'}.</span>
         </div>
       )}
       {error && <p role="alert" className="mt-2 text-xs font-semibold text-red-v">{error} Treat outbound as stopped or unknown until status is verified.</p>}
@@ -1572,7 +1573,7 @@ function CampaignBuilder({ clinicId, bookingAuthorities, locations, timezone, on
   );
 }
 
-function CampaignDetail({ campaign, status, outboundStopped, onChanged }: { campaign: OutboundCampaign; status: RetellStatus | null; outboundStopped: boolean; onChanged: () => void }) {
+function CampaignDetail({ campaign, status, outboundStopped, canResolveReconciliation, onChanged }: { campaign: OutboundCampaign; status: RetellStatus | null; outboundStopped: boolean; canResolveReconciliation: boolean; onChanged: () => void }) {
   const transportAmbiguityKey = transportAmbiguityStorageKey(campaign.id);
   const [targets, setTargets] = useState<CallTarget[]>([]);
   const [logs, setLogs] = useState<CallLog[]>([]);
@@ -1584,6 +1585,7 @@ function CampaignDetail({ campaign, status, outboundStopped, onChanged }: { camp
   const [transportAmbiguityToken, setTransportAmbiguityToken] = useState<string | null>(() => readTransportAmbiguityToken(window.localStorage, transportAmbiguityKey));
   const [launching, setLaunching] = useState(false);
   const [campaignActionPending, setCampaignActionPending] = useState(false);
+  const [reconciliationActionPending, setReconciliationActionPending] = useState<string | null>(null);
   const [detailErrors, setDetailErrors] = useState<string[]>([]);
 
   const reloadDetail = useCallback(async () => {
@@ -1618,13 +1620,15 @@ function CampaignDetail({ campaign, status, outboundStopped, onChanged }: { camp
     setLaunching(true);
     try {
       if (!transportAmbiguityToken) return;
-      const [attempt, durableRows] = await Promise.all([
+      const [attempt, durableRows, refreshedLogs, refreshedTargets] = await Promise.all([
         api.verifyClearLaunchAttempt(campaign.id, transportAmbiguityToken),
         api.listOutboundReconciliations(campaign.id),
         api.listOutboundCallLogs(campaign.id),
         api.listTargets(campaign.id),
       ]);
       setReconciliations(durableRows);
+      setLogs(refreshedLogs);
+      setTargets(refreshedTargets);
       setReconciliationVerified(true);
       if (!attempt.cleared || durableRows.length > 0) {
         setLaunchMsg({ kind: 'err', text: `${OUTBOUND_RECONCILIATION_WARNING}. Server attempt proof is ${attempt.proof}; resolve durable evidence before clearing this block.` });
@@ -1638,6 +1642,36 @@ function CampaignDetail({ campaign, status, outboundStopped, onChanged }: { camp
       setLaunchMsg({ kind: 'err', text: `${OUTBOUND_RECONCILIATION_WARNING}. Durable evidence refresh failed, so the launch block remains.` });
     } finally {
       setLaunching(false);
+    }
+  }
+
+  async function resolveReconciliation(row: OutboundReconciliationEvidence) {
+    const reason = window.prompt('Resolution reason (minimum five characters; provider evidence is independently verified):')?.trim();
+    if (!reason) return;
+    if (reason.length < 5) {
+      setLaunchMsg({ kind: 'err', text: 'Enter at least five characters for the reconciliation reason.' });
+      return;
+    }
+    setReconciliationActionPending(row.localCallLogId);
+    setLaunchMsg(null);
+    try {
+      const result = await api.resolveOutboundReconciliation(campaign.id, row.localCallLogId, reason);
+      setLaunchMsg({ kind: 'ok', text: `Provider reconciliation resolved for ${result.callLogId}. Durable evidence has been refreshed.` });
+      await reloadDetail();
+      await onChanged();
+    } catch (error) {
+      if (error instanceof ApiError && error.details) {
+        const reasonCode = typeof error.details.reason === 'string' ? error.details.reason.replaceAll('_', ' ') : 'provider evidence unavailable';
+        const activationBlocker = typeof error.details.activationBlocker === 'string'
+          ? ` Activation blocker: ${error.details.activationBlocker.replaceAll('_', ' ')}.`
+          : '';
+        setLaunchMsg({ kind: 'err', text: `Reconciliation remains blocked: ${reasonCode}.${activationBlocker} No retry is permitted.` });
+      } else {
+        setLaunchMsg({ kind: 'err', text: 'Reconciliation could not be resolved. Refresh durable evidence; do not retry the call.' });
+      }
+      await reloadDetail();
+    } finally {
+      setReconciliationActionPending(null);
     }
   }
 
@@ -1711,13 +1745,21 @@ function CampaignDetail({ campaign, status, outboundStopped, onChanged }: { camp
       {reconciliations.length > 0 && (
         <div role="alert" aria-live="assertive" className="cc-card border-l-4 border-l-red-v p-4">
           <p className="text-sm font-bold text-red-v">Critical reconciliation required: {OUTBOUND_RECONCILIATION_WARNING}</p>
-          <p className="mt-1 text-xs text-t2">This warning was reconstructed from durable call and target evidence and remains after refresh or navigation until backend reconciliation evidence is resolved.</p>
+          <div className="mt-1 flex items-start justify-between gap-3">
+            <p className="text-xs text-t2">This warning was reconstructed from durable call and target evidence and remains after refresh or navigation until backend reconciliation evidence is resolved.</p>
+            <button type="button" disabled={reconciliationActionPending !== null} onClick={() => void reloadDetail()} className="shrink-0 rounded-lg border border-red-v/40 px-2.5 py-1 text-[11px] font-semibold text-red-v disabled:opacity-50">Refresh evidence</button>
+          </div>
           <div className="mt-3 space-y-2">
             {reconciliations.map(row => (
               <div key={row.localCallLogId} className="rounded-lg border border-red-v/30 bg-[var(--red-soft)] p-2 text-[11px] text-t2">
                 <p><span className="font-semibold">Local call log ID:</span> <span className="font-mono">{row.localCallLogId}</span></p>
                 <p><span className="font-semibold">Provider call ID:</span> <span className="font-mono">{row.providerCallId ?? 'not recorded—provider acceptance may still be possible'}</span></p>
                 <p className="text-t3">Evidence: {row.triggerSources.join(', ')}{row.signalIds.length ? ` · signals ${row.signalIds.join(', ')}` : ''}{row.reviewTaskIds.length ? ` · review tasks ${row.reviewTaskIds.join(', ')}` : ''}</p>
+                {canResolveReconciliation ? (
+                  <button type="button" disabled={reconciliationActionPending !== null} onClick={() => void resolveReconciliation(row)} className="mt-2 rounded-lg border border-red-v/40 px-2.5 py-1 text-[11px] font-bold text-red-v disabled:opacity-50">
+                    {reconciliationActionPending === row.localCallLogId ? 'Verifying provider evidence…' : 'Verify provider evidence & resolve'}
+                  </button>
+                ) : <p className="mt-2 font-semibold text-t3">Only an OWNER or ADMIN may request provider-evidence resolution.</p>}
               </div>
             ))}
           </div>
