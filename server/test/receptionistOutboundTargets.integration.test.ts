@@ -1,6 +1,6 @@
 import 'dotenv/config';
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { signRetell } from './helpers/retellSignature';
@@ -22,6 +22,7 @@ const { fingerprintJson } = await import('../modules/receptionist/intakeContract
 const { isWithinQuietHours, quietHoursConfigurationReason, setProviderBoundaryTestHookForTests } = await import('../modules/receptionist/outbound');
 const { isDestinationOptedOut } = await import('../lib/campaigns');
 const { runWithJobTenantContext } = await import('../lib/tenantContext');
+const { authorizeOutboundProviderIntentTx } = await import('../lib/receptionist/dncFence');
 
 type TenantFixture = Awaited<ReturnType<typeof makeTenant>>;
 
@@ -1078,7 +1079,11 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     expect(stopped.statusCode).toBe(200);
     expect(stopped.json()).toMatchObject({
       stopped: true,
-      activeCancellation: { unboundIntentsQuarantined: 1 },
+      activeCancellation: {
+        unboundIntentsQuarantined: 0,
+        preIntentReservationsCancelled: 1,
+        reconciliationRequired: 0,
+      },
     });
     release.resolve();
 
@@ -1086,7 +1091,12 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     expect(response.statusCode).toBe(423);
     expect(response.json()).toMatchObject({ status: 'cancelled', reason: 'outbound_stopped' });
     expect(providerFetch).not.toHaveBeenCalled();
-    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: response.json().callLogId } })).toMatchObject({ outcome: 'ESCALATED' });
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: response.json().callLogId } })).toMatchObject({
+      outcome: 'FAILED', providerReconciliationStatus: 'NONE',
+    });
+    expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: target.id } })).toMatchObject({
+      status: 'PENDING', attempts: 0,
+    });
   }, 30_000);
 
   it('fences new admission for a rolling-upgrade v1 intent in the unbound crash window', async () => {
@@ -1094,32 +1104,41 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     const campaignId = await createCampaign(tenant, { status: 'RUNNING' });
     const firstTarget = await addPatientTarget(tenant, campaignId, 732);
     const secondTarget = await addPatientTarget(tenant, campaignId, 733);
-    const intentCommitted = deferred();
-    const release = deferred();
-    setProviderBoundaryTestHookForTests(async stage => {
-      if (stage === 'provider_intent_committed') {
-        intentCommitted.resolve();
-        await release.promise;
-      }
+    await db.receptionistCallTarget.update({
+      where: { id: firstTarget.id }, data: { status: 'CALLING', attempts: 1 },
     });
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(
-      JSON.stringify({ message: 'definitive rejection after upgrade-window test' }),
-      { status: 422, headers: { 'content-type': 'application/json' } },
-    )));
-
-    const first = app.inject({
-      method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
-      payload: await registeredLaunchPayload(tenant, campaignId, { targetId: firstTarget.id, phone: firstTarget.phone }),
-    });
-    await intentCommitted.promise;
+    const legacyCall = await db.receptionistCallLog.create({ data: {
+      tenantId: tenant.id, clinicId: tenant.clinicId, outboundCampaignId: campaignId,
+      targetId: firstTarget.id, callerPhone: firstTarget.phone, direction: 'outbound',
+      outcome: 'IN_PROGRESS', startedAt: new Date(),
+    } });
+    await db.$transaction(tx => authorizeOutboundProviderIntentTx(tx, {
+      id: randomUUID(), correlationNonceHash: createHash('sha256').update(randomUUID()).digest('hex'),
+      tenantId: tenant.id, callLogId: legacyCall.id, outboundCampaignId: campaignId,
+      targetId: firstTarget.id, destination: firstTarget.phone,
+      purpose: 'CARE_COORDINATION', policyVersion: 'OUTBOUND-TEST-1', legalBasis: 'TREATMENT_OPERATIONS',
+      preSubmissionCancellable: false,
+    }));
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>());
     const second = await app.inject({
       method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaignId}/call`, headers: auth(tenant),
       payload: await registeredLaunchPayload(tenant, campaignId, { targetId: secondTarget.id, phone: secondTarget.phone }),
     });
     expect(second.statusCode).toBe(409);
     expect(second.json()).toMatchObject({ status: 'blocked', reason: 'unresolved_provider_reconciliation' });
-    release.resolve();
-    expect((await first).statusCode).toBe(502);
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: legacyCall.id } })).toMatchObject({
+      outcome: 'ESCALATED', providerReconciliationStatus: 'REQUIRED',
+    });
+    const listed = await app.inject({
+      method: 'GET', url: `/v1/receptionist/outbound-campaigns/${campaignId}/reconciliations`, headers: auth(tenant),
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toEqual([expect.objectContaining({
+      localCallLogId: legacyCall.id, triggerSources: ['RECONCILIATION_REQUIRED', 'UNBOUND_PROVIDER_INTENT'],
+    })]);
+    expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: firstTarget.id } })).toMatchObject({
+      status: 'FAILED', lastOutcome: 'RECONCILIATION_REQUIRED',
+    });
   }, 30_000);
 
   it('durably quarantines a cross-tenant provider-call id collision instead of returning 500', async () => {
@@ -1147,12 +1166,13 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     });
     expect(response.statusCode).toBe(202);
     expect(response.json()).toMatchObject({
-      status: 'reconciliation_required', callId: providerCallId, providerStopApplied: true,
+      status: 'reconciliation_required', callId: providerCallId, providerStopApplied: false,
     });
     expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: response.json().callLogId } })).toMatchObject({
       tenantId: launchingTenant.id, retellCallId: null, outcome: 'ESCALATED', providerReconciliationStatus: 'REQUIRED',
     });
-    expect(providerFetch).toHaveBeenCalledTimes(2);
+    expect(providerFetch).toHaveBeenCalledTimes(1);
+    expect(providerFetch.mock.calls.some(([url]) => String(url).includes('/v2/stop-call/'))).toBe(false);
   }, 30_000);
 
   it('releases target and attempt when campaign pauses after intent but before provider submission', async () => {
@@ -1423,9 +1443,9 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
   }, 30_000);
 
   it.each([
-    { label: 'with durable target stop evidence', targetEvidence: true, expectedCode: 200, expectedApplied: true, expectedOutcome: 'OUTBOUND_STOPPED' },
-    { label: 'without durable target stop evidence', targetEvidence: false, expectedCode: 202, expectedApplied: false, expectedOutcome: 'RECONCILIATION_REQUIRED' },
-  ])('handles a concurrent duplicate provider stop failure $label', async ({ targetEvidence, expectedCode, expectedApplied, expectedOutcome }) => {
+    { label: 'with durable target stop evidence', targetEvidence: true },
+    { label: 'without durable target stop evidence', targetEvidence: false },
+  ])('observes the single in-flight provider stop $label', async ({ targetEvidence }) => {
     const tenant = await makeTenant();
     const campaignId = await createCampaign(tenant, { status: 'RUNNING' });
     const target = await addPatientTarget(tenant, campaignId, 747);
@@ -1433,8 +1453,6 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     const releaseBinding = deferred();
     const firstStopStarted = deferred();
     const releaseFirstStop = deferred();
-    const secondStopStarted = deferred();
-    const releaseSecondStop = deferred();
     setProviderBoundaryTestHookForTests(async stage => {
       if (stage === 'provider_binding_committed') {
         bindingCommitted.resolve();
@@ -1453,9 +1471,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
         await releaseFirstStop.promise;
         return new Response(null, { status: 204 });
       }
-      secondStopStarted.resolve();
-      await releaseSecondStop.promise;
-      return new Response(null, { status: 503 });
+      throw new Error('duplicate provider stop must not be issued');
     });
     vi.stubGlobal('fetch', providerFetch);
 
@@ -1475,24 +1491,21 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     });
     await firstStopStarted.promise;
     releaseBinding.resolve();
-    await secondStopStarted.promise;
+    const response = await call;
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({
+      status: 'provider_stop_pending', providerStopApplied: false, callId: providerCallId,
+    });
     releaseFirstStop.resolve();
     const stopResponse = await stop;
     expect(stopResponse.statusCode).toBe(200);
-    expect(stopResponse.json()).toMatchObject({ activeCancellation: { confirmed: 1, failed: 0 } });
-    releaseSecondStop.resolve();
-
-    const response = await call;
-    expect(response.statusCode).toBe(expectedCode);
-    expect(response.json()).toMatchObject({
-      status: expectedApplied ? 'cancelled' : 'reconciliation_required', providerStopApplied: expectedApplied, callId: providerCallId,
-    });
-    expect(providerFetch).toHaveBeenCalledTimes(3);
+    expect(stopResponse.json()).toMatchObject({ activeCancellation: { confirmed: 1, failed: 0, reconciliationRequired: 0 } });
+    expect(providerFetch).toHaveBeenCalledTimes(2);
     expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: response.json().callLogId } })).toMatchObject({
-      retellCallId: providerCallId, outcome: 'FAILED',
+      retellCallId: providerCallId, outcome: 'FAILED', providerReconciliationStatus: 'RESOLVED',
     });
     expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: target.id } })).toMatchObject({
-      status: 'FAILED', lastOutcome: expectedOutcome,
+      status: 'FAILED', lastOutcome: 'OUTBOUND_STOPPED',
     });
   }, 30_000);
 
@@ -1538,20 +1551,20 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     await endpointStopStarted.promise;
     releaseBinding.resolve();
     const response = await call;
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ status: 'cancelled', providerStopApplied: true });
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({ status: 'provider_stop_pending', providerStopApplied: false });
     releaseEndpointStop.resolve();
     const stopResponse = await stop;
     expect(stopResponse.statusCode).toBe(200);
     expect(stopResponse.json()).toMatchObject({
-      activeCancellation: { failed: 1, reconciliationRequired: 0, signalRecorded: 0, reviewRecorded: 0 },
+      activeCancellation: { failed: 1, reconciliationRequired: 1, signalRecorded: 1, reviewRecorded: 1 },
     });
-    expect(providerFetch).toHaveBeenCalledTimes(3);
+    expect(providerFetch).toHaveBeenCalledTimes(2);
     expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: response.json().callLogId } })).toMatchObject({
-      retellCallId: providerCallId, outcome: 'FAILED',
+      retellCallId: providerCallId, outcome: 'ESCALATED', providerReconciliationStatus: 'REQUIRED',
     });
     expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: target.id } })).toMatchObject({
-      status: 'FAILED', lastOutcome: 'OUTBOUND_STOPPED',
+      status: 'FAILED', lastOutcome: 'RECONCILIATION_REQUIRED',
     });
   }, 30_000);
 
@@ -1598,7 +1611,7 @@ describe('AI receptionist DNC evidence and provider-boundary linearization', () 
     const response = await call;
     expect(response.statusCode).toBe(202);
     expect(response.json()).toMatchObject({ status: 'reconciliation_required', providerStopApplied: false });
-    expect(providerFetch).toHaveBeenCalledTimes(3);
+    expect(providerFetch).toHaveBeenCalledTimes(2);
   }, 30_000);
 });
 
@@ -2195,7 +2208,7 @@ describe('AI receptionist outbound provider acceptance safety', () => {
     })).statusCode).toBe(403);
 
     lookupCalls = [];
-    expect((await resolve()).json()).toMatchObject({ status: 'blocked', reason: 'provider_call_missing' });
+    expect((await resolve()).json()).toMatchObject({ status: 'blocked', reason: 'provider_submission_unconfirmed' });
     const terminal = {
       call_id: `provider-attested-${randomUUID()}`,
       agent_id: tenant.providerAgentId,

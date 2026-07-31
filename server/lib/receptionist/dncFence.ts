@@ -176,6 +176,7 @@ export async function authorizeOutboundProviderIntentTx(
     purpose: OutboundPurpose;
     policyVersion: string;
     legalBasis: 'EXPLICIT_CONSENT' | 'TREATMENT_OPERATIONS';
+    preSubmissionCancellable?: boolean;
   },
 ) {
   if (!/^[0-9a-f]{64}$/.test(input.correlationNonceHash)) {
@@ -273,6 +274,7 @@ export async function authorizeOutboundProviderIntentTx(
     destinationCanonical,
     identityUpdatedAt: identity.updatedAt,
     correlationNonceHash: input.correlationNonceHash,
+    preSubmissionCancellable: input.preSubmissionCancellable ?? true,
     purpose: input.purpose,
     policyVersion: input.policyVersion,
   } });

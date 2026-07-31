@@ -37,6 +37,7 @@ import {
 } from '../../lib/retell';
 import { agentReadinessReason } from '../../lib/receptionist/agentReadiness';
 import { validateIanaTimezone } from '../../lib/scheduling';
+import { promoteLegacyProviderIntentUncertainty } from '../../lib/receptionist/providerReconciliationFence';
 import { Prisma } from '../../generated/prisma/client';
 import { requireRoles } from '../../plugins/roles';
 import { lockDncDestinationFence } from '../../lib/receptionist/dncFence';
@@ -1237,6 +1238,7 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       where: { id, tenantId: request.auth.tenantId }, select: { id: true },
     });
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
+    await runWithTenantContext(request.auth.tenantId, tx => promoteLegacyProviderIntentUncertainty(tx, request.auth.tenantId, id));
     const reconciliationSignalTypes = [
       'receptionist_outbound_stop_unconfirmed_after_acceptance',
       'receptionist_outbound_provider_acceptance_unknown',

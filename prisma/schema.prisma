@@ -162,6 +162,7 @@ model Tenant {
   receptionistCallLegalHolds          ReceptionistCallLegalHold[]
   receptionistVoiceConsentEvents      ReceptionistVoiceConsentEvent[]
   receptionistOutboundProviderIntents ReceptionistOutboundProviderIntent[]
+  receptionistOutboundProviderSubmissions ReceptionistOutboundProviderSubmission[]
   passwordResetTokens                 PasswordResetToken[]
   complianceFrameworks                ComplianceFramework[]
   complianceControls                  ComplianceControl[]
@@ -1701,6 +1702,7 @@ model ReceptionistCallLog {
   target                       ReceptionistCallTarget?               @relation("ReceptionistCallLogTarget", fields: [tenantId, outboundCampaignId, targetId], references: [tenantId, campaignId, id], onDelete: Restrict, map: "ReceptionistCallLog_target_ownership_fkey")
   lastForTargets               ReceptionistCallTarget[]              @relation("ReceptionistCallTargetLastCall")
   outboundProviderIntent       ReceptionistOutboundProviderIntent?
+  outboundProviderSubmissions  ReceptionistOutboundProviderSubmission[]
   recordingConsentEvents       ReceptionistRecordingConsentEvent[]
   artifactLifecycleEvents      ReceptionistArtifactLifecycleEvent[]
   legalHolds                   ReceptionistCallLegalHold[]
@@ -1845,6 +1847,7 @@ model ReceptionistOutboundProviderIntent {
   identityUpdatedAt     DateTime
   correlationNonceHash  String
   boundaryVersion       Int       @default(1)
+  preSubmissionCancellable Boolean @default(false)
   purpose               String
   policyVersion         String
   authorizedAt          DateTime  @default(now())
@@ -1856,12 +1859,27 @@ model ReceptionistOutboundProviderIntent {
   patient               Patient? @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict, map: "ReceptionistOutboundProviderIntent_patient_scope_fkey")
   lead                  Lead? @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict, map: "ReceptionistOutboundProviderIntent_lead_scope_fkey")
   voiceConsentEvent     ReceptionistVoiceConsentEvent? @relation(fields: [tenantId, voiceConsentEventId], references: [tenantId, id], onDelete: Restrict, map: "ReceptionistOutboundProviderIntent_consent_scope_fkey")
+  providerSubmission    ReceptionistOutboundProviderSubmission?
 
   @@unique([tenantId, callLogId])
   @@unique([tenantId, outboundCampaignId, callLogId], map: "ReceptionistOutboundProviderIntent_call_campaign_key")
   @@unique([tenantId, correlationNonceHash], map: "ReceptionistOutboundProviderIntent_nonce_hash_key")
   @@index([tenantId, outboundCampaignId, authorizedAt], map: "ReceptionistOutboundProviderIntent_campaign_idx")
   @@index([tenantId, targetId, authorizedAt], map: "ReceptionistOutboundProviderIntent_target_idx")
+}
+
+// Function-only, append-only phase evidence. The runtime role has no direct
+// table privileges; SECURITY DEFINER functions provide tenant-bound access.
+model ReceptionistOutboundProviderSubmission {
+  intentId  String   @id @db.Uuid
+  tenantId  String   @db.Uuid
+  callLogId String   @db.Uuid
+  startedAt DateTime @default(now()) @db.Timestamp(3)
+  intent    ReceptionistOutboundProviderIntent @relation(fields: [intentId], references: [id], onDelete: Restrict)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  callLog   ReceptionistCallLog @relation(fields: [tenantId, callLogId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId, callLogId], map: "ReceptionistOutboundProviderSubmission_tenant_call_idx")
 }
 
 // ===========================================================================

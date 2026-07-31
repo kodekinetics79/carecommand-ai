@@ -63,6 +63,7 @@ const APPEND_ONLY = new Set([
   'ReceptionistVoiceConsentEvent',
   'ReceptionistOutboundProviderIntent',
 ]);
+const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
 
 function schemaProtectedTables(): string[] {
   const schema = readFileSync(new URL('../../../prisma/schema.prisma', import.meta.url), 'utf8');
@@ -73,6 +74,7 @@ function schemaProtectedTables(): string[] {
     if (!tenantField) continue;
     if (tenantField[1] && modelName !== 'IdempotencyKey') continue;
     if (modelName === 'PlatformAuditEvent') continue;
+    if (FUNCTION_ONLY_RLS.has(modelName)) continue;
     tables.push(body.match(/^\s*@@map\("([^"]+)"\)/m)?.[1] ?? modelName);
   }
   return [...new Set(tables)].sort();
@@ -173,7 +175,8 @@ export class RlsBehaviorHarness {
       WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity
       ORDER BY c.relname
     `);
-    const unexpected = catalogProtected.rows.map(row => row.table).filter(table => !expected.has(table));
+    const unexpected = catalogProtected.rows.map(row => row.table)
+      .filter(table => !expected.has(table) && !FUNCTION_ONLY_RLS.has(table));
     if (missing.length || unexpected.length) {
       throw new Error(`RLS adapter/catalog mismatch missing=[${missing.join(',')}] unexpected=[${unexpected.join(',')}]`);
     }

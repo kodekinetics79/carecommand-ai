@@ -1,10 +1,12 @@
 SET lock_timeout = '5s';
 SET statement_timeout = '30s';
+BEGIN;
 
 -- Correct only rows for which the target already carries explicit ordinary
 -- terminal evidence. Migration 28000 classified every intent-backed ESCALATED
 -- call as provider uncertainty, even though ESCALATED is also the normal human
 -- handoff outcome. Never clear rows whose target says reconciliation is needed.
+LOCK TABLE "ReceptionistCallLog" IN ACCESS EXCLUSIVE MODE;
 ALTER TABLE "ReceptionistCallLog" DISABLE TRIGGER "ReceptionistCallLog_provider_reconciliation_guard";
 UPDATE "ReceptionistCallLog" c
 SET "providerReconciliationStatus" = 'NONE',
@@ -164,6 +166,8 @@ EXCEPTION
 END
 $fn$;
 REVOKE ALL ON FUNCTION app_guard_receptionist_provider_reconciliation() FROM PUBLIC;
+
+COMMIT;
 
 RESET statement_timeout;
 RESET lock_timeout;

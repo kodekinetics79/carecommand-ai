@@ -61,11 +61,19 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
       },
       select: {
         id: true, retellCallId: true, targetId: true, outboundCampaignId: true,
-        outboundProviderIntent: { select: { id: true } },
+        outboundProviderIntent: { select: { id: true, preSubmissionCancellable: true } },
       },
     });
+    const submissionRows = await tx.$queryRaw<Array<{ intent_id: string }>>`
+      SELECT intent_id FROM app_receptionist_provider_submission_markers(NULL::uuid)
+    `;
+    const submittedIntentIds = new Set(submissionRows.map(row => row.intent_id));
     const stoppedAt = new Date();
     for (const call of activeCalls) {
+      const providerSubmissionStarted = Boolean(call.outboundProviderIntent
+        && submittedIntentIds.has(call.outboundProviderIntent.id));
+      const safelyPreSubmission = Boolean(call.outboundProviderIntent?.preSubmissionCancellable
+        && !providerSubmissionStarted);
       await tx.receptionistCallLog.updateMany({
         where: {
           id: call.id, tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null,
@@ -74,7 +82,7 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
         data: call.retellCallId ? {
           providerReconciliationStatus: 'REQUIRED',
           providerReconciliationRequiredAt: stoppedAt,
-        } : call.outboundProviderIntent ? {
+        } : call.outboundProviderIntent && !safelyPreSubmission ? {
           outcome: 'ESCALATED', endedAt: stoppedAt,
           providerReconciliationStatus: 'REQUIRED',
           providerReconciliationRequiredAt: stoppedAt,
@@ -89,9 +97,9 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
         await tx.receptionistCallTarget.updateMany({
           where: { id: call.targetId, tenantId: input.tenantId, campaignId: call.outboundCampaignId, status: 'CALLING' },
           data: {
-            status: call.outboundProviderIntent ? 'FAILED' : 'PENDING',
-            ...(!call.outboundProviderIntent ? { attempts: { decrement: 1 } } : {}),
-            lastOutcome: call.outboundProviderIntent ? 'RECONCILIATION_REQUIRED' : 'OUTBOUND_STOPPED',
+            status: call.outboundProviderIntent && !safelyPreSubmission ? 'FAILED' : 'PENDING',
+            ...(!call.outboundProviderIntent || safelyPreSubmission ? { attempts: { decrement: 1 } } : {}),
+            lastOutcome: call.outboundProviderIntent && !safelyPreSubmission ? 'RECONCILIATION_REQUIRED' : 'OUTBOUND_STOPPED',
             lastCallLogId: call.id,
           },
         });
@@ -100,8 +108,10 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
     return {
       activeCalls: activeCalls.length,
       bound: activeCalls.filter((call): call is typeof call & { retellCallId: string } => Boolean(call.retellCallId)),
-      unboundIntentsQuarantined: activeCalls.filter(call => !call.retellCallId && call.outboundProviderIntent).length,
-      preIntentReservationsCancelled: activeCalls.filter(call => !call.retellCallId && !call.outboundProviderIntent).length,
+      unboundIntentsQuarantined: activeCalls.filter(call => !call.retellCallId && call.outboundProviderIntent
+        && (!call.outboundProviderIntent.preSubmissionCancellable || submittedIntentIds.has(call.outboundProviderIntent.id))).length,
+      preIntentReservationsCancelled: activeCalls.filter(call => !call.retellCallId && (!call.outboundProviderIntent
+        || (call.outboundProviderIntent.preSubmissionCancellable && !submittedIntentIds.has(call.outboundProviderIntent.id)))).length,
     };
   });
 
@@ -119,13 +129,22 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-outbound-dispatch:${input.tenantId}`}::text, 0))::text AS locked`;
       for (const row of confirmed) {
         const reconciledAt = new Date();
+        const current = await tx.receptionistCallLog.findFirst({
+          where: {
+            id: row.call.id, tenantId: input.tenantId,
+            providerReconciliationStatus: 'REQUIRED',
+          },
+          select: { outcome: true, endedAt: true },
+        });
+        if (!current) continue;
         await tx.receptionistCallLog.updateMany({
           where: {
-            id: row.call.id, tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null,
+            id: row.call.id, tenantId: input.tenantId,
             providerReconciliationStatus: 'REQUIRED',
           },
           data: {
-            outcome: 'FAILED', endedAt: reconciledAt,
+            outcome: current.outcome === 'IN_PROGRESS' ? 'FAILED' : current.outcome,
+            endedAt: current.endedAt ?? reconciledAt,
             providerReconciliationStatus: 'RESOLVED',
             providerReconciledAt: reconciledAt,
             providerReconciliationEvidence: {
@@ -138,7 +157,7 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
         });
         if (row.call.targetId && row.call.outboundCampaignId) {
           await tx.receptionistCallTarget.updateMany({
-            where: { id: row.call.targetId, tenantId: input.tenantId, campaignId: row.call.outboundCampaignId, lastCallLogId: row.call.id },
+            where: { id: row.call.targetId, tenantId: input.tenantId, campaignId: row.call.outboundCampaignId },
             data: { status: 'FAILED', lastOutcome: 'OUTBOUND_STOPPED' },
           });
         }

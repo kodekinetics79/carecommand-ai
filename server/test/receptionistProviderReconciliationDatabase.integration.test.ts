@@ -66,6 +66,34 @@ describe('provider reconciliation database state machine', () => {
       `;
     })).rejects.toThrow(/source is not trusted/i);
 
+    const invalidEvidence = [
+      { providerCallId: 'provider-call-guard', providerStatus: 'manual_stopped', observedAt: requiredAt.toISOString() },
+      { source: null, providerCallId: 'provider-call-guard', providerStatus: 'manual_stopped', observedAt: requiredAt.toISOString() },
+      { source: 'provider_stop_confirmation', providerCallId: 'provider-call-guard', observedAt: requiredAt.toISOString() },
+      { source: 'provider_stop_confirmation', providerCallId: 'provider-call-guard', providerStatus: null, observedAt: requiredAt.toISOString() },
+      { source: 'provider_stop_confirmation', providerStatus: 'manual_stopped', observedAt: requiredAt.toISOString() },
+      { source: 'provider_stop_confirmation', providerCallId: null, providerStatus: 'manual_stopped', observedAt: requiredAt.toISOString() },
+      { source: 'provider_stop_confirmation', providerCallId: 'provider-call-guard', providerStatus: 'manual_stopped' },
+      { source: 'provider_stop_confirmation', providerCallId: 'provider-call-guard', providerStatus: 'ongoing', observedAt: requiredAt.toISOString() },
+      {
+        source: 'retell_api_attestation', providerIntentId: randomUUID(), providerCallId: 'provider-call-guard',
+        providerStatus: 'ended', attestedAt: requiredAt.toISOString(),
+      },
+    ];
+    for (const evidenceAttempt of invalidEvidence) {
+      await expect(db.$transaction(async tx => {
+        await tx.$executeRaw`SELECT set_config('app.current_tenant_id',${tenantId},true), set_config('app.current_actor_id','worker:raw-reconciliation-test',true), set_config('app.current_actor_role','WORKER',true), set_config('app.current_context_source','worker',true)`;
+        await tx.$executeRawUnsafe('SET LOCAL ROLE app_rls');
+        await tx.$executeRaw`
+          UPDATE "ReceptionistCallLog"
+          SET "providerReconciliationStatus"='RESOLVED',
+              "providerReconciledAt"=${new Date(requiredAt.getTime() + 1_000)},
+              "providerReconciliationEvidence"=${JSON.stringify(evidenceAttempt)}::jsonb
+          WHERE id=${call.id}::uuid
+        `;
+      })).rejects.toThrow(/provider reconciliation|provider stop evidence/i);
+    }
+
     const reconciledAt = new Date(requiredAt.getTime() + 2_000);
     const evidence = {
       source: 'provider_stop_confirmation', providerCallId: 'provider-call-guard',
@@ -92,5 +120,11 @@ describe('provider reconciliation database state machine', () => {
       providerReconciledAt: reconciledAt,
       providerReconciliationEvidence: evidence,
     });
+    const trigger = await db.$queryRaw<Array<{ enabled: string }>>`
+      SELECT t.tgenabled::text AS enabled FROM pg_trigger t
+      WHERE t.tgrelid='"ReceptionistCallLog"'::regclass
+        AND t.tgname='ReceptionistCallLog_provider_reconciliation_guard'
+    `;
+    expect(trigger).toEqual([{ enabled: 'O' }]);
   });
 });

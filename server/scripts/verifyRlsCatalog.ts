@@ -72,6 +72,19 @@ const TENANT_APPEND_ONLY_TABLES = new Set([
 ]);
 
 const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
+  ReceptionistOutboundProviderSubmission: {
+    category: 'F',
+    purpose: 'Tenant-scoped, append-only provider-submission phase evidence.',
+    tenantOwned: true,
+    phi: true,
+    ownership: 'Direct non-null tenantId with tenant-consistent call binding.',
+    directlyQueryable: false,
+    accessPath: 'Tenant-bound SECURITY DEFINER marker functions only; no app_rls table privileges.',
+    supportBehavior: 'Supervised reconciliation consumes bound marker evidence through the restricted function.',
+    requiredTest: 'Forced-RLS catalog assertion, direct privilege denial, and temporary-grant tenant isolation proof.',
+    exemption: '',
+    expectedPrivileges: NO_PRIVILEGES,
+  },
   SubscriptionPlan: globalReference('D', 'Commercial subscription-plan catalogue.', READ_ONLY),
   SubscriptionPlanFeature: globalReference('D', 'Plan-to-feature catalogue mapping.', READ_ONLY),
   SubscriptionAddon: globalReference('D', 'Commercial add-on catalogue.', READ_ONLY),

@@ -22,6 +22,7 @@ const APPEND_ONLY_TABLES = new Set([
   'AuditEvent', 'NotificationDeliveryAttempt',
   'ReceptionistVoiceConsentEvent', 'ReceptionistOutboundProviderIntent',
 ]);
+const FUNCTION_ONLY_TABLES = new Set(['ReceptionistOutboundProviderSubmission']);
 
 function schemaTenantTables(): string[] {
   // Prisma 7's generated namespace no longer exposes DMMF at runtime. Read the
@@ -90,7 +91,9 @@ describe('RLS catalog guard — every tenant-owned model is deny-by-default', ()
     const defects: string[] = [];
     for (const table of expectedTables) {
       const policies = byTable.get(table) ?? [];
-      const expectedCommands = APPEND_ONLY_TABLES.has(table)
+      const expectedCommands = FUNCTION_ONLY_TABLES.has(table)
+        ? []
+        : APPEND_ONLY_TABLES.has(table)
         ? ['INSERT', 'SELECT']
         : ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
       const commands = policies.map(policy => policy.command).sort();
@@ -117,7 +120,7 @@ describe('RLS catalog guard — every tenant-owned model is deny-by-default', ()
     const visible: string[] = [];
     await db.$transaction(async tx => {
       await tx.$executeRawUnsafe('SET LOCAL ROLE app_rls');
-      for (const table of schemaTenantTables()) {
+      for (const table of schemaTenantTables().filter(table => !FUNCTION_ONLY_TABLES.has(table))) {
         // Table identifiers originate only from the generated Prisma DMMF.
         const quoted = `"${table.replaceAll('"', '""')}"`;
         const rows = await tx.$queryRawUnsafe<Array<{ visible: bigint }>>(`SELECT count(*) AS visible FROM ${quoted}`);
@@ -126,5 +129,15 @@ describe('RLS catalog guard — every tenant-owned model is deny-by-default', ()
     });
 
     expect(visible, 'tenant tables visible without app.current_tenant_id/actor/source context').toEqual([]);
+  });
+
+  it('denies direct runtime access to function-only tenant evidence tables', async () => {
+    for (const table of FUNCTION_ONLY_TABLES) {
+      const quoted = `"${table.replaceAll('"', '""')}"`;
+      await expect(db.$transaction(async tx => {
+        await tx.$executeRawUnsafe('SET LOCAL ROLE app_rls');
+        await tx.$queryRawUnsafe(`SELECT count(*) FROM ${quoted}`);
+      })).rejects.toThrow(/permission denied/);
+    }
   });
 });
