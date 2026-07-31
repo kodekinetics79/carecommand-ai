@@ -54,16 +54,29 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
       create: { tenantId: input.tenantId, killSwitch: true, killSwitchReason: input.reason },
     });
     const activeCalls = await tx.receptionistCallLog.findMany({
-      where: { tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null },
+      where: {
+        tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null,
+        providerReconciliationStatus: 'NONE',
+      },
       select: { id: true, retellCallId: true, targetId: true, outboundCampaignId: true },
     });
     const stoppedAt = new Date();
     for (const call of activeCalls) {
       await tx.receptionistCallLog.updateMany({
-        where: { id: call.id, tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null },
-        data: { outcome: 'ESCALATED', endedAt: stoppedAt },
+        where: {
+          id: call.id, tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null,
+          providerReconciliationStatus: 'NONE',
+        },
+        data: call.retellCallId ? {
+          providerReconciliationStatus: 'REQUIRED',
+          providerReconciliationRequiredAt: stoppedAt,
+        } : {
+          outcome: 'ESCALATED', endedAt: stoppedAt,
+          providerReconciliationStatus: 'REQUIRED',
+          providerReconciliationRequiredAt: stoppedAt,
+        },
       });
-      if (call.targetId && call.outboundCampaignId) {
+      if (!call.retellCallId && call.targetId && call.outboundCampaignId) {
         await tx.receptionistCallTarget.updateMany({
           where: { id: call.targetId, tenantId: input.tenantId, campaignId: call.outboundCampaignId, status: 'CALLING' },
           data: { status: 'FAILED', lastOutcome: 'RECONCILIATION_REQUIRED', lastCallLogId: call.id },
@@ -90,14 +103,49 @@ export async function stopTenantOutboundEmergency(input: EmergencyStopInput): Pr
     await tenantTx(input, async tx => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-outbound-dispatch:${input.tenantId}`}::text, 0))::text AS locked`;
       for (const row of confirmed) {
+        const reconciledAt = new Date();
         await tx.receptionistCallLog.updateMany({
-          where: { id: row.call.id, tenantId: input.tenantId, outcome: 'ESCALATED' },
-          data: { outcome: 'FAILED' },
+          where: {
+            id: row.call.id, tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null,
+            providerReconciliationStatus: 'REQUIRED',
+          },
+          data: {
+            outcome: 'FAILED', endedAt: reconciledAt,
+            providerReconciliationStatus: 'RESOLVED',
+            providerReconciledAt: reconciledAt,
+            providerReconciliationEvidence: {
+              source: 'provider_stop_confirmation', providerCallId: row.call.retellCallId,
+              providerStatus: 'manual_stopped', observedAt: reconciledAt.toISOString(),
+              initiatedBy: input.source,
+            },
+          },
         });
         if (row.call.targetId && row.call.outboundCampaignId) {
           await tx.receptionistCallTarget.updateMany({
             where: { id: row.call.targetId, tenantId: input.tenantId, campaignId: row.call.outboundCampaignId, lastCallLogId: row.call.id },
             data: { status: 'FAILED', lastOutcome: 'OUTBOUND_STOPPED' },
+          });
+        }
+      }
+    });
+  }
+
+  if (uncertain.length > 0) {
+    await tenantTx(input, async tx => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-outbound-dispatch:${input.tenantId}`}::text, 0))::text AS locked`;
+      const endedAt = new Date();
+      for (const row of uncertain) {
+        await tx.receptionistCallLog.updateMany({
+          where: {
+            id: row.call.id, tenantId: input.tenantId, outcome: 'IN_PROGRESS', endedAt: null,
+            providerReconciliationStatus: 'REQUIRED',
+          },
+          data: { outcome: 'ESCALATED', endedAt },
+        });
+        if (row.call.targetId && row.call.outboundCampaignId) {
+          await tx.receptionistCallTarget.updateMany({
+            where: { id: row.call.targetId, tenantId: input.tenantId, campaignId: row.call.outboundCampaignId },
+            data: { status: 'FAILED', lastOutcome: 'RECONCILIATION_REQUIRED', lastCallLogId: row.call.id },
           });
         }
       }

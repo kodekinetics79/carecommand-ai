@@ -1410,6 +1410,12 @@ enum ReceptionistCallOutcome {
   FAILED
 }
 
+enum ReceptionistProviderReconciliationStatus {
+  NONE
+  REQUIRED
+  RESOLVED
+}
+
 enum ReceptionistRequestStatus {
   PENDING
   CONFIRMED
@@ -1680,6 +1686,10 @@ model ReceptionistCallLog {
   sentiment                    String?
   startedAt                    DateTime?
   endedAt                      DateTime?
+  providerReconciliationStatus ReceptionistProviderReconciliationStatus @default(NONE)
+  providerReconciliationRequiredAt DateTime?
+  providerReconciledAt         DateTime?
+  providerReconciliationEvidence Json?
   outboundCampaignId           String?                              @db.Uuid
   targetId                     String?                              @db.Uuid
   createdAt                    DateTime                             @default(now())
@@ -1700,6 +1710,7 @@ model ReceptionistCallLog {
   @@unique([tenantId, id])
   @@unique([tenantId, outboundCampaignId, id])
   @@index([tenantId, outcome, createdAt])
+  @@index([tenantId, providerReconciliationStatus, createdAt], map: "ReceptionistCallLog_provider_reconciliation_idx")
   @@index([outboundCampaignId])
   @@index([tenantId, recordingRetentionExpiresAt])
   @@index([tenantId, transcriptRetentionExpiresAt])

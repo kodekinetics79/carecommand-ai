@@ -88,6 +88,7 @@ describe('platform AI kill switch controls active receptionist calls', () => {
     );
     expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: call.id } })).toMatchObject({
       outcome: 'FAILED', retellCallId: providerCallId,
+      providerReconciliationStatus: 'RESOLVED',
     });
     expect(await db.platformAuditEvent.count({ where: {
       tenantId: fixture.tenantId, action: 'ai.kill_switch.enabled',
@@ -113,7 +114,9 @@ describe('platform AI kill switch controls active receptionist calls', () => {
       killSwitch: true,
       activeCancellation: { requested: 1, failed: 1, reconciliationRequired: 1, signalRecorded: 1, reviewRecorded: 1 },
     });
-    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: call.id } })).toMatchObject({ outcome: 'ESCALATED' });
+    expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: call.id } })).toMatchObject({
+      outcome: 'ESCALATED', providerReconciliationStatus: 'REQUIRED',
+    });
     expect(await db.operationalSignal.count({ where: {
       tenantId: fixture.tenantId, entityId: call.id,
       signalType: 'receptionist_outbound_stop_unconfirmed_after_acceptance', status: 'open',
@@ -143,7 +146,7 @@ describe('platform AI kill switch controls active receptionist calls', () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await db.receptionistCallLog.findUniqueOrThrow({ where: { id: call.id } })).toMatchObject({
-      outcome: 'ESCALATED', retellCallId: null,
+      outcome: 'ESCALATED', retellCallId: null, providerReconciliationStatus: 'REQUIRED',
     });
   });
 });
