@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { parse } from 'dotenv';
 import { envSchema, isIngressProxyConfigurationReady } from '../config/env';
 
 // PORTAL_TOKEN_OUTBOX_PATH writes RAW patient magic-login tokens to disk (E2E
@@ -23,6 +25,28 @@ const productionProfile = {
   COOKIE_SAMESITE: 'none' as const,
   METRICS_TOKEN: 'metrics-test-token',
 };
+
+describe('env schema — copied local quickstart', () => {
+  it('parses .env.example as an executable development config with a separate platform principal', () => {
+    const example = parse(readFileSync(new URL('../../.env.example', import.meta.url), 'utf8'));
+    const result = envSchema.safeParse(example);
+    expect(result.success, result.success ? undefined : result.error.message).toBe(true);
+    if (!result.success) return;
+
+    const runtime = new URL(result.data.DATABASE_URL);
+    const migration = new URL(result.data.DATABASE_MIGRATION_URL!);
+    const platform = new URL(result.data.PLATFORM_DATABASE_URL!);
+    expect(runtime.hostname).toBe('localhost');
+    expect(runtime.pathname).toBe('/carecommand_synthetic_local');
+    expect(migration.pathname).toBe(runtime.pathname);
+    expect(platform.pathname).toBe(runtime.pathname);
+    expect(runtime.username).toBe('carecommand');
+    expect(platform.username).toBe('app_platform');
+    expect(platform.username).not.toBe(runtime.username);
+    expect(result.data.NODE_ENV).toBe('development');
+    expect(result.data.DEPLOYMENT_PROFILE).toBe('demo');
+  });
+});
 
 describe('env schema — ingress proxy posture', () => {
   it('keeps direct-origin mode safe by default and marks unconfigured trusted-proxy mode not ready', () => {

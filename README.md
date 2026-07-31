@@ -105,6 +105,7 @@ docker compose up -d postgres redis
 docker compose exec -T postgres createdb -U carecommand carecommand_synthetic_local
 npm run db:generate
 npm run db:deploy
+docker compose exec -T postgres psql -U carecommand -d carecommand_synthetic_local -c "ALTER ROLE app_platform PASSWORD 'carecommand_platform_local_only_2026'"
 NODE_ENV=test SYNTHETIC_PROFILE=FUNCTIONAL SYNTHETIC_DATABASE_URL="postgresql://carecommand:carecommand@localhost:55432/carecommand_synthetic_local?schema=public" CONFIRM_SYNTHETIC_DATABASE=carecommand_synthetic_local npm run db:seed
 npm run dev:all
 ```
@@ -113,6 +114,11 @@ npm run dev:all
 seeding also intentionally refuses a non-empty target. To start over, choose a
 new disposable name matching `carecommand_synthetic_*` and update the three
 database values consistently; do not clear or overwrite an existing database.
+The checked-in `app_platform` password is deliberately local-only and protects
+no external environment. Migrations create that separate least-privilege role;
+the `ALTER ROLE` step makes the copied `.env` usable without collapsing the
+tenant and platform database planes. Pilot and production secrets must be
+unique, externally managed, and rotated.
 
 - Frontend: `http://localhost:12000`
 - API: `http://localhost:3001`
