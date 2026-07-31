@@ -102,6 +102,78 @@ describe('rendered platform AI safety interactions', () => {
     expect(screen.getByRole('button', { name: 'Enable kill switch' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Disable kill switch' })).toBeNull();
   });
+
+  it('removes a prior receipt before a later POST-loss ambiguity is rendered', async () => {
+    vi.spyOn(platformAdmin, 'getAiUsage')
+      .mockResolvedValueOnce(usage(false))
+      .mockResolvedValueOnce(usage(true))
+      .mockResolvedValue(usage(true));
+    vi.spyOn(platformAdmin, 'aiKillSwitch')
+      .mockResolvedValueOnce({ killSwitch: true, activeCancellation: receipt })
+      .mockRejectedValueOnce(new Error('disable response lost'));
+
+    render(<AiTab tid="tenant-prior-receipt" canManage />);
+    await screen.findByText('Emergency AI kill switch');
+    fireEvent.click(screen.getByRole('button', { name: 'Enable kill switch' }));
+    fireEvent.change(screen.getByPlaceholderText('Reason (required, audited)…'), { target: { value: 'First safety stop' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm enable kill switch' }));
+    expect(await screen.findByText('Outbound provider cancellation receipt')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disable kill switch' }));
+    fireEvent.change(screen.getByPlaceholderText('Reason (required, audited)…'), { target: { value: 'Attempted clear' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm disable kill switch' }));
+
+    expect(await screen.findByText('Kill-switch response requires operator review')).toBeTruthy();
+    expect(screen.queryByText('Outbound provider cancellation receipt')).toBeNull();
+    expect(screen.getByText(/active-provider cancellation receipt is unknown/i)).toBeTruthy();
+  });
+
+  it('changes an ON ambiguity to stop-not-confirmed when Retry status reads OFF', async () => {
+    vi.spyOn(platformAdmin, 'getAiUsage')
+      .mockResolvedValueOnce(usage(false))
+      .mockResolvedValueOnce(usage(true))
+      .mockResolvedValueOnce(usage(false));
+    vi.spyOn(platformAdmin, 'aiKillSwitch').mockRejectedValue(new Error('enable response lost'));
+
+    render(<AiTab tid="tenant-retry-off" canManage />);
+    await screen.findByText('Emergency AI kill switch');
+    fireEvent.click(screen.getByRole('button', { name: 'Enable kill switch' }));
+    fireEvent.change(screen.getByPlaceholderText('Reason (required, audited)…'), { target: { value: 'Safety stop attempt' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm enable kill switch' }));
+    expect(await screen.findByText('AI kill switch is ON; cancellation receipt unknown')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry status' }));
+    expect(await screen.findByText('Emergency AI stop is not confirmed')).toBeTruthy();
+    expect(screen.getByText(/fresh status read confirms the emergency stop is not active/i)).toBeTruthy();
+    expect(screen.queryByText('AI kill switch is ON; cancellation receipt unknown')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Disable kill switch' })).toBeNull();
+  });
+
+  it('clears ambiguity only when a successful idempotent enable returns a new receipt', async () => {
+    const newReceipt = { ...receipt, activeCalls: 9, requested: 9, confirmed: 9, failed: 0, reconciliationRequired: 0 };
+    vi.spyOn(platformAdmin, 'getAiUsage')
+      .mockResolvedValueOnce(usage(false))
+      .mockResolvedValueOnce(usage(true))
+      .mockResolvedValueOnce(usage(true));
+    vi.spyOn(platformAdmin, 'aiKillSwitch')
+      .mockRejectedValueOnce(new Error('first response lost'))
+      .mockResolvedValueOnce({ killSwitch: true, activeCancellation: newReceipt });
+
+    render(<AiTab tid="tenant-idempotent-retry" canManage />);
+    await screen.findByText('Emergency AI kill switch');
+    fireEvent.click(screen.getByRole('button', { name: 'Enable kill switch' }));
+    fireEvent.change(screen.getByPlaceholderText('Reason (required, audited)…'), { target: { value: 'First stop attempt' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm enable kill switch' }));
+    expect(await screen.findByText('Kill-switch response requires operator review')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enable kill switch' }));
+    fireEvent.change(screen.getByPlaceholderText('Reason (required, audited)…'), { target: { value: 'Idempotent stop retry' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm enable kill switch' }));
+
+    expect(await screen.findByText('Outbound provider cancellation receipt')).toBeTruthy();
+    expect(screen.getByText(/Active 9; requested 9; confirmed 9/i)).toBeTruthy();
+    expect(screen.queryByText('Kill-switch response requires operator review')).toBeNull();
+  });
 });
 
 const campaign: OutboundCampaign = {

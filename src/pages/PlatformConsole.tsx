@@ -676,19 +676,29 @@ export function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [killAmbiguity, setKillAmbiguity] = useState<{ killSwitch: boolean | null; message: string } | null>(null);
+  const reconcileKillAmbiguity = useCallback((current: typeof killAmbiguity, killSwitch: boolean) => {
+    if (!current) return null;
+    return {
+      killSwitch,
+      message: killSwitch
+        ? 'A fresh status read confirms new AI work is blocked, but the active-provider cancellation receipt remains unknown.'
+        : 'A fresh status read confirms the emergency stop is not active. The earlier change response remains unresolved and no provider-cancellation receipt is available.',
+    };
+  }, []);
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const result = await platformAdmin.getAiUsage(tid);
       setA(result);
       setLoadError(null);
+      setKillAmbiguity(current => reconcileKillAmbiguity(current, result.killSwitch));
     } catch (error) {
       setA(null);
       setLoadError(error instanceof Error ? error.message : 'AI safety status could not be loaded.');
     } finally {
       setLoading(false);
     }
-  }, [tid]);
+  }, [tid, reconcileKillAmbiguity]);
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -697,6 +707,7 @@ export function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
         if (!active) return;
         setA(result);
         setLoadError(null);
+        setKillAmbiguity(current => reconcileKillAmbiguity(current, result.killSwitch));
       } catch (error) {
         if (!active) return;
         setA(null);
@@ -706,13 +717,25 @@ export function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
       }
     })();
     return () => { active = false; };
-  }, [tid]);
+  }, [tid, reconcileKillAmbiguity]);
   async function patch(body: { modelTier?: string; overageAllowed?: boolean }) { setBusy(true); try { await platformAdmin.updateAiUsage(tid, body); await load(); } finally { setBusy(false); } }
 
   async function setKillSwitch(on: boolean, reason: string) {
     setKillAmbiguity(null);
+    setLastKillResult(null);
     try {
       const result = await platformAdmin.aiKillSwitch(tid, on, reason);
+      if (on && !result.activeCancellation) {
+        setKillAmbiguity({
+          killSwitch: result.killSwitch,
+          message: result.killSwitch
+            ? 'The emergency stop response confirms new AI work is blocked, but it did not include the active-provider cancellation receipt.'
+            : 'The emergency stop response did not confirm the stop and did not include a provider-cancellation receipt.',
+        });
+        await load();
+        return;
+      }
+      setKillAmbiguity(null);
       setLastKillResult(result);
       await load();
     } catch (error) {
@@ -775,9 +798,17 @@ export function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
             <Toggle on={a.overageAllowed} onToggle={() => patch({ overageAllowed: !a.overageAllowed })} label="Allow overage" />
           </label>
           <ReasonAction
-            label={killAmbiguity ? 'AI kill switch is ON; cancellation receipt unknown' : a.killSwitch ? 'AI kill switch is ON' : 'Emergency AI kill switch'}
+            label={killAmbiguity
+              ? killAmbiguity.killSwitch === true
+                ? 'AI kill switch is ON; cancellation receipt unknown'
+                : killAmbiguity.killSwitch === false
+                  ? 'Emergency AI stop is not confirmed'
+                  : 'AI safety status is unknown'
+              : a.killSwitch ? 'AI kill switch is ON' : 'Emergency AI kill switch'}
             desc={killAmbiguity
-              ? 'New work is blocked, but active-provider cancellation is unresolved. Only an idempotent enable is available until a complete cancellation receipt is obtained.'
+              ? killAmbiguity.killSwitch === true
+                ? 'New work is blocked, but active-provider cancellation is unresolved. Only an idempotent enable is available until a complete cancellation receipt is obtained.'
+                : 'The emergency stop is not confirmed and provider cancellation evidence is unavailable. Only an idempotent enable is available.'
               : a.killSwitch
               ? 'New AI work is blocked. Active outbound provider calls are safe only when cancellation is confirmed; review the cancellation receipt below.'
               : 'Blocks new AI work and attempts to cancel active outbound receptionist calls. Provider cancellation may require reconciliation.'}
