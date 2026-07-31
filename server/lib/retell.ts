@@ -655,6 +655,77 @@ export type RetellMutationResult =
   | { ok: true; applied: false; mock: true }
   | { ok: false; applied: false; mock: boolean; error: string };
 
+export type RetellCallStatus = 'registered' | 'not_connected' | 'ongoing' | 'ended' | 'error';
+export type RetellCallAttestation = {
+  callId: string;
+  agentId: string;
+  agentVersion: number;
+  callStatus: RetellCallStatus;
+  metadata: Record<string, unknown>;
+  endTimestamp: number | null;
+  disconnectionReason: string | null;
+};
+export type RetellIntentLookupResult =
+  | { ok: true; calls: RetellCallAttestation[]; mock: false }
+  | { ok: false; error: string; mock: boolean };
+
+/**
+ * Retrieve minimum-necessary provider state by one exact metadata attribute.
+ * The response deliberately discards transcript, recording, analysis and cost
+ * fields; reconciliation needs only identity, deployment and terminal status.
+ */
+export async function findRetellCallsByMetadata(metadataKey: string, metadataValue: string): Promise<RetellIntentLookupResult> {
+  const status = retellConfigStatus();
+  if (!status.configured) return { ok: false, error: 'setup_required', mock: false };
+  if (status.mock) return { ok: false, error: 'provider_attestation_unavailable_in_mock', mock: true };
+  if (!/^[a-zA-Z0-9_]{1,80}$/.test(metadataKey) || metadataValue.length < 1 || metadataValue.length > 200) {
+    return { ok: false, error: 'invalid_metadata_filter', mock: false };
+  }
+  try {
+    const response = await fetchWithTimeout(`${env.RETELL_BASE_URL}/v3/list-calls`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.RETELL_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filter_criteria: { metadata: [{ key: metadataKey, type: 'string', value: metadataValue }] },
+        sort_order: 'descending', limit: 2, include_total: false,
+      }),
+    });
+    if (!response.ok) return { ok: false, error: `retell_error_${response.status}`, mock: false };
+    const body = await response.json().catch(() => null) as { items?: unknown } | null;
+    if (!body || !Array.isArray(body.items)) return { ok: false, error: 'retell_invalid_response', mock: false };
+    const statuses = new Set<RetellCallStatus>(['registered', 'not_connected', 'ongoing', 'ended', 'error']);
+    const calls: RetellCallAttestation[] = [];
+    for (const item of body.items) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return { ok: false, error: 'retell_invalid_response', mock: false };
+      }
+      const row = item as Record<string, unknown>;
+      const callId = nonEmptyString(row.call_id);
+      const agentId = nonEmptyString(row.agent_id);
+      const agentVersion = nonNegativeInteger(row.agent_version);
+      const callStatus = typeof row.call_status === 'string' && statuses.has(row.call_status as RetellCallStatus)
+        ? row.call_status as RetellCallStatus
+        : null;
+      const metadata = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+        ? row.metadata as Record<string, unknown>
+        : null;
+      const endTimestamp = row.end_timestamp === undefined || row.end_timestamp === null
+        ? null
+        : nonNegativeInteger(row.end_timestamp);
+      if (!callId || !agentId || agentVersion === null || !callStatus || !metadata || endTimestamp === null && row.end_timestamp != null) {
+        return { ok: false, error: 'retell_invalid_response', mock: false };
+      }
+      calls.push({
+        callId, agentId, agentVersion, callStatus, metadata, endTimestamp,
+        disconnectionReason: nonEmptyString(row.disconnection_reason),
+      });
+    }
+    return { ok: true, calls, mock: false };
+  } catch {
+    return { ok: false, error: 'retell_request_failed', mock: false };
+  }
+}
+
 /** Stop an ongoing provider call. Mock mode never claims that a call stopped. */
 export async function stopPhoneCall(callId: string): Promise<RetellMutationResult> {
   const status = retellConfigStatus();
