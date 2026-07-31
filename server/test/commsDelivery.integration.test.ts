@@ -14,7 +14,7 @@ const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { env } = await import('../config/env');
 const { sendMessage: sendMessageUnscoped, setCampaignProviderBoundaryTestHookForTests } = await import('../lib/commsProvider');
 const { dispatchCampaign: dispatchCampaignUnscoped } = await import('../lib/campaignDispatch');
-const { isDestinationOptedOut: isDestinationOptedOutUnscoped, generateDraft, campaignApprovalContentHash, channelStatus } = await import('../lib/campaigns');
+const { isDestinationOptedOut: isDestinationOptedOutUnscoped, generateDraft, campaignApprovalContentHash, channelStatus, buildAudience } = await import('../lib/campaigns');
 const { runInTenantContext, runWithJobTenantContext } = await import('../lib/tenantContext');
 
 type SendArgs = Parameters<typeof sendMessageUnscoped>;
@@ -431,7 +431,51 @@ describe('opt-out scoping & channel semantics', () => {
 });
 
 // ===========================================================================
-// 5. PHI hygiene — appointment/reactivation templates carry no clinical detail.
+// 5. Insurance-update audience — filter only after deterministic latest row.
+// ===========================================================================
+describe('insurance-update audience latest-per-patient selection', () => {
+  it('orders by checkedAt, createdAt, then updatedAt before filtering inactive coverage', async () => {
+    const t = await makeTenant();
+    const patient = async (suffix: string) => db.patient.create({ data: {
+      tenantId: t.id, branchId: t.branchId, firstName: suffix, lastName: 'Coverage',
+      email: `${suffix.toLowerCase()}@coverage.test`, lifecycleStage: 'ACTIVE',
+    } });
+    const excludedByNewerActive = await patient('ExcludedNewerActive');
+    const includedByNewerInactive = await patient('IncludedNewerInactive');
+    const excludedByUpdatedAtTieBreak = await patient('ExcludedTieBreak');
+
+    const verification = (patientId: string, coverageActive: boolean, checkedAt: Date, createdAt: Date, updatedAt: Date) => ({
+      tenantId: t.id, branchId: t.branchId, patientId,
+      providerMode: 'live', decisionSource: 'payer_live',
+      coverageStatus: coverageActive ? 'active' : 'inactive', coverageActive,
+      planName: 'Synthetic Plan', payerName: 'Synthetic Payer',
+      eligibilityMessage: coverageActive ? 'Active' : 'Inactive', normalizedResponse: {},
+      checkedAt, expiresAt: new Date(checkedAt.getTime() + 30 * 86_400_000), createdAt, updatedAt,
+    });
+    const oldCheckedAt = new Date('2026-07-01T12:00:00.000Z');
+    const newCheckedAt = new Date('2026-07-02T12:00:00.000Z');
+    const tiedCheckedAt = new Date('2026-07-03T12:00:00.000Z');
+    const tiedCreatedAt = new Date('2026-07-03T12:01:00.000Z');
+    await db.eligibilityVerification.createMany({ data: [
+      verification(excludedByNewerActive.id, false, oldCheckedAt, new Date('2026-07-01T12:01:00.000Z'), new Date('2026-07-01T12:02:00.000Z')),
+      verification(excludedByNewerActive.id, true, newCheckedAt, new Date('2026-07-02T12:01:00.000Z'), new Date('2026-07-02T12:02:00.000Z')),
+      verification(includedByNewerInactive.id, true, oldCheckedAt, new Date('2026-07-01T12:03:00.000Z'), new Date('2026-07-01T12:04:00.000Z')),
+      verification(includedByNewerInactive.id, false, newCheckedAt, new Date('2026-07-02T12:03:00.000Z'), new Date('2026-07-02T12:04:00.000Z')),
+      verification(excludedByUpdatedAtTieBreak.id, false, tiedCheckedAt, tiedCreatedAt, new Date('2026-07-03T12:02:00.000Z')),
+      verification(excludedByUpdatedAtTieBreak.id, true, tiedCheckedAt, tiedCreatedAt, new Date('2026-07-03T12:03:00.000Z')),
+    ] });
+
+    const audience = await runWithJobTenantContext(
+      t.id,
+      () => buildAudience(t.id, 'insurance_update_request'),
+      'worker:test-comms',
+    );
+    expect(audience.map(candidate => candidate.patientId)).toEqual([includedByNewerInactive.id]);
+  });
+});
+
+// ===========================================================================
+// 6. PHI hygiene — appointment/reactivation templates carry no clinical detail.
 // ===========================================================================
 describe('PHI hygiene — no diagnosis / clinical detail in outreach templates', () => {
   const CLINICAL = /\b(diagnos|prescription|medication|dosage|symptom|condition|treatment|lab result|test result|icd|cpt)\b/i;

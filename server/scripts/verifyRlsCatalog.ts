@@ -76,15 +76,28 @@ const TENANT_APPEND_ONLY_TABLES = new Set([
 const TENANT_READ_ONLY_EVIDENCE_TABLES = new Set([
   'CampaignLegacyIntegrityEvent',
   'CampaignLegacyApprovalSnapshot',
-  'CampaignDeliveryCallbackEvent',
 ]);
 const TENANT_MUTABLE_NO_DELETE_TABLES = new Set([
+  'CampaignDelivery',
   'CampaignDestinationSuppression',
   'CampaignProviderIngressMapping',
   'CampaignProviderIntent',
 ]);
 
 const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
+  CampaignDeliveryCallbackEvent: {
+    category: 'F',
+    purpose: 'Tenant-scoped append-only provider callback evidence; runtime table writes are function-owned.',
+    tenantOwned: true,
+    phi: true,
+    ownership: 'Direct non-null tenantId with an immutable tenant-consistent CampaignDelivery binding.',
+    directlyQueryable: true,
+    accessPath: 'TenantContext-scoped SELECT; claims append only through app_claim_campaign_delivery_callback().',
+    supportBehavior: 'Provider-event collisions are rejected and durably audited; recorded callback evidence is immutable.',
+    requiredTest: 'Same-tenant SELECT and exact replay/collision claim proof; cross/no-context denial; direct INSERT/UPDATE/DELETE privilege denial.',
+    exemption: '',
+    expectedPrivileges: READ_ONLY,
+  },
   ReceptionistOutboundProviderSubmission: {
     category: 'F',
     purpose: 'Tenant-scoped, append-only provider-submission phase evidence.',
