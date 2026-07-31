@@ -4,6 +4,7 @@ import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
 import { requireRoles } from '../../plugins/roles';
 import { FEATURE_LABELS } from './catalog';
+import { InvalidSubscriptionAddonKeysError, resolveActiveSubscriptionAddons } from './addonKeys';
 
 const ownerAdminRoles = requireRoles('OWNER', 'ADMIN');
 
@@ -91,38 +92,51 @@ export const subscriptionRoutes: FastifyPluginAsync = async app => {
   // Tenant admins can no longer change their own plan directly (no free
   // self-upgrade). A change creates a request for platform-operator approval.
   async function createRequest(tenantId: string, userId: string, body: { planKey?: string; addonKeys?: string[]; requestType?: string; notes?: string }) {
-    const current = await db.tenantSubscription.findUnique({ where: { tenantId }, include: { plan: true } });
-    let requestedPlanId: string | null = null;
-    let type = body.requestType;
-    if (body.planKey) {
-      const plan = await db.subscriptionPlan.findFirst({ where: { key: body.planKey, active: true } });
-      if (!plan) throw app.httpErrors.badRequest('Unknown plan');
-      requestedPlanId = plan.id;
-      if (!type) type = current && plan.tier < current.plan.tier ? 'DOWNGRADE' : 'UPGRADE';
-    }
-    if (type === 'CANCEL') requestedPlanId = null;
-    if (!type) type = 'ADDON_CHANGE';
+    try {
+      return await db.$transaction(async tx => {
+        const current = await tx.tenantSubscription.findUnique({ where: { tenantId }, include: { plan: true } });
+        let requestedPlanId: string | null = null;
+        let type = body.requestType;
+        if (body.planKey) {
+          const plan = await tx.subscriptionPlan.findFirst({ where: { key: body.planKey, active: true } });
+          if (!plan) throw app.httpErrors.badRequest('Unknown plan');
+          requestedPlanId = plan.id;
+          if (!type) type = current && plan.tier < current.plan.tier ? 'DOWNGRADE' : 'UPGRADE';
+        }
+        if (type === 'CANCEL') requestedPlanId = null;
+        if (!type) type = 'ADDON_CHANGE';
 
-    // Keep a single pending request per tenant (update if one exists).
-    const pending = await db.tenantSubscriptionRequest.findFirst({ where: { tenantId, status: 'PENDING' } });
-    const row = pending
-      ? await db.tenantSubscriptionRequest.update({ where: { id: pending.id }, data: { requestedPlanId, requestedAddonKeys: body.addonKeys ?? [], requestType: type as never, notes: body.notes } })
-      : await db.tenantSubscriptionRequest.create({ data: { tenantId, requestedPlanId, requestedAddonKeys: body.addonKeys ?? [], requestType: type as never, notes: body.notes, requestedByUserId: userId } });
-    return row;
+        const requestedAddonKeys = body.addonKeys === undefined
+          ? []
+          : (await resolveActiveSubscriptionAddons(body.addonKeys, tx)).addonKeys;
+
+        // Keep a single pending request per tenant (update if one exists).
+        const pending = await tx.tenantSubscriptionRequest.findFirst({ where: { tenantId, status: 'PENDING' } });
+        return pending
+          ? tx.tenantSubscriptionRequest.update({ where: { id: pending.id }, data: { requestedPlanId, requestedAddonKeys, requestType: type as never, notes: body.notes } })
+          : tx.tenantSubscriptionRequest.create({ data: { tenantId, requestedPlanId, requestedAddonKeys, requestType: type as never, notes: body.notes, requestedByUserId: userId } });
+      });
+    } catch (error) {
+      if (error instanceof InvalidSubscriptionAddonKeysError) {
+        throw app.httpErrors.badRequest(error.message);
+      }
+      throw error;
+    }
   }
 
   app.patch('/admin/plan', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const input = z.object({
       planKey: z.string().min(1).max(40).optional(),
-      addonKeys: z.array(z.string().min(1).max(40)).optional(),
+      addonKeys: z.array(z.string().trim().min(1).max(40)).optional(),
       notes: z.string().max(1000).optional(),
     }).parse(request.body);
     const row = await createRequest(request.auth.tenantId, request.auth.userId, input);
-    await audit(request, { action: 'subscription.requested', resource: 'tenantSubscriptionRequest', resourceId: row.id, metadata: { requestType: row.requestType, planKey: input.planKey ?? null, addonKeys: input.addonKeys } });
+    await audit(request, { action: 'subscription.requested', resource: 'tenantSubscriptionRequest', resourceId: row.id, metadata: { requestType: row.requestType, planKey: input.planKey ?? null, addonKeys: row.requestedAddonKeys } });
     return reply.code(202).send({
       status: 'plan_change_requires_platform_approval',
       requestId: row.id,
       requestType: row.requestType,
+      requestedAddonKeys: row.requestedAddonKeys,
       message: 'Your plan change has been submitted for platform approval. A platform operator will review it.',
     });
   });
@@ -130,13 +144,13 @@ export const subscriptionRoutes: FastifyPluginAsync = async app => {
   app.post('/requests', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const input = z.object({
       planKey: z.string().min(1).max(40).optional(),
-      addonKeys: z.array(z.string().min(1).max(40)).optional(),
+      addonKeys: z.array(z.string().trim().min(1).max(40)).optional(),
       requestType: z.enum(['UPGRADE', 'DOWNGRADE', 'ADDON_CHANGE', 'CANCEL']).optional(),
       notes: z.string().max(1000).optional(),
     }).parse(request.body);
     const row = await createRequest(request.auth.tenantId, request.auth.userId, input);
-    await audit(request, { action: 'subscription.requested', resource: 'tenantSubscriptionRequest', resourceId: row.id, metadata: { requestType: row.requestType, planKey: input.planKey ?? null, addonKeys: input.addonKeys } });
-    return reply.code(202).send({ status: 'upgrade_request_created', requestId: row.id, requestType: row.requestType });
+    await audit(request, { action: 'subscription.requested', resource: 'tenantSubscriptionRequest', resourceId: row.id, metadata: { requestType: row.requestType, planKey: input.planKey ?? null, addonKeys: row.requestedAddonKeys } });
+    return reply.code(202).send({ status: 'upgrade_request_created', requestId: row.id, requestType: row.requestType, requestedAddonKeys: row.requestedAddonKeys });
   });
 
   app.get('/requests', async request => {

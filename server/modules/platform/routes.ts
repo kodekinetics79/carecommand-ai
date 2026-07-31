@@ -12,6 +12,7 @@ import { encryptSecret, decryptSecret } from '../../lib/security';
 import { runWithPlatformDatabaseRequest } from '../../lib/platformContextStore';
 import { validateIanaTimezone } from '../../lib/scheduling';
 import { stopTenantOutboundEmergency } from '../../lib/receptionist/outboundEmergencyStop';
+import { InvalidSubscriptionAddonKeysError, normalizeSubscriptionAddonKeys, resolveActiveSubscriptionAddons } from '../subscriptions/addonKeys';
 
 const timezoneInput = z.string().trim().min(1).max(80).refine(value => {
   try { validateIanaTimezone(value); return true; } catch { return false; }
@@ -73,8 +74,9 @@ const userManage = requirePlatformAccess('PLATFORM_ADMIN');
 async function applySubscriptionChange(
   tenantId: string,
   change: { planKey?: string; status?: string; addonKeys?: string[] },
-  client: PrismaClient | Prisma.TransactionClient = db,
+  client: Prisma.TransactionClient,
 ) {
+  await client.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'platform.tenant-subscription:' + tenantId}, 0))`;
   const existing = await client.tenantSubscription.findUnique({ where: { tenantId }, include: { plan: true } });
   let planId = existing?.planId;
   if (change.planKey) {
@@ -83,14 +85,16 @@ async function applySubscriptionChange(
     planId = plan.id;
   }
   if (!planId) throw new Error('no_plan');
+  const resolvedAddons = change.addonKeys === undefined
+    ? undefined
+    : await resolveActiveSubscriptionAddons(change.addonKeys, client);
   const subscription = existing
     ? await client.tenantSubscription.update({ where: { tenantId }, data: { planId, ...(change.status ? { status: change.status as never } : {}) } })
     : await client.tenantSubscription.create({ data: { tenantId, planId, status: (change.status as never) ?? 'ACTIVE', startedAt: new Date() } });
-  if (change.addonKeys) {
-    const addons = await client.subscriptionAddon.findMany({ where: { key: { in: change.addonKeys }, active: true } });
-    const wanted = new Set(addons.map(a => a.id));
+  if (resolvedAddons) {
+    const wanted = new Set(resolvedAddons.addons.map(addon => addon.id));
     await client.tenantSubscriptionAddon.updateMany({ where: { subscriptionId: subscription.id, addonId: { notIn: [...wanted] } }, data: { active: false } });
-    for (const addon of addons) {
+    for (const addon of resolvedAddons.addons) {
       await client.tenantSubscriptionAddon.upsert({ where: { subscriptionId_addonId: { subscriptionId: subscription.id, addonId: addon.id } }, update: { active: true }, create: { tenantId, subscriptionId: subscription.id, addonId: addon.id, active: true } });
     }
   }
@@ -305,30 +309,73 @@ export const platformRoutes: FastifyPluginAsync = async app => {
 
   app.post('/tenants/:tenantId/addons', { preHandler: subscriptionManage }, async (request, reply) => {
     const { tenantId } = z.object({ tenantId: uuid }).parse(request.params);
-    const body = z.object({ addonKey: z.string().min(1).max(40) }).parse(request.body);
-    const sub = await db.tenantSubscription.findUnique({ where: { tenantId }, include: { addons: { where: { active: true }, include: { addon: true } } } });
-    if (!sub) return reply.code(404).send({ error: 'not_found' });
-    const current = sub.addons.map(a => a.addon.key);
+    const body = z.object({ addonKey: z.string().trim().min(1).max(40) }).parse(request.body);
     try {
-      await runPlatformAuditedMutation(request, {
-        action: 'subscription.addon.enabled', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { addonKey: body.addonKey },
-      }, tx => applySubscriptionChange(tenantId, { addonKeys: [...new Set([...current, body.addonKey])] }, tx));
+      const mutation = await runPlatformAuditedMutation<{ addonKey: string; changed: boolean }>(request, result => ({
+        action: 'subscription.addon.enabled', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { addonKey: result.addonKey, changed: result.changed },
+      }), async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'platform.tenant-subscription:' + tenantId}, 0))`;
+        const requested = await resolveActiveSubscriptionAddons([body.addonKey], tx);
+        const sub = await tx.tenantSubscription.findUnique({ where: { tenantId }, select: { id: true } });
+        if (!sub) throw new Error('subscription_not_found');
+        const addon = requested.addons[0]!;
+        const current = await tx.tenantSubscriptionAddon.findUnique({
+          where: { subscriptionId_addonId: { subscriptionId: sub.id, addonId: addon.id } },
+          select: { active: true },
+        });
+        const changed = current?.active !== true;
+        if (changed) {
+          await tx.tenantSubscriptionAddon.upsert({
+            where: { subscriptionId_addonId: { subscriptionId: sub.id, addonId: addon.id } },
+            update: { active: true },
+            create: { tenantId, subscriptionId: sub.id, addonId: addon.id, active: true },
+          });
+          await recomputeEntitlements(tenantId, tx);
+        }
+        return { addonKey: requested.addonKeys[0]!, changed };
+      });
+      return { ...(await tenantSummary(tenantId)), mutation };
     } catch (e) {
+      if (e instanceof InvalidSubscriptionAddonKeysError) return reply.code(400).send({ error: e.code, addonKeys: e.addonKeys });
+      if ((e as Error).message === 'subscription_not_found') return reply.code(404).send({ error: 'not_found' });
       if (['unknown_plan', 'no_plan'].includes((e as Error).message)) return reply.code(400).send({ error: (e as Error).message });
       throw e;
     }
-    return tenantSummary(tenantId);
   });
 
   app.delete('/tenants/:tenantId/addons/:addonKey', { preHandler: subscriptionManage }, async (request, reply) => {
-    const { tenantId, addonKey } = z.object({ tenantId: uuid, addonKey: z.string().min(1).max(40) }).parse(request.params);
-    const sub = await db.tenantSubscription.findUnique({ where: { tenantId }, include: { addons: { where: { active: true }, include: { addon: true } } } });
-    if (!sub) return reply.code(404).send({ error: 'not_found' });
-    const remaining = sub.addons.map(a => a.addon.key).filter(k => k !== addonKey);
-    await runPlatformAuditedMutation(request, {
-      action: 'subscription.addon.disabled', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { addonKey },
-    }, tx => applySubscriptionChange(tenantId, { addonKeys: remaining }, tx));
-    return tenantSummary(tenantId);
+    const { tenantId, addonKey } = z.object({ tenantId: uuid, addonKey: z.string().trim().min(1).max(40) }).parse(request.params);
+    try {
+      const mutation = await runPlatformAuditedMutation<{ addonKey: string; changed: boolean }>(request, result => ({
+        action: 'subscription.addon.disabled', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { addonKey: result.addonKey, changed: result.changed },
+      }), async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'platform.tenant-subscription:' + tenantId}, 0))`;
+        const requested = await resolveActiveSubscriptionAddons([addonKey], tx);
+        const sub = await tx.tenantSubscription.findUnique({ where: { tenantId }, select: { id: true } });
+        if (!sub) throw new Error('subscription_not_found');
+        const addon = requested.addons[0]!;
+        const current = await tx.tenantSubscriptionAddon.findUnique({
+          where: { subscriptionId_addonId: { subscriptionId: sub.id, addonId: addon.id } },
+          select: { active: true },
+        });
+        const normalizedKey = requested.addonKeys[0]!;
+        const changed = current?.active === true;
+        if (changed) {
+          await tx.tenantSubscriptionAddon.update({
+            where: { subscriptionId_addonId: { subscriptionId: sub.id, addonId: addon.id } },
+            data: { active: false },
+          });
+          await recomputeEntitlements(tenantId, tx);
+        }
+        return { addonKey: normalizedKey, changed };
+      });
+      return { ...(await tenantSummary(tenantId)), mutation };
+    } catch (e) {
+      if (e instanceof InvalidSubscriptionAddonKeysError) return reply.code(400).send({ error: e.code, addonKeys: e.addonKeys });
+      if ((e as Error).message === 'subscription_not_found') return reply.code(404).send({ error: 'not_found' });
+      if (['unknown_plan', 'no_plan'].includes((e as Error).message)) return reply.code(400).send({ error: (e as Error).message });
+      throw e;
+    }
   });
 
   app.patch('/tenants/:tenantId/entitlements/:featureKey', { preHandler: tenantManage }, async request => {
@@ -347,12 +394,15 @@ export const platformRoutes: FastifyPluginAsync = async app => {
   // Legacy direct edit endpoint (kept for backward compatibility).
   app.patch('/tenants/:tenantId/subscription', { preHandler: subscriptionManage }, async (request, reply) => {
     const { tenantId } = z.object({ tenantId: uuid }).parse(request.params);
-    const body = z.object({ planKey: z.string().min(1).max(40).optional(), status: z.enum(['TRIAL', 'ACTIVE', 'PAST_DUE', 'SUSPENDED', 'CANCELLED']).optional(), addonKeys: z.array(z.string().min(1).max(40)).optional() }).parse(request.body);
+    const body = z.object({ planKey: z.string().min(1).max(40).optional(), status: z.enum(['TRIAL', 'ACTIVE', 'PAST_DUE', 'SUSPENDED', 'CANCELLED']).optional(), addonKeys: z.array(z.string().trim().min(1).max(40)).optional() }).parse(request.body);
     try {
+      const normalizedAddonKeys = body.addonKeys === undefined ? undefined : normalizeSubscriptionAddonKeys(body.addonKeys);
+      const change = { ...body, addonKeys: normalizedAddonKeys };
       await runPlatformAuditedMutation(request, {
-        action: 'subscription.plan.changed', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { toPlan: body.planKey, status: body.status, addonKeys: body.addonKeys },
-      }, tx => applySubscriptionChange(tenantId, body, tx));
+        action: 'subscription.plan.changed', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { toPlan: body.planKey, status: body.status, addonKeys: normalizedAddonKeys },
+      }, tx => applySubscriptionChange(tenantId, change, tx));
     } catch (e) {
+      if (e instanceof InvalidSubscriptionAddonKeysError) return reply.code(400).send({ error: e.code, addonKeys: e.addonKeys });
       if (['unknown_plan', 'no_plan'].includes((e as Error).message)) return reply.code(400).send({ error: (e as Error).message });
       throw e;
     }
@@ -361,39 +411,50 @@ export const platformRoutes: FastifyPluginAsync = async app => {
 
   // ===== Subscription requests (approve/reject) ===========================
   async function reviewRequest(request: import('fastify').FastifyRequest, id: string, decision: 'approve' | 'reject', reviewerNote?: string) {
-    type ReviewResult = { id: string; status: 'APPROVED' | 'REJECTED'; tenantId: string; requestedPlanKey: string | null; requestType: string };
-    const reviewed = await runPlatformAuditedMutation(request, (result: ReviewResult) => ({
-      action: result.status === 'APPROVED' ? 'subscription.request.approved' : 'subscription.request.rejected',
-      target: { type: 'subscriptionRequest', id: result.id, tenantId: result.tenantId },
-      metadata: {
-        ...(reviewerNote ? { reviewerNote } : {}),
-        toPlan: result.requestedPlanKey,
-        requestType: result.requestType,
-      },
-    }), async (tx): Promise<ReviewResult> => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'platform.subscription-request:' + id}, 0))`;
-      const req = await tx.tenantSubscriptionRequest.findUnique({ where: { id }, include: { requestedPlan: true } });
-      if (!req) throw app.httpErrors.notFound('Request not found');
-      const claimed = await tx.tenantSubscriptionRequest.updateMany({
-        where: { id, status: 'PENDING' },
-        data: { status: decision === 'approve' ? 'APPROVED' : 'REJECTED', reviewerNote },
+    type ReviewResult = { id: string; status: 'APPROVED' | 'REJECTED'; tenantId: string; requestedPlanKey: string | null; requestedAddonKeys: string[]; requestType: string };
+    let reviewed: ReviewResult;
+    try {
+      reviewed = await runPlatformAuditedMutation(request, (result: ReviewResult) => ({
+        action: result.status === 'APPROVED' ? 'subscription.request.approved' : 'subscription.request.rejected',
+        target: { type: 'subscriptionRequest', id: result.id, tenantId: result.tenantId },
+        metadata: {
+          ...(reviewerNote ? { reviewerNote } : {}),
+          toPlan: result.requestedPlanKey,
+          addonKeys: result.requestedAddonKeys,
+          requestType: result.requestType,
+        },
+      }), async (tx): Promise<ReviewResult> => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'platform.subscription-request:' + id}, 0))`;
+        const req = await tx.tenantSubscriptionRequest.findUnique({ where: { id }, include: { requestedPlan: true } });
+        if (!req) throw app.httpErrors.notFound('Request not found');
+        const requestedAddonKeys = decision === 'approve' && req.requestType === 'ADDON_CHANGE'
+          ? (await resolveActiveSubscriptionAddons(req.requestedAddonKeys, tx)).addonKeys
+          : req.requestedAddonKeys;
+        const claimed = await tx.tenantSubscriptionRequest.updateMany({
+          where: { id, status: 'PENDING' },
+          data: { status: decision === 'approve' ? 'APPROVED' : 'REJECTED', reviewerNote },
+        });
+        if (claimed.count !== 1) throw app.httpErrors.conflict('Request already reviewed');
+        if (decision === 'approve') {
+          await applySubscriptionChange(req.tenantId, {
+            planKey: req.requestedPlan?.key,
+            addonKeys: req.requestType === 'ADDON_CHANGE' ? requestedAddonKeys : undefined,
+            status: req.requestType === 'CANCEL' ? 'CANCELLED' : 'ACTIVE',
+          }, tx);
+        }
+        return {
+          id,
+          status: decision === 'approve' ? 'APPROVED' : 'REJECTED',
+          tenantId: req.tenantId,
+          requestedPlanKey: req.requestedPlan?.key ?? null,
+          requestedAddonKeys,
+          requestType: req.requestType,
+        };
       });
-      if (claimed.count !== 1) throw app.httpErrors.conflict('Request already reviewed');
-      if (decision === 'approve') {
-        await applySubscriptionChange(req.tenantId, {
-          planKey: req.requestedPlan?.key,
-          addonKeys: req.requestType === 'ADDON_CHANGE' ? req.requestedAddonKeys : undefined,
-          status: req.requestType === 'CANCEL' ? 'CANCELLED' : 'ACTIVE',
-        }, tx);
-      }
-      return {
-        id,
-        status: decision === 'approve' ? 'APPROVED' : 'REJECTED',
-        tenantId: req.tenantId,
-        requestedPlanKey: req.requestedPlan?.key ?? null,
-        requestType: req.requestType,
-      };
-    });
+    } catch (error) {
+      if (error instanceof InvalidSubscriptionAddonKeysError) throw app.httpErrors.badRequest(error.message);
+      throw error;
+    }
     return { id: reviewed.id, status: reviewed.status };
   }
   app.post('/subscription-requests/:id/approve', { preHandler: subscriptionManage }, async request => reviewRequest(request, z.object({ id: uuid }).parse(request.params).id, 'approve', z.object({ reviewerNote: z.string().max(1000).optional() }).parse(request.body ?? {}).reviewerNote));
