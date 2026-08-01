@@ -59,26 +59,50 @@ export default function Autopilot() {
   const [selectedId, setSelectedId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadWarning, setLoadWarning] = useState<string | null>(null);
+  const [sourceAvailability, setSourceAvailability] = useState({ playbooks: false, pending: false, trail: false });
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     try {
-      const [pb, pending, executed, approved, failed] = await Promise.all([
+      const results = await Promise.allSettled([
         apiRequest<ApiPlaybook[]>('/v1/autopilot/playbooks'),
         apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=PENDING'),
         apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=EXECUTED'),
         apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=APPROVED'),
         apiRequest<ApiApproval[]>('/v1/autopilot/approvals?status=FAILED'),
       ]);
+      const [playbookResult, pendingResult, executedResult, approvedResult, failedResult] = results;
+      const successfulSources = results.filter(result => result.status === 'fulfilled').length;
+      if (successfulSources === 0) throw new Error('Autopilot review data could not be loaded.');
+      const pb = playbookResult.status === 'fulfilled' ? playbookResult.value : [];
+      const pending = pendingResult.status === 'fulfilled' ? pendingResult.value : [];
+      const executed = executedResult.status === 'fulfilled' ? executedResult.value : [];
+      const approved = approvedResult.status === 'fulfilled' ? approvedResult.value : [];
+      const failed = failedResult.status === 'fulfilled' ? failedResult.value : [];
+      const unavailable = [
+        playbookResult.status === 'rejected' ? 'playbook configuration and KPI estimates' : null,
+        pendingResult.status === 'rejected' ? 'pending approvals' : null,
+        executedResult.status === 'rejected' || approvedResult.status === 'rejected' || failedResult.status === 'rejected'
+          ? 'execution history'
+          : null,
+      ].filter((value): value is string => value !== null);
       setPlaybooks(pb);
       setApprovals(pending);
       setTrail([...executed, ...approved, ...failed].sort((a, b) => (b.reviewedAt ?? '').localeCompare(a.reviewedAt ?? '')).slice(0, 6));
       setSelectedId(current => current || pb[0]?.id || '');
+      setSourceAvailability({
+        playbooks: playbookResult.status === 'fulfilled',
+        pending: pendingResult.status === 'fulfilled',
+        trail: executedResult.status === 'fulfilled' && approvedResult.status === 'fulfilled' && failedResult.status === 'fulfilled',
+      });
       setLoadError(null);
+      setLoadWarning(unavailable.length > 0 ? `Unavailable for this account or request: ${unavailable.join(', ')}.` : null);
       return true;
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : 'Autopilot review data could not be loaded.');
+      setLoadWarning(null);
       return false;
     } finally {
       setLoading(false);
@@ -155,7 +179,13 @@ export default function Autopilot() {
         badgeColor="blue"
       />
 
-      <div className="autopilot-hero">
+      {loadWarning && (
+        <div role="alert" className="rounded-xl border border-amber-300 bg-[var(--amber-soft)] p-3 text-xs font-semibold text-amber-v">
+          {loadWarning} Values and empty states from unavailable sources are hidden.
+        </div>
+      )}
+
+      {sourceAvailability.playbooks && <div className="autopilot-hero">
         <div className="relative grid gap-6 lg:grid-cols-[1fr_auto] lg:items-center">
           <div>
             <div className="mb-2 flex items-center gap-2">
@@ -175,18 +205,18 @@ export default function Autopilot() {
             <p className="text-xs text-t3">Unsupported actions stay manual</p>
           </div>
         </div>
-      </div>
+      </div>}
 
-      <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
+      {sourceAvailability.playbooks && <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <StatCard title="Estimated Opportunity" value={formatCurrency(kpis.valueRecovered)} subtitle="Configured estimate, not recovery" icon={<DollarSign className="w-4 h-4" />} accent="emerald" />
         <StatCard title="Reported Runs" value={String(kpis.agentActions)} subtitle={`Playbook telemetry across ${playbooks.length}`} icon={<Bot className="w-4 h-4" />} accent="violet" />
         <StatCard title="Estimated Time" value={`${kpis.hoursSaved}h`} subtitle="Configured monthly estimate" icon={<Clock3 className="w-4 h-4" />} accent="blue" />
         <StatCard title="Reported Guardrails" value={String(kpis.guardrailBlocks)} subtitle="Playbook-supplied count" icon={<ShieldCheck className="w-4 h-4" />} accent="amber" />
-      </div>
+      </div>}
 
       <div className="grid gap-4 xl:grid-cols-[1fr_390px]">
         <div className="space-y-4">
-          <BentoCard
+          {sourceAvailability.playbooks ? <BentoCard
             title="Configured Playbooks"
             subtitle="Advisory workflows and reported metrics"
             headerRight={<span className="badge badge-blue">{kpis.enabled} enabled for review</span>}
@@ -221,7 +251,11 @@ export default function Autopilot() {
               })}
               {playbooks.length === 0 && <p className="text-xs text-t3 py-4">No playbooks configured.</p>}
             </div>
-          </BentoCard>
+          </BentoCard> : (
+            <BentoCard title="Configured Playbooks" subtitle="Tenant-wide governance configuration">
+              <p className="text-xs text-t3 py-4">Playbook configuration and its KPI estimates are unavailable for this branch-scoped view.</p>
+            </BentoCard>
+          )}
 
           {selected && (
             <BentoCard title="Explainable Decision Trace" subtitle="Why the selected agent takes action" headerRight={<FileCheck2 className="w-4 h-4 text-indigo" />}>
@@ -285,7 +319,8 @@ export default function Autopilot() {
                 </div>
               ))}
               {actionError && <p role="alert" className="text-xs font-semibold text-red-v">{actionError}</p>}
-              {approvals.length === 0 && <p className="text-xs text-t3 py-3">No decisions awaiting approval.</p>}
+              {sourceAvailability.pending && approvals.length === 0 && <p className="text-xs text-t3 py-3">No decisions awaiting approval.</p>}
+              {!sourceAvailability.pending && <p className="text-xs text-t3 py-3">Pending approvals are unavailable.</p>}
             </div>
           </BentoCard>
 
@@ -317,7 +352,8 @@ export default function Autopilot() {
                   </div>
                 );
               })}
-              {trail.length === 0 && <p className="text-xs text-t3 py-2">No reviewed execution records yet.</p>}
+              {sourceAvailability.trail && trail.length === 0 && <p className="text-xs text-t3 py-2">No reviewed execution records yet.</p>}
+              {!sourceAvailability.trail && trail.length === 0 && <p className="text-xs text-t3 py-2">Execution history is unavailable.</p>}
             </div>
             <button type="button" onClick={() => navigate('/control-plane')} className="mt-4 flex w-full items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--b2)] py-2 text-xs font-semibold text-indigo hover:bg-[var(--s3)]">
               View full audit log <ArrowRight className="w-3 h-3" />

@@ -121,6 +121,12 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
   const approvalAccess = requirePermission('autopilot:approve');
 
   app.get('/playbooks', { preHandler: readAccess }, async request => {
+    // Playbook config is tenant-wide executable governance data. Branch-bound
+    // identities use the closed-schema approval projection below and never
+    // receive arbitrary playbook configuration.
+    if (request.auth.branchId) {
+      throw app.httpErrors.forbidden('Autopilot playbook configuration requires tenant-wide access');
+    }
     return db.autopilotPlaybook.findMany({
       where: { tenantId: request.auth.tenantId },
       orderBy: { name: 'asc' },
@@ -145,10 +151,28 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
       orderBy: { createdAt: 'desc' },
       include: { playbook: { select: { key: true, name: true } } },
     });
-    return rows.map(row => presentApproval({
-      ...row,
-      executionCapability: inspectAutopilotAction(row.playbook.key, row.payload),
-    }));
+    if (!request.auth.branchId) {
+      return rows.map(row => presentApproval({
+        ...row,
+        executionCapability: inspectAutopilotAction(row.playbook.key, row.payload),
+      }));
+    }
+    return rows.flatMap(row => {
+      if (row.playbook.key !== 'staff-task') return [];
+      const action = parseAutopilotStaffTaskAction(row.payload);
+      if (!action || action.task.branchId !== request.auth.branchId) return [];
+      const presented = presentApproval({
+        ...row,
+        executionCapability: inspectAutopilotAction(row.playbook.key, row.payload),
+      });
+      return [{
+        ...presented,
+        // Return only the parsed action projection. Never return the raw JSON
+        // or database-authored playbook presentation to a branch identity.
+        payload: action,
+        playbook: { key: 'staff-task', name: 'Staff task' },
+      }];
+    });
   });
 
   app.post('/approvals/:id/approve', { preHandler: approvalAccess }, async (request, reply) => {

@@ -22,7 +22,9 @@ const MAX_OUTPUT_TOKENS = 1024;
 const MAX_PROMPT_BYTES = 128_000;
 function estimateCostUsd(provider: string, mode: string | undefined, totalTokens: number | undefined): number {
   if (!totalTokens) return 0;
-  return Number(((totalTokens / 1000) * rateForProvider(provider, mode)).toFixed(6));
+  const rate = rateForProvider(provider, mode);
+  const rounded = Number(((totalTokens / 1000) * rate).toFixed(6));
+  return rate > 0 ? Math.max(0.000001, rounded) : 0;
 }
 
 export interface GatewayGenerateOptions {
@@ -61,7 +63,9 @@ function requestReservationUsd(provider: AiProviderClient, messages: AiMessage[]
   if (promptBytes > MAX_PROMPT_BYTES) {
     throw new AiGatewayBlockedError('input_too_large', 'AI request exceeds the governed prompt-size limit');
   }
-  return Number((((promptBytes + MAX_OUTPUT_TOKENS) / 1000) * providerRate(provider)).toFixed(6));
+  const rate = providerRate(provider);
+  const rounded = Number((((promptBytes + MAX_OUTPUT_TOKENS) / 1000) * rate).toFixed(6));
+  return rate > 0 ? Math.max(0.000001, rounded) : 0;
 }
 
 function providerFailureCode(error: unknown) {
@@ -79,9 +83,20 @@ class AiProviderUsageError extends Error {
 }
 
 function governedTotalTokens(provider: AiProviderClient, result: AiGenerateResult) {
-  const totalTokens = result.usage.totalTokens;
-  if (providerRate(provider) > 0 && (!Number.isFinite(totalTokens) || !Number.isInteger(totalTokens) || (totalTokens ?? 0) <= 0)) {
-    throw new AiProviderUsageError();
+  const { promptTokens, completionTokens, totalTokens } = result.usage ?? {};
+  if (providerRate(provider) > 0) {
+    const governedComponent = (value: number | undefined) =>
+      Number.isFinite(value) && Number.isInteger(value) && (value ?? -1) >= 0;
+    if (
+      !governedComponent(promptTokens)
+      || !governedComponent(completionTokens)
+      || !Number.isFinite(totalTokens)
+      || !Number.isInteger(totalTokens)
+      || (totalTokens ?? 0) <= 0
+      || promptTokens! + completionTokens! !== totalTokens
+    ) {
+      throw new AiProviderUsageError();
+    }
   }
   return Number.isFinite(totalTokens) && (totalTokens ?? 0) >= 0 ? totalTokens : undefined;
 }
@@ -100,7 +115,11 @@ export const aiGateway = {
         if (env.OLLAMA_MODE === 'cloud' && !env.OLLAMA_API_KEY) {
           throw new AiGatewayBlockedError('provider_not_configured', 'AI_PROVIDER=ollama cloud mode requires OLLAMA_API_KEY');
         }
-        if (env.OLLAMA_MODE === 'cloud' && !env.AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS) {
+        if (
+          env.OLLAMA_MODE === 'cloud'
+          && (!Number.isFinite(env.AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS)
+            || (env.AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS ?? 0) <= 0)
+        ) {
           throw new AiGatewayBlockedError('provider_not_configured', 'AI_PROVIDER=ollama cloud mode requires a calibrated positive AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS');
         }
         return new OllamaProviderClient();

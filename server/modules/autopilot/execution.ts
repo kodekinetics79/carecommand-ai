@@ -13,8 +13,62 @@ const staffTaskActionSchema = z.object({
     branchId: z.string().uuid().optional(),
     assignedToId: z.string().uuid().optional(),
     dueAt: z.string().datetime({ offset: true }).optional(),
-  }),
-});
+  }).strict(),
+}).strict();
+
+const dispatchStateSchema = z.discriminatedUnion('state', [
+  z.object({
+    state: z.literal('pending_dispatch'),
+    attemptId: z.string().uuid().optional(),
+    recordedAt: z.string().datetime({ offset: true }),
+  }).strict(),
+  z.object({
+    state: z.literal('queued'),
+    attemptId: z.string().uuid().nullable().optional(),
+    jobId: z.string().max(180).optional(),
+    recordedAt: z.string().datetime({ offset: true }),
+  }).strict(),
+  z.object({
+    state: z.literal('dispatch_failed'),
+    attemptId: z.string().uuid().nullable().optional(),
+    failureCode: z.enum([
+      'enqueue_failed',
+      'worker_terminal_failure',
+      'queue_job_missing',
+      'queue_generation_mismatch',
+      'worker_completed_without_execution',
+    ]),
+    recordedAt: z.string().datetime({ offset: true }),
+    jobId: z.string().max(180).nullable().optional(),
+    attempts: z.number().int().min(0).max(100).optional(),
+  }).strict(),
+]);
+
+const executionStateSchema = z.discriminatedUnion('state', [
+  z.object({
+    state: z.literal('failed'),
+    code: z.string().min(1).max(120),
+    reason: z.string().min(1).max(500),
+    actionType: z.string().max(120).nullable(),
+    recordedAt: z.string().datetime({ offset: true }),
+  }).strict(),
+  z.object({
+    state: z.literal('executed'),
+    actionType: z.literal('CREATE_STAFF_TASK'),
+    resource: z.literal('staffTask'),
+    resourceId: z.string().uuid(),
+    recordedAt: z.string().datetime({ offset: true }),
+    recoveredFromIdempotency: z.literal(true).optional(),
+  }).strict(),
+]);
+
+// Persisted action metadata is also closed. This prevents an allowlisted action
+// from becoming a carrier for arbitrary JSON while still accepting the exact
+// dispatch/execution evidence written by this module.
+const persistedStaffTaskPayloadSchema = staffTaskActionSchema.extend({
+  dispatch: dispatchStateSchema.optional(),
+  execution: executionStateSchema.optional(),
+}).strict();
 
 export type StaffTaskAction = z.infer<typeof staffTaskActionSchema>;
 
@@ -33,8 +87,10 @@ export async function lockAutopilotAuthority(
 }
 
 export function parseAutopilotStaffTaskAction(payload: unknown): StaffTaskAction | null {
-  const parsed = staffTaskActionSchema.safeParse(payload);
-  return parsed.success ? parsed.data : null;
+  const parsed = persistedStaffTaskPayloadSchema.safeParse(payload);
+  return parsed.success
+    ? { actionType: parsed.data.actionType, task: parsed.data.task }
+    : null;
 }
 
 type AutopilotAuthorizationFailure = {
@@ -234,7 +290,15 @@ export async function executeAutopilotApproval(input: {
       });
     }
 
-    const parsed = staffTaskActionSchema.parse(approval.payload);
+    const parsed = parseAutopilotStaffTaskAction(approval.payload);
+    if (!parsed) {
+      return rejectExecution(tx, approval, {
+        code: 'unsupported_or_invalid_action',
+        reason: 'The staff-task action payload is invalid and cannot be executed.',
+        actionType: null,
+        jobId: input.jobId,
+      });
+    }
     const taskInput = parsed.task;
     const authorization = await authorizeAutopilotStaffTask(tx, {
       tenantId: input.tenantId,

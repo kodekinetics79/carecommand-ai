@@ -166,4 +166,21 @@ describe('rendered Autopilot truthfulness and execution controls', () => {
     expect(screen.queryByText('No playbooks configured.')).toBeNull();
     expect(screen.queryByText('No decisions awaiting approval.')).toBeNull();
   });
+
+  it('keeps branch-safe approvals usable when tenant-wide playbook configuration is forbidden', async () => {
+    mockReads();
+    apiMock.mockImplementation(async (url: string) => {
+      if (url === '/v1/autopilot/playbooks') throw new Error('Forbidden');
+      if (url.endsWith('status=PENDING')) return [supported];
+      if (url.endsWith('status=EXECUTED') || url.endsWith('status=APPROVED') || url.endsWith('status=FAILED')) return [];
+      throw new Error(`unexpected request ${url}`);
+    });
+    render(<MemoryRouter><Autopilot /></MemoryRouter>);
+
+    expect(await screen.findByText('Create follow-up task')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/playbook configuration and KPI estimates/i);
+    expect(screen.getByText(/unavailable for this branch-scoped view/i)).toBeTruthy();
+    expect(screen.queryByText('Estimated Opportunity')).toBeNull();
+    expect(screen.queryByText('No playbooks configured.')).toBeNull();
+  });
 });
