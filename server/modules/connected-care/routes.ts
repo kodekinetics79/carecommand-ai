@@ -7,7 +7,7 @@ import { requireRoles } from '../../plugins/roles';
 import { requireFeature } from '../../lib/entitlements';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { decryptSecret } from '../../lib/security';
-import { verifyWebhookSignature, normalizeWebhook, readingDedupeKey, isPlausibleNormalizedReading } from '../../lib/connectedCare/deviceAdapters';
+import { verifyWebhookSignature, normalizeWebhook, readingDedupeKey, readingIngestIdentityKey, isPlausibleNormalizedReading } from '../../lib/connectedCare/deviceAdapters';
 import { resolveRule, evaluateSeverity, weightBaselines } from '../../lib/monitoring';
 import { computeRpmReadiness, RPM_MIN_READING_DAYS } from '../../lib/connectedCare/rpmReadiness';
 import { DEVICE_KEYS } from '../../lib/connectedCare/catalog';
@@ -16,6 +16,7 @@ import { resolveDeviceWebhookVerifier } from '../../lib/tenantIngressResolvers';
 import {
   buildRpmEvidenceSnapshot,
   invalidateRpmProviderSignoff,
+  lockConnectedCarePatientLifecycle,
   lockRpmEvidence,
   RPM_EVIDENCE_VERSION,
   rpmPeriodAuditMetadata,
@@ -76,7 +77,12 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       select: { patientId: true, granted: true, method: true, grantedAt: true, revokedAt: true, updatedAt: true },
     });
     const consentEvidence = await db.auditEvent.findMany({
-      where: { tenantId: request.auth.tenantId, resource: 'patientConsent', action: 'connectedcare.consent.version_created', resourceId: { in: [...new Set(rows.map(row => row.patientId))] } },
+      where: {
+        tenantId: request.auth.tenantId, resource: 'patientConsent',
+        action: 'connectedcare.consent.version_created',
+        resourceId: { in: [...new Set(rows.map(row => row.patientId))] },
+        metadata: { path: ['consentType'], equals: 'rpm' },
+      },
       orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
       select: { resourceId: true, metadata: true },
     });
@@ -116,7 +122,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     const referenceTime = new Date();
     const period = rpmPeriodBounds(referenceTime);
     const row = await db.$transaction(async tx => {
-      await lockRpmEvidence(tx, tenantId, input.patientId, period.start);
+      await lockRpmEvidence(tx, tenantId, input.patientId, period.start, patient.branchId);
       if (input.externalRef) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`device-enrollment:${tenantId}:${input.providerKey}:${input.externalRef}`})::bigint)`;
         const collision = await tx.patientDeviceEnrollment.findFirst({ where: { tenantId, providerKey: input.providerKey, externalRef: input.externalRef, patientId: { not: input.patientId }, status: { not: 'ended' } }, select: { id: true } });
@@ -129,7 +135,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
         select: { id: true, status: true },
       });
       await invalidateRpmProviderSignoff(tx, {
-        tenantId, patientId: input.patientId, periodStart: period.start,
+        tenantId, patientId: input.patientId, period,
         reason: 'enrollment_mutated', actorUserId: request.auth.userId,
         requestId: request.id, ipAddress: request.ip,
         userAgent: request.headers['user-agent'], mutationResourceId: enrollment.id,
@@ -158,11 +164,11 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     const referenceTime = new Date();
     const period = rpmPeriodBounds(referenceTime);
     const row = await db.$transaction(async tx => {
-      await lockRpmEvidence(tx, request.auth.tenantId, existing.patientId, period.start);
+      await lockRpmEvidence(tx, request.auth.tenantId, existing.patientId, period.start, existing.branchId);
       const updated = await tx.patientDeviceEnrollment.update({ where: { id }, data: { status, endedAt: status === 'ended' ? referenceTime : null }, select: { id: true, status: true } });
       await invalidateRpmProviderSignoff(tx, {
         tenantId: request.auth.tenantId, patientId: existing.patientId,
-        periodStart: period.start, reason: 'enrollment_mutated',
+        period, reason: 'enrollment_mutated',
         actorUserId: request.auth.userId, requestId: request.id,
         ipAddress: request.ip, userAgent: request.headers['user-agent'], mutationResourceId: id,
       });
@@ -206,12 +212,16 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       }
     }).parse(request.body);
     const tenantId = request.auth.tenantId;
-    await assertPatientEnrollmentAccess(request, input.patientId);
+    const { patient } = await assertPatientEnrollmentAccess(request, input.patientId);
     const evidenceVersion = randomUUID();
     const evidenceCapturedAt = new Date();
     const period = rpmPeriodBounds(evidenceCapturedAt);
     const row = await db.$transaction(async tx => {
-      if (input.consentType === 'rpm') await lockRpmEvidence(tx, tenantId, input.patientId, period.start);
+      if (input.consentType === 'rpm') {
+        await lockRpmEvidence(tx, tenantId, input.patientId, period.start, patient.branchId);
+      } else {
+        await lockConnectedCarePatientLifecycle(tx, tenantId, input.patientId, patient.branchId);
+      }
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`rpm-consent:${tenantId}:${input.patientId}:${input.consentType}`})::bigint)`;
       const current = await tx.patientConsent.upsert({
         where: { tenantId_patientId_consentType: { tenantId, patientId: input.patientId, consentType: input.consentType } },
@@ -245,7 +255,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       });
       if (input.consentType === 'rpm') {
         await invalidateRpmProviderSignoff(tx, {
-          tenantId, patientId: input.patientId, periodStart: period.start,
+          tenantId, patientId: input.patientId, period,
           reason: 'consent_evidence_mutated', actorUserId: request.auth.userId,
           requestId: request.id, ipAddress: request.ip,
           userAgent: request.headers['user-agent'], mutationResourceId: current.id,
@@ -317,13 +327,13 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     const tenantId = request.auth.tenantId;
     const referenceTime = new Date();
     const period = rpmPeriodBounds(referenceTime);
-    await assertPatientEnrollmentAccess(request, patientId, true);
+    const { patient } = await assertPatientEnrollmentAccess(request, patientId, true);
     const elapsedMs = input.endedAt.getTime() - input.startedAt.getTime();
     if (elapsedMs < 60_000 || elapsedMs > 4 * 60 * 60_000) throw app.httpErrors.badRequest('Review session must be between 1 and 240 minutes');
     if (input.startedAt < period.start || input.endedAt >= period.end || input.endedAt > new Date(referenceTime.getTime() + 60_000)) throw app.httpErrors.badRequest('Review session is outside the current UTC period');
     const reviewMinutes = Math.floor(elapsedMs / 60_000);
     const recorded = await db.$transaction(async tx => {
-      await lockRpmEvidence(tx, tenantId, patientId, period.start);
+      await lockRpmEvidence(tx, tenantId, patientId, period.start, patient.branchId);
       const replay = await tx.auditEvent.findFirst({ where: { tenantId, action: 'connectedcare.rpm.review_evidence_recorded', resourceId: input.reviewEventId }, select: { id: true } });
       if (replay) return false;
       const prior = await tx.auditEvent.findMany({
@@ -340,7 +350,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       }
       await tx.auditEvent.create({ data: { tenantId, actorUserId: request.auth.userId, action: 'connectedcare.rpm.review_evidence_recorded', resource: 'rpmReviewSession', resourceId: input.reviewEventId, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], occurredAt: referenceTime, metadata: { patientId, sourceRef: input.sourceRef, source: 'authenticated_clinical_session', provenance: input.provenance, startedAt: input.startedAt.toISOString(), endedAt: input.endedAt.toISOString(), reviewMinutes, communicationFlag: input.communicationFlag, ...rpmPeriodAuditMetadata(period) } } });
       await invalidateRpmProviderSignoff(tx, {
-        tenantId, patientId, periodStart: period.start,
+        tenantId, patientId, period,
         reason: 'review_evidence_mutated', actorUserId: request.auth.userId,
         requestId: request.id, ipAddress: request.ip,
         userAgent: request.headers['user-agent'], mutationResourceId: input.reviewEventId,
@@ -369,7 +379,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       expectedEvidenceHash: z.string().regex(/^[a-f0-9]{64}$/),
     }).strict().parse(request.body ?? {});
     return db.$transaction(async tx => {
-      await lockRpmEvidence(tx, tenantId, patientId, period.start);
+      await lockRpmEvidence(tx, tenantId, patientId, period.start, patient.branchId);
       const evidence = await buildRpmEvidenceSnapshot(tx, tenantId, patientId, period);
       if (expected.expectedEvidenceVersion !== evidence.version || expected.expectedEvidenceHash !== evidence.hash) {
         throw app.httpErrors.conflict('RPM evidence changed after provider review; refresh the evidence checklist and review again');
@@ -518,7 +528,11 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
         value: r.value,
         numericValue: r.numericValue ?? null,
         valueSecondary: r.valueSecondary ?? null,
+        unit: r.unit ?? null,
+        source: 'webhook',
+        branchId,
       });
+      const ingestIdentityKey = readingIngestIdentityKey({ providerKey: key, externalId: r.externalId, payloadFingerprint: dedupeKey });
       const rule = await resolveRule(tenantId, { readingType: r.readingType, patientId, branchId });
       const weight = r.readingType === 'weight' && patientId
         ? await weightBaselines(tenantId, patientId, r.capturedAt)
@@ -530,39 +544,55 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
         weight,
       });
 
-      let outcome: { duplicate: boolean; alert: boolean };
-      try {
-        outcome = await db.$transaction(async tx => {
-          const evidencePeriod = rpmPeriodBounds(r.capturedAt);
-          await lockRpmEvidence(tx, tenantId, patientId, evidencePeriod.start);
-          const duplicate = await tx.deviceReading.findFirst({ where: { tenantId, dedupeKey }, select: { id: true } });
-          if (duplicate) return { duplicate: true, alert: false };
-          const reading = await tx.deviceReading.create({
-            data: { tenantId, patientId, branchId, readingType: r.readingType, value: r.value, numericValue: r.numericValue ?? null, valueSecondary: r.valueSecondary ?? null, unit: r.unit ?? null, capturedAt: r.capturedAt, source: 'webhook', validationStatus: 'valid', dedupeKey, rawPayload: r as unknown as object },
-            select: { id: true },
-          });
-          let alertId: string | null = null;
-          if (severity !== 'normal') {
-            const recipient = rule?.assignedToUserId
-              ? await tx.user.findFirst({ where: { id: rule.assignedToUserId, tenantId, active: true }, select: { id: true, displayName: true, role: true } })
-              : await tx.user.findFirst({ where: { tenantId, active: true, role: { in: ['PROVIDER', 'MANAGER', 'ADMIN', 'OWNER'] }, ...(branchId ? { OR: [{ branchId }, { role: { in: ['ADMIN', 'OWNER'] } }] } : {}) }, orderBy: { createdAt: 'asc' }, select: { id: true, displayName: true, role: true } });
-            const alert = await tx.readingAlert.create({ data: { tenantId, patientId, branchId, readingId: reading.id, severity, alertType: 'abnormal_reading', status: 'open', generatedReason: reason, assignedToUserId: recipient?.id ?? null }, select: { id: true } });
-            alertId = alert.id;
-            await tx.notificationEvent.create({ data: { tenantId, alertId, patientId, recipientType: recipient?.role.toLowerCase() ?? 'unassigned_staff', recipientUserId: recipient?.id ?? null, recipientLabel: recipient?.displayName ?? 'unassigned clinical safety queue', channel: 'in_app', status: 'queued', attempts: 0, consentChecked: true, consentResult: 'not_required' } });
-          }
-          await invalidateRpmProviderSignoff(tx, {
-            tenantId, patientId, periodStart: evidencePeriod.start,
-            reason: 'device_reading_evidence_mutated', actorUserId: null,
-            requestId: request.id, userAgent: 'connected-care-webhook',
-            mutationResourceId: reading.id,
-          });
-          await tx.auditEvent.create({ data: { tenantId, actorUserId: null, action: 'connected_care.reading.ingested', resource: 'deviceReading', resourceId: reading.id, requestId: request.id, userAgent: 'connected-care-webhook', occurredAt: referenceTime, metadata: { readingType: r.readingType, severity, alertId, source: 'webhook', provenance: 'hmac_verified_provider_transmission', providerKey: key, ...rpmPeriodAuditMetadata(evidencePeriod) } } });
-          return { duplicate: false, alert: Boolean(alertId) };
+      const outcome = await db.$transaction(async tx => {
+        const evidencePeriod = rpmPeriodBounds(r.capturedAt);
+        await lockRpmEvidence(tx, tenantId, patientId, evidencePeriod.start, branchId);
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`reading-ingest:${tenantId}:${ingestIdentityKey}`})::bigint)`;
+        const duplicate = await tx.deviceReading.findFirst({
+          where: { tenantId, ingestIdentityKey },
+          select: {
+            id: true, patientId: true, deviceId: true, branchId: true, readingType: true,
+            value: true, numericValue: true, valueSecondary: true, unit: true,
+            capturedAt: true, source: true, payloadFingerprint: true,
+          },
         });
-      } catch (error) {
-        if ((error as { code?: string }).code === 'P2002') { duplicates++; continue; }
-        throw error;
-      }
+        if (duplicate) {
+          const equivalent = duplicate.patientId === patientId
+            && duplicate.deviceId === null
+            && duplicate.branchId === branchId
+            && duplicate.readingType === r.readingType
+            && duplicate.value === r.value
+            && duplicate.numericValue === (r.numericValue ?? null)
+            && duplicate.valueSecondary === (r.valueSecondary ?? null)
+            && duplicate.unit === (r.unit ?? null)
+            && duplicate.capturedAt.getTime() === r.capturedAt.getTime()
+            && duplicate.source === 'webhook'
+            && (!duplicate.payloadFingerprint || duplicate.payloadFingerprint === dedupeKey);
+          if (!equivalent) throw app.httpErrors.conflict('Reading event identity was already used for a different payload');
+          return { duplicate: true, alert: false };
+        }
+        const reading = await tx.deviceReading.create({
+          data: { tenantId, patientId, branchId, readingType: r.readingType, value: r.value, numericValue: r.numericValue ?? null, valueSecondary: r.valueSecondary ?? null, unit: r.unit ?? null, capturedAt: r.capturedAt, source: 'webhook', validationStatus: 'valid', dedupeKey, ingestIdentityKey, payloadFingerprint: dedupeKey, rawPayload: r as unknown as object },
+          select: { id: true },
+        });
+        let alertId: string | null = null;
+        if (severity !== 'normal') {
+          const recipient = rule?.assignedToUserId
+            ? await tx.user.findFirst({ where: { id: rule.assignedToUserId, tenantId, active: true }, select: { id: true, displayName: true, role: true } })
+            : await tx.user.findFirst({ where: { tenantId, active: true, role: { in: ['PROVIDER', 'MANAGER', 'ADMIN', 'OWNER'] }, ...(branchId ? { OR: [{ branchId }, { role: { in: ['ADMIN', 'OWNER'] } }] } : {}) }, orderBy: { createdAt: 'asc' }, select: { id: true, displayName: true, role: true } });
+          const alert = await tx.readingAlert.create({ data: { tenantId, patientId, branchId, readingId: reading.id, severity, alertType: 'abnormal_reading', status: 'open', generatedReason: reason, assignedToUserId: recipient?.id ?? null }, select: { id: true } });
+          alertId = alert.id;
+          await tx.notificationEvent.create({ data: { tenantId, alertId, patientId, recipientType: recipient?.role.toLowerCase() ?? 'unassigned_staff', recipientUserId: recipient?.id ?? null, recipientLabel: recipient?.displayName ?? 'unassigned clinical safety queue', channel: 'in_app', status: 'queued', attempts: 0, consentChecked: true, consentResult: 'not_required' } });
+        }
+        await invalidateRpmProviderSignoff(tx, {
+          tenantId, patientId, period: evidencePeriod,
+          reason: 'device_reading_evidence_mutated', actorUserId: null,
+          requestId: request.id, userAgent: 'connected-care-webhook',
+          mutationResourceId: reading.id,
+        });
+        await tx.auditEvent.create({ data: { tenantId, actorUserId: null, action: 'connected_care.reading.ingested', resource: 'deviceReading', resourceId: reading.id, requestId: request.id, userAgent: 'connected-care-webhook', occurredAt: referenceTime, metadata: { readingType: r.readingType, severity, alertId, source: 'webhook', provenance: 'hmac_verified_provider_transmission', providerKey: key, ...rpmPeriodAuditMetadata(evidencePeriod) } } });
+        return { duplicate: false, alert: Boolean(alertId) };
+      });
       if (outcome.duplicate) { duplicates++; continue; }
       ingested++;
       if (outcome.alert) alertsCreated++;

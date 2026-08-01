@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { Prisma } from '../../generated/prisma/client';
 import { isVerifiedRpmConsentMetadata } from './rpmConsent';
+import {
+  lockActivePatient,
+  isPatientMutationRetryableConflict,
+  PATIENT_MUTATION_BUSY_CODE,
+  PATIENT_MUTATION_BUSY_MESSAGE,
+} from '../patientLifecycle';
 
 export const RPM_EVIDENCE_VERSION = 'rpm-evidence-completeness-v3';
 export const RPM_PERIOD_TIMEZONE = 'UTC' as const;
@@ -45,12 +51,45 @@ export async function lockRpmEvidence(
   tenantId: string,
   patientId: string,
   periodStart: Date,
+  expectedBranchId?: string | null,
+  lifecycleLockTimeoutMs?: number,
 ): Promise<void> {
   // Global patient evidence lock MUST precede the period lock. It serializes a
   // mutation admitted immediately before UTC midnight with a signoff admitted
   // immediately after it, even when each operation resolves a different month.
+  await lockConnectedCarePatientLifecycle(tx, tenantId, patientId, expectedBranchId, lifecycleLockTimeoutMs);
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`rpm-evidence-global:${tenantId}:${patientId}`})::bigint)`;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`rpm-evidence:${tenantId}:${patientId}:${periodStart.toISOString()}`})::bigint)`;
+}
+
+/** Revalidates active patient and branch authority under the shared row lock. */
+export async function lockConnectedCarePatientLifecycle(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  patientId: string,
+  expectedBranchId?: string | null,
+  lifecycleLockTimeoutMs?: number,
+): Promise<void> {
+  let patient: { id: string; branchId: string; updatedAt: Date } | null;
+  try {
+    patient = await lockActivePatient(tx, {
+      tenantId, patientId,
+      ...(expectedBranchId ? { branchId: expectedBranchId } : {}),
+      ...(lifecycleLockTimeoutMs ? { timeoutMs: lifecycleLockTimeoutMs } : {}),
+    });
+  } catch (error) {
+    if (!isPatientMutationRetryableConflict(error)) throw error;
+    const busy = new Error(PATIENT_MUTATION_BUSY_MESSAGE) as Error & { statusCode: number; code: string };
+    busy.statusCode = 409;
+    busy.code = PATIENT_MUTATION_BUSY_CODE;
+    throw busy;
+  }
+  if (!patient) {
+    const changed = new Error('Patient lifecycle or branch authority changed; refresh before changing clinical evidence') as Error & { statusCode: number; code: string };
+    changed.statusCode = 409;
+    changed.code = 'patient_lifecycle_changed';
+    throw changed;
+  }
 }
 
 export function rpmPeriodAuditMetadata(period: RpmPeriod) {
@@ -111,7 +150,8 @@ export async function buildRpmEvidenceSnapshot(
     select: {
       id: true, deviceId: true, branchId: true, readingType: true, value: true,
       numericValue: true, valueSecondary: true, unit: true, capturedAt: true,
-      receivedAt: true, source: true, validationStatus: true, dedupeKey: true, createdAt: true,
+      receivedAt: true, source: true, validationStatus: true, dedupeKey: true,
+      ingestIdentityKey: true, payloadFingerprint: true, createdAt: true,
     },
   });
   const reviewEvents = await tx.auditEvent.findMany({
@@ -238,7 +278,7 @@ export async function buildRpmEvidenceSnapshot(
 export interface SignoffInvalidationInput {
   tenantId: string;
   patientId: string;
-  periodStart: Date;
+  period: RpmPeriod;
   reason: string;
   actorUserId?: string | null;
   requestId?: string | null;
@@ -252,7 +292,7 @@ export async function invalidateRpmProviderSignoff(
   input: SignoffInvalidationInput,
 ): Promise<boolean> {
   const current = await tx.rPMBillingReadiness.findFirst({
-    where: { tenantId: input.tenantId, patientId: input.patientId, periodStart: input.periodStart },
+    where: { tenantId: input.tenantId, patientId: input.patientId, periodStart: input.period.start },
     select: { id: true, providerSignoffAt: true, providerSignoffEvidenceHash: true, providerSignoffEvidenceVersion: true },
   });
   if (!current?.providerSignoffAt) return false;
@@ -283,6 +323,9 @@ export async function invalidateRpmProviderSignoff(
         mutationResourceId: input.mutationResourceId ?? null,
         priorEvidenceVersion: current.providerSignoffEvidenceVersion,
         priorEvidenceHash: current.providerSignoffEvidenceHash,
+        source: 'evidence_mutation',
+        provenance: input.reason,
+        ...rpmPeriodAuditMetadata(input.period),
       },
     },
   });
@@ -293,7 +336,7 @@ export async function invalidateRpmSignoffsForDevice(
   tx: Prisma.TransactionClient,
   input: Omit<SignoffInvalidationInput, 'patientId'> & { deviceId: string },
 ): Promise<number> {
-  const patientIds = await lockRpmEvidenceForDevice(tx, input.tenantId, input.deviceId, input.periodStart);
+  const patientIds = await lockRpmEvidenceForDevice(tx, input.tenantId, input.deviceId, input.period.start);
   let invalidated = 0;
   for (const patientId of patientIds) {
     if (await invalidateRpmProviderSignoff(tx, { ...input, patientId, mutationResourceId: input.deviceId })) invalidated++;
@@ -312,7 +355,15 @@ export async function lockRpmEvidenceForDevice(
     orderBy: { patientId: 'asc' },
     select: { patientId: true },
   });
-  const patientIds = [...new Set(enrollments.map(enrollment => enrollment.patientId))];
+  const enrolledPatientIds = [...new Set(enrollments.map(enrollment => enrollment.patientId))];
+  const activePatients = enrolledPatientIds.length
+    ? await tx.patient.findMany({
+        where: { tenantId, id: { in: enrolledPatientIds }, deletedAt: null },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      })
+    : [];
+  const patientIds = activePatients.map(patient => patient.id);
   for (const patientId of patientIds) {
     await lockRpmEvidence(tx, tenantId, patientId, periodKey);
   }

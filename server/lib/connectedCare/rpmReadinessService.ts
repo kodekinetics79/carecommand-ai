@@ -22,7 +22,7 @@ export async function computeAndStoreRpmReadiness(tenantId: string, patientId: s
       await invalidateRpmProviderSignoff(tx, {
         tenantId,
         patientId,
-        periodStart: period.start,
+        period,
         reason: 'evidence_snapshot_mismatch_detected',
       });
     }

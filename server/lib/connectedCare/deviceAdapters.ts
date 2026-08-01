@@ -73,11 +73,10 @@ export function verifyWebhookSignature(secret: string | null, rawBody: string, s
 }
 
 /**
- * Deterministic idempotency key for an inbound reading. Webhook redeliveries of
- * the SAME measurement (same provider/patient/type/timestamp/value) collapse to
- * one DeviceReading — preventing duplicate alerts and inflated RPM device-days.
- * Stored on DeviceReading.dedupeKey with a unique (tenantId, dedupeKey) index;
- * manual/keyless readings leave it null (Postgres treats NULLs as distinct).
+ * Canonical payload fingerprint for an inbound reading. It includes clinical
+ * values and tenant-scoped attribution so only an equivalent measurement can
+ * be treated as an idempotent replay. Provider/client event identity is stored
+ * separately and compared against this fingerprint before returning a replay.
  */
 export function readingDedupeKey(parts: {
   providerKey?: string | null;
@@ -89,21 +88,28 @@ export function readingDedupeKey(parts: {
   value: string;
   numericValue?: number | null;
   valueSecondary?: number | null;
+  unit?: string | null;
+  source?: string | null;
+  branchId?: string | null;
+  deviceId?: string | null;
 }): string {
-  // An explicit external reading id (when a provider supplies one) is the
-  // strongest key; otherwise fall back to the natural measurement identity.
-  const identity = parts.externalId
-    ? ['ext', parts.providerKey ?? '', parts.externalId]
-    : [
-        parts.providerKey ?? '',
-        parts.patientId ?? parts.patientExternalRef ?? '',
-        parts.readingType,
-        parts.capturedAt.toISOString(),
-        parts.value,
-        parts.numericValue ?? '',
-        parts.valueSecondary ?? '',
-      ];
-  return createHash('sha256').update(identity.join('|')).digest('hex');
+  return createHash('sha256').update(JSON.stringify([
+    parts.providerKey ?? '', parts.externalId ?? '',
+    parts.patientId ?? parts.patientExternalRef ?? '', parts.branchId ?? '', parts.deviceId ?? '',
+    parts.readingType, parts.capturedAt.toISOString(), parts.value,
+    parts.numericValue ?? null, parts.valueSecondary ?? null, parts.unit ?? '', parts.source ?? '',
+  ])).digest('hex');
+}
+
+/** Stable identity claim used to detect reuse of a provider/client event ID. */
+export function readingIngestIdentityKey(parts: {
+  providerKey: string;
+  externalId: string | null | undefined;
+  payloadFingerprint: string;
+}): string {
+  return parts.externalId
+    ? createHash('sha256').update(['ext', parts.providerKey, parts.externalId].join('|')).digest('hex')
+    : parts.payloadFingerprint;
 }
 
 function toNumber(v: unknown): number | undefined {

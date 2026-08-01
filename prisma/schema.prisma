@@ -3364,11 +3364,16 @@ model DeviceReading {
   // latter require a client event UUID so retried submissions cannot duplicate
   // readings or alerts.
   dedupeKey        String?
+  // Identity claim is stable for a provider/client event ID; payloadFingerprint
+  // binds that claim to the exact patient, provenance, timestamp, and value.
+  ingestIdentityKey String?
+  payloadFingerprint String?
   rawPayload       Json?
   createdAt        DateTime @default(now())
   tenant           Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@unique([tenantId, dedupeKey])
+  @@unique([tenantId, ingestIdentityKey])
   @@index([tenantId, capturedAt])
   @@index([tenantId, patientId, readingType, capturedAt])
 }

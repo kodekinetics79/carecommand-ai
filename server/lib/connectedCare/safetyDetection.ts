@@ -196,7 +196,7 @@ export async function detectOfflineDevices(only?: string, offlineAfterHours = DE
         if (changed.count !== 1) return null;
         for (const patientId of rpmPatientIds) {
           await invalidateRpmProviderSignoff(tx, {
-            tenantId, patientId, periodStart: rpmPeriod.start,
+            tenantId, patientId, period: rpmPeriod,
             reason: 'offline_detector_device_status_mutated', actorUserId: null,
             userAgent: 'monitoring-safety-job', mutationResourceId: current.id,
           });

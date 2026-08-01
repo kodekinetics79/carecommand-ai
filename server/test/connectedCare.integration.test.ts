@@ -22,6 +22,7 @@ const { encryptSecret } = await import('../lib/security');
 const { detectOfflineDevices } = await import('../lib/connectedCare/safetyDetection');
 const { buildRpmEvidenceSnapshot, lockRpmEvidence, rpmPeriodBounds } = await import('../lib/connectedCare/rpmEvidence');
 const { RPM_CONSENT_TEMPLATE } = await import('../lib/connectedCare/rpmConsent');
+const { lockActivePatient } = await import('../lib/patientLifecycle');
 const { computeAndStoreRpmReadiness, countProviderReviewedRpmEvidencePatients } = await import('../lib/connectedCare/rpmReadinessService');
 const { aiContextBuilder } = await import('../lib/ai/context');
 const { runWithTenantContext } = await import('../lib/tenantContext');
@@ -141,6 +142,53 @@ async function signoffRpm(patientId: string, headers: Record<string, string>) {
     method: 'POST', url: `/v1/connected-care/rpm-readiness/${patientId}/signoff`, headers,
     payload: { expectedEvidenceVersion: evidence.evidenceVersion, expectedEvidenceHash: evidence.evidenceHash },
   });
+}
+
+async function racePatientArchive(
+  t: TenantFixture,
+  trigger: () => Promise<{ statusCode: number; json(): Record<string, unknown> }>,
+) {
+  let releaseArchive!: () => void;
+  let archiveLocked!: () => void;
+  const release = new Promise<void>(resolve => { releaseArchive = resolve; });
+  const locked = new Promise<void>(resolve => { archiveLocked = resolve; });
+  const archive = inTenant(t, () => db.$transaction(async tx => {
+    const patient = await lockActivePatient(tx, { tenantId: t.id, patientId: t.patientId, branchId: t.branchId });
+    if (!patient) throw new Error('archive race fixture patient is inactive');
+    archiveLocked();
+    await release;
+    await tx.patient.update({ where: { id: t.patientId }, data: { deletedAt: new Date() } });
+  }));
+  await locked;
+  const response = trigger();
+  await new Promise(resolve => setTimeout(resolve, 40));
+  releaseArchive();
+  await archive;
+  return response;
+}
+
+async function racePatientHandoff(
+  t: TenantFixture,
+  destinationBranchId: string,
+  trigger: () => Promise<{ statusCode: number; json(): Record<string, unknown> }>,
+) {
+  let releaseHandoff!: () => void;
+  let handoffLocked!: () => void;
+  const release = new Promise<void>(resolve => { releaseHandoff = resolve; });
+  const locked = new Promise<void>(resolve => { handoffLocked = resolve; });
+  const handoff = inTenant(t, () => db.$transaction(async tx => {
+    const patient = await lockActivePatient(tx, { tenantId: t.id, patientId: t.patientId, branchId: t.branchId });
+    if (!patient) throw new Error('handoff race fixture patient is inactive');
+    handoffLocked();
+    await release;
+    await tx.patient.update({ where: { id: t.patientId }, data: { branchId: destinationBranchId } });
+  }));
+  await locked;
+  const response = trigger();
+  await new Promise(resolve => setTimeout(resolve, 40));
+  releaseHandoff();
+  await handoff;
+  return response;
 }
 
 beforeAll(async () => {
@@ -297,7 +345,8 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(admin), payload: { patientId: t.patientId, providerKey: 'withings', externalRef: 'EXT-DEDUP-1' } });
 
     // Same measurement (same captured timestamp/value) delivered twice.
-    const payload = { readings: [{ patientExternalRef: 'EXT-DEDUP-1', readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' }] };
+    const externalId = randomUUID();
+    const payload = { readings: [{ externalId, patientExternalRef: 'EXT-DEDUP-1', readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' }] };
     const { raw, sig } = signWebhook(SECRET, payload);
     const url = `/v1/connected-care/${t.id}/providers/withings/webhook`;
 
@@ -312,6 +361,21 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     // Exactly one reading + one alert for this tenant → device-days not inflated.
     expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(1);
     expect(await db.readingAlert.count({ where: { tenantId: t.id } })).toBe(1);
+
+    const changedPayload = { readings: [{ externalId, patientExternalRef: 'EXT-DEDUP-1', readingType: 'glucose', value: '331', numericValue: 331, unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' }] };
+    const changedSigned = signWebhook(SECRET, changedPayload);
+    const changed = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': changedSigned.sig }, payload: changedSigned.raw });
+    expect(changed.statusCode).toBe(409);
+    expect(changed.json().message).toBe('Reading event identity was already used for a different payload');
+
+    const otherPatient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Other', lastName: 'RPM', lifecycleStage: 'NEW' } });
+    await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(admin), payload: { patientId: otherPatient.id, providerKey: 'withings', externalRef: 'EXT-DEDUP-2' } });
+    const crossPatientPayload = { readings: [{ externalId, patientExternalRef: 'EXT-DEDUP-2', readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' }] };
+    const crossPatientSigned = signWebhook(SECRET, crossPatientPayload);
+    const crossPatient = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': crossPatientSigned.sig }, payload: crossPatientSigned.raw });
+    expect(crossPatient.statusCode).toBe(409);
+    expect(crossPatient.json().message).toBe('Reading event identity was already used for a different payload');
+    expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(1);
   });
 
   it('excludes staff manual/import readings from device-day evidence and deduplicates retries', async () => {
@@ -328,6 +392,13 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(retry.json()).toMatchObject({ readingId: first.json().readingId, alertId: first.json().alertId, deduplicated: true });
     expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(1);
     expect(await db.readingAlert.count({ where: { tenantId: t.id } })).toBe(1);
+
+    const changedValue = await app.inject({ method: 'POST', url: '/v1/monitoring/readings/ingest', headers: admin, payload: { ...payload, value: '331', numericValue: 331 } });
+    expect(changedValue.statusCode).toBe(409);
+    const otherPatient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Manual', lastName: 'Collision', lifecycleStage: 'NEW' } });
+    const crossPatient = await app.inject({ method: 'POST', url: '/v1/monitoring/readings/ingest', headers: admin, payload: { ...payload, patientId: otherPatient.id } });
+    expect(crossPatient.statusCode).toBe(409);
+    expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(1);
 
     const row = (await app.inject({ method: 'GET', url: '/v1/connected-care/rpm-readiness', headers: admin })).json()[0];
     expect(row).toMatchObject({ readingDays: 0, qualifyingReadingCount: 0, excludedReadingCount: 1 });
@@ -416,7 +487,13 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(invalidated.providerSignoffEvidenceVersion).toBeNull();
     expect(invalidated.providerSignoffEvidenceHash).toBeNull();
     const invalidationAudit = await db.auditEvent.findFirstOrThrow({ where: { tenantId: t.id, action: 'connectedcare.rpm.signoff_invalidated', resourceId: t.patientId }, orderBy: { occurredAt: 'desc' } });
-    expect(invalidationAudit.metadata).toMatchObject({ reason: 'review_evidence_mutated', priorEvidenceHash: firstSnapshot.providerSignoffEvidenceHash });
+    expect(invalidationAudit.metadata).toMatchObject({
+      reason: 'review_evidence_mutated', priorEvidenceHash: firstSnapshot.providerSignoffEvidenceHash,
+      source: 'evidence_mutation', provenance: 'review_evidence_mutated',
+      referencePeriod: '2026-07', periodTimeZone: 'UTC',
+      periodStart: '2026-07-01T00:00:00.000Z', periodEndExclusive: '2026-08-01T00:00:00.000Z',
+      evidenceAsOf: RPM_TEST_REFERENCE_TIME.toISOString(),
+    });
 
     const staleEvidence = await app.inject({
       method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: provider,
@@ -565,6 +642,76 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(JSON.parse(readiness.body)).toEqual([]);
   });
 
+  it('revalidates patient lifecycle under lock for enrollment, consent, review, and signoff archive races', async () => {
+    const enrollmentTenant = await makeTenant('enterprise');
+    const enrollmentAdmin = auth(tok(enrollmentTenant.id, enrollmentTenant.adminUserId));
+    const racedEnrollment = await racePatientArchive(enrollmentTenant, () => app.inject({
+      method: 'POST', url: '/v1/connected-care/enrollments', headers: enrollmentAdmin,
+      payload: { patientId: enrollmentTenant.patientId, providerKey: 'withings' },
+    }));
+    expect(racedEnrollment.statusCode).toBe(409);
+    expect(racedEnrollment.json()).toMatchObject({ error: 'patient_lifecycle_changed' });
+    expect(await db.patientDeviceEnrollment.count({ where: { tenantId: enrollmentTenant.id, patientId: enrollmentTenant.patientId } })).toBe(0);
+
+    const consentTenant = await makeTenant('enterprise');
+    await db.patientDeviceEnrollment.create({ data: { tenantId: consentTenant.id, patientId: consentTenant.patientId, branchId: consentTenant.branchId, providerKey: 'withings', programType: 'rpm', status: 'active' } });
+    const consentAdmin = auth(tok(consentTenant.id, consentTenant.adminUserId));
+    const racedConsent = await racePatientArchive(consentTenant, () => app.inject({
+      method: 'POST', url: '/v1/connected-care/consent', headers: consentAdmin,
+      payload: rpmConsentPayload(consentTenant.patientId, true, 'written'),
+    }));
+    expect(racedConsent.statusCode).toBe(409);
+    expect(racedConsent.json()).toMatchObject({ error: 'patient_lifecycle_changed' });
+    expect(await db.patientConsent.count({ where: { tenantId: consentTenant.id, patientId: consentTenant.patientId } })).toBe(0);
+
+    const communicationTenant = await makeTenant('enterprise');
+    const communicationAdmin = auth(tok(communicationTenant.id, communicationTenant.adminUserId));
+    const racedCommunicationConsent = await racePatientArchive(communicationTenant, () => app.inject({
+      method: 'POST', url: '/v1/connected-care/consent', headers: communicationAdmin,
+      payload: { patientId: communicationTenant.patientId, consentType: 'communication', granted: true, method: 'written' },
+    }));
+    expect(racedCommunicationConsent.statusCode).toBe(409);
+    expect(racedCommunicationConsent.json()).toMatchObject({ error: 'patient_lifecycle_changed' });
+    expect(await db.patientConsent.count({ where: { tenantId: communicationTenant.id, patientId: communicationTenant.patientId } })).toBe(0);
+
+    const reviewTenant = await makeTenant('enterprise');
+    await db.patientDeviceEnrollment.create({ data: { tenantId: reviewTenant.id, patientId: reviewTenant.patientId, branchId: reviewTenant.branchId, providerKey: 'withings', programType: 'rpm', status: 'active' } });
+    const reviewAdmin = auth(tok(reviewTenant.id, reviewTenant.adminUserId));
+    const reviewEventId = randomUUID();
+    const reviewEnd = new Date();
+    const racedReview = await racePatientArchive(reviewTenant, () => app.inject({
+      method: 'PATCH', url: `/v1/connected-care/rpm-readiness/${reviewTenant.patientId}/review`, headers: reviewAdmin,
+      payload: { reviewEventId, sourceRef: `ehr-${randomUUID()}`, provenance: 'EHR_TIMER', startedAt: new Date(reviewEnd.getTime() - 60_000), endedAt: reviewEnd },
+    }));
+    expect(racedReview.statusCode).toBe(409);
+    expect(racedReview.json()).toMatchObject({ error: 'patient_lifecycle_changed' });
+    expect(await db.auditEvent.count({ where: { tenantId: reviewTenant.id, action: 'connectedcare.rpm.review_evidence_recorded', resourceId: reviewEventId } })).toBe(0);
+
+    const signoffTenant = await makeTenant('enterprise');
+    await db.patientDeviceEnrollment.create({ data: { tenantId: signoffTenant.id, patientId: signoffTenant.patientId, branchId: signoffTenant.branchId, providerKey: 'withings', programType: 'rpm', status: 'active' } });
+    const provider = auth(tok(signoffTenant.id, signoffTenant.providerUserId));
+    const racedSignoff = await racePatientArchive(signoffTenant, () => app.inject({
+      method: 'POST', url: `/v1/connected-care/rpm-readiness/${signoffTenant.patientId}/signoff`, headers: provider,
+      payload: { expectedEvidenceVersion: 'rpm-evidence-completeness-v3', expectedEvidenceHash: 'a'.repeat(64) },
+    }));
+    expect(racedSignoff.statusCode).toBe(409);
+    expect(racedSignoff.json()).toMatchObject({ error: 'patient_lifecycle_changed' });
+    expect(await db.auditEvent.count({ where: { tenantId: signoffTenant.id, action: 'connectedcare.rpm.signoff', resourceId: signoffTenant.patientId } })).toBe(0);
+  });
+
+  it('rejects enrollment admitted before a concurrent patient branch handoff commits', async () => {
+    const t = await makeTenant('enterprise');
+    const destination = await db.branch.create({ data: { tenantId: t.id, name: 'handoff-destination', location: 'remote' } });
+    const admin = auth(tok(t.id, t.adminUserId));
+    const response = await racePatientHandoff(t, destination.id, () => app.inject({
+      method: 'POST', url: '/v1/connected-care/enrollments', headers: admin,
+      payload: { patientId: t.patientId, providerKey: 'withings' },
+    }));
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ error: 'patient_lifecycle_changed' });
+    expect(await db.patientDeviceEnrollment.count({ where: { tenantId: t.id, patientId: t.patientId } })).toBe(0);
+  });
+
   it('validates enrolled devices and prevents ambiguous provider patient references', async () => {
     const t = await makeTenant('enterprise');
     const admin = auth(tok(t.id, t.adminUserId));
@@ -617,6 +764,17 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
       jurisdiction: RPM_CONSENT_TEMPLATE.jurisdiction, attestationAccepted: true,
       referencePeriod: '2026-07', periodTimeZone: 'UTC',
     });
+  });
+
+  it('keeps RPM consent verification bound to the latest RPM event when another consent type is newer', async () => {
+    const t = await makeTenant('enterprise');
+    const admin = auth(tok(t.id, t.adminUserId));
+    await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: admin, payload: { patientId: t.patientId, providerKey: 'withings' } });
+    expect((await app.inject({ method: 'POST', url: '/v1/connected-care/consent', headers: admin, payload: rpmConsentPayload(t.patientId, true, 'written') })).statusCode).toBe(201);
+    expect((await app.inject({ method: 'POST', url: '/v1/connected-care/consent', headers: admin, payload: { patientId: t.patientId, consentType: 'communication', granted: true, method: 'written' } })).statusCode).toBe(201);
+
+    const enrollment = (await app.inject({ method: 'GET', url: '/v1/connected-care/enrollments', headers: admin })).json()[0];
+    expect(enrollment.rpmConsent).toMatchObject({ granted: true, verifiedEvidence: true });
   });
 
   it('reports provider configuration checks without claiming external connectivity', async () => {
@@ -688,8 +846,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
       await acquired;
       try {
         await expect(db.$transaction(async tx => {
-          await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '100ms'`);
-          await lockRpmEvidence(tx, t.id, t.patientId, august.start);
+          await lockRpmEvidence(tx, t.id, t.patientId, august.start, undefined, 100);
         })).rejects.toThrow();
       } finally {
         releaseFirst();

@@ -169,7 +169,7 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
         await tx.deviceEvent.create({ data: { tenantId, deviceId: id, actorUserId: request.auth.userId, type: 'config_updated', message: `Updated ${configKeys.join(', ')}` } });
       }
       await invalidateRpmSignoffsForDevice(tx, {
-        tenantId, deviceId: id, periodStart: period.start,
+        tenantId, deviceId: id, period,
         reason: 'enrolled_device_mutated', actorUserId: request.auth.userId,
         requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
       });
@@ -204,7 +204,7 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
       });
       await tx.deviceEvent.create({ data: { tenantId, deviceId: id, actorUserId: request.auth.userId, type: 'connection_test', fromStatus: existing.status, toStatus: 'online', message: 'Local readiness check passed' } });
       await invalidateRpmSignoffsForDevice(tx, {
-        tenantId, deviceId: id, periodStart: period.start,
+        tenantId, deviceId: id, period,
         reason: 'enrolled_device_mutated', actorUserId: request.auth.userId,
         requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
       });
@@ -228,7 +228,7 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
       await tx.device.update({ where: { id: existing.id }, data: { active: false, status: 'offline' } });
       await tx.deviceEvent.create({ data: { tenantId, deviceId: id, actorUserId: request.auth.userId, type: 'deactivated', fromStatus: existing.status, toStatus: 'offline', message: 'Device deactivated' } });
       await invalidateRpmSignoffsForDevice(tx, {
-        tenantId, deviceId: id, periodStart: period.start,
+        tenantId, deviceId: id, period,
         reason: 'enrolled_device_mutated', actorUserId: request.auth.userId,
         requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
       });

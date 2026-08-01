@@ -9,7 +9,7 @@ import { resolveRule, evaluateSeverity, computeRiskScore, SEVERITY_RANK, DEFAULT
 import { aiMorningBriefingService } from '../../lib/ai/services';
 import { invalidateRpmProviderSignoff, lockRpmEvidence, rpmPeriodAuditMetadata, rpmPeriodBounds } from '../../lib/connectedCare/rpmEvidence';
 import { countProviderReviewedRpmEvidencePatients } from '../../lib/connectedCare/rpmReadinessService';
-import { readingDedupeKey } from '../../lib/connectedCare/deviceAdapters';
+import { readingDedupeKey, readingIngestIdentityKey } from '../../lib/connectedCare/deviceAdapters';
 
 const uuid = z.string().uuid();
 const readRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER', 'PROVIDER');
@@ -531,7 +531,12 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
       value: body.value,
       numericValue: normalized.numericValue,
       valueSecondary: normalized.valueSecondary,
+      unit: normalized.unit,
+      source: body.source,
+      branchId,
+      deviceId: body.deviceId,
     });
+    const ingestIdentityKey = readingIngestIdentityKey({ providerKey: `staff-${body.source}`, externalId: body.clientEventId, payloadFingerprint: dedupeKey });
     const weight = body.readingType === 'weight' && body.patientId
       ? await weightBaselines(tenantId, body.patientId, capturedAt)
       : null;
@@ -546,15 +551,33 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     // one unit. A failure can no longer leave an abnormal reading silently stored
     // without its operational alert.
     const persisted = await db.$transaction(async tx => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`reading-ingest:${tenantId}:${dedupeKey}`})::bigint)`;
       if (body.patientId) {
-        await lockRpmEvidence(tx, tenantId, body.patientId, evidencePeriod.start);
+        await lockRpmEvidence(tx, tenantId, body.patientId, evidencePeriod.start, patient?.branchId);
       }
+      // Patient lifecycle -> RPM evidence -> reading identity is the canonical
+      // order shared with webhook ingestion and patient archive/handoff flows.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`reading-ingest:${tenantId}:${ingestIdentityKey}`})::bigint)`;
       const duplicate = await tx.deviceReading.findFirst({
-        where: { tenantId, dedupeKey },
-        select: { id: true },
+        where: { tenantId, ingestIdentityKey },
+        select: {
+          id: true, patientId: true, deviceId: true, branchId: true, readingType: true,
+          value: true, numericValue: true, valueSecondary: true, unit: true,
+          capturedAt: true, source: true, payloadFingerprint: true,
+        },
       });
       if (duplicate) {
+        const equivalent = duplicate.patientId === (body.patientId ?? null)
+          && duplicate.deviceId === (body.deviceId ?? null)
+          && duplicate.branchId === branchId
+          && duplicate.readingType === body.readingType
+          && duplicate.value === body.value
+          && duplicate.numericValue === normalized.numericValue
+          && duplicate.valueSecondary === normalized.valueSecondary
+          && duplicate.unit === normalized.unit
+          && duplicate.capturedAt.getTime() === capturedAt.getTime()
+          && duplicate.source === body.source
+          && (!duplicate.payloadFingerprint || duplicate.payloadFingerprint === dedupeKey);
+        if (!equivalent) throw app.httpErrors.conflict('Reading event identity was already used for a different payload');
         const duplicateAlert = await tx.readingAlert.findFirst({ where: { tenantId, readingId: duplicate.id }, select: { id: true } });
         await tx.auditEvent.create({
           data: {
@@ -577,6 +600,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
           readingType: body.readingType, value: body.value, numericValue: normalized.numericValue,
           valueSecondary: normalized.valueSecondary, unit: normalized.unit,
           capturedAt, source: body.source, validationStatus: 'valid', dedupeKey,
+          ingestIdentityKey, payloadFingerprint: dedupeKey,
         },
         select: { id: true },
       });
@@ -597,7 +621,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
       }
       if (body.patientId) {
         await invalidateRpmProviderSignoff(tx, {
-          tenantId, patientId: body.patientId, periodStart: evidencePeriod.start,
+          tenantId, patientId: body.patientId, period: evidencePeriod,
           reason: 'device_reading_evidence_mutated', actorUserId: request.auth.userId,
           requestId: request.id, ipAddress: request.ip,
           userAgent: request.headers['user-agent'], mutationResourceId: reading.id,
