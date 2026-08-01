@@ -234,7 +234,9 @@ describe('patient identity safeguards', () => {
     ]);
     expect(responses.map(response => response.statusCode).sort()).toEqual([201, 409]);
     const created = responses.find(response => response.statusCode === 201)!.json();
-    expect(created.email).toBe('maya@example.com');
+    // Preserve the entered display value; PostgreSQL-owned canonical identity
+    // keys provide case-insensitive matching and duplicate prevention.
+    expect(created.email).toBe('MAYA@EXAMPLE.COM');
     expect(await db.patient.count({ where: { tenantId: t.tenantId, externalRef: 'MRN-9001' } })).toBe(1);
     expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'patient.created', resourceId: created.id } })).toBe(1);
 
