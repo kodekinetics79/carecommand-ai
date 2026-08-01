@@ -127,6 +127,7 @@ async function createPrimaryFixture() {
   await db.tenantFeatureEntitlement.createMany({ data: [
     { tenantId, featureKey: 'ai_receptionist', enabled: true, source: 'backend_control_rehearsal' },
     { tenantId, featureKey: 'campaign_automation', enabled: true, source: 'backend_control_rehearsal' },
+    { tenantId, featureKey: 'patient_crm', enabled: true, source: 'backend_control_rehearsal' },
   ] });
   await db.schedulingPolicy.create({ data: { tenantId, selfBookEnabled: true } });
   const branch = await db.branch.create({ data: { tenantId, name: 'Synthetic Main', location: 'Synthetic Location', timezone: 'UTC', active: true } });
