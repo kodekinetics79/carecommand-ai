@@ -174,19 +174,73 @@ function toNumber(v: unknown): number | undefined {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EXTERNAL_IDENTIFIER_MAX_LENGTH = 120;
+const AMBIGUOUS_IDENTIFIER_CHARACTER = /[\p{Cc}\p{Cf}]/u;
+// NormalizedReading stores a JavaScript Date, so this RFC3339 profile accepts
+// at most millisecond precision rather than silently truncating extra digits.
+const RFC3339_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|([+-])(\d{2}):(\d{2}))$/;
 
+/**
+ * External identifiers are opaque, but their comparison form is deterministic:
+ * surrounding whitespace is removed, Unicode is canonicalized to NFC, and all
+ * Unicode control/format characters (General_Category Cc/Cf) are rejected.
+ * The 120-character bound applies to Unicode code points after normalization.
+ */
 function normalizeExternalIdentifier(value: unknown): { valid: boolean; value?: string } {
   if (value === undefined || value === null) return { valid: true };
-  const normalized = typeof value === 'string'
-    ? value.trim()
-    : typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
-  const containsControlCharacter = normalized
-    ? [...normalized].some(character => character.charCodeAt(0) <= 31 || character.charCodeAt(0) === 127)
-    : false;
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0
+      ? { valid: true, value: String(value) }
+      : { valid: false };
+  }
+  if (typeof value !== 'string' || AMBIGUOUS_IDENTIFIER_CHARACTER.test(value)) return { valid: false };
+  const normalized = value.trim().normalize('NFC');
   if (!normalized
-    || normalized.length > EXTERNAL_IDENTIFIER_MAX_LENGTH
-    || containsControlCharacter) return { valid: false };
+    || [...normalized].length > EXTERNAL_IDENTIFIER_MAX_LENGTH
+    || AMBIGUOUS_IDENTIFIER_CHARACTER.test(normalized)) return { valid: false };
   return { valid: true, value: normalized };
+}
+
+/** Parse only calendar-valid RFC3339 timestamps with an explicit zone. */
+function parseRfc3339Timestamp(value: unknown): Date | null {
+  if (typeof value !== 'string') return null;
+  const match = RFC3339_TIMESTAMP.exec(value);
+  if (!match) return null;
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, fraction = '', zone, offsetSign, offsetHourText = '0', offsetMinuteText = '0'] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  const millisecond = Number(fraction.slice(0, 3).padEnd(3, '0'));
+  const offsetHour = Number(offsetHourText);
+  const offsetMinute = Number(offsetMinuteText);
+  if (year === 0 || month < 1 || month > 12 || day < 1 || day > 31
+    || hour > 23 || minute > 59 || second > 59
+    || offsetHour > 23 || offsetMinute > 59) return null;
+
+  // setUTCFullYear avoids Date.UTC's special handling of years 00-99. Validate
+  // the local calendar tuple before applying the numeric offset so rollover
+  // dates such as February 30 can never be normalized into a different day.
+  const local = new Date(0);
+  local.setUTCHours(0, 0, 0, 0);
+  local.setUTCFullYear(year, month - 1, day);
+  local.setUTCHours(hour, minute, second, millisecond);
+  if (local.getUTCFullYear() !== year || local.getUTCMonth() !== month - 1 || local.getUTCDate() !== day
+    || local.getUTCHours() !== hour || local.getUTCMinutes() !== minute || local.getUTCSeconds() !== second
+    || local.getUTCMilliseconds() !== millisecond) return null;
+
+  const signedOffsetMinutes = zone === 'Z'
+    ? 0
+    : (offsetSign === '+' ? 1 : -1) * ((offsetHour * 60) + offsetMinute);
+  const capturedAt = new Date(local.getTime() - (signedOffsetMinutes * 60_000));
+  if (!Number.isFinite(capturedAt.getTime())) return null;
+  const roundTrip = new Date(capturedAt.getTime() + (signedOffsetMinutes * 60_000));
+  return roundTrip.getUTCFullYear() === year && roundTrip.getUTCMonth() === month - 1 && roundTrip.getUTCDate() === day
+    && roundTrip.getUTCHours() === hour && roundTrip.getUTCMinutes() === minute && roundTrip.getUTCSeconds() === second
+    && roundTrip.getUTCMilliseconds() === millisecond
+    ? capturedAt
+    : null;
 }
 
 interface RawItem {
@@ -268,14 +322,8 @@ export function normalizeWebhook(providerKey: string, body: unknown): WebhookPar
       fail(itemIndex, 'missing_captured_at');
       continue;
     }
-    if (typeof capturedValue !== 'string'
-      && typeof capturedValue !== 'number'
-      && !(capturedValue instanceof Date)) {
-      fail(itemIndex, 'invalid_captured_at');
-      continue;
-    }
-    const capturedAt = capturedValue instanceof Date ? new Date(capturedValue.getTime()) : new Date(capturedValue);
-    if (!Number.isFinite(capturedAt.getTime())) {
+    const capturedAt = parseRfc3339Timestamp(capturedValue);
+    if (!capturedAt) {
       fail(itemIndex, 'invalid_captured_at');
       continue;
     }

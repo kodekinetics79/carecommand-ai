@@ -591,6 +591,43 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(1);
   });
 
+  it('durably rejects ambiguous identifiers and non-RFC3339 or rollover timestamps without retaining input values', async () => {
+    const t = await makeTenant('enterprise');
+    const secret = `whsec-${randomUUID()}`;
+    const externalRef = `strict-boundary-${randomUUID()}`;
+    const ambiguousRef = `patient\u200Dsecret-${randomUUID()}`;
+    const url = `/v1/connected-care/${t.id}/providers/withings/webhook`;
+    await configureDeviceProviderSecret(t.id, 'withings', secret);
+    await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(tok(t.id, t.adminUserId)), payload: { patientId: t.patientId, providerKey: 'withings', externalRef } });
+    const signed = signWebhook(secret, { readings: [
+      { patientExternalRef: externalRef, readingType: 'glucose', value: '120', numericValue: 120, unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00Z' },
+      { patientExternalRef: externalRef, readingType: 'glucose', value: '121', numericValue: 121, unit: 'mg/dL', capturedAt: '2026-07-20T10:01:00' },
+      { patientExternalRef: externalRef, readingType: 'glucose', value: '122', numericValue: 122, unit: 'mg/dL', capturedAt: '2026-02-30T10:02:00Z' },
+      { patientExternalRef: ambiguousRef, readingType: 'glucose', value: '123', numericValue: 123, unit: 'mg/dL', capturedAt: '2026-07-20T10:03:00Z' },
+      { patientExternalRef: `patient\u0085secret-${randomUUID()}`, readingType: 'glucose', value: '124', numericValue: 124, unit: 'mg/dL', capturedAt: '2026-07-20T10:04:00Z' },
+    ] });
+    const response = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': signed.sig }, payload: signed.raw });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      received: 5, valid: 1, invalid: 4, ingested: 0, alertsCreated: 0,
+      rejected: true, errorCode: 'reading_normalization_failed',
+      failures: [
+        { itemIndex: 1, code: 'invalid_captured_at' },
+        { itemIndex: 2, code: 'invalid_captured_at' },
+        { itemIndex: 3, code: 'invalid_external_identifier' },
+        { itemIndex: 4, code: 'invalid_external_identifier' },
+      ],
+    });
+    expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(0);
+    const receipt = await db.deviceProviderSyncLog.findFirstOrThrow({ where: { tenantId: t.id, status: 'rejected' }, orderBy: { createdAt: 'desc' } });
+    expect(receipt.payload).toMatchObject({
+      receivedCount: 5, validCount: 1, invalidCount: 4,
+      errorCode: 'reading_normalization_failed',
+    });
+    expect(JSON.stringify(receipt.payload)).not.toContain(externalRef);
+    expect(JSON.stringify(receipt.payload)).not.toContain(ambiguousRef);
+  });
+
   it('excludes staff manual/import readings from device-day evidence and deduplicates retries', async () => {
     const t = await makeTenant('enterprise');
     const admin = auth(tok(t.id, t.adminUserId));

@@ -108,6 +108,48 @@ describe('device reading normalization', () => {
       { itemIndex: 3, code: 'invalid_external_identifier' },
     ]);
   });
+  it('accepts only calendar-valid RFC3339 timestamps with an explicit zone', () => {
+    const result = normalizeWebhook('terra', { readings: [
+      { type: 'glucose', value: '110', capturedAt: '2026-07-20T10:00:00' },
+      { type: 'glucose', value: '110', capturedAt: '2026-02-30T10:00:00Z' },
+      { type: 'glucose', value: '110', capturedAt: '2026-07-20 10:00:00Z' },
+      { type: 'glucose', value: '110', capturedAt: 1_785_147_200_000 },
+      { type: 'glucose', value: '110', capturedAt: '2026-07-20T10:00:00.123456Z' },
+      { type: 'glucose', value: '110', capturedAt: '2026-07-20T10:00:00.123Z' },
+      { type: 'glucose', value: '110', capturedAt: '2026-07-20T10:00:00.125-04:30' },
+    ] });
+    expect(result.failures).toEqual([
+      { itemIndex: 0, code: 'invalid_captured_at' },
+      { itemIndex: 1, code: 'invalid_captured_at' },
+      { itemIndex: 2, code: 'invalid_captured_at' },
+      { itemIndex: 3, code: 'invalid_captured_at' },
+      { itemIndex: 4, code: 'invalid_captured_at' },
+    ]);
+    expect(result.readings.map(reading => reading.capturedAt.toISOString())).toEqual([
+      '2026-07-20T10:00:00.123Z',
+      '2026-07-20T14:30:00.125Z',
+    ]);
+  });
+  it('NFC-normalizes bounded opaque identifiers and rejects Unicode Cc/Cf ambiguity', () => {
+    const decomposed = 'Cafe\u0301';
+    const postNormalizationBounded = 'e\u0301'.repeat(120);
+    const result = normalizeWebhook('terra', { readings: [
+      { patientExternalRef: decomposed, externalId: postNormalizationBounded, type: 'glucose', value: '110', capturedAt: '2026-07-20T10:00:00Z' },
+      { patientExternalRef: 'external\u0000ref', type: 'glucose', value: '110', capturedAt: '2026-07-20T10:00:00Z' },
+      { patientExternalRef: 'external\u0085ref', type: 'glucose', value: '110', capturedAt: '2026-07-20T10:00:00Z' },
+      { patientExternalRef: 'external\u200Dref', type: 'glucose', value: '110', capturedAt: '2026-07-20T10:00:00Z' },
+    ] });
+    expect(result.readings).toHaveLength(1);
+    expect(result.readings[0]).toMatchObject({
+      patientExternalRef: 'Café',
+      externalId: 'é'.repeat(120),
+    });
+    expect(result.failures).toEqual([
+      { itemIndex: 1, code: 'invalid_external_identifier' },
+      { itemIndex: 2, code: 'invalid_external_identifier' },
+      { itemIndex: 3, code: 'invalid_external_identifier' },
+    ]);
+  });
   it('accepts a single reading object', () => {
     const { readings } = normalizeWebhook('manual', { type: 'heart_rate', value: 72, capturedAt: '2026-07-20T10:00:00.000Z' });
     expect(readings).toHaveLength(1);
