@@ -25,6 +25,8 @@ const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { claimPaymentLink, persistProviderOutcome, finalizePaymentLink } = await import('../modules/payments/checkout');
 const { runInTenantContext } = await import('../lib/tenantContext');
+const { processAppointmentPaymentAuthorityIntents } = await import('../lib/paymentAuthority');
+const { env } = await import('../config/env');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
@@ -118,6 +120,66 @@ afterAll(async () => {
 });
 
 describe('money path — Stripe webhook is signature-verified and idempotent', () => {
+  it('deactivates a Stripe Payment Link truthfully and marks the durable intent complete only after provider success', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Provider', lastName: 'Deactivation' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Provider deactivation',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CANCELED', channel: 'EMAIL',
+    } });
+    const pr = await makePaymentRequest(t.id, t.branchId, { patientId: patient.id, appointmentId: appointment.id, status: 'cancelled', providerReference: `plink_${randomUUID()}`, paymentUrl: null, publicToken: null });
+    const intent = await db.paymentAuthorityIntent.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id, paymentRequestId: pr.id,
+      operation: 'deactivate', provider: 'stripe', providerReference: pr.providerReference, status: 'pending',
+    } });
+    const priorSecret = env.STRIPE_SECRET_KEY;
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: pr.providerReference, active: false }) });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_synthetic_provider_deactivation' });
+      await processAppointmentPaymentAuthorityIntents(t.id, appointment.id);
+    } finally {
+      Object.assign(env, { STRIPE_SECRET_KEY: priorSecret });
+      vi.unstubAllGlobals();
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`https://api.stripe.com/v1/payment_links/${pr.providerReference}`);
+    expect(init.method).toBe('POST');
+    expect(String(init.body)).toBe('active=false');
+    expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { id: intent.id } })).toMatchObject({ status: 'completed', attemptCount: 1, lastErrorCode: null });
+  });
+
+  it('does not claim remote revocation on an unconfirmed Stripe 2xx and safely retries the durable intent', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Provider', lastName: 'Unconfirmed' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Provider confirmation',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CANCELED', channel: 'EMAIL',
+    } });
+    const pr = await makePaymentRequest(t.id, t.branchId, { patientId: patient.id, appointmentId: appointment.id, status: 'cancelled', providerReference: `plink_${randomUUID()}`, paymentUrl: null, publicToken: null });
+    const intent = await db.paymentAuthorityIntent.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id, paymentRequestId: pr.id,
+      operation: 'deactivate', provider: 'stripe', providerReference: pr.providerReference, status: 'pending',
+    } });
+    const priorSecret = env.STRIPE_SECRET_KEY;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ id: pr.providerReference, active: true }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ id: pr.providerReference, active: false }) });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_synthetic_provider_deactivation' });
+      await processAppointmentPaymentAuthorityIntents(t.id, appointment.id);
+      expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { id: intent.id } })).toMatchObject({ status: 'failed', attemptCount: 1, lastErrorCode: 'stripe_deactivation_unconfirmed' });
+      await processAppointmentPaymentAuthorityIntents(t.id, appointment.id);
+    } finally {
+      Object.assign(env, { STRIPE_SECRET_KEY: priorSecret });
+      vi.unstubAllGlobals();
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { id: intent.id } })).toMatchObject({ status: 'completed', attemptCount: 2, lastErrorCode: null });
+  });
+
   it('rejects a webhook with an invalid signature (400)', async () => {
     const t = await makeTenant();
     const pr = await makePaymentRequest(t.id, t.branchId);
@@ -152,6 +214,40 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect(replay.json().duplicate).toBe(true);
     txns = await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'succeeded' } });
     expect(txns).toBe(1); // still exactly one — no double charge recorded
+  });
+
+  it('quarantines settlement after local checkout revocation without applying it to AR or the deposit', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Late', lastName: 'Settlement', outstandingBalance: 100 } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Cancelled visit',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CANCELED', channel: 'EMAIL',
+    } });
+    const pr = await makePaymentRequest(t.id, t.branchId, { patientId: patient.id, appointmentId: appointment.id, status: 'cancelled', paymentUrl: null, publicToken: null });
+    const deposit = await db.depositRequirement.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id, paymentRequestId: pr.id,
+      status: 'cancelled', requiredAmount: 50, collectedAmount: 0, reason: 'Appointment deposit', mode: 'live',
+    } });
+    await db.paymentAuthorityIntent.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id, paymentRequestId: pr.id,
+      operation: 'deactivate', provider: 'stripe', providerReference: pr.providerReference, status: 'completed', completedAt: new Date(),
+    } });
+    const eventId = `evt_${randomUUID()}`;
+    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000 } } });
+
+    const response = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ reconciliationRequired: true, settlementApplied: false });
+    expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('reconciliation_required_paid');
+    expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'quarantined' } })).toBe(1);
+    expect((await db.depositRequirement.findUniqueOrThrow({ where: { id: deposit.id } })).status).toBe('cancelled');
+    expect(Number((await db.patient.findUniqueOrThrow({ where: { id: patient.id } })).outstandingBalance)).toBe(100);
+    expect(await db.paymentAuthorityIntent.findUnique({ where: { paymentRequestId_operation: { paymentRequestId: pr.id, operation: 'reconcile_late_settlement' } } })).toMatchObject({ status: 'quarantined' });
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, resourceId: pr.id, action: 'payment.late_settlement.quarantined' } })).toBe(1);
+
+    const replay = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    expect(replay.json().duplicate).toBe(true);
+    expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'quarantined' } })).toBe(1);
   });
 
   it('acknowledges a durably committed success when optional workflow fan-out fails', async () => {

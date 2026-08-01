@@ -112,6 +112,7 @@ describe('portal self-service — patient cancels/reschedules only their own app
     expect(Number(refreshed.requiredAmount)).toBe(45);
     expect(refreshed.dueAt?.toISOString()).toBe(new Date(at('11:00').getTime() - 24 * 3_600_000).toISOString());
     expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: payment.id } })).toMatchObject({ status: 'cancelled', paymentUrl: null, publicToken: null });
+    expect(await db.paymentAuthorityIntent.findUnique({ where: { paymentRequestId_operation: { paymentRequestId: payment.id, operation: 'deactivate' } } })).toMatchObject({ status: 'completed', provider: 'mock' });
   });
 
   it('fails closed without moving an appointment when a collected deposit needs manual review', async () => {
@@ -177,6 +178,28 @@ describe('portal self-service — patient cancels/reschedules only their own app
     const again = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/cancel`, headers: phdr(t), payload: {} });
     expect(again.statusCode).toBe(200);
     expect(again.json().deduped).toBe(true);
+  });
+
+  it('atomically revokes a cancellation checkout and creates one durable idempotent provider intent', async () => {
+    const t = await makeTenant();
+    const appt = await makeAppt(t, t.patientId, at('09:00'));
+    const payment = await db.paymentRequest.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId, appointmentId: appt.id,
+      amount: 45, currency: 'USD', status: 'link_sent', reason: 'Deposit', mode: 'mock',
+      providerReference: `mock_${randomUUID()}`, paymentUrl: 'https://checkout.example.test/active', publicToken: randomUUID(),
+    } });
+    await db.depositRequirement.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId, appointmentId: appt.id,
+      paymentRequestId: payment.id, status: 'requested', requiredAmount: 45, collectedAmount: 0, reason: 'Deposit', mode: 'mock',
+    } });
+
+    const first = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/cancel`, headers: phdr(t), payload: {} });
+    const retry = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/cancel`, headers: phdr(t), payload: {} });
+    expect(first.statusCode).toBe(200);
+    expect(retry.json().deduped).toBe(true);
+    expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: payment.id } })).toMatchObject({ status: 'cancelled', paymentUrl: null, publicToken: null });
+    expect(await db.paymentAuthorityIntent.count({ where: { paymentRequestId: payment.id, operation: 'deactivate' } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, resourceId: payment.id, action: 'payment.authority.revoked' } })).toBe(1);
   });
 
   it('cannot cancel ANOTHER patient\'s appointment (404, never touched)', async () => {

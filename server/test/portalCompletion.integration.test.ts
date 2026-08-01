@@ -74,6 +74,12 @@ describe('patient portal completion boundaries', () => {
       effectiveFrom: '2026-01-01T00:00:00.000Z', effectiveTo: '2027-01-01T00:00:00.000Z',
     } });
     expect(secondary.statusCode).toBe(201);
+    const secondaryRetry = await app.inject({ method: 'POST', url: '/v1/portal/insurance', headers: f.headers, payload: {
+      operation: 'add_secondary', planName: 'Secondary Plan', memberId: 'SECONDARY-100', coverageOrder: 2,
+      effectiveFrom: '2026-01-01T00:00:00.000Z', effectiveTo: '2027-01-01T00:00:00.000Z',
+    } });
+    expect(secondaryRetry.statusCode).toBe(200);
+    expect(secondaryRetry.json()).toMatchObject({ id: secondary.json().id, deduped: true });
 
     const overlap = await app.inject({ method: 'POST', url: '/v1/portal/insurance', headers: f.headers, payload: {
       operation: 'add_secondary', planName: 'Overlap Plan', memberId: 'OVERLAP-100', coverageOrder: 2,
@@ -95,8 +101,16 @@ describe('patient portal completion boundaries', () => {
     expect(await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: primaryId } })).toMatchObject({ memberId: 'PRIMARY-200', payerReference: null, verificationStatus: 'pending' });
 
     const stale = await app.inject({ method: 'POST', url: '/v1/portal/insurance', headers: f.headers, payload: replacementPayload });
-    expect(stale.statusCode).toBe(409);
-    expect(stale.json().error).toBe('insurance_conflict');
+    expect(stale.statusCode).toBe(200);
+    expect(stale.json()).toMatchObject({ id: primaryId, deduped: true });
+
+    const afterReplacement = await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: primaryId } });
+    const preserveEffectiveFrom = await app.inject({ method: 'POST', url: '/v1/portal/insurance', headers: f.headers, payload: {
+      operation: 'replace', replacePolicyId: primaryId, expectedUpdatedAt: afterReplacement.updatedAt.toISOString(),
+      planName: 'Replacement Primary Plus', memberId: 'PRIMARY-201', coverageOrder: 1,
+    } });
+    expect(preserveEffectiveFrom.statusCode).toBe(200);
+    expect((await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: primaryId } })).effectiveFrom.toISOString()).toBe('2026-01-01T00:00:00.000Z');
 
     const current = await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: primaryId } });
     const conflictingPatch = await app.inject({ method: 'PATCH', url: `/v1/portal/insurance/${primaryId}`, headers: f.headers, payload: {

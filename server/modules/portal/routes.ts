@@ -5,7 +5,8 @@ import { db } from '../../lib/db';
 import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
 import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore, SECTION_TYPES, IntakeSectionValidationError } from '../../lib/intake';
 import { computeProviderSlots, findSlotConflict, formatClinicInstant, getLockedSchedulingPolicy, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
-import { cancelAppointmentWithFinancialFence, evaluateDepositForAppointment, synchronizeDepositForAppointmentTx, toAmount } from '../../lib/deposits';
+import { handleAppointmentCancellationDepositTx, synchronizeDepositForAppointmentTx, toAmount } from '../../lib/deposits';
+import { processAppointmentPaymentAuthorityIntents, revokeAppointmentPaymentAuthorityTx } from '../../lib/paymentAuthority';
 import { canonicalDncDestination, recordActiveDncRequestTx } from '../../lib/receptionist/dncFence';
 import { lockActivePatient, acquirePatientLifecycleLock, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
@@ -395,24 +396,37 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       return reply.code(422).send({ error: 'too_late_to_cancel', message: `Cancellations require at least ${policy.minNoticeHours} hours notice. Please contact the clinic to cancel.` });
     }
 
+    let deposit;
     try {
-      const deposit = await cancelAppointmentWithFinancialFence(tenantId, id, {
-        patientId,
-        expectedAppointmentStatuses: [...PATIENT_MUTABLE_STATUSES],
-        auditAction: 'appointment.cancelled',
-        reason: body.reason ?? null,
-        requestId: request.id,
-        source: 'patient_portal',
-        sourceModule: 'portal',
-        finalize: tx => portalAudit(tenantId, 'portal.appointment.cancelled', id, request, {
-          reason: body.reason ?? null,
-        }, { critical: true, tx }),
+      deposit = await db.$transaction(async tx => {
+        if (!await lockActivePatient(tx, { tenantId, patientId, branchId: appt.branchId })) return { inactive: true } as const;
+        const currentPolicy = await getLockedSchedulingPolicy(tenantId, tx);
+        const current = await tx.appointment.findFirst({ where: { id, tenantId, patientId, deletedAt: null }, select: { status: true, startsAt: true } });
+        if (!current) return { changed: true } as const;
+        if (current.status === 'CANCELED') return { deduped: true, needsManualRefund: false } as const;
+        if (!PATIENT_MUTABLE_STATUSES.includes(current.status as (typeof PATIENT_MUTABLE_STATUSES)[number])) return { changed: true } as const;
+        if (currentPolicy.minNoticeHours > 0 && Date.now() > current.startsAt.getTime() - currentPolicy.minNoticeHours * 3600_000) return { tooLate: true } as const;
+        const changed = await tx.appointment.updateMany({
+          where: { id, tenantId, patientId, status: current.status, deletedAt: null },
+          data: { status: 'CANCELED' },
+        });
+        if (changed.count !== 1) return { changed: true } as const;
+        const cancellation = await handleAppointmentCancellationDepositTx(tx, tenantId, id, null, request.id);
+        const needsManualRefund = cancellation.needsManualRefund;
+        await portalAudit(tenantId, 'portal.appointment.cancelled', id, request, { reason: body.reason ?? null, needsManualRefund }, { critical: true, tx });
+        return { needsManualRefund, revokedPaymentAuthorities: cancellation.revokedPaymentAuthorities } as const;
       });
-      return { id, status: 'CANCELED', deposit: { needsManualRefund: deposit.needsManualRefund, needsProviderReconciliation: deposit.needsProviderReconciliation } };
     } catch (error) {
-      if ((error as Error).message === 'appointment_changed_concurrently') return reply.code(409).send({ error: 'not_cancellable', message: 'This appointment changed while you were viewing it. Refresh and contact the clinic if needed.' });
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
       throw error;
     }
+    if ('inactive' in deposit) return reply.code(401).send({ error: 'portal_unauthorized' });
+    if ('tooLate' in deposit) return reply.code(422).send({ error: 'too_late_to_cancel', message: `Cancellations require at least ${policy.minNoticeHours} hours notice. Please contact the clinic to cancel.` });
+    if ('changed' in deposit) return reply.code(409).send({ error: 'not_cancellable', message: 'This appointment changed while you were viewing it. Refresh and contact the clinic if needed.' });
+    if ('deduped' in deposit) return { id, status: 'CANCELED', deduped: true };
+    await processAppointmentPaymentAuthorityIntents(tenantId, id);
+    return { id, status: 'CANCELED', deposit: { needsManualRefund: deposit.needsManualRefund } };
   });
 
   app.post('/appointments/:id/reschedule', async (request, reply) => {
@@ -543,6 +557,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         });
         if (changed.count !== 1) return { conflict: 'already_booked' as const };
         const appointment = await tx.appointment.findUniqueOrThrow({ where: { id } });
+        await revokeAppointmentPaymentAuthorityTx(tx, { tenantId, appointmentId: id, actorUserId: null, requestId: request.id, reason: 'appointment_rescheduled' });
         const deposit = await synchronizeDepositForAppointmentTx(tx, tenantId, id, { actorUserId: null });
         if (deposit.manualReviewRequired) throw new Error('reschedule_deposit_manual_review_race');
         await portalAudit(tenantId, 'portal.appointment.rescheduled', id, request, { startsAt: startsAt.toISOString(), branchTimezone }, { critical: true, tx });
@@ -569,6 +584,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         message: 'This appointment has a collected deposit. The clinic must review deposit handling before the appointment can be moved; the appointment was not changed.',
       });
     }
+    await processAppointmentPaymentAuthorityIntents(tenantId, id);
     return { ...safeAppt({ ...result.appointment, branch: result.branch }), deposit: result.deposit };
   });
 
@@ -700,8 +716,11 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.post('/insurance', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
     const body = insuranceMutationSchema.parse(request.body);
-    const submittedEffectiveFrom = body.effectiveFrom ?? new Date();
-    if (body.effectiveTo && body.effectiveTo <= submittedEffectiveFrom) {
+    if (body.operation && body.operation !== 'replace' && !body.effectiveFrom) {
+      return reply.code(400).send({ error: 'effective_start_required', message: 'Coverage start is required so retries can identify the same insurance operation.' });
+    }
+    const submittedEffectiveFrom = body.effectiveFrom ?? (body.operation === 'replace' ? null : new Date());
+    if (body.effectiveTo && submittedEffectiveFrom && body.effectiveTo <= submittedEffectiveFrom) {
       return reply.code(400).send({ error: 'invalid_effective_range', message: 'Coverage end must be later than coverage start.' });
     }
     if (body.operation === 'add_secondary' && body.coverageOrder < 2) {
@@ -723,9 +742,13 @@ export const portalRoutes: FastifyPluginAsync = async app => {
           && (policy.groupNumber ?? null) === (body.groupNumber ?? null)
           && (policy.subscriberName ?? null) === (body.subscriberName ?? null)
           && policy.coverageOrder === body.coverageOrder
-          && (body.effectiveFrom === undefined || policy.effectiveFrom.getTime() === body.effectiveFrom.getTime())
-          && (body.effectiveTo === undefined || (policy.effectiveTo?.getTime() ?? null) === (body.effectiveTo?.getTime() ?? null)));
-        if (exactRetry && body.operation === undefined) {
+          && (body.operation === undefined
+            ? (body.effectiveFrom === undefined || policy.effectiveFrom.getTime() === body.effectiveFrom.getTime())
+              && (body.effectiveTo === undefined || (policy.effectiveTo?.getTime() ?? null) === (body.effectiveTo?.getTime() ?? null))
+            : submittedEffectiveFrom !== null
+              && policy.effectiveFrom.getTime() === submittedEffectiveFrom.getTime()
+              && (policy.effectiveTo?.getTime() ?? null) === (body.effectiveTo?.getTime() ?? null)));
+        if (exactRetry && body.operation !== 'replace') {
           return { id: exactRetry.id, deduped: true, operation: 'retry' as const };
         }
 
@@ -737,13 +760,26 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         if (operation === 'replace') {
           const current = activePolicies.find(policy => policy.id === body.replacePolicyId);
           if (!current) return { missing: true } as const;
+          const replacementEffectiveFrom = body.effectiveFrom ?? current.effectiveFrom;
+          const replacementEffectiveTo = body.effectiveTo === undefined ? current.effectiveTo : body.effectiveTo;
+          if (replacementEffectiveTo && replacementEffectiveTo <= replacementEffectiveFrom) return { invalidRange: true } as const;
+          const replacementAlreadyApplied = current.planName === body.planName
+            && current.memberId === body.memberId
+            && (current.groupNumber ?? null) === (body.groupNumber === undefined ? current.groupNumber : body.groupNumber)
+            && (current.subscriberName ?? null) === (body.subscriberName === undefined ? current.subscriberName : body.subscriberName)
+            && current.coverageOrder === body.coverageOrder
+            && current.effectiveFrom.getTime() === replacementEffectiveFrom.getTime()
+            && (current.effectiveTo?.getTime() ?? null) === (replacementEffectiveTo?.getTime() ?? null)
+            && current.payerReference === null
+            && current.verificationStatus === 'pending';
+          if (replacementAlreadyApplied) return { id: current.id, deduped: true, operation } as const;
           if (current.updatedAt.getTime() !== body.expectedUpdatedAt!.getTime()) return { stale: true } as const;
           const updated = await tx.patientInsurancePolicy.updateMany({
             where: { id: current.id, tenantId, patientId, active: true, updatedAt: current.updatedAt },
             data: {
               planName: body.planName, memberId: body.memberId, groupNumber: body.groupNumber,
               subscriberName: body.subscriberName, payerReference: null,
-              coverageOrder: body.coverageOrder, effectiveFrom: submittedEffectiveFrom, effectiveTo: body.effectiveTo,
+              coverageOrder: body.coverageOrder, effectiveFrom: replacementEffectiveFrom, effectiveTo: replacementEffectiveTo,
               verificationStatus: 'pending', verifiedAt: null,
             },
           });
@@ -757,7 +793,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         const created = await tx.patientInsurancePolicy.create({ data: {
           tenantId, branchId: patient.branchId, patientId, planName: body.planName, memberId: body.memberId,
           groupNumber: body.groupNumber, subscriberName: body.subscriberName, payerReference: null,
-          coverageOrder: body.coverageOrder, effectiveFrom: submittedEffectiveFrom, effectiveTo: body.effectiveTo,
+          coverageOrder: body.coverageOrder, effectiveFrom: submittedEffectiveFrom!, effectiveTo: body.effectiveTo,
           verificationStatus: 'pending', active: true,
         } });
         await portalAudit(tenantId, 'portal.insurance.added', created.id, request, { operation, coverageOrder: body.coverageOrder }, { critical: true, tx });
@@ -775,6 +811,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     if ('primaryExists' in result) return reply.code(409).send({ error: 'primary_exists', message: 'Primary coverage already exists. Choose replacement or add secondary coverage.' });
     if ('missing' in result) return reply.code(404).send({ error: 'not_found' });
     if ('stale' in result) return reply.code(409).send({ error: 'insurance_conflict', message: 'This policy changed. Refresh before replacing it.' });
+    if ('invalidRange' in result) return reply.code(400).send({ error: 'invalid_effective_range', message: 'Coverage end must be later than coverage start.' });
     return reply.code(result.deduped || result.operation === 'replace' ? 200 : 201).send({ id: result.id, status: 'pending_review', deduped: result.deduped });
   });
   app.patch('/insurance/:policyId', async (request, reply) => {

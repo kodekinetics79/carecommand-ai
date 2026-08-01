@@ -5,7 +5,8 @@ import { audit } from '../../lib/audit';
 import { cursorPage, paginationSchema } from '../../lib/pagination';
 import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
-import { evaluateDepositForAppointment, getAppointmentPaymentSummaries, handleAppointmentCancellationDeposit } from '../../lib/deposits';
+import { evaluateDepositForAppointment, getAppointmentPaymentSummaries, handleAppointmentCancellationDepositTx, synchronizeDepositForAppointmentTx, type DepositEvalResult } from '../../lib/deposits';
+import { processAppointmentPaymentAuthorityIntents, revokeAppointmentPaymentAuthorityTx } from '../../lib/paymentAuthority';
 import { recordWorkflowEvent } from '../../lib/intelligence';
 import { clinicLocalDateRange, findSlotConflict, formatClinicInstant, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, validateIanaTimezone } from '../../lib/scheduling';
 import { runWithTenantContext } from '../../lib/tenantContext';
@@ -253,20 +254,19 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
       throw app.httpErrors.conflict(`An appointment in ${appointment.status} status cannot be cancelled`);
     }
 
-    let depositOutcome;
-    try {
-      // Appointment, unpaid deposit, and local checkout revocation are one
-      // transaction. External processor sessions are never claimed cancelled;
-      // they are placed in an explicit reconciliation queue.
-      depositOutcome = await handleAppointmentCancellationDeposit(request.auth.tenantId, id, request.auth.userId, appointment.status, {
-        requestId: request.id,
-        userAgent: request.headers['user-agent'],
-        reason: reason.reason ?? null,
+    const depositOutcome = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const changed = await tx.appointment.updateMany({
+        where: { id, tenantId: request.auth.tenantId, status: appointment.status, deletedAt: null },
+        data: { status: 'CANCELED' },
       });
-    } catch (error) {
-      if ((error as Error).message === 'appointment_changed_concurrently') throw app.httpErrors.conflict('Appointment changed concurrently; refresh and retry');
-      throw error;
-    }
+      if (changed.count !== 1) throw app.httpErrors.conflict('Appointment changed concurrently; refresh and retry');
+      // Appointment state, local checkout revocation, provider outbox intent,
+      // and deposit disposition are one transaction.
+      return handleAppointmentCancellationDepositTx(tx, request.auth.tenantId, id, request.auth.userId, request.id);
+    });
+    await processAppointmentPaymentAuthorityIntents(request.auth.tenantId, id);
+    await audit(request, { action: 'appointment.cancelled', resource: 'appointment', resourceId: id, metadata: { reason: reason.reason ?? null, needsManualRefund: depositOutcome.needsManualRefund } });
+    await recordWorkflowEvent(request.auth.tenantId, { eventType: 'appointment.cancelled', entityType: 'appointment', entityId: id, sourceModule: 'appointments', payload: { needsManualRefund: depositOutcome.needsManualRefund } });
     const summaries = await getAppointmentPaymentSummaries(request.auth.tenantId, [id]);
     return { id, status: 'CANCELED', deposit: depositOutcome, payment: summaries.get(id) ?? null };
   });
@@ -284,6 +284,7 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
       updated: Awaited<ReturnType<typeof db.appointment.update>>;
       startsAt: Date;
       branchTimezone: string;
+      depositEvaluation: DepositEvalResult;
     } | { conflict: Awaited<ReturnType<typeof findSlotConflict>> };
     try {
       result = await runWithTenantContext(request.auth.tenantId, async tx => {
@@ -329,21 +330,17 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
         });
         if (changed.count !== 1) throw app.httpErrors.conflict('Appointment changed concurrently; refresh and retry');
         const updated = await tx.appointment.findUniqueOrThrow({ where: { id } });
-        return { updated, startsAt, branchTimezone } as const;
+        await revokeAppointmentPaymentAuthorityTx(tx, { tenantId: request.auth.tenantId, appointmentId: id, actorUserId: request.auth.userId, requestId: request.id, reason: 'appointment_rescheduled' });
+        const depositEvaluation = await synchronizeDepositForAppointmentTx(tx, request.auth.tenantId, id, { actorUserId: request.auth.userId });
+        return { updated, startsAt, branchTimezone, depositEvaluation } as const;
       });
     } catch (error) {
       if (isDoubleBookConflictError(error)) throw app.httpErrors.conflict('Provider is already booked for this time');
       throw error;
     }
     if ('conflict' in result) return reply.code(409).send({ error: result.conflict, message: `Slot unavailable: ${result.conflict}` });
-    const { updated, startsAt, branchTimezone } = result;
-    // Idempotent: an existing requirement is preserved (never duplicated).
-    let depositEvaluation = null;
-    try {
-      depositEvaluation = await evaluateDepositForAppointment(request.auth.tenantId, id, { actorUserId: request.auth.userId });
-    } catch (error) {
-      request.log.error({ err: error }, 'Deposit re-evaluation on reschedule failed');
-    }
+    const { updated, startsAt, branchTimezone, depositEvaluation } = result;
+    await processAppointmentPaymentAuthorityIntents(request.auth.tenantId, id);
     await audit(request, { action: 'appointment.rescheduled', resource: 'appointment', resourceId: id, metadata: { startsAt: startsAt.toISOString(), branchTimezone } });
     await recordWorkflowEvent(request.auth.tenantId, { eventType: 'appointment.rescheduled', entityType: 'appointment', entityId: id, sourceModule: 'appointments', payload: { startsAt: startsAt.toISOString(), branchTimezone } });
 

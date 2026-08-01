@@ -16,6 +16,7 @@ import { Prisma } from '../generated/prisma/client';
 import { ELIGIBILITY_DECISION_VALIDITY_DAYS, eligibilityDecisionMetadata, isConfirmedActiveCoverage, isSupportedEligibilityServiceType, isValidNpi } from '../lib/insuranceValidation';
 import { maskedMemberIdentifier, redactMemberEquivalentReference } from '../lib/insurancePrivacy';
 import { formatClinicInstant } from '../lib/scheduling';
+import { recordLateSettlementReconciliationTx } from '../lib/paymentAuthority';
 export { isValidNpi } from '../lib/insuranceValidation';
 
 // --- Idempotency -----------------------------------------------------------
@@ -4420,6 +4421,54 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return 'post_cancel_settlement' as const;
         }
+        const revokedAuthority = await tx.paymentAuthorityIntent.findUnique({
+          where: { paymentRequestId_operation: { paymentRequestId: paymentRequest.id, operation: 'deactivate' } },
+          select: { id: true },
+        });
+        if (revokedAuthority && ['cancelled', 'expired', 'reconciliation_required_paid'].includes(locked.paymentStatus ?? '')) {
+          const existingQuarantine = await tx.paymentTransaction.findFirst({
+            where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: 'quarantined' },
+            select: { id: true },
+          });
+          if (!existingQuarantine) {
+            await tx.paymentTransaction.create({
+              data: {
+                tenantId: paymentRequest.tenantId,
+                branchId: paymentRequest.branchId,
+                patientId: paymentRequest.patientId ?? undefined,
+                appointmentId: paymentRequest.appointmentId ?? undefined,
+                paymentRequestId: paymentRequest.id,
+                amount: settledAmount,
+                currency: paymentRequest.currency,
+                status: 'quarantined',
+                mode: paymentRequest.mode,
+                providerReference: typeof object.id === 'string' ? object.id : paymentRequest.providerReference ?? undefined,
+                receivedAt: new Date(),
+                rawResponse: { eventId: event.id, type: event.type, source: 'stripe-webhook', settledAmount, reason: 'settled_after_local_authority_revocation' },
+              },
+            });
+          }
+          await tx.paymentRequest.update({ where: { id: paymentRequest.id }, data: { status: 'reconciliation_required_paid', paymentUrl: null, publicToken: null } });
+          await recordLateSettlementReconciliationTx(tx, {
+            tenantId: paymentRequest.tenantId,
+            branchId: paymentRequest.branchId,
+            patientId: paymentRequest.patientId,
+            appointmentId: paymentRequest.appointmentId,
+            paymentRequestId: paymentRequest.id,
+            providerReference: typeof object.id === 'string' ? object.id : paymentRequest.providerReference,
+          });
+          await tx.integrationRunLog.create({ data: {
+            tenantId: paymentRequest.tenantId, branchId: paymentRequest.branchId,
+            provider: 'stripe', providerMode: paymentRequest.mode, operation: 'webhook.late_settlement', status: 'reconciliation_required',
+            requestSummary: { eventId: event.id, type: event.type }, responseSummary: { paymentRequestId: paymentRequest.id, settledAmount, quarantined: true },
+          } });
+          await tx.auditEvent.create({ data: {
+            tenantId: paymentRequest.tenantId, action: 'payment.late_settlement.quarantined', resource: 'paymentRequest', resourceId: paymentRequest.id,
+            metadata: { eventId: event.id, appointmentId: paymentRequest.appointmentId, settledAmount },
+          } });
+          await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
+          return 'quarantined' as const;
+        }
         if (!['pending', 'link_sent', 'provider_pending', 'reconciliation_required', 'reconciliation_required_paid'].includes(locked.paymentStatus ?? '')) {
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return 'terminal_state' as const;
@@ -4516,6 +4565,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       if (successResult === 'post_cancel_settlement') return reply.code(200).send({ received: true, reconciliationRequired: true, status: 'post_cancel_settlement_detected' });
       if (successResult === 'post_reconciliation_settlement') return reply.code(200).send({ received: true, reconciliationRequired: true, status: 'post_manual_reconciliation_settlement_detected' });
       if (successResult === 'post_reconciliation_replay') return reply.code(200).send({ received: true, reconciliationRequired: true, ignored: 'post_manual_reconciliation_settlement_replay' });
+      if (successResult === 'quarantined') return reply.code(200).send({ received: true, reconciliationRequired: true, settlementApplied: false });
       // The money movement, mandatory audit, and idempotency completion above
       // are already committed. Workflow propagation is optional downstream
       // fan-out: its failure must never turn a durably processed Stripe event

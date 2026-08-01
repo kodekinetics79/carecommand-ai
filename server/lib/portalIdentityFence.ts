@@ -12,6 +12,7 @@ export type LockedPortalAccount = {
 export type PortalIdentityFencePurpose =
   | 'profile_reconciliation'
   | 'request_link_issuance'
+  | 'delivery_preflight'
   | 'request_link_promotion'
   | 'signup_issuance'
   | 'staff_approval_issuance';
@@ -39,6 +40,69 @@ export function canonicalPortalEmail(value: string | null | undefined): string |
 export function canonicalPortalPhone(value: string | null | undefined): string | null {
   const normalized = value?.replace(/\D/g, '') ?? '';
   return normalized || null;
+}
+
+/**
+ * Resolve every supplied credential independently across both active patient
+ * demographics and active/invited portal identities.  An AND query is not a
+ * sufficient identity proof: email A and phone B can otherwise be combined
+ * when either identifier is duplicated or stale on the other identity plane.
+ *
+ * Callers must hold lockPortalContactFence for all supplied values.  The
+ * returned patient is the only patient to which every identifier resolves;
+ * zero, duplicate, or cross-patient resolution fails closed.
+ */
+export async function resolveExclusivePortalIdentity(
+  tx: Prisma.TransactionClient,
+  input: { tenantId: string; email?: string | null; phone?: string | null },
+): Promise<{ patientId: string } | null> {
+  const email = canonicalPortalEmail(input.email);
+  const phone = canonicalPortalPhone(input.phone);
+  if (!email && !phone) return null;
+
+  const resolveEmail = async () => tx.$queryRaw<Array<{ patientId: string }>>`
+    SELECT DISTINCT identity."patientId"
+    FROM (
+      SELECT p.id AS "patientId"
+      FROM "Patient" p
+      WHERE p."tenantId" = ${input.tenantId}::uuid AND p."deletedAt" IS NULL
+        AND lower(btrim(p.email)) = ${email}
+      UNION ALL
+      SELECT a."patientId"
+      FROM "PatientPortalAccount" a
+      JOIN "Patient" p ON p.id = a."patientId" AND p."tenantId" = a."tenantId"
+      WHERE a."tenantId" = ${input.tenantId}::uuid
+        AND a.status IN ('invited', 'active') AND p."deletedAt" IS NULL
+        AND lower(btrim(a.email)) = ${email}
+    ) identity
+    ORDER BY identity."patientId"
+    LIMIT 2
+  `;
+  const resolvePhone = async () => tx.$queryRaw<Array<{ patientId: string }>>`
+    SELECT DISTINCT identity."patientId"
+    FROM (
+      SELECT p.id AS "patientId"
+      FROM "Patient" p
+      WHERE p."tenantId" = ${input.tenantId}::uuid AND p."deletedAt" IS NULL
+        AND regexp_replace(p.phone, '[^0-9]', '', 'g') = ${phone}
+      UNION ALL
+      SELECT a."patientId"
+      FROM "PatientPortalAccount" a
+      JOIN "Patient" p ON p.id = a."patientId" AND p."tenantId" = a."tenantId"
+      WHERE a."tenantId" = ${input.tenantId}::uuid
+        AND a.status IN ('invited', 'active') AND p."deletedAt" IS NULL
+        AND regexp_replace(a.phone, '[^0-9]', '', 'g') = ${phone}
+    ) identity
+    ORDER BY identity."patientId"
+    LIMIT 2
+  `;
+
+  const resolutions: Array<Array<{ patientId: string }>> = [];
+  if (email) resolutions.push(await resolveEmail());
+  if (phone) resolutions.push(await resolvePhone());
+  if (resolutions.some(rows => rows.length !== 1)) return null;
+  const patientIds = new Set(resolutions.map(rows => rows[0].patientId));
+  return patientIds.size === 1 ? { patientId: resolutions[0][0].patientId } : null;
 }
 
 /**
@@ -116,6 +180,7 @@ export async function lockPortalAccountForRequestLink(
 export async function lockPortalAccountForRequestLinkPromotion(
   tx: Prisma.TransactionClient,
   input: { tenantId: string; patientId: string; accountId: string; email?: string; phone?: string },
+  purpose: 'delivery_preflight' | 'request_link_promotion' = 'request_link_promotion',
 ): Promise<LockedPortalAccount | null> {
   await lockPortalContactFence(tx, { tenantId: input.tenantId, emails: [input.email], phones: [input.phone] });
   const canonical = contactPredicates(input);
@@ -128,7 +193,7 @@ export async function lockPortalAccountForRequestLinkPromotion(
       AND (${canonical.phone}::text IS NULL OR regexp_replace(phone, '[^0-9]', '', 'g') = ${canonical.phone})
     FOR UPDATE
   `;
-  return afterLock(rows[0], 'request_link_promotion');
+  return afterLock(rows[0], purpose);
 }
 
 /**

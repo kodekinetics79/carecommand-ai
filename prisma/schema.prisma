@@ -135,6 +135,7 @@ model Tenant {
   patientResponsibilityEstimates      PatientResponsibilityEstimate[]
   paymentProviderConnections          PaymentProviderConnection[]
   paymentRequests                     PaymentRequest[]
+  paymentAuthorityIntents             PaymentAuthorityIntent[]
   paymentTransactions                 PaymentTransaction[]
   paymentProviderReferences           PaymentProviderReference[]
   paymentReconciliationCases          PaymentReconciliationCase[]
@@ -306,6 +307,7 @@ model Branch {
   priorAuthorizations            PriorAuthorization[]
   patientResponsibilityEstimates PatientResponsibilityEstimate[]
   paymentRequests                PaymentRequest[]
+  paymentAuthorityIntents        PaymentAuthorityIntent[]
   paymentTransactions            PaymentTransaction[]
   paymentReconciliationCases     PaymentReconciliationCase[]
   paymentOperationCases          PaymentOperationCase[]
@@ -368,6 +370,7 @@ model Patient {
   priorAuthorizations            PriorAuthorization[]
   patientResponsibilityEstimates PatientResponsibilityEstimate[]
   paymentRequests                PaymentRequest[]
+  paymentAuthorityIntents        PaymentAuthorityIntent[]
   appointmentRequests            AppointmentRequest[]
   paymentTransactions            PaymentTransaction[]
   depositRequirements            DepositRequirement[]
@@ -428,6 +431,7 @@ model Appointment {
   priorAuthorizations            PriorAuthorization[]
   patientResponsibilityEstimates PatientResponsibilityEstimate[]
   paymentRequests                PaymentRequest[]
+  paymentAuthorityIntents        PaymentAuthorityIntent[]
   paymentTransactions            PaymentTransaction[]
   depositRequirements            DepositRequirement[]
   revenueProtectionAlerts        RevenueProtectionAlert[]
@@ -1110,6 +1114,7 @@ model PaymentRequest {
   reconciliationCases         PaymentReconciliationCase[]
   operationCases              PaymentOperationCase[]
   providerReferences          PaymentProviderReference[]
+  paymentAuthorityIntents     PaymentAuthorityIntent[]
 
   @@unique([tenantId, id])
   @@index([tenantId, branchId, status])
@@ -1133,6 +1138,38 @@ model PaymentProviderReference {
 
   @@unique([provider, reference])
   @@index([tenantId, paymentRequestId, referenceType])
+}
+
+/// Durable outbox/reconciliation record created in the same transaction that
+/// revokes local checkout authority. External provider work is idempotent on
+/// (paymentRequestId, operation) and never blocks the local safety boundary.
+model PaymentAuthorityIntent {
+  id                String         @id @default(uuid()) @db.Uuid
+  tenantId          String         @db.Uuid
+  branchId          String         @db.Uuid
+  patientId         String?        @db.Uuid
+  appointmentId     String?        @db.Uuid
+  paymentRequestId  String         @db.Uuid
+  operation         String
+  provider          String
+  providerReference String?
+  status            String         @default("pending")
+  attemptCount      Int            @default(0)
+  lastErrorCode     String?
+  requestedAt       DateTime       @default(now())
+  lastAttemptAt     DateTime?
+  completedAt       DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  tenant            Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch            Branch         @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  patient           Patient?       @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  appointment       Appointment?   @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+  paymentRequest    PaymentRequest @relation(fields: [paymentRequestId], references: [id], onDelete: Cascade)
+
+  @@unique([paymentRequestId, operation])
+  @@index([tenantId, status, requestedAt])
+  @@index([tenantId, appointmentId, status])
 }
 
 model PaymentTransaction {

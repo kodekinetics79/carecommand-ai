@@ -4,6 +4,7 @@ import { runWithTenantContext } from './tenantContext';
 import { isFeatureEnabled } from './entitlements';
 import type { Prisma } from '../generated/prisma/client';
 import type { AppointmentStatus } from '../generated/prisma/enums';
+import { revokeAppointmentPaymentAuthorityTx } from './paymentAuthority';
 
 // ===========================================================================
 // Appointment Checkout — deposit evaluation, linkage, and payment-status
@@ -22,10 +23,6 @@ export function toAmount(value: unknown): number {
     return (value as { toNumber: () => number }).toNumber();
   }
   return 0;
-}
-
-async function writeAudit(tenantId: string, actorUserId: string | null, action: string, resource: string, resourceId: string, metadata: Prisma.InputJsonObject) {
-  await runWithTenantContext(tenantId, tx => tx.auditEvent.create({ data: { tenantId, actorUserId: actorUserId ?? undefined, action, resource, resourceId, metadata } })).catch(() => {});
 }
 
 // --- Provider configuration status (truthful; never fakes success) ---------
@@ -177,12 +174,7 @@ export async function synchronizeDepositForAppointmentTx(
   const rule = rules.find(r => ruleApplies(r, ctx));
   if (!rule || !rule.depositRequired || rule.amountType === 'none') {
     if (!existing) return { applied: false, created: false, reason: 'no_matching_rule' };
-    if (existing.paymentRequestId) {
-      await tx.paymentRequest.updateMany({
-        where: { id: existing.paymentRequestId, tenantId, status: { notIn: ['collected', 'paid'] } },
-        data: { status: 'cancelled', paymentUrl: null, publicToken: null },
-      });
-    }
+    await revokeAppointmentPaymentAuthorityTx(tx, { tenantId, appointmentId, actorUserId: opts.actorUserId, reason: 'deposit_policy_changed' });
     await tx.depositRequirement.update({ where: { id: existing.id }, data: { status: 'cancelled', paymentRequestId: null } });
     await tx.auditEvent.create({ data: {
       tenantId, actorUserId: opts.actorUserId ?? undefined,
@@ -194,9 +186,7 @@ export async function synchronizeDepositForAppointmentTx(
   const requiredAmount = computeRequiredAmount(rule, ctx.value);
   if (requiredAmount <= 0) {
     if (!existing) return { applied: false, created: false, reason: 'zero_amount' };
-    if (existing.paymentRequestId) {
-      await tx.paymentRequest.updateMany({ where: { id: existing.paymentRequestId, tenantId, status: { notIn: ['collected', 'paid'] } }, data: { status: 'cancelled', paymentUrl: null, publicToken: null } });
-    }
+    await revokeAppointmentPaymentAuthorityTx(tx, { tenantId, appointmentId, actorUserId: opts.actorUserId, reason: 'deposit_policy_changed' });
     await tx.depositRequirement.update({ where: { id: existing.id }, data: { status: 'cancelled', paymentRequestId: null } });
     await tx.auditEvent.create({ data: { tenantId, actorUserId: opts.actorUserId ?? undefined, action: 'deposit.cancelled', resource: 'depositRequirement', resourceId: existing.id, metadata: { appointmentId, reason: 'policy_zero_amount' } } });
     return { applied: false, created: false, requirementId: existing.id, reason: 'policy_zero_amount', cancelled: true };
@@ -210,9 +200,7 @@ export async function synchronizeDepositForAppointmentTx(
     if (!changed) {
       return { applied: true, created: false, requirementId: existing.id, ruleId: rule.id, requiredAmount, dueAt: dueAt?.toISOString() ?? null, reason: 'already_linked' };
     }
-    if (existing.paymentRequestId) {
-      await tx.paymentRequest.updateMany({ where: { id: existing.paymentRequestId, tenantId, status: { notIn: ['collected', 'paid'] } }, data: { status: 'cancelled', paymentUrl: null, publicToken: null } });
-    }
+    await revokeAppointmentPaymentAuthorityTx(tx, { tenantId, appointmentId, actorUserId: opts.actorUserId, reason: 'appointment_rescheduled' });
     await tx.depositRequirement.update({ where: { id: existing.id }, data: {
       depositRuleId: rule.id, status: 'required', requiredAmount, dueAt, paymentRequestId: null,
       reason: rule.name, mode: paymentProviderStatus().mode,
@@ -454,6 +442,28 @@ export async function handleAppointmentCancellationDeposit(
     source: 'staff',
     sourceModule: 'appointments',
   });
+}
+
+export async function handleAppointmentCancellationDepositTx(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  appointmentId: string,
+  actorUserId?: string | null,
+  requestId?: string,
+): Promise<{ updated: number; needsManualRefund: boolean; revokedPaymentAuthorities: number }> {
+  const requirements = await tx.depositRequirement.findMany({ where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'waived', 'refunded'] } }, select: { id: true, status: true, collectedAmount: true } });
+  const succeededPayment = await tx.paymentTransaction.findFirst({ where: { tenantId, appointmentId, status: 'succeeded' }, select: { id: true } });
+  const settledPaymentRequest = await tx.paymentRequest.findFirst({ where: { tenantId, appointmentId, status: { in: ['collected', 'paid'] } }, select: { id: true } });
+  let updated = 0;
+  let needsManualRefund = Boolean(succeededPayment || settledPaymentRequest);
+  for (const req of requirements) {
+    if (req.status === 'collected' || toAmount(req.collectedAmount) > 0) { needsManualRefund = true; continue; }
+    await tx.depositRequirement.update({ where: { id: req.id }, data: { status: 'cancelled' } });
+    await tx.auditEvent.create({ data: { tenantId, actorUserId: actorUserId ?? undefined, action: 'deposit.cancelled', resource: 'depositRequirement', resourceId: req.id, requestId, metadata: { appointmentId } } });
+    updated += 1;
+  }
+  const authority = await revokeAppointmentPaymentAuthorityTx(tx, { tenantId, appointmentId, actorUserId, requestId, reason: 'appointment_cancelled' });
+  return { updated, needsManualRefund, revokedPaymentAuthorities: authority.revoked };
 }
 
 // --- Appointment payment status derivation ---------------------------------

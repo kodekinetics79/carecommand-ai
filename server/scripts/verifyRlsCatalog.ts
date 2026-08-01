@@ -153,10 +153,6 @@ const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
     exemption: 'RLS exemption: schema-control metadata is inaccessible to the runtime role.',
     expectedPrivileges: NO_PRIVILEGES,
   },
-  _carecommand_partner_report_legacy_capture: migrationEvidence('Bounded legacy PartnerReport anomaly capture (v1).'),
-  _carecommand_partner_report_legacy_capture_v2: migrationEvidence('Bounded legacy PartnerReport anomaly capture (v2).'),
-  _carecommand_partner_report_preflight_run: migrationEvidence('PartnerReport pre-migration provenance run ledger (v1).'),
-  _carecommand_partner_report_preflight_run_v2: migrationEvidence('PartnerReport pre-migration provenance run ledger (v2).'),
 };
 
 function migrationEvidence(purpose: string): Classification {

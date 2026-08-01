@@ -93,6 +93,26 @@ describe('portal identity and insurance truthfulness', () => {
     expect(await db.portalAccessRequest.count({ where: { tenantId: t.tenantId, email: attackerEmail, status: 'pending' } })).toBe(1);
   });
 
+  it('fails closed when either supplied contact maps to another active identity on either identity plane', async () => {
+    const t = await fixture();
+    const duplicateEmail = t.patientA.email!;
+    const duplicatePhone = t.patientA.phone!;
+    await db.patientPortalAccount.create({
+      data: { tenantId: t.tenantId, patientId: t.patientB.id, email: duplicateEmail.toUpperCase(), phone: t.patientB.phone, status: 'active' },
+    });
+    const before = await db.patientPortalToken.count({ where: { tenantId: t.tenantId, type: 'magic_login' } });
+
+    const duplicateAcrossPlanes = await app.inject({ method: 'POST', url: '/v1/portal/auth/request-link', payload: { clinicSlug: t.slug, email: duplicateEmail } });
+    const splitIdentity = await app.inject({ method: 'POST', url: '/v1/portal/auth/signup', payload: { clinicSlug: t.slug, email: duplicateEmail, phone: t.patientB.phone } });
+    const duplicatePhoneSignup = await app.inject({ method: 'POST', url: '/v1/portal/auth/signup', payload: { clinicSlug: t.slug, email: duplicateEmail, phone: duplicatePhone } });
+
+    for (const response of [duplicateAcrossPlanes, splitIdentity, duplicatePhoneSignup]) {
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).not.toHaveProperty('devToken');
+    }
+    expect(await db.patientPortalToken.count({ where: { tenantId: t.tenantId, type: 'magic_login' } })).toBe(before);
+  });
+
   it('blocks an active portal JWT as soon as its patient is soft-deleted', async () => {
     const t = await fixture();
     const token = await issuePortalSession(app, t.account, db);

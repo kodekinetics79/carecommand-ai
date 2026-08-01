@@ -168,16 +168,26 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
   const [date, setDate] = useState(() => appt.startsAtLocal.date);
   const [slots, setSlots] = useState<PortalBookingSlot[]>([]);
   const [selectedSlot, setSelectedSlot] = useState('');
+  const [slotError, setSlotError] = useState<string | null>(null);
+  const [slotsLoading, setSlotsLoading] = useState(false);
   const [dt, setDt] = useState(''); // free datetime-local fallback
 
   useEffect(() => {
     if (mode !== 'reschedule' || !providerId) return;
     let a = true;
     void (async () => {
+      if (a) { setSlotsLoading(true); setSlotError(null); }
       try {
         const data = await portalClient.bookingSlots(providerId, date);
         if (a) { setSlots(data.slots); setSelectedSlot(data.slots[0]?.startsAt ?? ''); }
-      } catch { if (a) { setSlots([]); setSelectedSlot(''); } }
+      } catch (error) {
+        if (a) {
+          setSlots([]); setSelectedSlot('');
+          setSlotError(error instanceof Error ? error.message : 'Available times could not be loaded. Try again or contact the clinic.');
+        }
+      } finally {
+        if (a) setSlotsLoading(false);
+      }
     })();
     return () => { a = false; };
   }, [mode, providerId, date]);
@@ -227,6 +237,8 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
       )}
       {mode === 'reschedule' && (
         <div className="mt-3 rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2.5 space-y-2">
+          {slotError && <p role="alert" aria-live="assertive" className="text-[12px] text-red-v">{slotError}</p>}
+          {slotsLoading && <p role="status" aria-live="polite" className="text-[12px] text-t3">Loading available times…</p>}
           {providerId ? (
             <>
               <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">New date</span><input className={inp} type="date" value={date} onChange={e => setDate(e.target.value)} /></label>

@@ -990,6 +990,15 @@ export class RlsBehaviorHarness {
       values.set('reference', `ch_${tenantId}`);
       values.set('referenceType', 'charge');
     }
+    // Payment-authority operations and lifecycle states are deliberately
+    // closed vocabularies. Use the ordinary pending deactivation state so the
+    // generic tenant-isolation harness exercises the table without weakening
+    // its integrity CHECKs.
+    if (table === 'PaymentAuthorityIntent') {
+      values.set('operation', 'deactivate');
+      values.set('status', 'pending');
+      values.set('provider', 'mock');
+    }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver
     // cannot infer this table-level XOR contract.
