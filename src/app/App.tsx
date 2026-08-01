@@ -7,7 +7,7 @@ import { usePreferences } from '../lib/preferences';
 import AutoTranslate from '../components/AutoTranslate';
 import {
   ClientDashboard, ClientAppointments, ClientRequests, ClientIntake,
-  ClientInsurance, ClientPayments, ClientProfile, ClientPreferences,
+  ClientInsurance, ClientPayments, ClientDocuments, ClientNotifications, ClientProfile, ClientPreferences,
 } from '../pages/client/ClientSections';
 
 const Login = lazy(() => import('../pages/Login'));
@@ -180,6 +180,8 @@ export default function App() {
           <Route path="intake" element={<ClientIntake />} />
           <Route path="insurance" element={<ClientInsurance />} />
           <Route path="payments" element={<ClientPayments />} />
+          <Route path="documents" element={<ClientDocuments />} />
+          <Route path="notifications" element={<ClientNotifications />} />
           <Route path="profile" element={<ClientProfile />} />
           <Route path="preferences" element={<ClientPreferences />} />
         </Route>

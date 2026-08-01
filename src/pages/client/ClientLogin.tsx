@@ -60,19 +60,19 @@ export default function ClientLogin() {
           <h1 className="text-lg font-bold text-t1">{step === 'verify' ? 'Enter your link code' : mode === 'signup' ? 'Create your account' : 'Sign in'}</h1>
           <p className="text-[13px] text-t3 mt-1">{step === 'verify' ? 'Paste the code from your sign-in link.' : mode === 'signup' ? 'Enter the email your clinic has on file. We’ll send a one-time code to confirm it’s you.' : 'We’ll send a secure sign-in link to the email on file.'}</p>
 
-          {error && <div className="mt-4 rounded-xl bg-red-soft border border-[rgba(220,38,38,0.18)] px-3.5 py-2.5 text-[13px] text-red-v">{error}</div>}
-          {msg && step === 'verify' && <div className="mt-4 rounded-xl bg-[var(--blue-soft)] border border-[var(--b1)] px-3.5 py-2.5 text-[12px] text-blue-v">{msg}</div>}
+          {error && <div role="alert" className="mt-4 rounded-xl bg-red-soft border border-[rgba(220,38,38,0.18)] px-3.5 py-2.5 text-[13px] text-red-v">{error}</div>}
+          {msg && step === 'verify' && <div role="status" aria-live="polite" className="mt-4 rounded-xl bg-[var(--blue-soft)] border border-[var(--b1)] px-3.5 py-2.5 text-[12px] text-blue-v">{msg}</div>}
 
           {step === 'request' ? (
             <div className="mt-5 space-y-3">
               <label htmlFor="portal-clinic-slug" className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Clinic</span>
-                <div className={field}><Building2 className="w-4 h-4 text-t3" /><input id="portal-clinic-slug" className={input} value={clinicSlug} onChange={e => setClinicSlug(e.target.value)} placeholder="clinic-slug" autoComplete="organization" /></div>
+                <div className={field}><Building2 aria-hidden="true" className="w-4 h-4 text-t3" /><input id="portal-clinic-slug" className={input} value={clinicSlug} onChange={e => setClinicSlug(e.target.value)} placeholder="clinic-slug" autoComplete="organization" /></div>
                 <p className="text-[11px] text-t3">Use the exact slug from your clinic provisioning handoff.</p>
               </label>
               <label htmlFor="portal-email" className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Email</span>
-                <div className={field}><Mail className="w-4 h-4 text-t3" /><input id="portal-email" className={input} type="email" value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => e.key === 'Enter' && email && request()} placeholder="you@email.com" autoComplete="email" /></div></label>
+                <div className={field}><Mail aria-hidden="true" className="w-4 h-4 text-t3" /><input id="portal-email" className={input} type="email" value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => e.key === 'Enter' && email && request()} placeholder="you@email.com" autoComplete="email" /></div></label>
               <button type="button" disabled={busy || !email.trim() || !clinicSlug.trim()} onClick={request} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
-                {busy ? <Loader2 className="inline w-4 h-4 animate-spin" /> : mode === 'signup' ? 'Create account' : 'Send sign-in link'}
+                {busy ? <><Loader2 aria-hidden="true" className="inline w-4 h-4 animate-spin" /><span className="sr-only">Working</span></> : mode === 'signup' ? 'Create account' : 'Send sign-in link'}
               </button>
               <button type="button" onClick={() => { setMode(m => m === 'signup' ? 'signin' : 'signup'); setError(null); setMsg(null); }} className="w-full text-center text-[12px] font-semibold text-t3 hover:text-indigo transition">
                 {mode === 'signup' ? 'Already have an account? Sign in' : 'New patient? Create an account'}
@@ -81,9 +81,9 @@ export default function ClientLogin() {
           ) : (
             <div className="mt-5 space-y-3">
               <label htmlFor="portal-sign-in-code" className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Sign-in code</span>
-                <div className={field}><KeyRound className="w-4 h-4 text-t3" /><input id="portal-sign-in-code" className={input} value={token} onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token && verify()} placeholder="paste your code" autoFocus /></div></label>
+                <div className={field}><KeyRound aria-hidden="true" className="w-4 h-4 text-t3" /><input id="portal-sign-in-code" className={input} value={token} onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token && verify()} placeholder="paste your code" autoComplete="one-time-code" autoFocus /></div></label>
               <button type="button" disabled={busy || !token.trim()} onClick={verify} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
-                {busy ? <Loader2 className="inline w-4 h-4 animate-spin" /> : 'Continue'}
+                {busy ? <><Loader2 aria-hidden="true" className="inline w-4 h-4 animate-spin" /><span className="sr-only">Verifying</span></> : 'Continue'}
               </button>
               <button type="button" onClick={() => { setStep('request'); setToken(''); setError(null); }} className="w-full text-center text-xs font-semibold text-t3 hover:text-t1 transition">Use a different email</button>
             </div>

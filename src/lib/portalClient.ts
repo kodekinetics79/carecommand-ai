@@ -81,6 +81,16 @@ export interface PortalInsurance { id: string; planName: string; memberId: strin
 export interface PortalPayment { id: string; amount: number; currency: string; status: string; reason: string; payLink: string | null; payLinkUnavailable: boolean; dueAt: string | null }
 export interface PortalEstimate { id: string; estimatedPatientResponsibility: number; recommendedCollectAmount: number; acknowledged: boolean; createdAt: string; disclaimer: string }
 export interface PortalPreferences { sms: boolean; email: boolean; whatsapp: boolean; voice: boolean; marketing: boolean }
+export interface PortalDocument {
+  id: string; packetId: string; documentType: string; fileName: string | null; mimeType: string | null;
+  fileSize: number | null; status: string; recordedAt: string; downloadUrl: null;
+}
+export interface PortalDocumentsResponse {
+  capability: { uploadAvailable: false; downloadAvailable: false; reason: string };
+  items: PortalDocument[];
+}
+export interface PortalResultsResponse { capability: { available: false; reason: string }; items: never[] }
+export interface PortalNotification { id: string; channel: string; status: string; title: string; createdAt: string; sentAt: string | null; deliveredAt: string | null }
 
 export const portalClient = {
   requestLink: (clinicSlug: string, email: string) => pf<{ status: string; message: string; devToken?: string; devNote?: string }>('/v1/portal/auth/request-link', { method: 'POST', auth: false, body: JSON.stringify({ clinicSlug, email }) }),
@@ -106,6 +116,9 @@ export const portalClient = {
   intakePacket: (packetId: string) => pf<PortalIntakePacket>(`/v1/portal/intake/${packetId}`),
   submitIntakeSection: (packetId: string, sectionType: string, data: Record<string, unknown>) => pf<PortalIntakePacket>(`/v1/portal/intake/${packetId}/sections`, { method: 'POST', body: JSON.stringify({ sectionType, data }) }),
   submitIntakePacket: (packetId: string) => pf<{ alreadySubmitted?: boolean }>(`/v1/portal/intake/${packetId}/submit`, { method: 'POST' }),
+  documents: () => pf<PortalDocumentsResponse>('/v1/portal/documents'),
+  results: () => pf<PortalResultsResponse>('/v1/portal/results'),
+  notifications: () => pf<PortalNotification[]>('/v1/portal/notifications'),
   insurance: () => pf<PortalInsurance[]>('/v1/portal/insurance'),
   saveInsurance: (body: { planName: string; memberId: string; groupNumber?: string; subscriberName?: string }) => pf<{ id: string; status: string }>('/v1/portal/insurance', { method: 'POST', body: JSON.stringify(body) }),
   payments: () => pf<PortalPayment[]>('/v1/portal/payments'),
@@ -115,7 +128,7 @@ export const portalClient = {
   profile: () => pf<{ firstName: string; lastName: string; email: string; phone: string; updatedAt: string }>('/v1/portal/profile'),
   saveProfile: (body: { email?: string; phone?: string; expectedUpdatedAt: string }) => pf<{ ok: boolean }>('/v1/portal/profile', { method: 'PATCH', body: JSON.stringify(body) }),
   preferences: () => pf<PortalPreferences>('/v1/portal/preferences'),
-  savePreferences: (body: Partial<PortalPreferences>) => pf<{ ok: boolean }>('/v1/portal/preferences', { method: 'PATCH', body: JSON.stringify(body) }),
+  savePreferences: (body: Partial<PortalPreferences> & { expected?: Partial<PortalPreferences> }) => pf<{ ok: boolean; deduped: boolean }>('/v1/portal/preferences', { method: 'PATCH', body: JSON.stringify(body) }),
   consents: () => pf<Array<{ purpose: string; granted: boolean; at: string }>>('/v1/portal/consents'),
 };
 

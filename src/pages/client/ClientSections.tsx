@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import {
-  CalendarDays, ClipboardList, FileText, ShieldCheck, CreditCard, User, Bell, Loader2,
+  CalendarDays, ClipboardList, FileText, ShieldCheck, CreditCard, User, Bell, Loader2, FolderOpen,
   ChevronRight, Plus, ExternalLink, Info, ShieldAlert, X, CheckCircle2,
 } from 'lucide-react';
 import EmptyStatePremium from '../../components/ui/EmptyStatePremium';
@@ -13,6 +13,7 @@ import {
   type PortalIntakePacket, type PortalIntakeSection,
   type PortalInsurance, type PortalPayment, type PortalEstimate, type PortalPreferences,
   type PortalBookingProvider, type PortalBookingSlot,
+  type PortalDocumentsResponse, type PortalNotification, type PortalResultsResponse,
 } from '../../lib/portalClient';
 
 function Skel({ n = 3 }: { n?: number }) { return <div className="space-y-2">{Array.from({ length: n }).map((_, i) => <div key={i} className="skeleton-line h-16 rounded-xl" />)}</div>; }
@@ -67,6 +68,8 @@ export function ClientDashboard() {
     { action: 'update_insurance', label: 'Update insurance' },
     { action: 'view_payments', label: 'Review payments' },
     { action: 'acknowledge_estimate', label: 'Acknowledge estimate' },
+    { action: 'view_document_metadata', label: 'Review documents' },
+    { action: 'view_notifications', label: 'Review notifications' },
     { action: 'update_preferences', label: 'Update preferences' },
   ].filter(step => d.allowedActions.includes(step.action));
   const CARDS: Array<{ key: string; label: string; to: string }> = [
@@ -76,6 +79,9 @@ export function ClientDashboard() {
     { key: 'insurance', label: 'Insurance', to: '/client/insurance' },
     { key: 'payment', label: 'Payments', to: '/client/payments' },
     { key: 'estimate', label: 'Cost estimate', to: '/client/payments' },
+    { key: 'documents', label: 'Documents', to: '/client/documents' },
+    { key: 'notifications', label: 'Notifications', to: '/client/notifications' },
+    { key: 'results', label: 'Clinical results', to: '/client/documents' },
   ];
   return (
     <div>
@@ -110,7 +116,9 @@ export function ClientDashboard() {
                   step.action === 'continue_intake' ? 'intake' :
                   step.action === 'update_insurance' ? 'insurance' :
                   step.action === 'view_payments' ? 'payments' :
-                  step.action === 'acknowledge_estimate' ? 'payments' : 'preferences']}
+                  step.action === 'acknowledge_estimate' ? 'payments' :
+                  step.action === 'view_document_metadata' ? 'documents' :
+                  step.action === 'view_notifications' ? 'notifications' : 'preferences']}
                 className="inline-flex items-center gap-1.5 rounded-full border border-[var(--b1)] bg-white/80 px-3 py-1.5 text-[12px] font-semibold text-t2 shadow-sm hover:bg-[var(--s2)]"
               >
                 <ChevronRight className="w-3.5 h-3.5" /> {step.label}
@@ -129,7 +137,9 @@ export function ClientDashboard() {
                 <p className="text-[12px] text-t3 mt-0.5">
                   {c.key === 'nextAppointment' && card.service ? `${card.service} · ${card.startsAtLocal ? `${card.startsAtLocal.date} ${card.startsAtLocal.time} ${card.startsAtLocal.timezoneLabel}` : 'Time unavailable'}` :
                    c.key === 'payment' && card.amount ? `${formatCurrency(card.amount)} due` :
-                   c.key === 'appointmentRequests' && card.count ? `${card.count} awaiting review` : ' '}
+                   c.key === 'appointmentRequests' && card.count ? `${card.count} awaiting review` :
+                   (c.key === 'documents' || c.key === 'notifications') && card.count ? `${card.count} on file` :
+                   c.key === 'results' ? 'Release access is not configured' : ' '}
                 </p>
                 <div className="mt-2"><StateBadge state={card.detail && c.key === 'insurance' ? card.detail : card.state} /></div>
               </div>
@@ -736,7 +746,7 @@ export function ClientPayments() {
         <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4 mb-4 flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[13px] font-semibold text-t1">Payment policy acknowledgment needed</p>
-            <p className="text-[12px] text-t3 mt-0.5">This is part of the live portal handoff. It keeps the billing flow honest before a customer starts testing scenarios.</p>
+            <p className="text-[12px] text-t3 mt-0.5">This pilot records acknowledgment before payment scenarios are tested. It does not settle or confirm a payment.</p>
           </div>
           <button type="button" disabled={busy === 'policy'} onClick={ackPolicy} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-2 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
             {busy === 'policy' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldAlert className="w-3.5 h-3.5" />} Acknowledge
@@ -772,6 +782,79 @@ export function ClientPayments() {
   );
 }
 
+/* ------------------------------------------------------ Documents & results */
+export function ClientDocuments() {
+  const [documents, setDocuments] = useState<PortalDocumentsResponse | null>(null);
+  const [results, setResults] = useState<PortalResultsResponse | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const [documentData, resultData] = await Promise.all([portalClient.documents(), portalClient.results()]);
+        if (active) { setDocuments(documentData); setResults(resultData); }
+      } catch (error) {
+        if (active) setLoadError(error instanceof Error ? error.message : 'Failed to load document status');
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+  if (loadError) return <LoadError title="Documents unavailable" message={loadError} />;
+  if (!documents || !results) return <Skel n={2} />;
+  return (
+    <div>
+      <H icon={FolderOpen} title="Documents & results" sub="Patient-owned document status and clinic release availability" />
+      <div role="status" className="mb-4 rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
+        <p className="text-[13px] font-semibold text-t1">Secure downloads are not available yet</p>
+        <p className="mt-1 text-[12px] leading-5 text-t3">The portal shows only document metadata tied to your intake. It does not expose storage locations. Contact the clinic for a secure copy.</p>
+      </div>
+      {documents.items.length === 0 ? (
+        <EmptyStatePremium icon={<FileText aria-hidden="true" className="w-5 h-5" />} title="No document metadata on file" description="Uploads and downloads are not configured in this pilot portal." />
+      ) : (
+        <div className="space-y-2">
+          {documents.items.map(document => (
+            <div key={document.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0"><p className="truncate text-[13px] font-bold text-t1">{document.fileName ?? document.documentType.replaceAll('_', ' ')}</p><p className="text-[11px] text-t3">Recorded {new Date(document.recordedAt).toLocaleDateString()} · {document.status.replaceAll('_', ' ')}</p></div>
+                <span className="badge badge-blue">Download unavailable</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="mt-5 rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4">
+        <div className="flex items-start justify-between gap-3"><div><p className="text-[13px] font-bold text-t1">Clinical results</p><p className="mt-1 text-[12px] text-t3">No patient-result release workflow is configured. This portal will not infer or display staff-only reports.</p></div><StateBadge state={results.capability.available ? 'on_file' : 'unavailable'} /></div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------ Notifications */
+export function ClientNotifications() {
+  const [rows, setRows] = useState<PortalNotification[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    void portalClient.notifications().then(data => { if (active) setRows(data); }).catch(error => { if (active) setLoadError(error instanceof Error ? error.message : 'Failed to load notifications'); });
+    return () => { active = false; };
+  }, []);
+  if (loadError) return <LoadError title="Notifications unavailable" message={loadError} />;
+  if (!rows) return <Skel />;
+  return (
+    <div>
+      <H icon={Bell} title="Notification history" sub="Delivery status for notifications addressed to you" />
+      {rows.length === 0 ? <EmptyStatePremium icon={<Bell aria-hidden="true" className="w-5 h-5" />} title="No notifications on file" description="Delivery providers and clinic preferences determine which notices appear here." /> : (
+        <div className="space-y-2">{rows.map(row => (
+          <div key={row.id} className="flex items-center justify-between gap-3 rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5">
+            <div><p className="text-[13px] font-bold text-t1">{row.title}</p><p className="text-[11px] text-t3">{row.channel.toUpperCase()} · {new Date(row.createdAt).toLocaleString()}</p></div>
+            <span className="badge badge-blue capitalize">{row.status}</span>
+          </div>
+        ))}</div>
+      )}
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------- Profile */
 export function ClientProfile() {
   const [p, setP] = useState<{ firstName: string; lastName: string; email: string; phone: string; updatedAt: string } | null>(null);
@@ -800,6 +883,7 @@ export function ClientProfile() {
     <div>
       <H icon={User} title="Profile" sub="Your contact details" />
       <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 space-y-3 max-w-md">
+        <p className="text-[11px] leading-5 text-t3">Changing a sign-in contact ends your other portal sessions and invalidates unused sign-in links.</p>
         <div><p className="text-[11px] uppercase tracking-wide text-t3">Name</p><p className="text-sm font-semibold text-t1">{p.firstName} {p.lastName}</p></div>
         <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Email</span><input className={inp} type="email" value={email} onChange={e => setEmail(e.target.value)} /></label>
         <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Phone</span><input className={inp} value={phone} onChange={e => setPhone(e.target.value)} /></label>
@@ -829,7 +913,7 @@ export function ClientPreferences() {
     })();
     return () => { a = false; };
   }, []);
-  async function toggle(key: keyof PortalPreferences) { if (!prefs) return; setBusy(key); try { await portalClient.savePreferences({ [key]: !prefs[key] }); await load(); } finally { setBusy(null); } }
+  async function toggle(key: keyof PortalPreferences) { if (!prefs) return; setBusy(key); try { await portalClient.savePreferences({ [key]: !prefs[key], expected: { [key]: prefs[key] } }); await load(); } finally { setBusy(null); } }
   if (loadError) return <LoadError title="Preferences unavailable" message={loadError} />;
   if (!prefs) return <Skel n={2} />;
   const ROWS: Array<{ key: keyof PortalPreferences; label: string; desc: string }> = [
