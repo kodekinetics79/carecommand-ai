@@ -49,7 +49,7 @@ export async function lockDncDestinationFence(
   }
 }
 
-type DncRequestSource = 'manual_api' | 'retell_live_tool' | 'retell_webhook';
+type DncRequestSource = 'manual_api' | 'patient_portal' | 'retell_live_tool' | 'retell_webhook';
 
 type RecordActiveDncInput = {
   tenantId: string;

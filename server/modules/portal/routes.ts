@@ -6,7 +6,7 @@ import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../li
 import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore, SECTION_TYPES, IntakeSectionValidationError } from '../../lib/intake';
 import { computeProviderSlots, findSlotConflict, formatClinicInstant, getLockedSchedulingPolicy, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
 import { evaluateDepositForAppointment } from '../../lib/deposits';
-import { canonicalDncDestination } from '../../lib/receptionist/dncFence';
+import { canonicalDncDestination, recordActiveDncRequestTx } from '../../lib/receptionist/dncFence';
 import { lockActivePatient, acquirePatientLifecycleLock, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
 import { lockActivePortalAccountById } from '../../lib/portalIdentityFence';
@@ -729,7 +729,11 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         // use ConsentEvent; voice uses CommunicationConsent so the portal can read
         // and persist it without expanding the legacy enum. No history is erased.
         if (purpose === 'VOICE') {
-          await recordPortalVoiceOptOut(tx, tenantId, patientId);
+          await recordPortalVoiceOptOut(tx, tenantId, patientId, {
+            requestId: request.id,
+            ipAddress: request.ip,
+            userAgent: request.headers['user-agent'],
+          });
           continue;
         }
         await tx.consentEvent.create({ data: { tenantId, patientId, purpose: purpose as 'SMS' | 'EMAIL' | 'WHATSAPP' | 'MARKETING', granted, source: 'patient_portal' } });
@@ -781,18 +785,25 @@ function safePaymentUrl(value: string | null): string | null {
 }
 function maskMember(m: string): string { return m.length <= 4 ? '••••' : `••••${m.slice(-4)}`; }
 const insuranceSchema = z.object({ planName: z.string().trim().min(1).max(120), memberId: z.string().trim().min(2).max(80), groupNumber: z.string().trim().max(80).optional(), subscriberName: z.string().trim().max(120).optional() });
-async function recordPortalVoiceOptOut(tx: Prisma.TransactionClient, tenantId: string, patientId: string) {
+async function recordPortalVoiceOptOut(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  patientId: string,
+  requestEvidence: { requestId: string; ipAddress: string; userAgent?: string },
+) {
   const patient = await tx.patient.findFirst({ where: { tenantId, id: patientId, deletedAt: null }, select: { phone: true } });
   const phone = canonicalDncDestination(patient?.phone ?? '');
   if (!phone) throw new Error('portal_voice_opt_out_destination_unavailable');
-  const active = await tx.receptionistOptOut.findMany({
-    where: { tenantId, revokedAt: null, channel: { in: ['ALL', 'VOICE'] }, contactPhone: { not: null } },
-    select: { contactPhone: true },
+  await recordActiveDncRequestTx(tx, {
+    tenantId,
+    contactPhone: phone,
+    channel: 'ALL',
+    reason: 'Patient portal global voice opt-out',
+    source: 'patient_portal',
+    requestId: requestEvidence.requestId,
+    ipAddress: requestEvidence.ipAddress,
+    userAgent: requestEvidence.userAgent,
   });
-  if (active.some(row => canonicalDncDestination(row.contactPhone ?? '') === phone)) return;
-  await tx.receptionistOptOut.create({ data: {
-    tenantId, contactPhone: phone, channel: 'VOICE', reason: 'Patient portal global voice opt-out',
-  } });
 }
 async function firstBranch(tenantId: string): Promise<string> {
   const b = await db.branch.findFirst({ where: { tenantId }, select: { id: true } });
