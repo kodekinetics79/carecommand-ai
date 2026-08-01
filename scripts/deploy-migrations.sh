@@ -41,4 +41,5 @@ node --input-type=module <<'NODE'
   }
 NODE
 
+DATABASE_URL="$DATABASE_MIGRATION_URL" DATABASE_MIGRATION_URL="$DATABASE_MIGRATION_URL" npx tsx server/scripts/partnerReportLegacyPreflight.ts
 DATABASE_URL="$DATABASE_MIGRATION_URL" npx prisma migrate deploy
