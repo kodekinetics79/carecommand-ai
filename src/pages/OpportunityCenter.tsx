@@ -16,30 +16,41 @@ export default function OpportunityCenter() {
   const [leaks, setLeaks] = useState<RevenueLeak[]>([]);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sourceErrors, setSourceErrors] = useState<string[]>([]);
+  const [loadedSources, setLoadedSources] = useState(0);
   const [selectedLeak, setSelectedLeak] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<Opportunity | null>(null);
 
   useEffect(() => {
     let active = true;
     void (async () => {
-      const [l, o] = await Promise.all([opportunityService.listLeaks().catch(() => []), opportunityService.listOpportunities().catch(() => [])]);
-      if (active) { setLeaks(l); setOpportunities(o); setLoading(false); }
+      const [leakResult, opportunityResult] = await Promise.allSettled([opportunityService.listLeaks(), opportunityService.listOpportunities()]);
+      if (!active) return;
+      if (leakResult.status === 'fulfilled') setLeaks(leakResult.value);
+      if (opportunityResult.status === 'fulfilled') setOpportunities(opportunityResult.value);
+      setLoadedSources(Number(leakResult.status === 'fulfilled') + Number(opportunityResult.status === 'fulfilled'));
+      setSourceErrors([
+        leakResult.status === 'rejected' ? 'Revenue-leak source unavailable' : null,
+        opportunityResult.status === 'rejected' ? 'Opportunity source unavailable' : null,
+      ].filter((value): value is string => value !== null));
+      setLoading(false);
     })();
     return () => { active = false; };
   }, []);
 
   const metrics = useMemo(() => {
-    const recoverable = leaks.reduce((s, l) => s + l.estimatedValue, 0) + opportunities.reduce((s, o) => s + o.expectedRevenue, 0);
-    const recovered = opportunities.reduce((s, o) => s + o.actualRevenue, 0);
-    const confidences = opportunities.map(o => o.confidence).filter(Boolean);
-    const avgConfidence = confidences.length ? Math.round(confidences.reduce((a, b) => a + b, 0) / confidences.length) : 0;
+    const leakEstimate = leaks.reduce((s, l) => s + l.estimatedValue, 0);
+    const confidences = opportunities.map(o => o.confidence).filter(value => Number.isFinite(value));
+    const confidenceRecords = confidences.length;
     const pendingApproval = opportunities.filter(o => o.approval === 'pending_approval').length;
-    return { recoverable, recovered, avgConfidence, openLeaks: leaks.filter(l => l.status === 'open').length, ranked: opportunities.length, pendingApproval };
+    return { leakEstimate, confidenceRecords, openLeaks: leaks.filter(l => l.status === 'open').length, ranked: opportunities.length, pendingApproval };
   }, [leaks, opportunities]);
 
   // Reduce duplication: selecting a leak filters the ranked actions to its category.
   const leakCategory = selectedLeak ? leaks.find(l => l.id === selectedLeak)?.category : null;
   const rankedShown = leakCategory ? opportunities.filter(o => o.category === leakCategory) : opportunities;
+  const leakSourceAvailable = !sourceErrors.includes('Revenue-leak source unavailable');
+  const opportunitySourceAvailable = !sourceErrors.includes('Opportunity source unavailable');
 
   const onChanged = (updated: Opportunity) => {
     setOpportunities(prev => prev.map(o => o.id === updated.id ? updated : o));
@@ -58,22 +69,30 @@ export default function OpportunityCenter() {
         }
       />
 
+      {sourceErrors.length > 0 && (
+        <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          Revenue Recovery Engine loaded partially: {sourceErrors.join(' · ')}
+        </div>
+      )}
+
       {/* Command metrics */}
-      <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
-        <OpportunityMetricCard primary label="Recoverable revenue" value={metrics.recoverable} format={formatCurrency} subtitle="Across leaks + opportunities" icon={<CircleDollarSign className="w-4 h-4" />} accent="emerald" />
+      {loadedSources === 2 && <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
+        <OpportunityMetricCard primary label="Leak estimate sum" value={metrics.leakEstimate} format={formatCurrency} subtitle="Sum of loaded revenue-leak estimates only" icon={<CircleDollarSign className="w-4 h-4" />} accent="emerald" />
         <OpportunityMetricCard label="Detected leaks" value={metrics.openLeaks} subtitle="Open problems" icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
         <OpportunityMetricCard label="Ranked opportunities" value={metrics.ranked} subtitle={`${metrics.pendingApproval} need approval`} icon={<Target className="w-4 h-4" />} accent="violet" />
-        <OpportunityMetricCard label="Avg AI confidence" value={metrics.avgConfidence} format={n => `${Math.round(n)}%`} subtitle="Across recovery actions" icon={<Gauge className="w-4 h-4" />} accent="cyan" />
-      </div>
+        <OpportunityMetricCard label="Confidence records" value={metrics.confidenceRecords} subtitle="Opportunities with a recorded value" icon={<Gauge className="w-4 h-4" />} accent="cyan" />
+      </div>}
 
       <div className="grid gap-4 xl:grid-cols-[400px_1fr] items-start">
         {/* LEFT — Detected leaks (the problem) */}
-        <BentoCard title="Detected Leaks" subtitle="Where revenue is escaping"
+        <BentoCard title="Recorded Revenue Leaks" subtitle="Stored estimates and evidence"
           headerRight={selectedLeak ? <button type="button" onClick={() => setSelectedLeak(null)} className="text-[11px] font-semibold text-indigo hover:opacity-80">Clear filter</button> : <span className="badge badge-amber">{metrics.openLeaks} open</span>}>
           {loading ? (
             <div className="space-y-2.5">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton-line h-24 rounded-xl" />)}</div>
+          ) : !leakSourceAvailable ? (
+            <p className="rounded-xl border border-dashed border-[var(--b1)] p-4 text-center text-xs text-t3">Revenue-leak records are unavailable; an empty result is not inferred.</p>
           ) : leaks.length === 0 ? (
-            <EmptyStatePremium icon={<AlertTriangle className="w-5 h-5" />} title="No revenue leaks detected" description="CareCommand continuously scans for missed revenue. Detected leaks will appear here." />
+            <EmptyStatePremium icon={<AlertTriangle className="w-5 h-5" />} title="No open revenue-leak records" description="The API returned no open records for the current scope." />
           ) : (
             <div className="space-y-2.5">
               {leaks.map(l => <RevenueLeakCard key={l.id} leak={l} selected={selectedLeak === l.id} onSelect={() => setSelectedLeak(selectedLeak === l.id ? null : l.id)} />)}
@@ -83,15 +102,15 @@ export default function OpportunityCenter() {
 
         {/* RIGHT — Ranked recovery actions (opportunity → workflow) */}
         <div className="sticky-rail">
-          <BentoCard title="Ranked Recovery Actions" subtitle={leakCategory ? `Filtered to: ${leakCategory.replace(/-/g, ' ')}` : 'AI-ranked by recoverable value'}
-            headerRight={<span className="inline-flex items-center gap-1 text-[11px] font-bold text-violet-v"><Sparkles className="w-3.5 h-3.5" /> AI-ranked</span>}>
-            <OpportunityRankingPanel
+          <BentoCard title="Ranked Recovery Actions" subtitle={leakCategory ? `Filtered to: ${leakCategory.replace(/-/g, ' ')}` : 'Ordered by recorded expected revenue'}
+            headerRight={<span className="inline-flex items-center gap-1 text-[11px] font-bold text-violet-v"><Sparkles className="w-3.5 h-3.5" /> Recorded inputs</span>}>
+            {opportunitySourceAvailable ? <OpportunityRankingPanel
               opportunities={rankedShown}
               loading={loading}
               selectedId={drawer?.id ?? null}
               onOpen={setDrawer}
               onCreate={() => navigate('/campaigner')}
-            />
+            /> : <p className="rounded-xl border border-dashed border-[var(--b1)] p-4 text-center text-xs text-t3">Opportunity records are unavailable; an empty result is not inferred.</p>}
           </BentoCard>
         </div>
       </div>

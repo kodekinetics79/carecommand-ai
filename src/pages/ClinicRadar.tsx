@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { AlertCircle, BarChart3, Radar, ShieldCheck, Sparkles, TrendingUp, Zap, ArrowRight, Eye } from 'lucide-react';
+import { AlertCircle, BarChart3, Radar, ShieldCheck, Sparkles, TrendingUp, Zap, ArrowRight, LoaderCircle } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import RiskBadge from '../components/ui/RiskBadge';
-import ProgressBar from '../components/ui/ProgressBar';
 import BentoCard from '../components/ui/BentoCard';
-import { formatCurrency } from '../utils/formatters';
 import type { AlertCategory, AlertSeverity } from '../types';
 import { apiRequest } from '../lib/api';
 import { useApiResource } from '../hooks/useApiResource';
 
 interface ApiBranchOption { id: string; name: string }
+
+const identityBranch = (row: ApiBranchOption) => row;
 
 interface ApiCompetitorRadar {
   id: string;
@@ -24,6 +24,9 @@ interface ApiCompetitorRadar {
   weaknessSummary: string;
   opportunityAlert: string;
   marketOpeningRecommendation: string;
+  branchId: string;
+  createdAt: string;
+  updatedAt: string;
   branch: { name: string };
   insights: Array<{ theme: string; complaintCount: number; summary: string }>;
 }
@@ -63,20 +66,16 @@ type SignalRow = {
   title: string;
   description: string;
   action: string;
-  estimatedValue?: number;
   branchId?: string;
   branchName?: string;
   createdAt: string;
+  provenance: 'reputation_case' | 'competitor_record';
 };
 
 const categories: { id: AlertCategory | 'all'; label: string }[] = [
-  { id: 'all', label: 'All Signals' },
-  { id: 'revenue', label: 'Revenue' },
-  { id: 'retention', label: 'Retention' },
-  { id: 'operations', label: 'Operations' },
+  { id: 'all', label: 'All Records' },
+  { id: 'operations', label: 'Competitor Records' },
   { id: 'reputation', label: 'Reputation' },
-  { id: 'staff', label: 'Staff' },
-  { id: 'inventory', label: 'Inventory' },
 ];
 
 const severityOrder: Record<AlertSeverity, number> = { high: 0, medium: 1, low: 2 };
@@ -104,40 +103,36 @@ function severityFromRisk(value: number): AlertSeverity {
 
 export default function ClinicRadar() {
   const navigate = useNavigate();
-  const { data: branchOptions } = useApiResource<ApiBranchOption, ApiBranchOption>('/v1/branches?limit=100', [], row => row);
+  const { data: branchOptions, loading: branchLoading, error: branchError } = useApiResource<ApiBranchOption, ApiBranchOption>('/v1/branches?limit=100', [], identityBranch);
   const [reputation, setReputation] = useState<ReputationResponse | null>(null);
   const [reputationError, setReputationError] = useState<string | null>(null);
+  const [reputationLoading, setReputationLoading] = useState(true);
   const [activeCategory, setActiveCategory] = useState<AlertCategory | 'all'>('all');
   const [activeTab, setActiveTab] = useState<'opportunity' | 'risk'>('opportunity');
   const [selectedBranchId, setSelectedBranchId] = useState<'all' | string>('all');
   const [competitors, setCompetitors] = useState<ApiCompetitorRadar[]>([]);
-  const [competitorSource, setCompetitorSource] = useState<'live' | 'loading'>('loading');
+  const [competitorLoading, setCompetitorLoading] = useState(true);
   const [competitorError, setCompetitorError] = useState<string | null>(null);
+  const [reloadIndex, setReloadIndex] = useState(0);
 
   useEffect(() => {
     let active = true;
-    Promise.all([
+    void Promise.allSettled([
       apiRequest<ReputationResponse>('/v1/reputation?limit=10'),
       apiRequest<ApiCompetitorRadar[]>('/v1/competitors/radar?limit=10'),
-    ])
-      .then(([reputationRows, competitorRows]) => {
-        if (!active) return;
-        setReputation(reputationRows);
-        setReputationError(null);
-        setCompetitors(competitorRows);
-        setCompetitorSource('live');
-        setCompetitorError(null);
-      })
-      .catch(error => {
-        if (!active) return;
-        const text = error instanceof Error ? error.message : 'Unable to load clinic radar';
-        setReputationError(text);
-        setCompetitorError(text);
-      });
+    ]).then(([reputationResult, competitorResult]) => {
+      if (!active) return;
+      if (reputationResult.status === 'fulfilled') setReputation(reputationResult.value);
+      else setReputationError(reputationResult.reason instanceof Error ? reputationResult.reason.message : 'Unable to load reputation records');
+      if (competitorResult.status === 'fulfilled') setCompetitors(competitorResult.value);
+      else setCompetitorError(competitorResult.reason instanceof Error ? competitorResult.reason.message : 'Unable to load competitor records');
+      setReputationLoading(false);
+      setCompetitorLoading(false);
+    });
     return () => {
       active = false;
     };
-  }, []);
+  }, [reloadIndex]);
 
   const signals = useMemo<SignalRow[]>(() => {
     const reputationSignals = (reputation?.cases ?? []).map(caseRow => ({
@@ -147,10 +142,10 @@ export default function ClinicRadar() {
       title: `${caseRow.branch.name}: ${caseRow.workflowStatus}`,
       description: caseRow.unresolvedComplaint,
       action: caseRow.recoveryWorkflow,
-      estimatedValue: Math.round(caseRow.badReviewRisk * 45),
       branchId: caseRow.branchId,
       branchName: caseRow.branch.name,
       createdAt: caseRow.createdAt,
+      provenance: 'reputation_case' as const,
     }));
 
     const competitorSignals = competitors.map(competitor => {
@@ -161,11 +156,12 @@ export default function ClinicRadar() {
         category: 'operations' as const,
         severity,
         title: `${competitor.name} near ${competitor.branch.name}`,
-        description: `${competitor.reviewVolume} reviews, ${competitor.googleRating} rating, and ${competitor.complaintThemes.join(' · ')} are creating a market opening.`,
+        description: `${competitor.reviewVolume} stored reviews, ${competitor.googleRating} stored rating${competitor.complaintThemes.length ? `, themes: ${competitor.complaintThemes.join(' · ')}` : ''}.`,
         action: competitor.marketOpeningRecommendation,
-        estimatedValue: Math.round(competitor.reviewVolume * 18),
+        branchId: competitor.branchId,
         branchName: competitor.branch.name,
-        createdAt: competitor.insights[0] ? new Date(`${competitor.insights[0].theme.length + 2024}-01-01`).toISOString() : new Date().toISOString(),
+        createdAt: competitor.createdAt,
+        provenance: 'competitor_record' as const,
       };
     });
 
@@ -185,81 +181,80 @@ export default function ClinicRadar() {
   const selectedBranchName = selectedBranchId === 'all' ? 'All clinics' : branchOptions.find(branch => branch.id === selectedBranchId)?.name ?? 'All clinics';
   const visibleCompetitors = selectedBranchId === 'all'
     ? competitors
-    : competitors.filter(competitor => competitor.branch.name === selectedBranchName);
-  const totalOpportunity = signals.reduce((sum, signal) => sum + (signal.estimatedValue ?? 0), 0);
+    : competitors.filter(competitor => competitor.branchId === selectedBranchId);
   const highCount = signals.filter(signal => signal.severity === 'high').length;
   const medCount = signals.filter(signal => signal.severity === 'medium').length;
-  const loadError = reputationError || competitorError;
+  const sourceErrors = [
+    reputationError ? `Reputation records: ${reputationError}` : null,
+    competitorError ? `Competitor records: ${competitorError}` : null,
+    branchError ? `Clinic list: ${branchError}` : null,
+  ].filter((value): value is string => value !== null);
+  const loading = reputationLoading || competitorLoading || branchLoading;
+  const hasStoredData = reputation !== null || competitors.length > 0 || branchOptions.length > 0;
+  const timeline = [...signals].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   return (
     <div className="space-y-6 pb-8">
       <PageHeader
         title="ClinicRadar"
-        subtitle="Real-time intelligence board for revenue signals, retention risks, and branch health."
-        badge={loadError ? 'Live Data Error' : `${signals.length} Active Signals`}
-        badgeColor="red"
+        subtitle="Stored reputation and competitor records with transparent rule-based prioritization. This page does not estimate revenue, confidence, or branch health."
+        badge={sourceErrors.length ? 'Partial / Data Error' : loading ? 'Loading stored records' : `${signals.length} Derived Records`}
+        badgeColor={sourceErrors.length ? 'red' : 'blue'}
         actions={
           <button
             type="button"
             onClick={() => {
-              setCompetitorSource('loading');
-              setCompetitorError(null);
+              setReputationLoading(true);
+              setCompetitorLoading(true);
               setReputationError(null);
-              setReputation(null);
-              setCompetitors([]);
-              void Promise.all([
-                apiRequest<ReputationResponse>('/v1/reputation?limit=10'),
-                apiRequest<ApiCompetitorRadar[]>('/v1/competitors/radar?limit=10'),
-              ])
-                .then(([reputationRows, competitorRows]) => {
-                  setReputation(reputationRows);
-                  setCompetitors(competitorRows);
-                  setCompetitorSource('live');
-                })
-                .catch(error => {
-                  const text = error instanceof Error ? error.message : 'Unable to load clinic radar';
-                  setReputationError(text);
-                  setCompetitorError(text);
-                });
+              setCompetitorError(null);
+              setReloadIndex(current => current + 1);
             }}
+            disabled={loading}
             className="inline-flex items-center gap-2 rounded-xl bg-[var(--s3)] px-4 py-2 text-sm font-semibold text-t1 hover:bg-[var(--s3)] border border-[var(--b1)] transition"
           >
-            <Radar className="w-4 h-4" /> Refresh Insights
+            <Radar className="w-4 h-4" /> {loading ? 'Refreshing…' : 'Refresh stored data'}
           </button>
         }
       />
 
-      {loadError && (
-        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          Clinic radar could not load live data: {loadError}
+      {sourceErrors.length > 0 && (
+        <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          ClinicRadar could not load every source. {sourceErrors.join(' · ')}
+        </div>
+      )}
+
+      {loading && !hasStoredData && (
+        <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-2xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-sm text-t2">
+          <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading stored reputation and competitor records…
         </div>
       )}
 
       {/* Summary KPI strip */}
-      <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
+      {hasStoredData && <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <div className="bg-[var(--s2)] rounded-2xl border border-[var(--b1)] p-4">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-2">Total Opportunity</p>
-          <p className="text-2xl font-bold text-t1 tabular-nums">{formatCurrency(totalOpportunity)}</p>
-          <p className="text-xs text-t3 mt-0.5">Across all active signals</p>
+          <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-2">Visible Records</p>
+          <p className="text-2xl font-bold text-t1 tabular-nums">{signals.length}</p>
+          <p className="text-xs text-t3 mt-0.5">Derived from loaded sources</p>
         </div>
         <div className="bg-[var(--red-soft)] rounded-2xl border border-[var(--b1)] p-4">
           <p className="text-[10px] font-bold uppercase tracking-widest text-red-v mb-2">High Priority</p>
           <p className="text-2xl font-bold text-red-v tabular-nums">{highCount}</p>
-          <p className="text-xs text-red-v/70 mt-0.5">Signals needing action now</p>
+          <p className="text-xs text-red-v/70 mt-0.5">Risk ≥80; rating ≤4.2; or reviews &gt;350</p>
         </div>
         <div className="bg-[var(--amber-soft)] rounded-2xl border border-[var(--b1)] p-4">
           <p className="text-[10px] font-bold uppercase tracking-widest text-amber-v mb-2">Medium Priority</p>
           <p className="text-2xl font-bold text-amber-v tabular-nums">{medCount}</p>
-          <p className="text-xs text-amber-v/70 mt-0.5">Monitor and schedule</p>
+          <p className="text-xs text-amber-v/70 mt-0.5">Risk ≥55 or rating ≤4.5</p>
         </div>
         <div className="bg-[var(--violet-soft)] rounded-2xl border border-[var(--b1)] p-4">
-              <p className="text-[10px] font-bold uppercase tracking-widest text-violet-v mb-2">Signal Confidence</p>
-              <p className="text-2xl font-bold text-violet-v tabular-nums">84%</p>
-              <p className="text-xs text-violet-v/70 mt-0.5">Average signal confidence</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-violet-v mb-2">Value Evidence</p>
+              <p className="text-lg font-bold text-violet-v tabular-nums">Unavailable</p>
+              <p className="text-xs text-violet-v/70 mt-0.5">No source-backed estimate</p>
             </div>
-          </div>
+          </div>}
 
-      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-3">
+      {branchOptions.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-3">
         <p className="text-xs font-semibold text-t2">Clinic</p>
         <select
           aria-label="Clinic"
@@ -271,9 +266,13 @@ export default function ClinicRadar() {
           {branchOptions.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
         </select>
         <p className="text-xs text-t3">Showing signals for {selectedBranchName}.</p>
-      </div>
+      </div>}
 
-      <div className="grid gap-4 xl:grid-cols-[1fr_340px]">
+      {!loading && !hasStoredData && sourceErrors.length === 0 && (
+        <div className="rounded-2xl border border-dashed border-[var(--b1)] bg-[var(--s2)] px-4 py-6 text-center text-sm text-t3">No stored reputation, competitor, or clinic records are available.</div>
+      )}
+
+      {hasStoredData && <div className="grid gap-4 xl:grid-cols-[1fr_340px]">
         {/* Main alert board */}
         <div className="space-y-4">
 
@@ -315,10 +314,10 @@ export default function ClinicRadar() {
             </div>
 
             <div className="space-y-3">
+              {filtered.length === 0 && <p className="py-4 text-center text-xs text-t3">No loaded records match these filters.</p>}
               {filtered.map((alert) => {
                 const cat = categoryColor[alert.category];
                 const sev = severityConfig[alert.severity];
-                const confidence = alert.severity === 'high' ? 88 : alert.severity === 'medium' ? 72 : 55;
                 return (
                   <div key={alert.id} className={`rounded-2xl border border-[var(--b1)] border-l-2 p-4 hover:bg-[var(--s3)] transition-all ${sev.border} ${sev.glow}`}>
                     <div className="flex items-start gap-3">
@@ -329,11 +328,6 @@ export default function ClinicRadar() {
                         <div className="flex items-start justify-between gap-3 mb-1">
                           <p className="text-sm font-bold text-t1 leading-tight">{alert.title}</p>
                           <div className="flex items-center gap-2 shrink-0">
-                            {alert.estimatedValue && (
-                              <span className="badge badge-emerald">
-                                {formatCurrency(alert.estimatedValue)}
-                              </span>
-                            )}
                             <RiskBadge level={alert.severity} size="sm" />
                           </div>
                         </div>
@@ -350,19 +344,8 @@ export default function ClinicRadar() {
                         <p className="text-xs text-t3 leading-relaxed mb-3">{alert.description}</p>
 
                         <div className="flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-2 flex-1">
-                            <span className="text-[10px] font-medium text-t3 uppercase tracking-wide whitespace-nowrap">Confidence</span>
-                            <div className="flex gap-0.5 flex-1 max-w-[80px]">
-                              {[...Array(5)].map((_, i) => (
-                                <div key={i} className={`flex-1 h-1 rounded-full ${i < Math.round(confidence / 20) ? 'bg-blue-500' : 'bg-[var(--b2)]'}`} />
-                              ))}
-                            </div>
-                            <span className="text-[10px] font-semibold text-t3">{confidence}%</span>
-                          </div>
+                          <p className="text-[10px] text-t3">Rule-based priority · source: {alert.provenance.replace('_', ' ')}</p>
                           <div className="flex items-center gap-2">
-                            <button type="button" onClick={() => setActiveTab(alert.severity === 'high' ? 'risk' : 'opportunity')} className="inline-flex items-center gap-1.5 text-xs font-semibold text-t3 hover:text-t2 transition-colors">
-                              <Eye className="w-3 h-3" /> Details
-                            </button>
                           <button type="button" onClick={() => navigate(
                             alert.category === 'reputation' ? '/reviews' :
                             alert.category === 'staff' ? '/staff' :
@@ -372,7 +355,7 @@ export default function ClinicRadar() {
                               ? { state: { title: alert.title, branchName: alert.branchId ? branchOptions.find(branch => branch.id === alert.branchId)?.name : undefined, recommendedAction: alert.action } }
                               : undefined,
                           )} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 transition-colors">
-                              <Zap className="w-3 h-3" /> Run Action
+                              <Zap className="w-3 h-3" /> Open workflow
                             </button>
                           </div>
                         </div>
@@ -396,11 +379,11 @@ export default function ClinicRadar() {
         <div className="space-y-4">
           {/* Branch heatmap */}
           <BentoCard title="Nearby Competitors" subtitle="Local openings, ratings, and complaint themes" headerRight={
-            <span className={`badge ${competitorSource === 'live' ? 'badge-emerald' : 'badge-blue'}`}>{competitorSource === 'live' ? 'Live DB' : 'Loading'}</span>
+            <span className={`badge ${competitorLoading ? 'badge-blue' : 'badge-emerald'}`}>{competitorLoading ? 'Loading' : 'Stored records'}</span>
           }>
             <div className="space-y-3">
-              {visibleCompetitors.length === 0 && (
-                <p className="text-xs text-t3">No live competitor rows returned for the selected clinic.</p>
+              {!competitorLoading && visibleCompetitors.length === 0 && (
+                <p className="text-xs text-t3">No stored competitor rows returned for the selected clinic.</p>
               )}
               {visibleCompetitors.map((competitor) => (
                 <div key={competitor.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
@@ -423,32 +406,23 @@ export default function ClinicRadar() {
                   <p className="text-[11px] text-amber-v mt-2">{competitor.opportunityAlert}</p>
                   <p className="text-[11px] text-t3 mt-1">Weak themes: {competitor.complaintThemes.join(' · ')}</p>
                   <p className="text-[11px] text-indigo mt-2 font-semibold">{competitor.marketOpeningRecommendation}</p>
+                  <p className="text-[10px] text-t3 mt-2">Stored {new Date(competitor.createdAt).toLocaleDateString()} · source provenance is not verified on this screen</p>
                 </div>
               ))}
             </div>
           </BentoCard>
 
-          <BentoCard title="Branch Health Heatmap" subtitle="Comparative performance" headerRight={<BarChart3 className="w-4 h-4 text-t3" />}>
+          <BentoCard title="Records by Clinic" subtitle="Counts only; not a health or performance score" headerRight={<BarChart3 className="w-4 h-4 text-t3" />}>
             <div className="space-y-3">
               {branchOptions.map((branch) => {
                 const signalCount = signals.filter(signal => signal.branchId === branch.id || signal.branchName === branch.name).length;
-                const score = Math.max(30, 100 - signalCount * 12);
                 return (
-                <div key={branch.id}>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                <div key={branch.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
+                  <div className="flex items-center justify-between gap-2">
                     <p className="text-xs font-semibold text-t2 truncate">{branch.name}</p>
-                    <span className={`badge ${
-                      score >= 75 ? 'badge-emerald' :
-                      score >= 55 ? 'badge-amber' :
-                      'badge-red'
-                    }`}>{score}/100</span>
+                    <span className="badge badge-blue">{signalCount}</span>
                   </div>
-                  <ProgressBar value={score} />
-                  <div className="flex items-center gap-3 mt-1.5 text-[11px] text-t3">
-                    <span>{signalCount} signals</span>
-                    <span>·</span>
-                    <span>Live competitor pressure</span>
-                  </div>
+                  <p className="mt-1 text-[11px] text-t3">Loaded reputation cases and competitor records</p>
                 </div>
               );})}
             </div>
@@ -457,7 +431,7 @@ export default function ClinicRadar() {
           {/* Signal timeline */}
           <BentoCard title="Signal Timeline" subtitle="Recent detections">
             <div className="space-y-3">
-              {signals.slice(0, 6).map((alert, i) => (
+              {timeline.slice(0, 6).map((alert, i) => (
                 <div key={alert.id} className="flex items-start gap-3">
                   <div className="flex flex-col items-center gap-1">
                     <div className={`w-2 h-2 rounded-full mt-1 shrink-0 ${
@@ -479,24 +453,24 @@ export default function ClinicRadar() {
           </BentoCard>
 
           {/* Guardrails */}
-          <BentoCard title="Safe Operations" subtitle="Guardrails active">
+          <BentoCard title="Workflow Boundaries" subtitle="What this screen does and does not do">
             <div className="space-y-2.5">
               {[
-                { text: 'No clinical diagnosis in outreach', ok: true },
-                { text: 'Consent verified before any marketing', ok: true },
-                { text: 'Audit trail for all sensitive access', ok: true },
-                { text: 'Opt-out compliance enforced', ok: true },
-              ].map((g, i) => (
+                'This screen does not diagnose, send outreach, or launch campaigns.',
+                'Campaign links open a separate governed workflow; they do not authorize execution.',
+                'Priority is a documented UI rule, not model confidence or clinical risk.',
+                'Stored competitor content and provenance require operator verification.',
+              ].map((text, i) => (
                 <div key={i} className="flex items-center gap-2.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <p className="text-xs text-t2">{g.text}</p>
+                  <p className="text-xs text-t2">{text}</p>
                 </div>
               ))}
             </div>
-            <div className="mt-3 p-3 rounded-xl bg-[var(--emerald-soft)] border border-[var(--b1)]">
+            <div className="mt-3 p-3 rounded-xl bg-[var(--s2)] border border-[var(--b1)]">
               <div className="flex items-center gap-2">
                 <TrendingUp className="w-3.5 h-3.5 text-emerald-v shrink-0" />
-                <p className="text-xs font-semibold text-emerald-v">All guardrails operational · No violations detected</p>
+                <p className="text-xs font-semibold text-t2">No compliance, safety, or violation status is inferred by this page.</p>
               </div>
             </div>
           </BentoCard>
@@ -505,9 +479,9 @@ export default function ClinicRadar() {
           <BentoCard title="Quick Actions" subtitle="Common commands">
             <div className="space-y-2">
               {[
-                { label: 'Launch winback campaign', icon: <Sparkles className="w-3.5 h-3.5" />, action: () => navigate('/campaigner') },
-                { label: 'Fill empty Westside slots', icon: <AlertCircle className="w-3.5 h-3.5" />, action: () => navigate('/campaigner') },
-                { label: 'Assign missed-call queue', icon: <TrendingUp className="w-3.5 h-3.5" />, action: () => navigate('/ai-receptionist') },
+                { label: 'Review campaign workspace', icon: <Sparkles className="w-3.5 h-3.5" />, action: () => navigate('/campaigner') },
+                { label: 'Review scheduling opportunities', icon: <AlertCircle className="w-3.5 h-3.5" />, action: () => navigate('/scheduling') },
+                { label: 'Review receptionist queue', icon: <TrendingUp className="w-3.5 h-3.5" />, action: () => navigate('/ai-receptionist') },
               ].map((a) => (
                 <button key={a.label} type="button" onClick={a.action} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl border border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)] transition-all text-left group">
                   <div className="text-t3 group-hover:text-indigo transition-colors">{a.icon}</div>
@@ -518,7 +492,7 @@ export default function ClinicRadar() {
             </div>
           </BentoCard>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

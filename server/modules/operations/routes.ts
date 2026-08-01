@@ -556,16 +556,37 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   app.patch('/opportunities/:id', { preHandler: revenueWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({
-      status: z.string().min(2).max(40).optional(),
-      ownerApprovalRequired: z.boolean().optional(),
-      actualRevenue: z.coerce.number().min(0).optional(),
-    }).parse(request.body);
-    const existing = await db.opportunity.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Opportunity not found');
-    if (existing.branchId) assertBranchAccess(request, existing.branchId);
-    const row = await db.opportunity.update({ where: { id }, data: input });
-    await audit(request, { action: 'opportunity.updated', resource: 'opportunity', resourceId: id, metadata: input });
-    return row;
+      status: z.enum(['dismissed', 'snoozed']),
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(3).max(500),
+    }).strict().parse(request.body);
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await tx.opportunity.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Opportunity not found');
+      assertBranchAccess(request, existing.branchId);
+      const changed = await tx.opportunity.updateMany({
+        where: { id, tenantId: request.auth.tenantId, updatedAt: new Date(input.expectedUpdatedAt) },
+        data: { status: input.status },
+      });
+      if (changed.count !== 1) throw app.httpErrors.conflict('Opportunity changed; reload before retrying.');
+      await tx.auditEvent.create({
+        data: {
+          tenantId: request.auth.tenantId,
+          actorUserId: request.auth.userId,
+          action: 'opportunity.dispositionUpdated',
+          resource: 'opportunity',
+          resourceId: id,
+          requestId: request.id,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+          metadata: { status: input.status, reason: input.reason },
+        },
+      });
+      return tx.opportunity.findUniqueOrThrow({
+        where: { id },
+        include: { branch: { select: { name: true } }, ownerUser: { select: { displayName: true } } },
+      });
+    });
   });
 
   app.get('/leads', { preHandler: crmRead }, async request => {

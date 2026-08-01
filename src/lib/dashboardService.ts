@@ -8,12 +8,14 @@ import { apiRequest } from './api';
 // ---- Summary ----------------------------------------------------------------
 export interface DashboardSummary {
   generatedAt: string;
-  networkRevenue: number; revenueRecovered: number;
+  scope: 'tenant' | 'branch'; todayDefinition: 'clinic_local_by_active_branch';
+  networkRevenue: number | null; revenueRecovered: number | null;
   activeCustomers: number; todaysAppointments: number;
-  noShowRisk: number; callsRecovered: number; missedCalls: number;
-  activeOpportunities: number; pendingApprovals: number;
+  riskOrNoShowAppointments: number; aiHandledCallRecords: number; unreadCallRecords: number;
+  recordedOpportunityEstimate: number; pendingApprovals: number | null;
+  capabilities: { revenueVisible: boolean; opportunityEstimateVisible: true; tenantWidePendingApprovals: boolean };
   // Optional real period-over-period deltas; the UI hides absent values.
-  networkRevenueTrend?: number; revenueRecoveredTrend?: number; activeOpportunitiesTrend?: number;
+  networkRevenueTrend?: number; revenueRecoveredTrend?: number; recordedOpportunityEstimateTrend?: number;
 }
 
 // ---- Branch health (derived from provider aggregation) ----------------------
@@ -45,9 +47,13 @@ export type ActionCategory = 'revenue' | 'no_shows' | 'missed_calls' | 'insuranc
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 export interface PriorityAction {
   id: string; title: string; description: string;
-  category: ActionCategory; severity: Severity;
-  revenueImpact: number | null; aiConfidence: number; owner: string; dueDate: string | null;
+  category: ActionCategory; severity: Severity | null;
+  revenueImpact: number | null; confidence: number | null; owner: string; dueDate: string | null;
   cta: { label: string; route: string };
+}
+export interface PriorityActionLoad {
+  actions: PriorityAction[];
+  sourceErrors: string[];
 }
 
 const bandFor = (u: number): CapacityBand => u >= 88 ? 'overbooked' : u >= 60 ? 'ideal' : 'underutilized';
@@ -98,14 +104,11 @@ export const dashboardService = {
       const appts = branchAppointmentMetrics.reduce((sum, metric) => sum + num(metric.appointmentsToday), 0);
       const scheduledValue = knownValues.length ? knownValues.reduce((sum, value) => sum + value, 0) : null;
       const rating = knownRatings.length ? knownRatings.reduce((sum, value) => sum + value, 0) / knownRatings.length : null;
-      const healthScore = util !== null && rating !== null
-        ? Math.max(0, Math.min(100, Math.round(util * 0.7 + rating * 6)))
-        : null;
       return {
         id: b.id, name: b.name, location: b.location,
-        healthScore, utilization: util, appointmentsToday: appts, providers: ps.length,
+        healthScore: null, utilization: util, appointmentsToday: appts, providers: ps.length,
         scheduledValueThisMonth: scheduledValue, avgRating: rating === null ? null : Math.round(rating * 10) / 10,
-        missedCalls: null, noShowRisk: null, revenueLeakage: null, staffLoad: ps.length ? Math.min(100, appts * 6) : null,
+        missedCalls: null, noShowRisk: null, revenueLeakage: null, staffLoad: null,
       };
     });
   },
@@ -145,12 +148,22 @@ export const dashboardService = {
   },
 
   // [LIVE] derived from /v1/opportunities + /v1/revenue-leaks into a unified rail.
-  async getPriorityActions(): Promise<PriorityAction[]> {
-    const [opps, leaks] = await Promise.all([
-      apiRequest<Array<Record<string, unknown>>>('/v1/opportunities').catch(() => []),
-      apiRequest<Array<Record<string, unknown>>>('/v1/revenue-leaks').catch(() => []),
+  async getPriorityActions(): Promise<PriorityActionLoad> {
+    const [opportunityResult, leakResult] = await Promise.allSettled([
+      apiRequest<Array<Record<string, unknown>>>('/v1/opportunities'),
+      apiRequest<Array<Record<string, unknown>>>('/v1/revenue-leaks'),
     ]);
-    const sevFromScore = (s: number): Severity => s >= 80 ? 'critical' : s >= 60 ? 'high' : s >= 40 ? 'medium' : 'low';
+    const opps = opportunityResult.status === 'fulfilled' ? opportunityResult.value : [];
+    const leaks = leakResult.status === 'fulfilled' ? leakResult.value : [];
+    const sourceErrors = [
+      opportunityResult.status === 'rejected' ? 'Opportunity source unavailable' : null,
+      leakResult.status === 'rejected' ? 'Revenue-leak source unavailable' : null,
+    ].filter((value): value is string => value !== null);
+    const sevFromRecord = (row: Record<string, unknown>): Severity | null => {
+      const urgency = String(row.urgency ?? '').toLowerCase();
+      if (urgency === 'critical' || urgency === 'high' || urgency === 'medium' || urgency === 'low') return urgency;
+      return null;
+    };
     const catFromSource = (src: string): ActionCategory => {
       const s = src.toLowerCase();
       if (s.includes('no-show') || s.includes('no_show')) return 'no_shows';
@@ -166,27 +179,26 @@ export const dashboardService = {
     }[cat]);
     const actions: PriorityAction[] = [];
     for (const o of opps) {
-      const score = num(o.score ?? o.priority ?? 60);
       const cat = catFromSource(String(o.source ?? o.type ?? o.category ?? 'revenue'));
       actions.push({
         id: `opp-${String(o.id)}`, title: String(o.title ?? o.name ?? 'Revenue opportunity'),
-        description: String(o.description ?? o.summary ?? ''), category: cat, severity: sevFromScore(score),
-        revenueImpact: num(o.estimatedValue ?? o.value ?? o.impact) || null,
-        aiConfidence: Math.min(95, 55 + Math.round(score / 3)), owner: String(o.owner ?? 'Unassigned'),
-        dueDate: (o.dueAt as string) ?? null, cta: { label: 'Launch campaign', route: routeFor(cat) },
+        description: String(o.description ?? o.summary ?? o.trigger ?? ''), category: cat, severity: sevFromRecord(o),
+        revenueImpact: nullableNum(o.expectedRevenue ?? o.estimatedValue ?? o.value ?? o.impact),
+        confidence: nullableNum(o.confidence),
+        owner: String((o.ownerUser as { displayName?: string } | null)?.displayName ?? o.owner ?? 'Unassigned'),
+        dueDate: typeof o.dueAt === 'string' ? o.dueAt : null, cta: { label: 'Review workflow', route: routeFor(cat) },
       });
     }
     for (const l of leaks) {
       const cat = catFromSource(String(l.source ?? l.category ?? 'revenue'));
-      const value = num(l.estimatedValue ?? l.amount ?? l.value);
       actions.push({
         id: `leak-${String(l.id)}`, title: String(l.source ?? l.title ?? 'Revenue leak'),
         description: String(l.evidence ?? l.description ?? ''), category: cat,
-        severity: value > 10000 ? 'critical' : value > 4000 ? 'high' : 'medium',
-        revenueImpact: value || null, aiConfidence: 78, owner: 'Unassigned',
+        severity: sevFromRecord(l),
+        revenueImpact: nullableNum(l.estimatedValue ?? l.amount ?? l.value), confidence: nullableNum(l.confidence), owner: 'Unassigned',
         dueDate: null, cta: { label: 'Review & act', route: routeFor(cat) },
       });
     }
-    return actions.sort((a, b) => (b.revenueImpact ?? 0) - (a.revenueImpact ?? 0)).slice(0, 8);
+    return { actions: actions.sort((a, b) => (b.revenueImpact ?? 0) - (a.revenueImpact ?? 0)).slice(0, 8), sourceErrors };
   },
 };

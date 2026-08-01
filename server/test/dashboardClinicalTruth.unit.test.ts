@@ -30,4 +30,34 @@ describe('dashboard clinical metric truth', () => {
     expect(apiRequest).toHaveBeenCalledWith('/v1/providers/overview?limit=100&cursor=provider-1');
   });
 
+  it('uses only stored urgency and confidence for priority actions', async () => {
+    apiRequest
+      .mockResolvedValueOnce([{
+        id: 'opportunity-1', title: 'Review record', category: 'payments',
+        priority: 99, estimatedValue: '125.50', confidence: 0,
+      }])
+      .mockResolvedValueOnce([{
+        id: 'leak-1', source: 'no-show', urgency: 'high', estimatedValue: '50.00',
+      }]);
+
+    const result = await dashboardService.getPriorityActions();
+
+    expect(result.sourceErrors).toEqual([]);
+    expect(result.actions).toEqual([
+      expect.objectContaining({ id: 'opp-opportunity-1', severity: null, confidence: 0, revenueImpact: 125.5 }),
+      expect.objectContaining({ id: 'leak-leak-1', severity: 'high', confidence: null, revenueImpact: 50 }),
+    ]);
+  });
+
+  it('preserves a successful priority source and names the failed source', async () => {
+    apiRequest
+      .mockRejectedValueOnce(new Error('opportunity unavailable'))
+      .mockResolvedValueOnce([{ id: 'leak-1', source: 'insurance', evidence: 'Stored evidence', estimatedValue: 10 }]);
+
+    const result = await dashboardService.getPriorityActions();
+
+    expect(result.actions).toEqual([expect.objectContaining({ id: 'leak-leak-1', title: 'insurance' })]);
+    expect(result.sourceErrors).toEqual(['Opportunity source unavailable']);
+  });
+
 });

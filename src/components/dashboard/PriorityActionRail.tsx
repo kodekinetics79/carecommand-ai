@@ -16,6 +16,7 @@ const SEV: Record<Severity, { ring: string; dot: string; label: string; icon: ty
   medium: { ring: 'sev-medium', dot: 'text-blue-v', label: 'Medium', icon: CircleDot },
   low: { ring: 'sev-low', dot: 'text-emerald-v', label: 'Low', icon: CircleDot },
 };
+const UNCLASSIFIED = { ring: '', dot: 'text-t3', label: 'Unclassified', icon: CircleDot };
 
 /**
  * Priority queue — the cockpit's right rail. Fixed header (revenue at stake)
@@ -41,7 +42,7 @@ export default function PriorityActionRail({
       <div className="bento-header shrink-0">
         <div>
           <p className="bento-title">Priority Queue</p>
-          <p className="text-[11px] text-t3 mt-0.5">AI-ranked by revenue impact</p>
+          <p className="text-[11px] text-t3 mt-0.5">Ordered by recorded estimated impact</p>
         </div>
         {atStake > 0 && (
           <div className="text-right shrink-0">
@@ -71,8 +72,8 @@ export default function PriorityActionRail({
           <div className="space-y-2">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton-line h-20 rounded-xl" />)}</div>
         ) : rows.length === 0 ? (
           <EmptyStatePremium icon={<Zap className="w-5 h-5" />} title="No open priorities here"
-            description="Nothing needs attention in this category right now. Launch a campaign to keep momentum."
-            cta={{ label: 'Launch a campaign', onClick: onCreateCampaign }} />
+            description="No loaded priority records match this category. You can open the campaign workspace to prepare a governed draft."
+            cta={{ label: 'Open campaign workspace', onClick: onCreateCampaign }} />
         ) : rows.map(a => <PriorityActionCard key={a.id} action={a} onOpen={onOpen} onCta={onCta} />)}
       </div>
     </div>
@@ -80,7 +81,7 @@ export default function PriorityActionRail({
 }
 
 export function PriorityActionCard({ action, onOpen, onCta }: { action: PriorityAction; onOpen: (a: PriorityAction) => void; onCta: (a: PriorityAction) => void }) {
-  const sev = SEV[action.severity];
+  const sev = action.severity ? SEV[action.severity] : UNCLASSIFIED;
   const SevIcon = sev.icon;
   return (
     <div className={`rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3 transition-shadow hover:shadow-[0_4px_12px_rgba(15,23,42,0.07)] ${sev.ring}`}>
@@ -103,7 +104,7 @@ export function PriorityActionCard({ action, onOpen, onCta }: { action: Priority
       <div className="flex items-center justify-between gap-2 mt-2">
         <span className="text-[10px] text-t3 inline-flex items-center gap-1 min-w-0">
           <Zap className="w-3 h-3 text-violet-v shrink-0" aria-hidden="true" />
-          {action.aiConfidence}% confidence · <span className="truncate">{action.owner}</span>
+          {action.confidence === null ? 'Confidence unavailable' : `${action.confidence}% recorded confidence`} · <span className="truncate">{action.owner}</span>
         </span>
         <span className="flex items-center gap-1.5 shrink-0">
           <button type="button" onClick={() => onCta(action)}

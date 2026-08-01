@@ -24,7 +24,7 @@ export default function ActionDrawer({ action, onClose, onNavigate }: { action: 
         <header className="sticky top-0 z-10 flex items-start justify-between gap-3 px-5 py-4 border-b border-[var(--b1)] glass-surface-head">
           <div>
             <div className="flex items-center gap-2 mb-1">
-              <span className={`badge ${SEV_BADGE[action.severity]}`}>{action.severity}</span>
+              <span className={`badge ${action.severity ? SEV_BADGE[action.severity] : 'badge-blue'}`}>{action.severity ?? 'unclassified'}</span>
               <span className="badge badge-blue">{CATEGORY_LABEL[action.category] ?? action.category}</span>
             </div>
             <h2 className="text-base font-bold text-t1 leading-tight">{action.title}</h2>
@@ -37,7 +37,7 @@ export default function ActionDrawer({ action, onClose, onNavigate }: { action: 
 
           <div className="grid grid-cols-2 gap-3">
             <Detail label="Revenue impact" value={action.revenueImpact != null ? formatCurrency(action.revenueImpact) : '—'} />
-            <Detail label="AI confidence" value={`${action.aiConfidence}%`} />
+            <Detail label="Recorded confidence" value={action.confidence === null ? 'Unavailable' : `${action.confidence}%`} />
             <Detail label="Owner" value={action.owner} />
             <Detail label="Due" value={action.dueDate ? new Date(action.dueDate).toLocaleDateString() : 'No due date'} />
           </div>

@@ -1,11 +1,11 @@
-import { CheckCircle2, Clock3, Minus } from 'lucide-react';
+import { Clock3, Minus } from 'lucide-react';
 import type { ApprovalState } from '../../lib/opportunityService';
 
-// Amber = needs approval/warning; green = approved/success; gray = n/a.
-const MAP: Record<ApprovalState, { label: string; cls: string; icon: typeof CheckCircle2 }> = {
-  approved: { label: 'Approved', cls: 'badge-emerald', icon: CheckCircle2 },
-  pending_approval: { label: 'Needs approval', cls: 'badge-amber', icon: Clock3 },
-  not_required: { label: 'No approval needed', cls: 'badge-blue', icon: Minus },
+// This badge reflects only the stored ownerApprovalRequired flag. It does not
+// infer that another campaign, communication, or clinical workflow was approved.
+const MAP: Record<ApprovalState, { label: string; cls: string; icon: typeof Clock3 }> = {
+  pending_approval: { label: 'Approval flag present', cls: 'badge-amber', icon: Clock3 },
+  not_required: { label: 'No approval flag', cls: 'badge-blue', icon: Minus },
 };
 
 export default function ApprovalStatusBadge({ state }: { state: ApprovalState }) {

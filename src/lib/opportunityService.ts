@@ -10,10 +10,9 @@ import { apiRequest } from './api';
 
 const num = (v: unknown): number => typeof v === 'string' ? Number(v) || 0 : typeof v === 'number' ? v : 0;
 
-export type ApprovalState = 'approved' | 'pending_approval' | 'not_required';
+export type ApprovalState = 'pending_approval' | 'not_required';
 export type Urgency = 'high' | 'medium' | 'low';
 export type Effort = 'high' | 'medium' | 'low';
-export type Band = 'low' | 'medium' | 'high';
 
 export interface RevenueLeak {
   id: string; category: string; source: string; evidence: string;
@@ -27,23 +26,11 @@ export interface Opportunity {
   confidence: number; urgency: Urgency; effort: Effort;
   status: string; approval: ApprovalState; approvalRequired: boolean;
   recommendedAction: string; owner: string; branch: string;
-  // Derived from real fields (deterministic UI hints, not invented numbers):
-  department: string; costToExecute: Band; patientImpact: Band; complianceRisk: Band; automationEligible: boolean;
-  // Not yet in the API — null until a backend route provides them (never faked):
-  dueDate: string | null; slaHours: number | null;
+  updatedAt: string;
   steps: string[];
 }
 
-const DEPT: Record<string, string> = {
-  'front-desk': 'Front Desk', 'inactive-patients': 'Patient Growth', 'no-show': 'Scheduling',
-  'insurance': 'Insurance', 'payments': 'Revenue Protection', 'reputation': 'Marketing', 'scheduling': 'Scheduling',
-};
-const deptFor = (cat: string) => DEPT[cat] ?? 'Operations';
-const costFromEffort = (e: Effort): Band => e === 'high' ? 'high' : e === 'medium' ? 'medium' : 'low';
-const impactFromCat = (cat: string): Band => ['inactive-patients', 'no-show', 'reputation'].includes(cat) ? 'high' : ['front-desk', 'scheduling'].includes(cat) ? 'medium' : 'low';
-const complianceFromCat = (cat: string): Band => ['inactive-patients', 'reputation', 'insurance'].includes(cat) ? 'medium' : 'low';
-const approvalState = (required: boolean, status: string): ApprovalState =>
-  required ? 'pending_approval' : ['running', 'active', 'recovering'].includes(status) ? 'approved' : 'not_required';
+const approvalState = (required: boolean): ApprovalState => required ? 'pending_approval' : 'not_required';
 
 function mapOpportunity(o: Record<string, unknown>): Opportunity {
   const category = String(o.category ?? 'revenue');
@@ -55,13 +42,11 @@ function mapOpportunity(o: Record<string, unknown>): Opportunity {
     id: String(o.id), title: String(o.title ?? 'Opportunity'), source: String(o.source ?? ''),
     category, trigger: String(o.trigger ?? ''), expectedRevenue: num(o.expectedRevenue), actualRevenue: num(o.actualRevenue),
     roi: num(o.roi), confidence: num(o.confidence), urgency: (String(o.urgency ?? 'medium') as Urgency), effort,
-    status, approval: approvalState(approvalRequired, status), approvalRequired,
+    status, approval: approvalState(approvalRequired), approvalRequired,
     recommendedAction: String(o.recommendedAction ?? ''),
     owner: String((o.ownerUser as { displayName?: string } | null)?.displayName ?? 'Unassigned'),
     branch: String((o.branch as { name?: string } | null)?.name ?? ''),
-    department: deptFor(category), costToExecute: costFromEffort(effort), patientImpact: impactFromCat(category),
-    complianceRisk: complianceFromCat(category), automationEligible: steps.length > 0,
-    dueDate: null, slaHours: null, steps,
+    updatedAt: String(o.updatedAt ?? ''), steps,
   };
 }
 function mapLeak(l: Record<string, unknown>): RevenueLeak {
@@ -72,14 +57,6 @@ function mapLeak(l: Record<string, unknown>): RevenueLeak {
     suggestedAction: String(l.suggestedAction ?? ''), branch: String((l.branch as { name?: string } | null)?.name ?? ''),
   };
 }
-
-// Specific workflow CTAs → concrete status transitions (server audits each PATCH).
-export type WorkflowVerb = 'approve_campaign' | 'assign_callback' | 'send_front_desk';
-const VERB_STATUS: Record<WorkflowVerb, { status: string; approvalRequired?: boolean }> = {
-  approve_campaign: { status: 'approved', approvalRequired: false },
-  assign_callback: { status: 'running', approvalRequired: false },
-  send_front_desk: { status: 'assigned', approvalRequired: false },
-};
 
 export const opportunityService = {
   // [LIVE]
@@ -92,15 +69,12 @@ export const opportunityService = {
     const rows = await apiRequest<Array<Record<string, unknown>>>('/v1/opportunities?limit=30');
     return rows.map(mapOpportunity).sort((a, b) => b.expectedRevenue - a.expectedRevenue);
   },
-  // [LIVE] PATCH /v1/opportunities/:id (status change → audited server-side)
-  async runWorkflow(id: string, verb: WorkflowVerb): Promise<Opportunity> {
-    const t = VERB_STATUS[verb];
-    const row = await apiRequest<Record<string, unknown>>(`/v1/opportunities/${id}`, { method: 'PATCH', body: JSON.stringify({ status: t.status, ownerApprovalRequired: t.approvalRequired ?? false }) });
-    return mapOpportunity(row);
-  },
-  // [LIVE] dismiss/snooze map to status; reason is sent for the audit metadata.
-  async setStatus(id: string, status: string): Promise<Opportunity> {
-    const row = await apiRequest<Record<string, unknown>>(`/v1/opportunities/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+  // [LIVE] Queue-only disposition. This does not execute outreach, approve a
+  // campaign, assign a callback, or recognize revenue.
+  async setStatus(id: string, status: 'dismissed' | 'snoozed', expectedUpdatedAt: string, reason: string): Promise<Opportunity> {
+    const row = await apiRequest<Record<string, unknown>>(`/v1/opportunities/${id}`, {
+      method: 'PATCH', body: JSON.stringify({ status, expectedUpdatedAt, reason }),
+    });
     return mapOpportunity(row);
   },
 };

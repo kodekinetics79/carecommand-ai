@@ -1,19 +1,17 @@
 import { useEffect, useState } from 'react';
-import { X, Megaphone, MessageSquare, PhoneCall, CalendarPlus, Send, Users, Clock3, Ban, CheckCircle2 } from 'lucide-react';
+import { X, MessageSquare, PhoneCall, CalendarPlus, Users, Clock3, Ban } from 'lucide-react';
 import OpportunityDetailPanel from './OpportunityDetailPanel';
 import ConfirmationModal from '../workflow/ConfirmationModal';
-import { opportunityService, type Opportunity, type WorkflowVerb } from '../../lib/opportunityService';
+import { opportunityService, type Opportunity } from '../../lib/opportunityService';
 
 type CtaTone = 'indigo' | 'amber' | 'red';
-interface Cta { id: string; label: string; icon: typeof Megaphone; tone: CtaTone; confirm: { title: string; message: string }; verb?: WorkflowVerb; route?: string }
+interface Cta { id: string; label: string; icon: typeof MessageSquare; tone: CtaTone; confirm: { title: string; message: string }; route: string }
 
 function ctasFor(o: Opportunity): Cta[] {
   const out: Cta[] = [];
-  if (o.approval === 'pending_approval') out.push({ id: 'approve', label: 'Approve Campaign', icon: CheckCircle2, tone: 'indigo', verb: 'approve_campaign', confirm: { title: 'Approve campaign?', message: `This approves "${o.title}" for execution and removes the approval hold.` } });
-  if (o.category === 'inactive-patients' || o.category === 'reputation') out.push({ id: 'recovery', label: 'Build Recovery Campaign', icon: MessageSquare, tone: 'indigo', route: '/campaigner', confirm: { title: 'Open Campaigner?', message: 'Build and approve a consent-checked recovery campaign before any message is sent.' } });
-  if (o.category === 'front-desk') out.push({ id: 'callback', label: 'Assign Callback Queue', icon: PhoneCall, tone: 'indigo', verb: 'assign_callback', confirm: { title: 'Assign callback queue?', message: 'Uncontacted callers will be routed to the front-desk callback queue.' } });
-  if (o.category === 'no-show' || o.category === 'scheduling') out.push({ id: 'fill', label: 'Build Schedule Fill Campaign', icon: CalendarPlus, tone: 'indigo', route: '/campaigner', confirm: { title: 'Open Campaigner?', message: 'Build and approve a schedule-fill campaign before any outreach occurs.' } });
-  out.push({ id: 'frontdesk', label: 'Send to Front Desk', icon: Send, tone: 'amber', verb: 'send_front_desk', confirm: { title: 'Send to front desk?', message: 'This assigns the action to the branch front-desk team.' } });
+  if (o.category === 'inactive-patients' || o.category === 'reputation') out.push({ id: 'recovery', label: 'Open Campaign Workspace', icon: MessageSquare, tone: 'indigo', route: '/campaigner', confirm: { title: 'Open campaign workspace?', message: 'This only opens the governed campaign workspace. It does not create, approve, or send outreach.' } });
+  if (o.category === 'front-desk') out.push({ id: 'callback', label: 'Open Receptionist Queue', icon: PhoneCall, tone: 'indigo', route: '/ai-receptionist', confirm: { title: 'Open receptionist queue?', message: 'This only opens the receptionist workflow. It does not assign or contact anyone.' } });
+  if (o.category === 'no-show' || o.category === 'scheduling') out.push({ id: 'fill', label: 'Open Scheduling', icon: CalendarPlus, tone: 'indigo', route: '/scheduling', confirm: { title: 'Open scheduling?', message: 'This only opens scheduling. It does not book, reschedule, or send outreach.' } });
   return out;
 }
 
@@ -37,7 +35,7 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
       <div className="relative w-full max-w-lg glass-surface h-full overflow-y-auto animate-fade-up flex flex-col">
         <header className="sticky top-0 z-10 flex items-start justify-between gap-3 px-5 py-4 border-b border-[var(--b1)] glass-surface-head">
           <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-t3">{opportunity.department} · {opportunity.branch}</p>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-t3">{opportunity.category.replace(/-/g, ' ')} · {opportunity.branch}</p>
             <h2 className="text-base font-bold text-t1 leading-tight mt-0.5">{opportunity.title}</h2>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="text-t3 hover:text-t1 shrink-0"><X className="w-5 h-5" /></button>
@@ -72,8 +70,7 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
           title={confirm.confirm.title} message={confirm.confirm.message} confirmLabel={confirm.label} tone={confirm.tone}
           onClose={() => setConfirm(null)}
           onConfirm={async () => {
-            if (confirm.route) { onNavigate(confirm.route); return; }
-            if (confirm.verb) { const updated = await opportunityService.runWorkflow(opportunity.id, confirm.verb); onChanged(updated); }
+            onNavigate(confirm.route);
           }}
         />
       )}
@@ -83,7 +80,15 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
           message={reasonAction.kind === 'dismiss' ? 'This removes the opportunity from the active queue. A reason is recorded in the audit trail.' : 'This hides the opportunity temporarily. A reason is recorded in the audit trail.'}
           confirmLabel={reasonAction.kind === 'dismiss' ? 'Dismiss' : 'Snooze'} tone={reasonAction.kind === 'dismiss' ? 'red' : 'amber'} requireReason
           onClose={() => setReasonAction(null)}
-          onConfirm={async () => { const updated = await opportunityService.setStatus(opportunity.id, reasonAction.kind === 'dismiss' ? 'dismissed' : 'snoozed'); onChanged(updated); }}
+          onConfirm={async reason => {
+            const updated = await opportunityService.setStatus(
+              opportunity.id,
+              reasonAction.kind === 'dismiss' ? 'dismissed' : 'snoozed',
+              opportunity.updatedAt,
+              reason,
+            );
+            onChanged(updated);
+          }}
         />
       )}
     </div>

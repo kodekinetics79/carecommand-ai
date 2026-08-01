@@ -7,7 +7,7 @@ export interface SparkPoint { label: string; value: number }
 
 type RiskLevel = 'low' | 'elevated' | 'high';
 function riskFrom(summary: DashboardSummary): { level: RiskLevel; label: string; icon: typeof Shield } {
-  const score = summary.noShowRisk * 2 + summary.missedCalls;
+  const score = summary.riskOrNoShowAppointments * 2 + summary.unreadCallRecords;
   if (score >= 50) return { level: 'high', label: 'High', icon: ShieldAlert };
   if (score >= 25) return { level: 'elevated', label: 'Elevated', icon: Shield };
   return { level: 'low', label: 'Low', icon: ShieldCheck };
@@ -33,14 +33,14 @@ export default function CommandDeck({
 }) {
   const risk = riskFrom(summary);
   const RiskIcon = risk.icon;
-  const hero = useCountUp(summary.networkRevenue);
-  const trend = summary.networkRevenueTrend ?? null;
+  const hero = useCountUp(summary.networkRevenue ?? 0);
+  const trend = summary.networkRevenue === null ? null : summary.networkRevenueTrend ?? null;
   const TrendIcon = trend != null && trend < 0 ? TrendingDown : TrendingUp;
 
   const chips: Array<{ label: string; value: string; dot: string; route: string }> = [
-    { label: 'Auto-recovered', value: formatCurrency(summary.revenueRecovered), dot: 'bg-[var(--emerald)]', route: '/revenue-protection' },
-    { label: 'Open opportunity', value: formatCurrency(summary.activeOpportunities), dot: 'bg-[var(--violet)]', route: '/opportunities' },
-    { label: 'Awaiting approval', value: String(summary.pendingApprovals), dot: 'bg-[var(--blue)]', route: '/autopilot' },
+    { label: 'Recorded recovered', value: summary.revenueRecovered === null ? 'Unavailable' : formatCurrency(summary.revenueRecovered), dot: 'bg-[var(--emerald)]', route: '/revenue-protection' },
+    { label: 'Recorded opportunity estimate', value: formatCurrency(summary.recordedOpportunityEstimate), dot: 'bg-[var(--violet)]', route: '/opportunities' },
+    { label: 'Awaiting approval', value: summary.pendingApprovals === null ? 'Unavailable' : String(summary.pendingApprovals), dot: 'bg-[var(--blue)]', route: '/autopilot' },
   ];
 
   return (
@@ -53,12 +53,12 @@ export default function CommandDeck({
           <div className="flex flex-wrap items-center gap-2 mb-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-[var(--emerald)] live-dot" aria-hidden="true" />
             <p className="text-[10.5px] font-bold uppercase tracking-[0.18em] text-indigo">Today's briefing</p>
-            <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ring-1 ${riskStyles[risk.level]}`}>
-              <RiskIcon className="w-3 h-3" aria-hidden="true" /> Risk: {risk.label}
+            <span title="Display rule based only on today's no-show flags and unread calls" className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ring-1 ${riskStyles[risk.level]}`}>
+              <RiskIcon className="w-3 h-3" aria-hidden="true" /> Queue load: {risk.label}
             </span>
           </div>
           <h2 className="text-[16.5px] font-bold text-t1 leading-snug tracking-tight">
-            {formatCurrency(summary.revenueRecovered)} recovered this month — {formatCurrency(summary.activeOpportunities)} still on the table.
+            {summary.revenueRecovered === null ? 'Recovered value is unavailable' : `${formatCurrency(summary.revenueRecovered)} recorded as recovered this month`} — {formatCurrency(summary.recordedOpportunityEstimate)} is recorded across opportunity estimates in this scope.
           </h2>
           <div className="flex flex-wrap items-center gap-2.5 mt-3">
             <button type="button" onClick={() => onNavigate('/advisory')}
@@ -67,7 +67,7 @@ export default function CommandDeck({
             </button>
             <button type="button" onClick={() => onNavigate('/campaigner')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] bg-white px-3.5 py-1.5 text-[12.5px] font-semibold text-t1 hover:bg-[var(--s2)] transition">
-              <Megaphone className="w-3.5 h-3.5 text-t3" aria-hidden="true" /> Launch Campaign
+              <Megaphone className="w-3.5 h-3.5 text-t3" aria-hidden="true" /> Open Campaign Workspace
             </button>
           </div>
         </div>
@@ -75,12 +75,12 @@ export default function CommandDeck({
         {/* Hero figure + sparkline — the whole block opens the full report */}
         <button type="button" onClick={() => onNavigate('/revenue')}
           className="text-left xl:text-right xl:border-l xl:border-[var(--b1)] xl:pl-6 group cursor-pointer"
-          aria-label={`Network revenue this month ${formatCurrency(summary.networkRevenue)} — open full report`}>
+          aria-label={`${summary.scope === 'tenant' ? 'Tenant' : 'Branch'} revenue this month ${summary.networkRevenue === null ? 'unavailable' : formatCurrency(summary.networkRevenue)} — open full report`}>
           <p className="text-[10.5px] font-semibold uppercase tracking-wider text-t3 group-hover:text-t2 transition">
-            Network revenue · this month <ArrowUpRight className="w-3 h-3 inline-block opacity-0 group-hover:opacity-100 transition" aria-hidden="true" />
+            {summary.scope === 'tenant' ? 'Tenant' : 'Branch'} revenue · this month <ArrowUpRight className="w-3 h-3 inline-block opacity-0 group-hover:opacity-100 transition" aria-hidden="true" />
           </p>
           <div className="flex items-baseline gap-2 xl:justify-end mt-1">
-            <p className="hero-figure">{formatCurrency(hero)}</p>
+            <p className="hero-figure">{summary.networkRevenue === null ? 'Unavailable' : formatCurrency(hero)}</p>
             {trend != null && (
               <span className={`inline-flex items-center gap-0.5 text-[12px] font-bold ${trend >= 0 ? 'text-emerald-v' : 'text-red-v'}`}>
                 <TrendIcon className="w-3.5 h-3.5" aria-hidden="true" />

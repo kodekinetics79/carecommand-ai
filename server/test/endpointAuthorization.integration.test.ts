@@ -83,6 +83,7 @@ function inject(tenant: TenantFixture, role: Role, route: GuardedRoute) {
 const guardedRoutes: GuardedRoute[] = [
   { method: 'GET', url: '/v1/telehealth/sessions', permission: 'appointment:read' },
   { method: 'GET', url: '/v1/competitors/radar', permission: 'operations:read' },
+  { method: 'GET', url: '/v1/dashboard/summary', permission: 'operations:read' },
   { method: 'GET', url: '/v1/reputation', permission: 'crm:read' },
   { method: 'GET', url: '/v1/revenue-leaks', permission: 'revenue:read' },
   { method: 'PATCH', url: `/v1/revenue-leaks/${fixedId}`, permission: 'revenue:write', payload: { status: 'reviewed' } },
@@ -147,6 +148,7 @@ describe('cross-module endpoint authorization', () => {
 
   it.each([
     ['/v1/telehealth/sessions', ['OWNER', 'ADMIN', 'MANAGER', 'PROVIDER', 'FRONT_DESK', 'ANALYST'], ['BILLING', 'COMPLIANCE_OFFICER', 'AUDITOR'], 'appointment:read'],
+    ['/v1/dashboard/summary', ['OWNER', 'ADMIN', 'MANAGER', 'ANALYST'], ['BILLING', 'PROVIDER', 'FRONT_DESK', 'COMPLIANCE_OFFICER', 'AUDITOR'], 'operations:read'],
     ['/v1/briefing', ['OWNER', 'ADMIN', 'MANAGER', 'ANALYST'], ['BILLING', 'PROVIDER', 'FRONT_DESK', 'COMPLIANCE_OFFICER', 'AUDITOR'], 'operations:read'],
     ['/v1/leads', ['OWNER', 'ADMIN', 'MANAGER', 'FRONT_DESK', 'ANALYST'], ['BILLING', 'PROVIDER', 'COMPLIANCE_OFFICER', 'AUDITOR'], 'crm:read'],
     ['/v1/revenue-leaks', ['OWNER', 'ADMIN', 'MANAGER', 'BILLING', 'ANALYST'], ['PROVIDER', 'FRONT_DESK', 'COMPLIANCE_OFFICER', 'AUDITOR'], 'revenue:read'],
@@ -378,6 +380,21 @@ describe('cross-module endpoint authorization', () => {
       expect(ids, url).not.toContain(otherId);
     }
 
+    const branchDashboard = await app.inject({ method: 'GET', url: '/v1/dashboard/summary', headers: headers(tenant, 'OWNER') });
+    expect(branchDashboard.statusCode).toBe(200);
+    expect(branchDashboard.json()).toMatchObject({
+      scope: 'branch',
+      todayDefinition: 'clinic_local_by_active_branch',
+      networkRevenue: 1,
+      recordedOpportunityEstimate: 0,
+      pendingApprovals: null,
+      capabilities: {
+        revenueVisible: true,
+        opportunityEstimateVisible: true,
+        tenantWidePendingApprovals: false,
+      },
+    });
+
     const mutations: GuardedRoute[] = [
       { method: 'PATCH', url: `/v1/reviews/${reviewB.id}/respond`, permission: 'crm:write', payload: { response: 'Cross branch' } },
       { method: 'PATCH', url: `/v1/inventory/${inventoryB.id}`, permission: 'inventory:write', payload: { restockBy: 1 } },
@@ -413,5 +430,79 @@ describe('cross-module endpoint authorization', () => {
     });
     expect(branchBoundTask.statusCode).toBe(201);
     expect(branchBoundTask.json()).toMatchObject({ branchId: tenant.branchA });
+  });
+
+  it('keeps opportunity disposition queue-only, reasoned, branch-bound, stale-safe, and atomically audited', async () => {
+    const tenant = await makeTenant();
+    await Promise.all([
+      db.user.update({ where: { id: tenant.users.OWNER }, data: { branchId: tenant.branchA } }),
+      db.user.update({ where: { id: tenant.users.MANAGER }, data: { branchId: tenant.branchB } }),
+    ]);
+    const opportunity = await db.opportunity.create({ data: {
+      tenantId: tenant.id,
+      branchId: tenant.branchA,
+      title: 'Stored scheduling opportunity',
+      source: 'synthetic test',
+      category: 'scheduling',
+      trigger: 'stored trigger',
+      automationSteps: { steps: ['review'] },
+      confidence: 72,
+      effortLevel: 'low',
+      urgency: 'medium',
+      status: 'open',
+      recommendedAction: 'Review scheduling',
+    } });
+
+    const unsupported = await app.inject({
+      method: 'PATCH', url: `/v1/opportunities/${opportunity.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'approved', expectedUpdatedAt: opportunity.updatedAt.toISOString(), reason: 'Must not fake approval' },
+    });
+    expect(unsupported.statusCode).toBe(400);
+
+    const foreign = await app.inject({
+      method: 'PATCH', url: `/v1/opportunities/${opportunity.id}`, headers: headers(tenant, 'MANAGER'),
+      payload: { status: 'dismissed', expectedUpdatedAt: opportunity.updatedAt.toISOString(), reason: 'Wrong branch attempt' },
+    });
+    expect(foreign.statusCode).toBe(403);
+
+    const updated = await app.inject({
+      method: 'PATCH', url: `/v1/opportunities/${opportunity.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'snoozed', expectedUpdatedAt: opportunity.updatedAt.toISOString(), reason: 'Review again after schedule closes' },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject({ id: opportunity.id, status: 'snoozed' });
+
+    const stale = await app.inject({
+      method: 'PATCH', url: `/v1/opportunities/${opportunity.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'dismissed', expectedUpdatedAt: opportunity.updatedAt.toISOString(), reason: 'Stale retry must fail' },
+    });
+    expect(stale.statusCode).toBe(409);
+
+    const events = await db.auditEvent.findMany({
+      where: { tenantId: tenant.id, resource: 'opportunity', resourceId: opportunity.id, action: 'opportunity.dispositionUpdated' },
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]?.metadata).toMatchObject({ status: 'snoozed', reason: 'Review again after schedule closes' });
+  });
+
+  it('redacts dashboard revenue when a custom operations-only role lacks financial grants', async () => {
+    const tenant = await makeTenant();
+    await db.roleDefinition.create({ data: {
+      tenantId: tenant.id,
+      roleKey: 'ANALYST',
+      name: 'Operations-only Analyst',
+      description: 'Synthetic least-privilege role',
+      permissions: ['operations:read'],
+    } });
+    await db.revenueSnapshot.create({ data: {
+      tenantId: tenant.id, branchId: null, period: new Date('2026-07-01T00:00:00Z'), revenue: 999, recovered: 111,
+    } });
+
+    const response = await app.inject({ method: 'GET', url: '/v1/dashboard/summary', headers: headers(tenant, 'ANALYST') });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      scope: 'tenant', networkRevenue: null, revenueRecovered: null,
+      capabilities: { revenueVisible: false },
+    });
   });
 });

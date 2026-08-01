@@ -27,7 +27,7 @@ export function OpportunityRankingCard({ opportunity, rank, selected, onOpen }: 
           <div className="flex items-center gap-x-3 gap-y-1 flex-wrap mt-1.5 text-[10px] text-t3">
             <span className="inline-flex items-center gap-1"><Building2 className="w-3 h-3" aria-hidden="true" />{o.branch || '—'}</span>
             <span className="inline-flex items-center gap-1"><User className="w-3 h-3" aria-hidden="true" />{o.owner}</span>
-            <span>· {o.department}</span>
+            <span>· {o.category.replace(/-/g, ' ')}</span>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap mt-2">
             <ConfidenceBadge value={o.confidence} size="xs" />
@@ -48,7 +48,7 @@ export default function OpportunityRankingPanel({ opportunities, loading, select
   if (loading) return <div className="space-y-2.5">{Array.from({ length: 5 }).map((_, i) => <div key={i} className="skeleton-line h-24 rounded-xl" />)}</div>;
   if (opportunities.length === 0) {
     return <EmptyStatePremium icon={<Sparkles className="w-5 h-5" />} title="No ranked opportunities"
-      description="When CareCommand detects recoverable revenue, ranked recovery actions appear here." cta={{ label: 'Launch a campaign', onClick: onCreate }} />;
+      description="The API returned no opportunity records for the current scope." cta={{ label: 'Open campaign workspace', onClick: onCreate }} />;
   }
   return (
     <div className="space-y-2.5">
