@@ -167,23 +167,6 @@ async function loadUsers(tenantId: string) {
   }));
 }
 
-async function replaceClinicAccess(tx: Prisma.TransactionClient, tenantId: string, userId: string, branchIds: string[], primaryBranchId?: string) {
-  const uniqueBranchIds = [...new Set(branchIds)];
-  if (primaryBranchId && !uniqueBranchIds.includes(primaryBranchId)) {
-    throw new Error('primary_branch_must_be_selected');
-  }
-  const orderedBranchIds = primaryBranchId
-    ? [primaryBranchId, ...uniqueBranchIds.filter(id => id !== primaryBranchId)]
-    : uniqueBranchIds;
-  await tx.userClinicAccess.deleteMany({ where: { tenantId, userId } });
-  if (orderedBranchIds.length > 0) {
-    await tx.userClinicAccess.createMany({
-      data: orderedBranchIds.map((branchId, index) => ({ tenantId, userId, branchId, isPrimary: index === 0 })),
-    });
-  }
-  await tx.user.update({ where: { id: userId }, data: { branchId: orderedBranchIds[0] ?? null } });
-}
-
 async function buildIntegrationRows(tenantId: string) {
   const [integrationRows, paymentConnections, logs] = await Promise.all([
     db.integration.findMany({ where: { tenantId } }),
@@ -693,26 +676,14 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
           if (fallbackBranch) validBranchIds = [fallbackBranch.id];
         }
         const primaryBranchId = body.primaryBranchId && validBranchIds.includes(body.primaryBranchId) ? body.primaryBranchId : validBranchIds[0] ?? null;
-        const user = await tx.user.create({ data: {
-          tenantId: request.auth.tenantId,
-          email: body.email,
-          displayName: body.name,
-          role: body.role,
-          passwordHash,
-          branchId: primaryBranchId,
-        } });
-        if (validBranchIds.length > 0) await replaceClinicAccess(tx, request.auth.tenantId, user.id, validBranchIds, primaryBranchId ?? undefined);
-        await tx.auditEvent.create({ data: {
-          tenantId: request.auth.tenantId,
-          actorUserId: request.auth.userId,
-          action: 'controlPlane.user.created',
-          resource: 'user',
-          resourceId: user.id,
-          requestId: request.id,
-          ipAddress: request.ip,
-          userAgent: request.headers['user-agent'],
-          metadata: { email: user.email, role: user.role, branchIds: validBranchIds },
-        } });
+        const created = await tx.$queryRaw<Array<{ id: string | null }>>`
+          SELECT app_admin_create_user(
+            ${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${body.email},${body.name},
+            ${body.role},${passwordHash},${validBranchIds}::uuid[],${primaryBranchId}::uuid,
+            ${request.id},${request.ip},${request.headers['user-agent'] ?? null}::text
+          ) id`;
+        if (!created[0]?.id) throw app.httpErrors.conflict('User email already exists');
+        const user = await tx.user.findFirstOrThrow({ where: { id: created[0].id, tenantId: request.auth.tenantId } });
         return { user, validBranchIds, primaryBranchId };
       });
       return reply.code(201).send({
@@ -755,22 +726,18 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
     }
     await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockClinicAccessMutation(tx, request.auth.tenantId);
-      const existing = await tx.user.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true } });
+      const existing = await tx.user.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true, updatedAt: true } });
       if (!existing) throw app.httpErrors.notFound('User not found');
       const validBranches = await tx.branch.findMany({ where: { tenantId: request.auth.tenantId, active: true, id: { in: requestedBranchIds } }, select: { id: true } });
       if (validBranches.length !== requestedBranchIds.length) throw app.httpErrors.badRequest('Every selected branch must be active and belong to this tenant');
-      await replaceClinicAccess(tx, request.auth.tenantId, id, requestedBranchIds, body.primaryBranchId);
-      await tx.auditEvent.create({ data: {
-        tenantId: request.auth.tenantId,
-        actorUserId: request.auth.userId,
-        action: 'controlPlane.user.clinicAccessUpdated',
-        resource: 'user',
-        resourceId: id,
-        requestId: request.id,
-        ipAddress: request.ip,
-        userAgent: request.headers['user-agent'],
-        metadata: { branchIds: requestedBranchIds },
-      } });
+      const result = await tx.$queryRaw<Array<{ result: string }>>`
+        SELECT app_admin_replace_user_clinic_access(
+          ${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${id}::uuid,
+          ${existing.updatedAt}::timestamp(3),${requestedBranchIds}::uuid[],${body.primaryBranchId ?? requestedBranchIds[0] ?? null}::uuid,
+          'controlPlane.user.clinicAccessUpdated',${request.id},${request.ip},${request.headers['user-agent'] ?? null}::text
+        ) result`;
+      if (result[0]?.result === 'stale') throw app.httpErrors.conflict('User authority changed; reload and retry.');
+      if (result[0]?.result !== 'updated') throw app.httpErrors.notFound('User not found');
     });
     return { id, branchIds: requestedBranchIds, primaryBranchId: body.primaryBranchId ?? requestedBranchIds[0] ?? null };
   });

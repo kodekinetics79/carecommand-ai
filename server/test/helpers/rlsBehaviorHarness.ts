@@ -89,6 +89,11 @@ const READ_ONLY_EVIDENCE = new Set([
   // and its AuditEvent commit atomically. Direct table DML is intentionally
   // read-only even though the registry remains tenant-visible through RLS.
   'PartnerReport',
+  // Authorization state is mutated only through the audited admin primitives.
+  // User retains narrowly enumerated auth/session column grants, exercised by
+  // auth integration tests, but generic tenant CRUD must not own authority.
+  'User',
+  'UserClinicAccess',
 ]);
 export const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
 const MUTABLE_NO_DELETE = new Set([
@@ -1062,6 +1067,7 @@ export class RlsBehaviorHarness {
   }
 
   private meaningfulMutation(table: string, row: Record<string, unknown>): { column: string; expression: string } | null {
+    if (table === 'User') return { column: 'role', expression: `'ADMIN'::"UserRole"` };
     const excluded = new Set<string>([
       ...(this.primaryKeys.get(table) ?? []),
       ...(this.foreignKeys.get(table) ?? []).flatMap(fk => fk.childColumns),

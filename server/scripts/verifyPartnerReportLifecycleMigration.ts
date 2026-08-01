@@ -14,6 +14,7 @@ import {
 import { runPartnerReportLegacyPreflight } from './partnerReportLegacyPreflight';
 
 const PREFLIGHT_MIGRATION = '20260731095900_partner_report_legacy_preflight';
+const COHERENT_PREFLIGHT_MIGRATION = '20260731095800_partner_report_preflight_coherent_proof';
 const PRIOR_MIGRATION = '20260731100000_partner_report_lifecycle_integrity';
 const HARDENING_MIGRATION = '20260801000000_partner_report_atomic_workflow';
 const BRANCH_GUARD_MIGRATION = '20260801010000_partner_report_branch_preflight_guard';
@@ -96,8 +97,17 @@ async function verifyAlreadyAppliedWithoutProvenanceIsBlocked() {
       rolled_back_at timestamptz, started_at timestamptz NOT NULL DEFAULT now(),
       applied_steps_count integer NOT NULL DEFAULT 0
     )`);
+    const absentProof = await runPartnerReportLegacyPreflight(blockedPlan.ownerUrl);
+    invariant(absentProof.anomalies === 0 && !absentProof.priorApplied,
+      'Could not establish the table-absent preflight run used by the adversarial scenario');
+    const absentProofRow = await blockedOwner.query<{ present: boolean }>(`
+      SELECT "partnerReportTablePresent" present FROM "_carecommand_partner_report_preflight_run_v2"
+      ORDER BY "capturedAt" DESC LIMIT 1`);
+    invariant(absentProofRow.rows[0]?.present === false,
+      'A table-absent preflight run was incorrectly represented as table-present proof');
     const folders = (await readdir(MIGRATIONS, { withFileTypes: true }))
-      .filter(entry => entry.isDirectory() && entry.name < PRIOR_MIGRATION && entry.name !== PREFLIGHT_MIGRATION)
+      .filter(entry => entry.isDirectory() && entry.name < PRIOR_MIGRATION
+        && entry.name !== PREFLIGHT_MIGRATION && entry.name !== COHERENT_PREFLIGHT_MIGRATION)
       .map(entry => entry.name).sort();
     for (const folder of folders) {
       const sql = await readFile(join(MIGRATIONS, folder, 'migration.sql'), 'utf8');
@@ -106,6 +116,24 @@ async function verifyAlreadyAppliedWithoutProvenanceIsBlocked() {
         (id,checksum,finished_at,migration_name,started_at,applied_steps_count)
         VALUES ($1,$2,now(),$3,now(),1)`, [randomUUID(), createHash('sha256').update(sql).digest('hex'), folder]);
     }
+    // Reproduce the exact bypass attempt: establish an empty-table proof, add
+    // dirty legacy state after that proof, then make a141 look applied. A mere
+    // predating run is not proof unless its count and report-set hash still
+    // describe the rows which a141 normalized.
+    const emptyProof = await runPartnerReportLegacyPreflight(blockedPlan.ownerUrl);
+    invariant(emptyProof.anomalies === 0 && !emptyProof.priorApplied,
+      'Could not establish the empty preflight proof used by the adversarial scenario');
+    const tenantId = randomUUID();
+    const branchId = randomUUID();
+    await blockedOwner.query(`INSERT INTO "Tenant" (id,name,slug,"updatedAt") VALUES ($1,'Blocked',$2,now())`,
+      [tenantId, `blocked-${tenantId}`]);
+    await blockedOwner.query(`INSERT INTO "Branch" (id,"tenantId",name,location,"updatedAt") VALUES ($1,$2,'Blocked','Synthetic',now())`,
+      [branchId, tenantId]);
+    await blockedOwner.query(`INSERT INTO "PartnerReport"
+      (id,"tenantId","branchId","reportType",partner,urgency,status,"updatedAt")
+      VALUES (gen_random_uuid(),$1,$2,'Late dirty legacy','Synthetic','unknown-urgency','unknown-status',now())`,
+      [tenantId, branchId]);
+
     const priorSql = await readFile(join(MIGRATIONS, PRIOR_MIGRATION, 'migration.sql'), 'utf8');
     await blockedOwner.query(priorSql);
     await blockedOwner.query(`INSERT INTO "_prisma_migrations"
@@ -114,14 +142,16 @@ async function verifyAlreadyAppliedWithoutProvenanceIsBlocked() {
 
     let wrapperBlocked = false;
     try { await runPartnerReportLegacyPreflight(blockedPlan.ownerUrl); } catch (error) {
-      wrapperBlocked = /already applied without pre-normalization provenance/i.test(String(error));
+      wrapperBlocked = /without coherent pre-normalization provenance|table-presence, count, or checksum/i.test(String(error));
     }
     invariant(wrapperBlocked, 'Canonical pre-deploy preflight did not block an already-a141 database without provenance');
     let rawDeployBlocked = false;
+    let rawDeployError = '';
     try { await runPrismaDeploy(blockedPlan.ownerUrl); } catch (error) {
-      rawDeployBlocked = /legacy preflight proof is missing|explicit backup and manual reconciliation/i.test(String(error));
+      rawDeployError = String(error);
+      rawDeployBlocked = /coherent PartnerReport pre-normalization proof|explicit backup.manual reconciliation/i.test(rawDeployError);
     }
-    invariant(rawDeployBlocked, 'Raw prisma migrate deploy bypassed the missing pre-a141 provenance blocker');
+    invariant(rawDeployBlocked, `Raw prisma migrate deploy bypassed the missing pre-a141 provenance blocker: ${rawDeployError}`);
   } finally {
     await blockedOwner.end();
     assertGeneratedDisposableName(blockedPlan.databaseName);
@@ -224,6 +254,96 @@ try {
   invariant(primitiveCatalog.rowCount === 4 && primitiveCatalog.rows.every(item => item.securityDefiner
     && item.config?.includes('search_path=pg_catalog, public') && item.config.includes('row_security=off')),
   'PartnerReport primitives are not SECURITY DEFINER with locked search_path and row security configuration');
+
+  const authorityPrimitiveCatalog = await owner.query<{ name: string; securityDefiner: boolean; config: string[] | null }>(`
+    SELECT proname name, prosecdef "securityDefiner", proconfig config
+    FROM pg_proc JOIN pg_namespace ON pg_namespace.oid=pg_proc.pronamespace
+    WHERE pg_namespace.nspname='public' AND proname IN (
+      'app_admin_create_user','app_admin_set_user_role','app_admin_set_user_active',
+      'app_admin_replace_user_clinic_access'
+    )`);
+  invariant(authorityPrimitiveCatalog.rowCount === 4 && authorityPrimitiveCatalog.rows.every(item => item.securityDefiner
+    && item.config?.includes('search_path=pg_catalog, public') && item.config.includes('row_security=off')),
+  'User-authority primitives are not SECURITY DEFINER with locked search_path and row security configuration');
+  const provenancePrivileges = await owner.query(`
+    SELECT grantee,table_name,privilege_type FROM information_schema.table_privileges
+    WHERE table_schema='public'
+      AND table_name IN (
+        '_carecommand_partner_report_preflight_run','_carecommand_partner_report_legacy_capture',
+        '_carecommand_partner_report_preflight_run_v2','_carecommand_partner_report_legacy_capture_v2'
+      )
+      AND grantee IN ('PUBLIC','app_rls')`);
+  invariant(provenancePrivileges.rowCount === 0,
+    'PUBLIC or app_rls retained a provenance-table privilege');
+  const authorityTablePrivileges = await owner.query<{ table_name: string; privilege_type: string }>(`
+    SELECT table_name,privilege_type FROM information_schema.role_table_grants
+    WHERE grantee='app_rls' AND table_schema='public' AND table_name IN ('User','UserClinicAccess')
+    ORDER BY table_name,privilege_type`);
+  invariant(authorityTablePrivileges.rows.every(row => row.privilege_type === 'SELECT'),
+    'app_rls retained whole-table User/UserClinicAccess mutation authority');
+
+  const ownerActor = { tenantId: tenantA, actorId: ownerA, claimedRole: 'OWNER' };
+  const authorityAttacks = await Promise.all([
+    runtimeRejection(owner, ownerActor, client => client.query(`UPDATE "User" SET role='OWNER' WHERE id=$1`, [frontDeskUser])),
+    runtimeRejection(owner, ownerActor, client => client.query(`UPDATE "User" SET "branchId"=$1 WHERE id=$2`, [branchB, frontDeskUser])),
+    runtimeRejection(owner, ownerActor, client => client.query(`UPDATE "User" SET active=false WHERE id=$1`, [frontDeskUser])),
+    runtimeRejection(owner, ownerActor, client => client.query(
+      `INSERT INTO "UserClinicAccess" (id,"tenantId","userId","branchId","isPrimary","updatedAt")
+       VALUES (gen_random_uuid(),$1,$2,$3,false,now())`, [tenantA, frontDeskUser, branchB])),
+    runtimeRejection(owner, ownerActor, client => client.query(
+      `DELETE FROM "UserClinicAccess" WHERE "tenantId"=$1 AND "userId"=$2`, [tenantA, clinicAccessOwner])),
+  ]);
+  invariant(authorityAttacks.every(error => error.code === '42501'),
+    'app_rls directly changed User authority or UserClinicAccess membership');
+  await runtimeTransaction(owner, ownerActor, client => client.query(
+    `UPDATE "User" SET "passwordHash"=$1,"updatedAt"=now() WHERE id=$2`, ['safe-auth-field-hash-value', frontDeskUser]));
+  const authorityUserId = (await runtimeTransaction(owner, ownerActor, client => client.query<{ id: string | null }>(
+    `SELECT app_admin_create_user($1,$2,$3,'Created Manager','MANAGER',$4,ARRAY[$5::uuid],$5,
+      'verify-authority-create','127.0.0.1','verifier') id`,
+    [tenantA, ownerA, `created-${randomUUID()}@invalid.test`, 'created-password-hash-value', branchA]))).rows[0]?.id;
+  invariant(Boolean(authorityUserId), 'Authorized user-creation primitive did not create a user');
+
+  let targetUpdatedAt = (await owner.query<{ updatedAt: Date }>(
+    `SELECT "updatedAt" FROM "User" WHERE id=$1`, [frontDeskUser])).rows[0]!.updatedAt;
+  const roleStatus = await runtimeTransaction(owner, ownerActor, client => client.query<{ status: string }>(
+    `SELECT app_admin_set_user_role($1,$2,$3,$4::timestamp,'MANAGER','admin.user.roleChanged',
+      'verify-authority-role','127.0.0.1','verifier') status`,
+    [tenantA, ownerA, frontDeskUser, targetUpdatedAt]));
+  invariant(roleStatus.rows[0]?.status === 'updated', 'Authorized user-role primitive did not update the target');
+  targetUpdatedAt = (await owner.query<{ updatedAt: Date }>(
+    `SELECT "updatedAt" FROM "User" WHERE id=$1`, [frontDeskUser])).rows[0]!.updatedAt;
+  const accessStatus = await runtimeTransaction(owner, ownerActor, client => client.query<{ status: string }>(
+    `SELECT app_admin_replace_user_clinic_access($1,$2,$3,$4::timestamp,ARRAY[$5::uuid],$5,
+      'admin.user.clinicAccessUpdated','verify-authority-access','127.0.0.1','verifier') status`,
+    [tenantA, ownerA, frontDeskUser, targetUpdatedAt, branchB]));
+  invariant(accessStatus.rows[0]?.status === 'updated', 'Authorized clinic-access primitive did not update the target');
+  targetUpdatedAt = (await owner.query<{ updatedAt: Date }>(
+    `SELECT "updatedAt" FROM "User" WHERE id=$1`, [frontDeskUser])).rows[0]!.updatedAt;
+  const staleStatus = await runtimeTransaction(owner, ownerActor, client => client.query<{ status: string }>(
+    `SELECT app_admin_set_user_active($1,$2,$3,$4::timestamp,false,'admin.user.deactivated',
+      'verify-authority-stale','127.0.0.1','verifier') status`,
+    [tenantA, ownerA, frontDeskUser, new Date(0)]));
+  invariant(staleStatus.rows[0]?.status === 'stale', 'User-authority CAS accepted a stale updatedAt');
+
+  await owner.query(`CREATE FUNCTION app_test_reject_user_authority_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.action='admin.user.roleChanged' AND NEW."resourceId"='${frontDeskUser}'
+      THEN RAISE EXCEPTION 'injected authority audit failure'; END IF; RETURN NEW; END $$`);
+  await owner.query(`CREATE TRIGGER "AuditEvent_user_authority_failure_test" BEFORE INSERT ON "AuditEvent"
+    FOR EACH ROW EXECUTE FUNCTION app_test_reject_user_authority_audit()`);
+  const authorityAuditFailure = await runtimeRejection(owner, ownerActor, client => client.query(
+    `SELECT app_admin_set_user_role($1,$2,$3,$4::timestamp,'PROVIDER','admin.user.roleChanged',
+      'verify-authority-rollback','127.0.0.1','verifier')`, [tenantA, ownerA, frontDeskUser, targetUpdatedAt]));
+  invariant(authorityAuditFailure.message.includes('injected authority audit failure'),
+    'Injected mandatory user-authority audit failure did not reject the mutation');
+  const authorityRolledBack = await owner.query<{ role: string }>(`SELECT role::text role FROM "User" WHERE id=$1`, [frontDeskUser]);
+  invariant(authorityRolledBack.rows[0]?.role === 'MANAGER',
+    'User role committed despite mandatory-audit failure');
+  await owner.query('DROP TRIGGER "AuditEvent_user_authority_failure_test" ON "AuditEvent"');
+  await owner.query('DROP FUNCTION app_test_reject_user_authority_audit()');
+  const authorityAudit = await owner.query(`SELECT action FROM "AuditEvent" WHERE "resourceId" IN ($1,$2)
+    AND action IN ('controlPlane.user.created','admin.user.roleChanged','admin.user.clinicAccessUpdated')`,
+    [authorityUserId, frontDeskUser]);
+  invariant(authorityAudit.rowCount === 3, 'Authorized user-authority workflows did not persist their mandatory audits');
 
   const normalized = await owner.query<{ status: string; urgency: string }>('SELECT status,urgency FROM "PartnerReport" WHERE id=$1', [unknown]);
   invariant(normalized.rows[0]?.status === 'legacy-quarantined' && normalized.rows[0]?.urgency === 'legacy-unclassified', 'Captured lossy legacy meaning was not quarantined after the immutable normalization');

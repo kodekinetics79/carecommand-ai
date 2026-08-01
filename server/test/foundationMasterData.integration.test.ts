@@ -153,6 +153,32 @@ describe('foundation clinic and workforce master-data integrity', () => {
     expect((await db.user.findUniqueOrThrow({ where: { id: t.target.id } })).branchId).toBe(t.branchA.id);
   });
 
+  it('performs authorized role and clinic-access workflows through audited authority primitives', async () => {
+    const t = await fixture();
+    const headers = bearer(t.tenantId, t.owner.id);
+    const role = await app.inject({
+      method: 'PATCH', url: `/v1/control-plane/users/${t.target.id}/role`, headers, payload: { role: 'MANAGER' },
+    });
+    const access = await app.inject({
+      method: 'PATCH', url: `/v1/admin/users/${t.target.id}/branches`, headers,
+      payload: { branchIds: [t.branchB.id], primaryBranchId: t.branchB.id },
+    });
+    expect([role.statusCode, access.statusCode]).toEqual([200, 200]);
+    expect(await db.user.findUniqueOrThrow({ where: { id: t.target.id } })).toMatchObject({
+      role: 'MANAGER', branchId: t.branchB.id,
+    });
+    expect(await db.userClinicAccess.findMany({ where: { tenantId: t.tenantId, userId: t.target.id } })).toEqual([
+      expect.objectContaining({ branchId: t.branchB.id, isPrimary: true }),
+    ]);
+    expect(await db.auditEvent.count({
+      where: {
+        tenantId: t.tenantId,
+        resourceId: t.target.id,
+        action: { in: ['controlPlane.user.roleChanged', 'admin.user.clinicAccessUpdated'] },
+      },
+    })).toBe(2);
+  });
+
   it('prevents clinic deactivation while active users remain assigned', async () => {
     const t = await fixture();
     const response = await app.inject({ method: 'PATCH', url: `/v1/control-plane/clinics/${t.branchA.id}/status`, headers: bearer(t.tenantId, t.owner.id), payload: { active: false } });
