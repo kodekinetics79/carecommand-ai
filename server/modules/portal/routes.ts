@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
 import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
-import { publicView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore } from '../../lib/intake';
+import { publicView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore, SECTION_TYPES, IntakeSectionValidationError } from '../../lib/intake';
 import { computeProviderSlots, findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements } from '../../lib/scheduling';
 import { evaluateDepositForAppointment } from '../../lib/deposits';
 import { canonicalDncDestination } from '../../lib/receptionist/dncFence';
@@ -346,7 +346,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   // ===== Intake (reuse the Patient Intake engine) ========================
   app.get('/intake', async request => {
     const { tenantId, patientId } = request.portal!;
-    const packets = await db.patientIntakePacket.findMany({ where: { tenantId, patientId }, orderBy: { createdAt: 'desc' }, include: { sections: { select: { sectionType: true, status: true } } } });
+    const packets = await db.patientIntakePacket.findMany({ where: { tenantId, patientId }, orderBy: { createdAt: 'desc' }, include: { sections: { select: { sectionType: true, status: true, data: true } } } });
     return packets.map(p => ({ id: p.id, status: p.status, label: intakeLabel(p.status), readinessScore: readinessScore(p.sections), createdAt: p.createdAt.toISOString() }));
   });
   app.get('/intake/:packetId', async (request, reply) => {
@@ -359,7 +359,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.post('/intake/:packetId/sections', async (request, reply) => {
     const { packetId } = z.object({ packetId: z.string().uuid() }).parse(request.params);
     const { tenantId, patientId } = request.portal!;
-    const body = z.object({ sectionType: z.string().min(2).max(60), data: z.record(z.string(), z.unknown()) }).parse(request.body);
+    const body = z.object({ sectionType: z.enum(SECTION_TYPES), data: z.record(z.string(), z.unknown()) }).strict().parse(request.body);
     const packet = await db.patientIntakePacket.findFirst({ where: { id: packetId, tenantId, patientId }, select: { id: true } });
     if (!packet) return reply.code(404).send({ error: 'not_found' });
     let outcome;
@@ -370,9 +370,9 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         return mutation;
       });
     } catch (error) {
+      if (error instanceof IntakeSectionValidationError) return reply.code(422).send({ error: 'intake_section_invalid', message: 'Please correct the highlighted fields.', fieldErrors: error.issues });
       const code = error instanceof Error ? error.message : '';
-      if (code === 'explicit_acceptance_required') throw app.httpErrors.badRequest('Explicit acceptance is required for this acknowledgement');
-      if (code === 'acknowledgement_not_approved') throw app.httpErrors.badRequest('The acknowledgement identifier is missing, outdated, or not approved');
+      if (code === 'packet_read_only') return reply.code(409).send({ error: 'intake_read_only', message: 'This intake was submitted and is now read-only.' });
       throw error;
     }
     await emitSectionSubmissionEffects(outcome);
@@ -383,11 +383,17 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const { tenantId, patientId } = request.portal!;
     const packet = await db.patientIntakePacket.findFirst({ where: { id: packetId, tenantId, patientId }, select: { id: true } });
     if (!packet) return reply.code(404).send({ error: 'not_found' });
-    const outcome = await db.$transaction(async tx => {
-      const mutation = await submitPacketMutation(tx, tenantId, packetId);
-      await portalAudit(tenantId, 'portal.intake.submitted', packetId, request, undefined, { critical: true, tx });
-      return mutation;
-    });
+    let outcome;
+    try {
+      outcome = await db.$transaction(async tx => {
+        const mutation = await submitPacketMutation(tx, tenantId, packetId);
+        await portalAudit(tenantId, 'portal.intake.submitted', packetId, request, undefined, { critical: true, tx });
+        return mutation;
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message === 'packet_read_only') return reply.code(409).send({ error: 'intake_read_only', message: 'This intake is read-only.' });
+      throw error;
+    }
     await emitPacketSubmissionEffects(tenantId, outcome);
     return outcome;
   });

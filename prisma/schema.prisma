@@ -2924,6 +2924,8 @@ model PatientIntakePacket {
   reviewedByUserId     String?                 @db.Uuid
   createdByUserId      String?                 @db.Uuid
   readinessScore       Int                     @default(0)
+  revision             Int                     @default(1)
+  reopenedFromPacketId String?                 @db.Uuid
   metadata             Json?
   createdAt            DateTime                @default(now())
   updatedAt            DateTime                @updatedAt
@@ -2932,10 +2934,14 @@ model PatientIntakePacket {
   sections             PatientIntakeSection[]
   documents            PatientIntakeDocument[]
   consentRecords       PatientConsentRecord[]
+  reopenedFrom         PatientIntakePacket?    @relation("IntakePacketRevisions", fields: [reopenedFromPacketId], references: [id], onDelete: Restrict)
+  reopenedRevisions    PatientIntakePacket[]   @relation("IntakePacketRevisions")
 
   @@index([tenantId, status, createdAt])
   @@index([tenantId, appointmentId])
   @@index([tenantId, appointmentRequestId])
+  @@index([tenantId, patientId, revision])
+  @@index([reopenedFromPacketId])
 }
 
 model PatientIntakeSection {

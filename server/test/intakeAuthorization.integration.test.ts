@@ -118,7 +118,7 @@ describe('authenticated intake authorization and branch boundaries', () => {
     expect(crossPacket.statusCode).toBe(403);
     const crossAppointment = await app.inject({ method: 'GET', url: `/v1/intake/appointment/${t.appointmentB.id}`, headers: headers(t, t.users.frontA) });
     expect(crossAppointment.statusCode).toBe(403);
-    const crossReview = await app.inject({ method: 'PATCH', url: `/v1/intake/packets/${packetB.id}/review`, headers: headers(t, t.users.frontA), payload: { action: 'approve' } });
+    const crossReview = await app.inject({ method: 'PATCH', url: `/v1/intake/packets/${packetB.id}/review`, headers: headers(t, t.users.frontA), payload: { action: 'approve', expectedUpdatedAt: packetB.updatedAt.toISOString() } });
     expect(crossReview.statusCode).toBe(403);
     expect((await db.patientIntakePacket.findUniqueOrThrow({ where: { id: packetB.id } })).status).toBe('sent');
 
@@ -146,14 +146,16 @@ describe('versioned intake acknowledgements', () => {
       const url = `/v1/portal/intake/${packet.id}/sections`;
 
       const omitted = await app.inject({ method: 'POST', url, headers: portalHeaders, payload: { sectionType, data: { acknowledgementId: acknowledgement!.id } } });
-      expect(omitted.statusCode).toBe(400);
+      expect(omitted.statusCode).toBe(422);
       const declined = await app.inject({ method: 'POST', url, headers: portalHeaders, payload: { sectionType, data: { accepted: false, acknowledgementId: acknowledgement!.id } } });
-      expect(declined.statusCode).toBe(400);
+      expect(declined.statusCode).toBe(422);
       const stale = await app.inject({ method: 'POST', url, headers: portalHeaders, payload: { sectionType, data: { accepted: true, acknowledgementId: `${sectionType}:obsolete` } } });
-      expect(stale.statusCode).toBe(400);
+      expect(stale.statusCode).toBe(422);
       expect(await db.patientConsentRecord.count({ where: { tenantId: t.id, packetId: packet.id, consentType: sectionType } })).toBe(0);
 
-      const accepted = await app.inject({ method: 'POST', url, headers: portalHeaders, payload: { sectionType, data: { accepted: true, acknowledgementId: acknowledgement!.id, consentText: 'client-controlled text' } } });
+      const unknown = await app.inject({ method: 'POST', url, headers: portalHeaders, payload: { sectionType, data: { accepted: true, acknowledgementId: acknowledgement!.id, consentText: 'client-controlled text' } } });
+      expect(unknown.statusCode).toBe(422);
+      const accepted = await app.inject({ method: 'POST', url, headers: portalHeaders, payload: { sectionType, data: { accepted: true, acknowledgementId: acknowledgement!.id } } });
       expect(accepted.statusCode).toBe(200);
       const evidence = await db.patientConsentRecord.findFirstOrThrow({ where: { tenantId: t.id, packetId: packet.id, consentType: sectionType } });
       expect(evidence).toMatchObject({ status: 'accepted', version: acknowledgement!.version, consentTextSnapshot: acknowledgement!.text });
@@ -200,5 +202,122 @@ describe('public intake mandatory audit durability', () => {
     expect(retry.json()).toMatchObject({ submitted: true, alreadySubmitted: false });
     expect((await db.patientIntakePacket.findUniqueOrThrow({ where: { id: packet.id } })).submittedAt).not.toBeNull();
     expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'intake.packet.submitted', resourceId: packet.id } })).toBe(2);
+  });
+});
+
+describe('intake lifecycle, concurrency, and immutable revisions', () => {
+  const validDemographics = { firstName: 'Pat', lastName: 'Roe', email: 'pat@example.test' };
+  const validCommunication = { sms: true, email: false, voice: false, acknowledged: true };
+
+  it('reconciles payer-only insurance input instead of silently dropping accepted data', async () => {
+    const t = await makeTenant();
+    const packet = await makePacket(t.id, t.patientA.id, t.appointmentA.id, ['insurance']);
+    const token = await runWithTenantContext(t.id, () => issueIntakeToken(t.id, packet.id), { id: t.users.frontA.id, role: 'FRONT_DESK' });
+    const response = await app.inject({
+      method: 'POST', url: `/v1/intake/public/${token}/sections`,
+      payload: { sectionType: 'insurance', data: { payerName: 'Example Health', memberId: 'MEM-100' } },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(await db.patientInsurancePolicy.findFirst({ where: { tenantId: t.id, patientId: t.patientA.id, memberId: 'MEM-100' } })).toMatchObject({
+      planName: 'Example Health', verificationStatus: 'needs_review',
+    });
+  });
+
+  it('rejects empty, unknown, and wrong-typed sections without completing them', async () => {
+    const t = await makeTenant();
+    const packet = await makePacket(t.id, t.patientA.id, t.appointmentA.id, ['demographics']);
+    const token = await runWithTenantContext(t.id, () => issueIntakeToken(t.id, packet.id), { id: t.users.frontA.id, role: 'FRONT_DESK' });
+    for (const data of [{}, { ...validDemographics, unknownClinicalFact: 'x' }, { ...validDemographics, phone: 555 }]) {
+      const response = await app.inject({ method: 'POST', url: `/v1/intake/public/${token}/sections`, payload: { sectionType: 'demographics', data } });
+      expect(response.statusCode).toBe(422);
+      expect(response.json()).toMatchObject({ error: 'intake_section_invalid' });
+      expect(response.json().fieldErrors.length).toBeGreaterThan(0);
+    }
+    expect(await db.patientIntakeSection.findFirstOrThrow({ where: { packetId: packet.id, sectionType: 'demographics' } })).toMatchObject({ status: 'pending', data: null });
+  });
+
+  it('freezes the public token at submit while preserving final-state reads and idempotent replay', async () => {
+    const t = await makeTenant();
+    const packet = await makePacket(t.id, t.patientA.id, t.appointmentA.id, ['demographics', 'communication_consent', 'pre_visit_checklist']);
+    const token = await runWithTenantContext(t.id, () => issueIntakeToken(t.id, packet.id), { id: t.users.frontA.id, role: 'FRONT_DESK' });
+    for (const [sectionType, data] of [
+      ['demographics', validDemographics], ['communication_consent', validCommunication], ['pre_visit_checklist', { accepted: true }],
+    ] as const) {
+      expect((await app.inject({ method: 'POST', url: `/v1/intake/public/${token}/sections`, payload: { sectionType, data } })).statusCode).toBe(200);
+    }
+    const submit = await app.inject({ method: 'POST', url: `/v1/intake/public/${token}/submit` });
+    expect(submit.statusCode).toBe(200);
+    expect(submit.json()).toMatchObject({ status: 'submitted', alreadySubmitted: false });
+    const mutation = await app.inject({ method: 'POST', url: `/v1/intake/public/${token}/sections`, payload: { sectionType: 'demographics', data: { ...validDemographics, firstName: 'Changed' } } });
+    expect(mutation.statusCode).toBe(409);
+    expect(mutation.json()).toMatchObject({ error: 'intake_read_only' });
+    const finalView = await app.inject({ method: 'GET', url: `/v1/intake/public/${token}` });
+    expect(finalView.statusCode).toBe(200);
+    expect(finalView.json()).toMatchObject({ status: 'submitted', editable: false, readinessScore: 100 });
+    const replay = await app.inject({ method: 'POST', url: `/v1/intake/public/${token}/submit` });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ alreadySubmitted: true });
+  });
+
+  it('serializes parallel packet generation and deterministically reuses one active target', async () => {
+    const t = await makeTenant();
+    const responses = await Promise.all(Array.from({ length: 8 }, () => app.inject({
+      method: 'POST', url: '/v1/intake/packets', headers: headers(t, t.users.frontA),
+      payload: { patientId: t.patientA.id, issueToken: false, force: true },
+    })));
+    expect(responses.every(response => [200, 201].includes(response.statusCode))).toBe(true);
+    const ids = new Set(responses.map(response => response.json().intakePacketId));
+    expect(ids.size).toBe(1);
+    expect(responses.filter(response => response.statusCode === 201)).toHaveLength(1);
+    expect(await db.patientIntakePacket.count({ where: { tenantId: t.id, patientId: t.patientA.id, appointmentId: null, appointmentRequestId: null, status: { in: ['draft', 'sent', 'in_progress', 'submitted', 'needs_review'] } } })).toBe(1);
+  });
+
+  it('requires a fresh staff version for review and rolls review back with its audit', async () => {
+    const t = await makeTenant();
+    const packet = await db.patientIntakePacket.create({ data: { tenantId: t.id, patientId: t.patientA.id, appointmentId: t.appointmentA.id, status: 'submitted', source: 'staff', submittedAt: new Date() } });
+    const first = await app.inject({ method: 'GET', url: `/v1/intake/packets/${packet.id}`, headers: headers(t, t.users.frontA) });
+    const expectedUpdatedAt = first.json().updatedAt as string;
+    const needsReview = await app.inject({ method: 'PATCH', url: `/v1/intake/packets/${packet.id}/review`, headers: headers(t, t.users.frontA), payload: { action: 'needs_review', expectedUpdatedAt } });
+    expect(needsReview.statusCode).toBe(200);
+    const stale = await app.inject({ method: 'PATCH', url: `/v1/intake/packets/${packet.id}/review`, headers: headers(t, t.users.frontA), payload: { action: 'approve', expectedUpdatedAt } });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({ error: 'intake_version_conflict' });
+
+    const current = await db.patientIntakePacket.findUniqueOrThrow({ where: { id: packet.id } });
+    const removeFault = await installAuditFailure(t.id, "NEW.action = 'intake.packet.reviewed'");
+    const failed = await app.inject({ method: 'PATCH', url: `/v1/intake/packets/${packet.id}/review`, headers: headers(t, t.users.frontA), payload: { action: 'approve', expectedUpdatedAt: current.updatedAt.toISOString() } });
+    expect(failed.statusCode).toBe(500);
+    expect((await db.patientIntakePacket.findUniqueOrThrow({ where: { id: packet.id } })).status).toBe('needs_review');
+    await removeFault();
+  });
+
+  it('creates one correction revision, leaves the submitted revision read-only, and rejects expired tokens', async () => {
+    const t = await makeTenant();
+    const prior = await db.patientIntakePacket.create({
+      data: { tenantId: t.id, patientId: t.patientA.id, appointmentId: t.appointmentA.id, status: 'submitted', source: 'staff', submittedAt: new Date(), sections: { create: [{ tenantId: t.id, sectionType: 'demographics', status: 'completed', data: validDemographics }] } },
+    });
+    const priorToken = await db.patientIntakePacket.update({ where: { id: prior.id }, data: { publicTokenHash: null } }).then(() => runWithTenantContext(t.id, async () => {
+      // Submitted packets cannot rotate tokens; install one directly to model
+      // the still-valid token issued before submission.
+      const { newIntakeToken } = await import('../lib/intake');
+      const issued = newIntakeToken();
+      await db.patientIntakePacket.update({ where: { id: prior.id }, data: { publicTokenHash: issued.hash, tokenExpiresAt: new Date(Date.now() + 60_000) } });
+      return issued.token;
+    }, { id: t.users.frontA.id, role: 'FRONT_DESK' }));
+    const [a, b] = await Promise.all([
+      app.inject({ method: 'POST', url: `/v1/intake/packets/${prior.id}/reopen`, headers: headers(t, t.users.frontA) }),
+      app.inject({ method: 'POST', url: `/v1/intake/packets/${prior.id}/reopen`, headers: headers(t, t.users.frontA) }),
+    ]);
+    expect([a.statusCode, b.statusCode].every(code => [200, 201].includes(code))).toBe(true);
+    expect(new Set([a.json().intakePacketId, b.json().intakePacketId]).size).toBe(1);
+    const revision = await db.patientIntakePacket.findUniqueOrThrow({ where: { id: a.json().intakePacketId } });
+    expect(revision).toMatchObject({ revision: 2, reopenedFromPacketId: prior.id, status: 'sent' });
+    expect((await db.patientIntakePacket.findUniqueOrThrow({ where: { id: prior.id } })).status).toBe('rejected');
+    const oldView = await app.inject({ method: 'GET', url: `/v1/intake/public/${priorToken}` });
+    expect(oldView.statusCode).toBe(200);
+    expect(oldView.json()).toMatchObject({ status: 'rejected', editable: false });
+    await db.patientIntakePacket.update({ where: { id: revision.id }, data: { tokenExpiresAt: new Date(Date.now() - 1) } });
+    const rawToken = (a.json().publicToken ?? b.json().publicToken) as string;
+    expect((await app.inject({ method: 'GET', url: `/v1/intake/public/${rawToken}` })).statusCode).toBe(404);
   });
 });

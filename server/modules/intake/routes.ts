@@ -6,10 +6,10 @@ import { requireFeature } from '../../lib/entitlements';
 import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess } from '../../lib/scope';
 import { enterTenantContext } from '../../lib/tenantContext';
-import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
+import { resolveIntakeTokenTenant } from '../../lib/tenantIngressResolvers';
 import {
   generateIntakePacket, issueIntakeToken, submitSection, submitPacketMutation, emitPacketSubmissionEffects, reviewPacket,
-  packetView, publicView, hashIntakeToken, hashValue, SECTION_TYPES,
+  reopenPacket, packetView, publicView, hashIntakeToken, hashValue, SECTION_TYPES, IntakeSectionValidationError,
 } from '../../lib/intake';
 
 // ===========================================================================
@@ -167,15 +167,39 @@ export const intakeRoutes: FastifyPluginAsync = async app => {
   });
 
   // ----- Review + resend --------------------------------------------------
-  app.patch('/packets/:id/review', { preHandler: intakeWrite }, async request => {
+  app.patch('/packets/:id/review', { preHandler: intakeWrite }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const input = z.object({ action: z.enum(['approve', 'needs_review']) }).parse(request.body);
+    const input = z.object({ action: z.enum(['approve', 'needs_review', 'reject']), expectedUpdatedAt: z.iso.datetime({ offset: true }) }).strict().parse(request.body);
     const existing = await db.patientIntakePacket.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true, appointmentId: true, appointmentRequestId: true, patientId: true, leadId: true } });
     if (!existing) throw app.httpErrors.notFound('Intake packet not found');
     await assertPacketAccess(request, existing);
-    const row = await reviewPacket(request.auth.tenantId, id, input.action, request.auth.userId);
-    await audit(request, { action: 'intake.packet.reviewed', resource: 'patientIntake', resourceId: id, metadata: { action: input.action } });
+    let row;
+    try { row = await reviewPacket(request.auth.tenantId, id, input.action, request.auth.userId, new Date(input.expectedUpdatedAt)); }
+    catch (error) {
+      if (error instanceof Error && error.message === 'packet_conflict') return reply.code(409).send({ error: 'intake_version_conflict', message: 'This packet changed after you opened it. Reload before reviewing.' });
+      if (error instanceof Error && error.message === 'packet_not_reviewable') return reply.code(409).send({ error: 'intake_state_conflict', message: 'This packet is no longer reviewable.' });
+      throw error;
+    }
     return packetView({ ...row, sections: [] });
+  });
+
+  app.post('/packets/:id/reopen', { preHandler: intakeWrite }, async (request, reply) => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const existing = await db.patientIntakePacket.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true, appointmentId: true, appointmentRequestId: true, patientId: true, leadId: true } });
+    if (!existing) throw app.httpErrors.notFound('Intake packet not found');
+    await assertPacketAccess(request, existing);
+    try {
+      const result = await reopenPacket(request.auth.tenantId, id, request.auth.userId);
+      return reply.code(result.created ? 201 : 200).send({
+        ...packetView(result.packet), created: result.created, publicToken: result.token,
+        publicUrl: result.token ? `${process.env.PUBLIC_APP_URL ?? ''}/intake/${result.token}` : null,
+      });
+    } catch (error) {
+      if (error instanceof Error && ['packet_not_reopenable', 'active_packet_conflict'].includes(error.message)) {
+        return reply.code(409).send({ error: 'intake_state_conflict', message: 'This packet cannot be reopened because its state or active revision changed.' });
+      }
+      throw error;
+    }
   });
 
   app.post('/packets/:id/resend', { preHandler: intakeWrite }, async (request, reply) => {
@@ -183,9 +207,8 @@ export const intakeRoutes: FastifyPluginAsync = async app => {
     const existing = await db.patientIntakePacket.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true, status: true, appointmentId: true, appointmentRequestId: true, patientId: true, leadId: true } });
     if (!existing) throw app.httpErrors.notFound('Intake packet not found');
     await assertPacketAccess(request, existing);
-    if (['approved', 'cancelled', 'expired'].includes(existing.status)) throw app.httpErrors.conflict('Packet is not resendable');
+    if (!['draft', 'sent', 'in_progress'].includes(existing.status)) throw app.httpErrors.conflict('Packet is read-only; reopen it to create a new revision');
     const token = await issueIntakeToken(request.auth.tenantId, id, request.auth.userId);
-    await audit(request, { action: 'intake.packet.sent', resource: 'patientIntake', resourceId: id, metadata: {} });
     return reply.send({ resent: true, publicToken: token, publicUrl: `${process.env.PUBLIC_APP_URL ?? ''}/intake/${token}` });
   });
 };
@@ -193,12 +216,11 @@ export const intakeRoutes: FastifyPluginAsync = async app => {
 // ===== Public, hashed-token, packet-scoped patient surface =================
 async function resolvePacketByToken(app: import('fastify').FastifyInstance, token: string, requestId: string) {
   const hash = hashIntakeToken(token);
-  const resolved = await resolveIngressTenant('intake_token_hash', hash);
+  const resolved = await resolveIntakeTokenTenant(hash);
   if (!resolved) throw app.httpErrors.notFound('This intake link is invalid or has expired');
   enterTenantContext({ tenantId: resolved.tenantId, actorId: resolved.resourceId, actorRole: 'PUBLIC_INTAKE', source: 'portal', requestId });
   const packet = await db.patientIntakePacket.findFirst({ where: { id: resolved.resourceId, publicTokenHash: hash }, include: { sections: true } });
   if (!packet || !packet.tokenExpiresAt || packet.tokenExpiresAt.getTime() < Date.now()) throw app.httpErrors.notFound('This intake link is invalid or has expired');
-  if (['cancelled', 'expired', 'approved'].includes(packet.status)) throw app.httpErrors.conflict('This intake is no longer open');
   return packet;
 }
 
@@ -218,7 +240,12 @@ export const intakePublicRoutes: FastifyPluginAsync = async app => {
     const body = z.object({ sectionType: sectionEnum, data: z.record(z.string(), z.unknown()).default({}) }).parse(request.body);
     const packet = await resolvePacketByToken(app, token, request.id);
     const ctx = { ipHash: hashValue(request.ip), uaHash: hashValue(typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : null), source: 'intake_public' };
-    await submitSection(packet.tenantId, packet.id, body.sectionType, body.data, ctx).catch((e: Error) => { throw app.httpErrors.badRequest(e.message); });
+    try { await submitSection(packet.tenantId, packet.id, body.sectionType, body.data, ctx); }
+    catch (error) {
+      if (error instanceof IntakeSectionValidationError) return reply.code(422).send({ error: 'intake_section_invalid', message: 'Please correct the highlighted fields.', fieldErrors: error.issues });
+      if (error instanceof Error && error.message === 'packet_read_only') return reply.code(409).send({ error: 'intake_read_only', message: 'This intake was submitted and is now read-only.' });
+      throw error;
+    }
     const refreshed = await db.patientIntakePacket.findUniqueOrThrow({ where: { id: packet.id }, include: { sections: true } });
     return reply.send(await publicView(refreshed.tenantId, refreshed, refreshed.sections));
   });
@@ -230,6 +257,9 @@ export const intakePublicRoutes: FastifyPluginAsync = async app => {
       const outcome = await submitPacketMutation(tx, packet.tenantId, packet.id);
       await tx.auditEvent.create({ data: { tenantId: packet.tenantId, action: 'intake.packet.submitted', resource: 'patientIntake', resourceId: packet.id, ipAddress: request.ip, metadata: { idempotent: outcome.alreadySubmitted, source: 'public_token' } } });
       return outcome;
+    }).catch((error: unknown) => {
+      if (error instanceof Error && error.message === 'packet_read_only') throw app.httpErrors.conflict('This intake is read-only');
+      throw error;
     });
     await emitPacketSubmissionEffects(packet.tenantId, result);
     return reply.send({ submitted: true, status: result.packet.status, alreadySubmitted: result.alreadySubmitted, message: 'Thank you — your information has been submitted to the clinic for review.' });

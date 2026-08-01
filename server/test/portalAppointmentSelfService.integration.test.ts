@@ -244,7 +244,7 @@ describe('portal intake — patient fills and submits the packet in-portal', () 
     // Fill each required section from the portal.
     for (const [sectionType, data] of [
       ['demographics', { firstName: 'Pat', lastName: 'Roe', email: 'pat@ss.test', phone: '555' }],
-      ['communication_consent', { sms: true, email: true }],
+      ['communication_consent', { sms: true, email: true, voice: false, acknowledged: true }],
       ['pre_visit_checklist', { accepted: true }],
     ] as const) {
       const r = await app.inject({ method: 'POST', url: `/v1/portal/intake/${packet.id}/sections`, headers: phdr(t), payload: { sectionType, data } });
@@ -298,7 +298,7 @@ describe('portal intake — patient fills and submits the packet in-portal', () 
         return callback(txProxy);
       }, options as never)) as typeof appDb.$transaction);
     try {
-      const failed = await app.inject({ method: 'POST', url: `/v1/portal/intake/${packet.id}/sections`, headers: phdr(t), payload: { sectionType: 'communication_consent', data: { sms: true } } });
+      const failed = await app.inject({ method: 'POST', url: `/v1/portal/intake/${packet.id}/sections`, headers: phdr(t), payload: { sectionType: 'communication_consent', data: { sms: true, email: false, voice: false, acknowledged: true } } });
       expect(failed.statusCode).toBe(500);
     } finally {
       transactionSpy.mockRestore();

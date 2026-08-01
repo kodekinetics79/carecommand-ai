@@ -107,7 +107,7 @@ async function runJourney(c: Clinic): Promise<Record<string, StepResult>> {
   const packetId = (packet.statusCode === 201 || packet.statusCode === 200) ? (packet.json().intakePacketId as string) : null;
   let intakeOk = false; let intakeDetail = `packet=${packet.statusCode}`;
   if (packetId) {
-    const section = await app.inject({ method: 'POST', url: `/v1/portal/intake/${packetId}/sections`, headers: portal, payload: { sectionType: 'demographics', data: { confirmed: true } } });
+    const section = await app.inject({ method: 'POST', url: `/v1/portal/intake/${packetId}/sections`, headers: portal, payload: { sectionType: 'demographics', data: { firstName: 'Pilot', lastName: 'Patient', phone: '+15550101010' } } });
     intakeOk = section.statusCode === 200;
     intakeDetail += ` section=${section.statusCode}:${section.body.slice(0, 90)}`;
   }

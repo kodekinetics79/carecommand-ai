@@ -1,4 +1,5 @@
 import { randomBytes, createHmac, createHash } from 'node:crypto';
+import { z } from 'zod';
 import { db } from './db';
 import { env } from './../config/env';
 import { runWithTenantContext } from './tenantContext';
@@ -45,6 +46,64 @@ function approvedAcknowledgement(sectionType: string) {
 
 const REQUIRED_FOR_READINESS: SectionType[] = ['demographics', 'communication_consent', 'pre_visit_checklist'];
 const TOKEN_TTL_DAYS = 7;
+export const MUTABLE_PACKET_STATUSES = ['draft', 'sent', 'in_progress'] as const;
+export const REVIEWABLE_PACKET_STATUSES = ['submitted', 'needs_review'] as const;
+export const FINAL_PACKET_STATUSES = ['submitted', 'needs_review', 'approved', 'rejected', 'cancelled', 'expired'] as const;
+
+const text = (max = 160) => z.string().trim().min(1, 'Required').max(max);
+const optionalText = (max = 160) => z.string().trim().max(max).optional();
+const acknowledgementSchema = (sectionType: AcknowledgementSection) => z.object({
+  accepted: z.literal(true, { error: 'Explicit acceptance is required' }),
+  acknowledgementId: z.literal(INTAKE_ACKNOWLEDGEMENTS[sectionType].id),
+}).strict().transform(value => ({ ...value, version: INTAKE_ACKNOWLEDGEMENTS[sectionType].version }));
+
+export const INTAKE_SECTION_SCHEMAS: Record<SectionType, z.ZodType<Record<string, unknown>>> = {
+  demographics: z.object({
+    firstName: text(100), lastName: text(100),
+    email: z.email().max(254).optional(),
+    phone: z.string().trim().min(3).max(32).regex(/^[+()\-.\s\d]+$/, 'Enter a valid phone number').optional(),
+  }).strict().refine(value => Boolean(value.email || value.phone), { message: 'Provide an email address or phone number', path: ['email'] }),
+  communication_consent: z.object({
+    sms: z.boolean(), email: z.boolean(), voice: z.boolean(),
+    acknowledged: z.literal(true, { error: 'Confirm that you reviewed all communication choices' }),
+  }).strict(),
+  insurance: z.object({
+    payerName: optionalText(), planName: optionalText(), memberId: text(), groupNumber: optionalText(),
+  }).strict().refine(value => Boolean(value.payerName || value.planName), { message: 'Provide the payer or plan name', path: ['payerName'] }),
+  insurance_card: z.object({
+    hasFront: z.boolean(), hasBack: z.boolean(), fileName: optionalText(120),
+    mimeType: z.enum(['image/jpeg', 'image/png', 'application/pdf']).optional(),
+    fileSize: z.number().int().positive().max(15_000_000).optional(),
+  }).strict().refine(value => value.hasFront || value.hasBack, { message: 'Confirm that at least one side is ready', path: ['hasFront'] }),
+  photo_id: z.object({
+    hasFront: z.boolean(), hasBack: z.boolean(), fileName: optionalText(120),
+    mimeType: z.enum(['image/jpeg', 'image/png', 'application/pdf']).optional(),
+    fileSize: z.number().int().positive().max(15_000_000).optional(),
+  }).strict().refine(value => value.hasFront, { message: 'Confirm that the photo ID is ready', path: ['hasFront'] }),
+  payment_policy: acknowledgementSchema('payment_policy'),
+  estimate_acknowledgement: acknowledgementSchema('estimate_acknowledgement'),
+  pre_visit_checklist: z.object({ accepted: z.literal(true, { error: 'Explicit confirmation is required' }) }).strict(),
+  consent_forms: z.object({ accepted: z.literal(true, { error: 'Explicit consent is required' }) }).strict(),
+  custom: z.object({ accepted: z.literal(true, { error: 'Explicit confirmation is required' }) }).strict(),
+};
+
+export class IntakeSectionValidationError extends Error {
+  readonly issues: Array<{ field: string; message: string }>;
+  constructor(sectionType: string, issues: ReadonlyArray<{ path: PropertyKey[]; message: string }>) {
+    super('intake_section_invalid');
+    this.name = 'IntakeSectionValidationError';
+    this.issues = issues.map(issue => ({ field: issue.path.map(String).join('.') || sectionType, message: issue.message }));
+  }
+}
+
+export function validateSectionData(sectionType: string, data: unknown): Record<string, unknown> {
+  if (!SECTION_TYPES.includes(sectionType as SectionType)) {
+    throw new IntakeSectionValidationError(sectionType, [{ path: ['sectionType'], message: 'Unsupported intake section' }]);
+  }
+  const parsed = INTAKE_SECTION_SCHEMAS[sectionType as SectionType].safeParse(data);
+  if (!parsed.success) throw new IntakeSectionValidationError(sectionType, parsed.error.issues);
+  return parsed.data;
+}
 
 // Object storage is not wired — documents stay metadata-only (truthful).
 export const OBJECT_STORAGE_ENABLED = false;
@@ -78,18 +137,18 @@ async function writeAudit(
 // --- Context resolution + section planning ---------------------------------
 interface PacketTarget { appointmentId?: string | null; appointmentRequestId?: string | null; patientId?: string | null; leadId?: string | null }
 
-async function resolveContext(tenantId: string, target: PacketTarget) {
+async function resolveContext(tx: Prisma.TransactionClient, tenantId: string, target: PacketTarget) {
   let patientId = target.patientId ?? null;
   let appointmentId = target.appointmentId ?? null;
   const appointmentRequestId = target.appointmentRequestId ?? null;
   let leadId = target.leadId ?? null;
 
   if (appointmentId && !patientId) {
-    const appt = await db.appointment.findFirst({ where: { id: appointmentId, tenantId }, select: { patientId: true } });
+    const appt = await tx.appointment.findFirst({ where: { id: appointmentId, tenantId }, select: { patientId: true } });
     patientId = appt?.patientId ?? null;
   }
   if (appointmentRequestId && !patientId) {
-    const req = await db.appointmentRequest.findFirst({ where: { id: appointmentRequestId, tenantId }, select: { patientId: true, leadId: true } });
+    const req = await tx.appointmentRequest.findFirst({ where: { id: appointmentRequestId, tenantId }, select: { patientId: true, leadId: true } });
     patientId = req?.patientId ?? patientId;
     leadId = req?.leadId ?? leadId;
     if (!appointmentId) appointmentId = null;
@@ -98,11 +157,11 @@ async function resolveContext(tenantId: string, target: PacketTarget) {
 }
 
 // Decide which sections a packet needs from real data (no fake completeness).
-async function planSections(tenantId: string, ctx: { patientId: string | null; appointmentId: string | null }): Promise<SectionType[]> {
+async function planSections(tx: Prisma.TransactionClient, tenantId: string, ctx: { patientId: string | null; appointmentId: string | null }): Promise<SectionType[]> {
   const sections: SectionType[] = ['demographics', 'communication_consent'];
   let needsInsurance = true, needsCard = true;
   if (ctx.patientId) {
-    const policy = await db.patientInsurancePolicy.findFirst({ where: { tenantId, patientId: ctx.patientId, active: true }, select: { id: true, verificationStatus: true } });
+    const policy = await tx.patientInsurancePolicy.findFirst({ where: { tenantId, patientId: ctx.patientId, active: true }, select: { id: true, verificationStatus: true } });
     needsInsurance = !policy || ['inactive', 'needs_review', 'expired', 'pending'].includes(policy.verificationStatus);
     needsCard = needsInsurance;
   }
@@ -114,8 +173,8 @@ async function planSections(tenantId: string, ctx: { patientId: string | null; a
   let needsPayment = false;
   if (ctx.appointmentId) {
     const [dep, pr] = await Promise.all([
-      db.depositRequirement.findFirst({ where: { tenantId, appointmentId: ctx.appointmentId, status: { in: ['required', 'requested', 'link_sent'] } }, select: { id: true } }),
-      db.paymentRequest.findFirst({ where: { tenantId, appointmentId: ctx.appointmentId, status: { in: ['failed', 'expired', 'link_sent'] } }, select: { id: true } }),
+      tx.depositRequirement.findFirst({ where: { tenantId, appointmentId: ctx.appointmentId, status: { in: ['required', 'requested', 'link_sent'] } }, select: { id: true } }),
+      tx.paymentRequest.findFirst({ where: { tenantId, appointmentId: ctx.appointmentId, status: { in: ['failed', 'expired', 'link_sent'] } }, select: { id: true } }),
     ]);
     needsPayment = Boolean(dep || pr);
   }
@@ -124,7 +183,7 @@ async function planSections(tenantId: string, ctx: { patientId: string | null; a
   // Estimate acknowledgement when a responsibility estimate exists.
   const estWhere = ctx.appointmentId ? { tenantId, appointmentId: ctx.appointmentId } : ctx.patientId ? { tenantId, patientId: ctx.patientId } : null;
   if (estWhere) {
-    const est = await db.patientResponsibilityEstimate.findFirst({ where: estWhere, select: { id: true } });
+    const est = await tx.patientResponsibilityEstimate.findFirst({ where: estWhere, select: { id: true } });
     if (est) sections.push('estimate_acknowledgement');
   }
   sections.push('pre_visit_checklist');
@@ -134,47 +193,72 @@ async function planSections(tenantId: string, ctx: { patientId: string | null; a
 // --- Packet generation (idempotent per appointment / request) --------------
 const ACTIVE_STATUSES = ['draft', 'sent', 'in_progress', 'submitted', 'needs_review'];
 
-export async function generateIntakePacket(tenantId: string, target: PacketTarget, opts: { source?: string; actorUserId?: string | null; force?: boolean } = {}) {
-  const ctx = await resolveContext(tenantId, target);
-  // Idempotent: reuse an active packet for the same appointment/request.
-  if (!opts.force && (ctx.appointmentId || ctx.appointmentRequestId)) {
-    const existing = await db.patientIntakePacket.findFirst({
-      where: { tenantId, status: { in: ACTIVE_STATUSES }, ...(ctx.appointmentId ? { appointmentId: ctx.appointmentId } : { appointmentRequestId: ctx.appointmentRequestId }) },
-      include: { sections: true },
-    });
-    if (existing) return { packet: existing, created: false };
-  }
+function activeTargetWhere(ctx: { patientId: string | null; appointmentId: string | null; appointmentRequestId: string | null }) {
+  if (ctx.appointmentId) return { appointmentId: ctx.appointmentId };
+  if (ctx.appointmentRequestId) return { appointmentId: null, appointmentRequestId: ctx.appointmentRequestId };
+  if (ctx.patientId) return { appointmentId: null, appointmentRequestId: null, patientId: ctx.patientId };
+  return null;
+}
 
-  const sectionTypes = await planSections(tenantId, { patientId: ctx.patientId, appointmentId: ctx.appointmentId });
-  const packet = await db.patientIntakePacket.create({
-    data: {
-      tenantId, patientId: ctx.patientId, leadId: ctx.leadId, appointmentId: ctx.appointmentId, appointmentRequestId: ctx.appointmentRequestId,
-      status: 'draft', source: opts.source ?? 'staff', createdByUserId: opts.actorUserId ?? undefined,
-      metadata: { sourceAttribution: opts.source ?? 'staff' },
-      sections: { create: sectionTypes.map(t => ({ tenantId, sectionType: t, status: 'pending' })) },
-    },
-    include: { sections: true },
+export async function generateIntakePacket(tenantId: string, target: PacketTarget, opts: { source?: string; actorUserId?: string | null; force?: boolean } = {}) {
+  const outcome = await db.$transaction(async tx => {
+    const ctx = await resolveContext(tx, tenantId, target);
+    const scope = activeTargetWhere(ctx);
+    if (!scope) throw new Error('intake_target_required');
+    const lockKey = ctx.appointmentId ? `appointment:${ctx.appointmentId}`
+      : ctx.appointmentRequestId ? `request:${ctx.appointmentRequestId}`
+      : `patient:${ctx.patientId}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${lockKey}))`;
+    const existing = await tx.patientIntakePacket.findFirst({
+      where: { tenantId, status: { in: ACTIVE_STATUSES }, ...scope },
+      orderBy: [{ revision: 'desc' }, { updatedAt: 'desc' }], include: { sections: true },
+    });
+    // `force` no longer bypasses the singleton invariant. A staff reopen is an
+    // explicit audited revision operation, never an accidental duplicate.
+    if (existing) return { packet: existing, created: false, ctx, sectionTypes: [] as SectionType[] };
+
+    const prior = await tx.patientIntakePacket.findFirst({ where: { tenantId, ...scope }, orderBy: { revision: 'desc' }, select: { revision: true } });
+    const sectionTypes = await planSections(tx, tenantId, { patientId: ctx.patientId, appointmentId: ctx.appointmentId });
+    const packet = await tx.patientIntakePacket.create({
+      data: {
+        tenantId, patientId: ctx.patientId, leadId: ctx.leadId, appointmentId: ctx.appointmentId, appointmentRequestId: ctx.appointmentRequestId,
+        status: 'draft', source: opts.source ?? 'staff', createdByUserId: opts.actorUserId ?? undefined,
+        revision: (prior?.revision ?? 0) + 1,
+        metadata: { sourceAttribution: opts.source ?? 'staff' },
+        sections: { create: sectionTypes.map(t => ({ tenantId, sectionType: t, status: 'pending' })) },
+      }, include: { sections: true },
+    });
+    await writeAudit(tenantId, opts.actorUserId ?? null, 'intake.packet.created', packet.id, { source: packet.source, sections: sectionTypes.length, revision: packet.revision }, { tx, critical: true });
+    return { packet, created: true, ctx, sectionTypes };
   });
-  await writeAudit(tenantId, opts.actorUserId ?? null, 'intake.packet.created', packet.id, { source: packet.source, sections: sectionTypes.length });
+  const { packet, created, ctx } = outcome;
+  if (!created) return { packet, created };
   await emitBusinessEvent(tenantId, { eventType: 'intake.packet.created', entityType: 'intakePacket', entityId: packet.id, sourceModule: 'intake', payload: { source: packet.source, appointmentId: ctx.appointmentId } }).catch(() => {});
-  return { packet, created: true };
+  return { packet, created };
 }
 
 // Generate (or rotate) the public token. Returns the RAW token once.
 export async function issueIntakeToken(tenantId: string, packetId: string, actorUserId?: string | null): Promise<string> {
   const { token, hash } = newIntakeToken();
   const expires = new Date(Date.now() + TOKEN_TTL_DAYS * 86400000);
-  await db.patientIntakePacket.update({ where: { id: packetId }, data: { publicTokenHash: hash, tokenExpiresAt: expires, status: 'sent' } });
-  await writeAudit(tenantId, actorUserId ?? null, 'intake.public_token.generated', packetId, { expiresAt: expires.toISOString() });
+  await db.$transaction(async tx => {
+    const packet = await tx.patientIntakePacket.findFirst({ where: { id: packetId, tenantId }, select: { status: true } });
+    if (!packet) throw new Error('packet_not_found');
+    if (!MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number])) throw new Error('packet_read_only');
+    const status = packet.status === 'draft' ? 'sent' : packet.status;
+    const changed = await tx.patientIntakePacket.updateMany({ where: { id: packetId, tenantId, status: packet.status }, data: { publicTokenHash: hash, tokenExpiresAt: expires, status } });
+    if (changed.count !== 1) throw new Error('packet_conflict');
+    await writeAudit(tenantId, actorUserId ?? null, 'intake.public_token.generated', packetId, { expiresAt: expires.toISOString() }, { tx, critical: true });
+  });
   await emitBusinessEvent(tenantId, { eventType: 'intake.packet.sent', entityType: 'intakePacket', entityId: packetId, sourceModule: 'intake', payload: {} }).catch(() => {});
   return token;
 }
 
 // --- Readiness -------------------------------------------------------------
-export function readinessScore(sections: Array<{ sectionType: string; status: string }>): number {
+export function readinessScore(sections: Array<{ sectionType: string; status: string; data?: unknown }>): number {
   const required = sections.filter(s => REQUIRED_FOR_READINESS.includes(s.sectionType as SectionType));
   if (required.length === 0) return 0;
-  const done = required.filter(s => s.status === 'completed').length;
+  const done = required.filter(s => s.status === 'completed' && INTAKE_SECTION_SCHEMAS[s.sectionType as SectionType].safeParse(s.data).success).length;
   return Math.round((done / required.length) * 100);
 }
 
@@ -190,7 +274,12 @@ export async function publicView(tenantId: string, packet: { id: string; status:
     clinicName: tenant?.name ?? 'Your clinic',
     status: packet.status,
     expiresAt: packet.tokenExpiresAt?.toISOString() ?? null,
-    readinessScore: packet.readinessScore,
+    readinessScore: readinessScore(sections),
+    editable: MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number]),
+    finalMessage: packet.status === 'approved' ? 'Your intake was approved by the clinic.'
+      : packet.status === 'rejected' ? 'This intake revision was closed. Contact the clinic or use the new link if one was sent.'
+      : ['submitted', 'needs_review'].includes(packet.status) ? 'Your intake was submitted and is waiting for clinic review.'
+      : packet.status === 'cancelled' || packet.status === 'expired' ? 'This intake is closed.' : null,
     appointment: appointmentSummary,
     objectStorageEnabled: OBJECT_STORAGE_ENABLED,
     sections: sections.map(s => ({
@@ -238,16 +327,13 @@ export async function submitSectionMutation(
   ctx: SectionSubmitContext = {},
   actorUserId?: string | null,
 ): Promise<SectionSubmissionOutcome> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${`intake:${packetId}`}))`;
   const packet = await tx.patientIntakePacket.findFirst({ where: { id: packetId, tenantId }, select: { id: true, patientId: true, leadId: true, status: true, startedAt: true } });
   if (!packet) throw new Error('packet_not_found');
+  if (!MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number])) throw new Error('packet_read_only');
   const section = await tx.patientIntakeSection.findFirst({ where: { packetId, sectionType } });
   if (!section) throw new Error('section_not_found');
-
-  const acknowledgement = approvedAcknowledgement(sectionType);
-  if (acknowledgement) {
-    if (data.accepted !== true) throw new Error('explicit_acceptance_required');
-    if (data.acknowledgementId !== acknowledgement.id) throw new Error('acknowledgement_not_approved');
-  }
+  const safe = validateSectionData(sectionType, data);
 
   const packetStarted = packet.status === 'draft' || packet.status === 'sent';
   if (packet.status === 'draft' || packet.status === 'sent') {
@@ -255,18 +341,20 @@ export async function submitSectionMutation(
   }
 
   // Sanitize stored section data — never store raw card/ID numbers or images.
-  const safe = sanitizeSectionData(sectionType, data);
   await tx.patientIntakeSection.update({ where: { id: section.id }, data: { data: safe as Prisma.InputJsonValue, status: 'completed', completedAt: new Date() } });
   await writeAudit(tenantId, actorUserId ?? null, 'intake.section.updated', section.id, { sectionType }, { tx, critical: true });
 
   // Related consent/insurance/document state is part of the same critical
   // transaction. Only downstream workflow events are deferred until commit.
   const consentEvents: SectionSubmissionOutcome['consentEvents'] = [];
-  if (sectionType === 'communication_consent') await applyCommunicationConsent(tx, tenantId, packet, data, ctx, actorUserId, consentEvents);
-  const insurancePatientId = sectionType === 'insurance' ? await applyInsuranceUpdate(tx, tenantId, packet, data, actorUserId) : null;
-  if (sectionType === 'insurance_card' || sectionType === 'photo_id') await recordDocumentMetadata(tx, tenantId, packetId, section.id, sectionType, data);
-  if (sectionType === 'estimate_acknowledgement') await recordConsent(tx, tenantId, packet, 'estimate_acknowledgement', data, ctx, actorUserId, consentEvents, 'intake.estimate.acknowledged');
-  if (sectionType === 'payment_policy') await recordConsent(tx, tenantId, packet, 'payment_policy', data, ctx, actorUserId, consentEvents);
+  if (sectionType === 'communication_consent') await applyCommunicationConsent(tx, tenantId, packet, safe, ctx, actorUserId, consentEvents);
+  const insurancePatientId = sectionType === 'insurance' ? await applyInsuranceUpdate(tx, tenantId, packet, safe, actorUserId) : null;
+  if (sectionType === 'insurance_card' || sectionType === 'photo_id') await recordDocumentMetadata(tx, tenantId, packetId, section.id, sectionType, safe);
+  if (sectionType === 'estimate_acknowledgement') await recordConsent(tx, tenantId, packet, 'estimate_acknowledgement', safe, ctx, actorUserId, consentEvents, 'intake.estimate.acknowledged');
+  if (sectionType === 'payment_policy') await recordConsent(tx, tenantId, packet, 'payment_policy', safe, ctx, actorUserId, consentEvents);
+
+  const currentSections = await tx.patientIntakeSection.findMany({ where: { packetId }, select: { sectionType: true, status: true, data: true } });
+  await tx.patientIntakePacket.update({ where: { id: packetId }, data: { readinessScore: readinessScore(currentSections) } });
 
   return { sectionId: section.id, tenantId, packetId, sectionType, packetStarted, insurancePatientId, consentEvents };
 }
@@ -293,21 +381,6 @@ export async function submitSection(tenantId: string, packetId: string, sectionT
   return outcome.sectionId;
 }
 
-function sanitizeSectionData(sectionType: string, data: Record<string, unknown>): Record<string, unknown> {
-  if (sectionType === 'insurance_card' || sectionType === 'photo_id') {
-    // Keep only safe metadata — never the actual card/ID number or an image.
-    return { hasFront: Boolean(data.hasFront), hasBack: Boolean(data.hasBack), fileName: typeof data.fileName === 'string' ? data.fileName.slice(0, 120) : null, note: 'metadata_only' };
-  }
-  if (sectionType === 'insurance') {
-    return { planName: str(data.planName), memberId: str(data.memberId), groupNumber: str(data.groupNumber), payerName: str(data.payerName) };
-  }
-  if (sectionType === 'demographics') {
-    return { firstName: str(data.firstName), lastName: str(data.lastName), email: str(data.email), phone: str(data.phone) };
-  }
-  const acknowledgement = approvedAcknowledgement(sectionType);
-  if (acknowledgement) return { accepted: true, acknowledgementId: acknowledgement.id, version: acknowledgement.version };
-  return data;
-}
 function str(v: unknown): string | null { return typeof v === 'string' && v.trim() ? v.trim().slice(0, 160) : null; }
 
 // --- Consent reconciliation ------------------------------------------------
@@ -352,7 +425,10 @@ async function recordConsent(tx: Prisma.TransactionClient, tenantId: string, pac
 // --- Insurance update (links to existing PatientInsurancePolicy) -----------
 async function applyInsuranceUpdate(tx: Prisma.TransactionClient, tenantId: string, packet: { patientId: string | null }, data: Record<string, unknown>, actorUserId?: string | null): Promise<string | null> {
   if (!packet.patientId) return null;
-  const planName = str(data.planName); const memberId = str(data.memberId);
+  // The public contract permits either a payer or plan label. Persist the
+  // supplied plan when present and otherwise use the payer as the bounded,
+  // human-reviewable policy label so accepted data is never silently dropped.
+  const planName = str(data.planName) ?? str(data.payerName); const memberId = str(data.memberId);
   if (!planName || !memberId) return null;
   const patient = await tx.patient.findFirst({ where: { id: packet.patientId, tenantId }, select: { branchId: true } });
   if (!patient) return null;
@@ -388,13 +464,16 @@ export type PacketSubmissionOutcome = Awaited<ReturnType<typeof submitPacketMuta
 
 /** Core packet submission. The caller owns commit/rollback of `tx`. */
 export async function submitPacketMutation(tx: Prisma.TransactionClient, tenantId: string, packetId: string, actorUserId?: string | null) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${`intake:${packetId}`}))`;
   const packet = await tx.patientIntakePacket.findFirst({ where: { id: packetId, tenantId }, include: { sections: true } });
   if (!packet) throw new Error('packet_not_found');
-  if (['submitted', 'needs_review', 'approved'].includes(packet.status)) {
+  if (['submitted', 'needs_review', 'approved', 'rejected'].includes(packet.status)) {
     return { packet, alreadySubmitted: true }; // idempotent
   }
+  if (!MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number])) throw new Error('packet_read_only');
   const score = readinessScore(packet.sections);
-  const hasGaps = packet.sections.some(s => REQUIRED_FOR_READINESS.includes(s.sectionType as SectionType) && s.status !== 'completed')
+  const hasGaps = packet.sections.some(s => REQUIRED_FOR_READINESS.includes(s.sectionType as SectionType)
+      && (s.status !== 'completed' || !INTAKE_SECTION_SCHEMAS[s.sectionType as SectionType].safeParse(s.data).success))
     || packet.sections.some(s => s.status === 'needs_review');
   const status = hasGaps ? 'needs_review' : 'submitted';
   const changed = await tx.patientIntakePacket.updateMany({ where: { id: packetId, tenantId, status: packet.status }, data: { status, submittedAt: new Date(), readinessScore: score } });
@@ -461,19 +540,75 @@ export async function runIntakeIntelligence(tenantId: string, packet: { id: stri
 }
 
 // --- Review ----------------------------------------------------------------
-export async function reviewPacket(tenantId: string, packetId: string, action: 'approve' | 'needs_review', actorUserId: string) {
-  const status = action === 'approve' ? 'approved' : 'needs_review';
-  const row = await db.patientIntakePacket.update({ where: { id: packetId }, data: { status, reviewedAt: new Date(), reviewedByUserId: actorUserId } });
-  await writeAudit(tenantId, actorUserId, 'intake.packet.reviewed', packetId, { action });
-  await emitBusinessEvent(tenantId, { eventType: 'intake.packet.reviewed', entityType: 'intakePacket', entityId: packetId, sourceModule: 'intake', payload: { action } }).catch(() => {});
-  return row;
+export async function reviewPacket(tenantId: string, packetId: string, action: 'approve' | 'needs_review' | 'reject', actorUserId: string, expectedUpdatedAt: Date) {
+  const desiredStatus = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'needs_review';
+  const result = await db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${`intake:${packetId}`}))`;
+    const packet = await tx.patientIntakePacket.findFirst({ where: { id: packetId, tenantId }, include: { sections: true } });
+    if (!packet) throw new Error('packet_not_found');
+    if (packet.status === desiredStatus) return { row: packet, changed: false };
+    if (!REVIEWABLE_PACKET_STATUSES.includes(packet.status as typeof REVIEWABLE_PACKET_STATUSES[number])) throw new Error('packet_not_reviewable');
+    if (packet.updatedAt.getTime() !== expectedUpdatedAt.getTime()) throw new Error('packet_conflict');
+    const changed = await tx.patientIntakePacket.updateMany({
+      where: { id: packetId, tenantId, status: packet.status, updatedAt: expectedUpdatedAt },
+      data: { status: desiredStatus, reviewedAt: new Date(), reviewedByUserId: actorUserId },
+    });
+    if (changed.count !== 1) throw new Error('packet_conflict');
+    await writeAudit(tenantId, actorUserId, 'intake.packet.reviewed', packetId, { action, expectedUpdatedAt: expectedUpdatedAt.toISOString() }, { tx, critical: true });
+    return { row: await tx.patientIntakePacket.findUniqueOrThrow({ where: { id: packetId }, include: { sections: true } }), changed: true };
+  });
+  if (result.changed) await emitBusinessEvent(tenantId, { eventType: 'intake.packet.reviewed', entityType: 'intakePacket', entityId: packetId, sourceModule: 'intake', payload: { action } }).catch(() => {});
+  return result.row;
+}
+
+export async function reopenPacket(tenantId: string, packetId: string, actorUserId: string) {
+  const { token, hash } = newIntakeToken();
+  const expires = new Date(Date.now() + TOKEN_TTL_DAYS * 86400000);
+  const result = await db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${`intake:${packetId}`}))`;
+    const prior = await tx.patientIntakePacket.findFirst({ where: { id: packetId, tenantId }, include: { sections: { orderBy: { createdAt: 'asc' } } } });
+    if (!prior) throw new Error('packet_not_found');
+    if (!['submitted', 'needs_review', 'approved', 'rejected'].includes(prior.status)) throw new Error('packet_not_reopenable');
+    const target = activeTargetWhere(prior);
+    if (!target) throw new Error('intake_target_required');
+    const targetLock = prior.appointmentId ? `appointment:${prior.appointmentId}`
+      : prior.appointmentRequestId ? `request:${prior.appointmentRequestId}` : `patient:${prior.patientId}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${targetLock}))`;
+
+    if (['submitted', 'needs_review'].includes(prior.status)) {
+      await tx.patientIntakePacket.update({ where: { id: prior.id }, data: { status: 'rejected', reviewedAt: new Date(), reviewedByUserId: actorUserId } });
+    }
+    const existing = await tx.patientIntakePacket.findFirst({ where: { tenantId, status: { in: ACTIVE_STATUSES }, ...target }, include: { sections: true } });
+    if (existing) {
+      const metadata = existing.metadata as Record<string, unknown> | null;
+      if (metadata?.reopenOperationPacketId === prior.id) return { packet: existing, created: false };
+      throw new Error('active_packet_conflict');
+    }
+    const latest = await tx.patientIntakePacket.findFirst({ where: { tenantId, ...target }, orderBy: { revision: 'desc' }, select: { revision: true } });
+    const packet = await tx.patientIntakePacket.create({
+      data: {
+        tenantId, patientId: prior.patientId, leadId: prior.leadId, appointmentId: prior.appointmentId,
+        appointmentRequestId: prior.appointmentRequestId, source: 'staff_reopen', status: 'sent',
+        revision: (latest?.revision ?? prior.revision) + 1, reopenedFromPacketId: prior.id,
+        createdByUserId: actorUserId, publicTokenHash: hash, tokenExpiresAt: expires,
+        metadata: { reopenOperationPacketId: prior.id },
+        sections: { create: prior.sections.map(section => ({ tenantId, sectionType: section.sectionType, status: 'pending' })) },
+      }, include: { sections: true },
+    });
+    await writeAudit(tenantId, actorUserId, 'intake.packet.reopened', packet.id, { priorPacketId: prior.id, revision: packet.revision }, { tx, critical: true });
+    return { packet, created: true };
+  });
+  if (result.created) await emitBusinessEvent(tenantId, { eventType: 'intake.packet.sent', entityType: 'intakePacket', entityId: result.packet.id, sourceModule: 'intake', payload: { revision: result.packet.revision } }).catch(() => {});
+  return { ...result, token: result.created ? token : null };
 }
 
 // --- Mobile-ready staff view -----------------------------------------------
-export function packetView(packet: { id: string; status: string; source: string; appointmentId: string | null; appointmentRequestId: string | null; patientId: string | null; leadId: string | null; readinessScore: number; submittedAt: Date | null; reviewedAt: Date | null; tokenExpiresAt: Date | null; createdAt: Date; sections?: Array<{ sectionType: string; status: string }> }) {
+export function packetView(packet: { id: string; status: string; source: string; appointmentId: string | null; appointmentRequestId: string | null; patientId: string | null; leadId: string | null; readinessScore: number; revision: number; reopenedFromPacketId: string | null; submittedAt: Date | null; reviewedAt: Date | null; tokenExpiresAt: Date | null; createdAt: Date; updatedAt: Date; sections?: Array<{ sectionType: string; status: string }> }) {
   const allowed: string[] = [];
-  if (['submitted', 'needs_review'].includes(packet.status)) allowed.push('approve', 'mark_needs_review');
-  if (['draft', 'sent', 'in_progress', 'needs_review'].includes(packet.status)) allowed.push('resend');
+  if (['submitted', 'needs_review'].includes(packet.status)) allowed.push('approve', 'reject');
+  if (packet.status === 'submitted') allowed.push('mark_needs_review');
+  if (MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number])) allowed.push('resend');
+  if (['submitted', 'needs_review', 'approved', 'rejected'].includes(packet.status)) allowed.push('reopen');
   return {
     intakePacketId: packet.id,
     appointmentId: packet.appointmentId,
@@ -483,6 +618,9 @@ export function packetView(packet: { id: string; status: string; source: string;
     status: packet.status,
     source: packet.source,
     readinessScore: packet.readinessScore,
+    revision: packet.revision,
+    reopenedFromPacketId: packet.reopenedFromPacketId,
+    updatedAt: packet.updatedAt.toISOString(),
     submittedAt: packet.submittedAt?.toISOString() ?? null,
     reviewedAt: packet.reviewedAt?.toISOString() ?? null,
     tokenExpiresAt: packet.tokenExpiresAt?.toISOString() ?? null,

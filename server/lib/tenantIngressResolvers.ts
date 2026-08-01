@@ -97,6 +97,16 @@ export async function resolveIngressTenant(
   return { tenantId: rows[0].tenant_id, resourceId: rows[0].resource_id };
 }
 
+/** Intake-specific resolver preserves valid-token, read-only final-state access. */
+export async function resolveIntakeTokenTenant(verifiedTokenHash: string): Promise<IngressTenantResolution | null> {
+  const rows = await db.$queryRaw<IngressTenantRow[]>`
+    SELECT tenant_id, resource_id
+    FROM app_resolve_intake_token(${verifiedTokenHash}::text)
+  `;
+  if (rows.length !== 1) return null;
+  return { tenantId: rows[0].tenant_id, resourceId: rows[0].resource_id };
+}
+
 interface AuthLoginCandidateRow {
   user_id: string;
   tenant_id: string;

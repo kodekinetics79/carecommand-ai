@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ClipboardList, Loader2, CheckCircle2, AlertCircle, Copy, Check, RefreshCw, FileText, Send } from 'lucide-react';
+import { ClipboardList, Loader2, CheckCircle2, AlertCircle, Copy, Check, RefreshCw, FileText, Send, XCircle } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import { apiRequest } from '../lib/api';
 import { mapPatient, type ApiPatient } from '../lib/apiAdapters';
@@ -101,8 +101,8 @@ export default function IntakeQueue() {
           </button>
         </div>
       </div>
-      {originateNotice && <p className={`text-xs font-semibold ${originateNotice.kind === 'ok' ? 'text-emerald-v' : 'text-red-v'}`}>{originateNotice.text}</p>}
-      {error && <p className="text-sm text-red-v">{error}</p>}
+      {originateNotice && <p role="status" aria-live="polite" className={`text-xs font-semibold ${originateNotice.kind === 'ok' ? 'text-emerald-v' : 'text-red-v'}`}>{originateNotice.text}</p>}
+      {error && <p role="alert" className="text-sm text-red-v">{error}</p>}
       {loading ? (
         <div className="cc-card p-10 text-center text-sm text-t3"><Loader2 className="inline w-5 h-5 animate-spin" /></div>
       ) : (
@@ -154,22 +154,29 @@ function PacketDetail({ id, onChanged }: { id: string; onChanged: () => void }) 
           <span className={`badge ${meta.badge}`}>{meta.label}</span>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-[11px] text-t3">
+          <span>Revision {packet.revision}</span>
           <span>Source: {packet.source}</span>
           <span>Readiness: <span className="text-t2 font-semibold">{packet.readinessScore}%</span></span>
           {packet.submittedAt && <span>Submitted {new Date(packet.submittedAt).toLocaleDateString()}</span>}
           {packet.setupRequired && <span className="text-amber-v inline-flex items-center gap-1"><AlertCircle className="w-3 h-3" /> Document upload needs object storage</span>}
         </div>
-        {notice && <p className="text-[11px] text-emerald-v">{notice}</p>}
-        {error && <p className="text-[11px] text-red-v">{error}</p>}
+        {notice && <p role="status" aria-live="polite" className="text-[11px] text-emerald-v">{notice}</p>}
+        {error && <p role="alert" aria-live="assertive" className="text-[11px] text-red-v">{error}</p>}
         <div className="flex flex-wrap gap-2">
           {packet.allowedActions.includes('approve') && (
-            <button type="button" disabled={busy} onClick={() => run(async () => { await intakeApi.review(id, 'approve'); setNotice('Packet approved.'); await load(); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3.5 h-3.5" /> Approve</button>
+            <button type="button" disabled={busy} onClick={() => run(async () => { await intakeApi.review(id, 'approve', packet.updatedAt); setNotice('Packet approved.'); await load(); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3.5 h-3.5" /> Approve</button>
           )}
           {packet.allowedActions.includes('mark_needs_review') && (
-            <button type="button" disabled={busy} onClick={() => run(async () => { await intakeApi.review(id, 'needs_review'); setNotice('Marked needs review.'); await load(); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><AlertCircle className="w-3.5 h-3.5" /> Needs review</button>
+            <button type="button" disabled={busy} onClick={() => run(async () => { await intakeApi.review(id, 'needs_review', packet.updatedAt); setNotice('Marked needs review.'); await load(); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><AlertCircle className="w-3.5 h-3.5" /> Needs review</button>
+          )}
+          {packet.allowedActions.includes('reject') && (
+            <button type="button" disabled={busy} onClick={() => run(async () => { await intakeApi.review(id, 'reject', packet.updatedAt); setNotice('Packet revision rejected.'); await load(); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-red-v hover:bg-[var(--s2)] disabled:opacity-50"><XCircle className="w-3.5 h-3.5" /> Reject revision</button>
           )}
           {packet.allowedActions.includes('resend') && (
             <button type="button" disabled={busy} onClick={() => run(async () => { const r = await intakeApi.resend(id); setLink(r.publicUrl || `/intake/${r.publicToken}`); setNotice('New intake link generated.'); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><RefreshCw className="w-3.5 h-3.5" /> Resend link</button>
+          )}
+          {packet.allowedActions.includes('reopen') && (
+            <button type="button" disabled={busy} onClick={() => run(async () => { const r = await intakeApi.reopen(id); setLink(r.publicUrl || (r.publicToken ? `/intake/${r.publicToken}` : null)); setNotice(`Revision ${r.revision} opened for patient correction.`); await onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><RefreshCw className="w-3.5 h-3.5" /> Send back / reopen</button>
           )}
           {link && (
             <button type="button" onClick={async () => { await navigator.clipboard.writeText(link); setCopied(true); setTimeout(() => setCopied(false), 1500); }} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)]">{copied ? <Check className="w-3.5 h-3.5 text-emerald-v" /> : <Copy className="w-3.5 h-3.5" />} {copied ? 'Copied' : 'Copy patient link'}</button>

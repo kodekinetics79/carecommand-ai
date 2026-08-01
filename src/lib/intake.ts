@@ -11,6 +11,9 @@ export interface IntakePacket {
   status: string;
   source: string;
   readinessScore: number;
+  revision: number;
+  reopenedFromPacketId: string | null;
+  updatedAt: string;
   submittedAt: string | null;
   reviewedAt: string | null;
   tokenExpiresAt: string | null;
@@ -36,6 +39,8 @@ export interface PublicIntakeView {
   readinessScore: number;
   appointment: { service: string; startsAt: string } | null;
   objectStorageEnabled: boolean;
+  editable: boolean;
+  finalMessage: string | null;
   sections: Array<{
     sectionType: string;
     status: string;
@@ -51,6 +56,7 @@ export const INTAKE_STATUS_META: Record<string, { label: string; badge: string }
   submitted: { label: 'Submitted', badge: 'badge-blue' },
   needs_review: { label: 'Needs review', badge: 'badge-amber' },
   approved: { label: 'Approved', badge: 'badge-emerald' },
+  rejected: { label: 'Rejected', badge: 'badge-red' },
   expired: { label: 'Expired', badge: 'badge-red' },
   cancelled: { label: 'Cancelled', badge: 'badge-red' },
 };
@@ -70,7 +76,8 @@ export const intakeApi = {
   listPackets: (status?: string) => apiRequest<IntakePacket[]>(`${base}/packets${status ? `?status=${status}` : ''}`),
   queue: () => apiRequest<IntakePacket[]>(`${base}/queue`),
   getPacket: (id: string) => apiRequest<IntakePacketDetail>(`${base}/packets/${id}`),
-  review: (id: string, action: 'approve' | 'needs_review') => apiRequest<IntakePacket>(`${base}/packets/${id}/review`, { method: 'PATCH', body: JSON.stringify({ action }) }),
+  review: (id: string, action: 'approve' | 'needs_review' | 'reject', expectedUpdatedAt: string) => apiRequest<IntakePacket>(`${base}/packets/${id}/review`, { method: 'PATCH', body: JSON.stringify({ action, expectedUpdatedAt }) }),
+  reopen: (id: string) => apiRequest<IntakePacket>(`${base}/packets/${id}/reopen`, { method: 'POST' }),
   resend: (id: string) => apiRequest<{ resent: boolean; publicToken: string; publicUrl: string }>(`${base}/packets/${id}/resend`, { method: 'POST' }),
   forAppointment: (appointmentId: string) => apiRequest<IntakePacket | { exists: false }>(`${base}/appointment/${appointmentId}`),
 
