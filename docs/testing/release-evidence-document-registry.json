@@ -517,7 +517,7 @@
       "asOf": "2026-07-31",
       "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "a5cc8ae5ea82d43a139c364d96a5b79bfbb5aca5e82d3068946d632260138756"
+      "contentSha256": "b09ab2099d23f6b94c32498df3089e5c82c5904875a456cf746848ec1331368c"
     },
     {
       "path": "docs/security/RLS_POLICY_DESIGN.md",
@@ -533,7 +533,7 @@
       "asOf": "2026-07-31",
       "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "091ec7c94b40927de1ffabb8cc284e49c4db4291835fa73be86029d1717a029d"
+      "contentSha256": "6e9ac0c8a8db9e3e1ff3287e52f3ea8434f7bcb1fc900496a5ac90820c9176bd"
     },
     {
       "path": "docs/security/TENANT_CONTEXT_ENTRY_POINTS.md",
@@ -581,7 +581,7 @@
       "asOf": "2026-07-31",
       "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "cf4591040f4c8c2ed0cdbcd5dc6540ece72be77bd5c6b3dc2252372b64b41365"
+      "contentSha256": "bdbdaa0f9146ba21d933997fc22b333410ddb0be839738ee1dcf68a99a5f1f2f"
     },
     {
       "path": "docs/testing/REALISTIC_SCENARIO_MATRIX.md",
@@ -597,7 +597,7 @@
       "asOf": "2026-07-31",
       "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "9fe850c81401ac35d500f21933fa70ee92aac26ee211b1cc1ee4a21a1a752970"
+      "contentSha256": "9a369710d6370a4aa090c3e87e9db98b7259a692c4b51e5c50568d81dee36630"
     },
     {
       "path": "docs/testing/RLS_TEST_EXECUTION_EVIDENCE.md",
@@ -621,8 +621,8 @@
       "asOf": "2026-07-31",
       "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "3ca8958d22827ce38530531fb269cdb3b56ab2a981fcf203d792224f1f4aff7d"
+      "contentSha256": "b5f0cc3d2af8792af50303c74175b94ebbcb24d05864139d2d938d83bd59425c"
     }
   ],
-  "payloadSha256": "a6bec69a8a5654ceef4fda178adf9a94cca77fb526c9ec42d8b6207a13371fd0"
+  "payloadSha256": "7a5ec03e0c7246750d58e8e047ce281b062c3312c404ed273cc69393463e04d8"
 }

@@ -9,7 +9,9 @@ import { stableStringify } from '../scripts/captureCurrentReleaseEvidence';
 import { computeTestedTree } from '../scripts/releaseEvidenceTree';
 import {
   buildCurrentMarker,
+  evaluateEvidenceSnapshot,
   loadEvidenceSnapshot,
+  releaseEvidenceCommandExitCode,
   verifyEvidenceSnapshot,
   type Evidence,
   type EvidenceSnapshot,
@@ -48,6 +50,42 @@ describe('current release evidence raw-artifact and tested-tree verification', (
   it('accepts the checked-in tamper-evident blocked state', () => {
     expect(baseline.evidence.evidenceStatus).toBe('REGENERATION_REQUIRED');
     expect(verifyEvidenceSnapshot(snapshot())).toEqual([]);
+  });
+
+  it('returns an unambiguous structured integrity-pass/readiness-blocked result', () => {
+    expect(evaluateEvidenceSnapshot(snapshot())).toEqual(expect.objectContaining({
+      integrity: 'PASS',
+      readiness: 'BLOCKED',
+      evidenceStatus: 'REGENERATION_REQUIRED',
+      releaseScope: 'LOCAL_SYNTHETIC_CANDIDATE',
+      failures: [],
+      reasons: ['EVIDENCE_STATUS_REGENERATION_REQUIRED', 'CURRENT_TESTED_TREE_EVIDENCE_REQUIRED'],
+    }));
+  });
+
+  it('allows the integrity command but fails the release-ready command for the checked-in blocked state', () => {
+    const result = evaluateEvidenceSnapshot(snapshot());
+    expect(releaseEvidenceCommandExitCode(result, 'integrity')).toBe(0);
+    expect(releaseEvidenceCommandExitCode(result, 'release-ready')).toBe(1);
+  });
+
+  it('passes the release gate for a consistent CURRENT_VERIFIED tested-tree fixture', () => {
+    const value = snapshot();
+    coordinatedManifestEdit(value, evidence => {
+      evidence.evidenceStatus = 'CURRENT_VERIFIED';
+      evidence.currentTree = structuredClone(evidence.evidenceTree);
+      evidence.verdicts.localEngineeringCandidate = 'CONDITIONAL_GO';
+      evidence.verdicts.supervisedSyntheticPilot = 'CONDITIONAL_GO';
+    });
+    value.structural.currentTestedTree = structuredClone(value.evidence.evidenceTree);
+    value.documentRegistry.evidenceStatus = 'CURRENT_VERIFIED';
+    for (const entry of value.documentRegistry.documents as Array<Record<string, unknown>>) {
+      if (entry.status === 'CURRENT') entry.evidenceBinding = value.evidence.evidenceTree.sha256;
+    }
+    refreshRegistry(value);
+    const result = evaluateEvidenceSnapshot(value);
+    expect(result).toMatchObject({ integrity: 'PASS', readiness: 'READY', evidenceStatus: 'CURRENT_VERIFIED', reasons: [] });
+    expect(releaseEvidenceCommandExitCode(result, 'release-ready')).toBe(0);
   });
 
   it('rejects coordinated manifest + receipt + marker + registry fabrication while raw artifacts remain unchanged', () => {

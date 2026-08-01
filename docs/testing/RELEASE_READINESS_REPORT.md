@@ -11,6 +11,9 @@ tested-tree SHA-256, but the current tree differs and therefore requires regener
 Repository self-hashes provide tamper-evident consistency only; they are not independent
 attestation. CI/OIDC/Sigstore provenance remains an external release gate. No deployment
 or remote push was performed in this work scope; this is not inferred from Git refs.
+`npm run verify:release-integrity` validates internal evidence consistency and may pass
+while blocked. `npm run verify:release-ready` is the release gate and exits nonzero unless
+the evidence status is `CURRENT_VERIFIED` and repository readiness is `READY`.
 
 ## Separate verdicts
 

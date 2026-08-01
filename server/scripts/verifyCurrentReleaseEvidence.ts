@@ -67,6 +67,17 @@ export type EvidenceSnapshot = {
   };
 };
 
+export type ReleaseEvidenceVerificationResult = {
+  integrity: 'PASS' | 'FAIL';
+  readiness: 'READY' | 'BLOCKED';
+  evidenceStatus: Evidence['evidenceStatus'];
+  releaseScope: 'LOCAL_SYNTHETIC_CANDIDATE';
+  failures: string[];
+  reasons: string[];
+};
+
+export type ReleaseEvidenceCommandMode = 'integrity' | 'release-ready';
+
 const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8')) as JsonObject;
 const receiptPath = 'docs/testing/current-release-evidence-receipt.json';
@@ -363,21 +374,52 @@ export function verifyEvidenceSnapshot(snapshot: EvidenceSnapshot): string[] {
   return failures;
 }
 
-export function verifyCurrentReleaseEvidence(root?: string): string[] {
-  return verifyEvidenceSnapshot(loadEvidenceSnapshot(root));
+export function buildReleaseEvidenceResult(evidence: Evidence, failures: string[]): ReleaseEvidenceVerificationResult {
+  const integrity = failures.length === 0 ? 'PASS' : 'FAIL';
+  const readiness = integrity === 'PASS' && evidence.evidenceStatus === 'CURRENT_VERIFIED'
+    ? 'READY' : 'BLOCKED';
+  const reasons = integrity === 'FAIL'
+    ? ['INTEGRITY_VALIDATION_FAILED']
+    : readiness === 'BLOCKED'
+      ? [`EVIDENCE_STATUS_${evidence.evidenceStatus}`, 'CURRENT_TESTED_TREE_EVIDENCE_REQUIRED']
+      : [];
+  return {
+    integrity, readiness, evidenceStatus: evidence.evidenceStatus,
+    releaseScope: 'LOCAL_SYNTHETIC_CANDIDATE', failures, reasons,
+  };
+}
+
+export function evaluateEvidenceSnapshot(snapshot: EvidenceSnapshot): ReleaseEvidenceVerificationResult {
+  return buildReleaseEvidenceResult(snapshot.evidence, verifyEvidenceSnapshot(snapshot));
+}
+
+export function verifyCurrentReleaseEvidence(root?: string): ReleaseEvidenceVerificationResult {
+  return evaluateEvidenceSnapshot(loadEvidenceSnapshot(root));
+}
+
+export function releaseEvidenceCommandExitCode(result: ReleaseEvidenceVerificationResult, mode: ReleaseEvidenceCommandMode): 0 | 1 {
+  return mode === 'integrity'
+    ? result.integrity === 'PASS' ? 0 : 1
+    : result.integrity === 'PASS' && result.readiness === 'READY' && result.evidenceStatus === 'CURRENT_VERIFIED' ? 0 : 1;
+}
+
+function commandMode(): ReleaseEvidenceCommandMode {
+  const value = process.argv.find(argument => argument.startsWith('--mode='))?.slice('--mode='.length);
+  if (value === 'integrity' || value === 'release-ready') return value;
+  throw new Error('Explicit --mode=integrity or --mode=release-ready is required');
 }
 
 function main(): void {
-  const snapshot = loadEvidenceSnapshot();
-  const failures = verifyEvidenceSnapshot(snapshot);
-  if (failures.length) {
-    console.error('Current release evidence verification FAILED:');
-    failures.forEach(failure => console.error(`- ${failure}`));
+  const mode = commandMode();
+  const result = verifyCurrentReleaseEvidence();
+  const headline = mode === 'integrity'
+    ? `RELEASE_EVIDENCE_INTEGRITY=${result.integrity}; RELEASE_READINESS=${result.readiness}; EVIDENCE_STATUS=${result.evidenceStatus}`
+    : `RELEASE_GATE=${result.readiness}; RELEASE_EVIDENCE_INTEGRITY=${result.integrity}; EVIDENCE_STATUS=${result.evidenceStatus}`;
+  const output = `${headline}\n${JSON.stringify(result, null, 2)}`;
+  if (releaseEvidenceCommandExitCode(result, mode) === 0) console.log(output);
+  else {
+    console.error(output);
     process.exitCode = 1;
-  } else if (snapshot.evidence.evidenceStatus === 'REGENERATION_REQUIRED') {
-    console.log('Release evidence integrity PASS; release remains BLOCKED because raw evidence must be regenerated for the current tested-tree hash.');
-  } else {
-    console.log('Current release evidence verification PASS: raw artifacts and tested-tree binding agree.');
   }
 }
 

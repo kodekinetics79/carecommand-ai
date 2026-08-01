@@ -12,7 +12,8 @@ containers; synthetic data only. No production system or real PHI was accessed.
 |---|---|
 | `npm run check` | PASS: Prisma validation, evidence-drift verification, API/application TypeScript, ESLint, and production build |
 | `npm run verify:no-production-demo-artifacts` | PASS |
-| `npm run verify:release-evidence` | PASS with release blocked: raw artifact integrity, tested-tree mismatch state, and 18 authoritative current documents agree; regeneration remains required |
+| `npm run verify:release-integrity` | PASS with release blocked: raw artifact integrity, tested-tree mismatch state, and 18 authoritative current documents agree; regeneration remains required |
+| `npm run verify:release-ready` | BLOCKED / nonzero exit: evidence status is `REGENERATION_REQUIRED`; this is the fail-closed release gate |
 | `npm audit --omit=dev --audit-level=high` | PASS: zero vulnerabilities |
 | `npm audit signatures` | PASS: 624 signed packages and 209 attestations |
 | `npm run verify:prisma-drift` | PASS: 123 migration-owned composite FKs; 154 managed indexes, 137 Prisma-diff visible |
