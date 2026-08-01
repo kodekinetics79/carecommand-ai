@@ -64,14 +64,34 @@ describe('device reading normalization', () => {
     expect(readings[0].readingType).toBe('blood_pressure');
     expect(readings[1].numericValue).toBe(96);
   });
-  it('drops unknown reading types and empty values', () => {
-    const { readings } = normalizeWebhook('terra', { data: [
+  it('accounts for unknown reading types and empty values without retaining raw data', () => {
+    const result = normalizeWebhook('terra', { data: [
       { type: 'sleep', value: '7' },        // unknown type
       { type: 'glucose', value: '' },        // empty value
       { type: 'glucose', value: '110' },     // valid
     ] });
-    expect(readings).toHaveLength(1);
-    expect(readings[0].value).toBe('110');
+    expect(result.receivedCount).toBe(3);
+    expect(result.readings).toHaveLength(1);
+    expect(result.readings[0].value).toBe('110');
+    expect(result.failures).toEqual([
+      { itemIndex: 0, code: 'unknown_reading_type' },
+      { itemIndex: 1, code: 'empty_value' },
+    ]);
+  });
+  it('reports malformed and unparseable original items by index', () => {
+    const result = normalizeWebhook('terra', { readings: [
+      null,
+      {},
+      { type: 'glucose', value: 'not-a-number', unit: 'mg/dL' },
+      { type: 'glucose', value: '110', unit: 'mg/dL', capturedAt: 'not-a-date' },
+    ] });
+    expect(result).toMatchObject({ receivedCount: 4, readings: [] });
+    expect(result.failures).toEqual([
+      { itemIndex: 0, code: 'malformed_item' },
+      { itemIndex: 1, code: 'empty_item' },
+      { itemIndex: 2, code: 'unparseable_value' },
+      { itemIndex: 3, code: 'invalid_captured_at' },
+    ]);
   });
   it('accepts a single reading object', () => {
     const { readings } = normalizeWebhook('manual', { type: 'heart_rate', value: 72 });

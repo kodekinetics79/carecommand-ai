@@ -10,6 +10,7 @@ import { maskedMemberIdentifier, redactMemberEquivalentReference } from '../../l
 import { eligibilityDecisionMetadata, isConfirmedActiveCoverage } from '../../lib/insuranceValidation';
 import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
 import { acquirePatientLifecycleLock, patientMutationBusyPayload } from '../../lib/patientLifecycle';
+import { invalidateRpmProviderSignoff, rpmPeriodBounds } from '../../lib/connectedCare/rpmEvidence';
 
 // Patient mutations now gate on the action permission `patient:write` (default
 // matrix: OWNER/ADMIN/MANAGER/FRONT_DESK — preserving prior role membership)
@@ -362,11 +363,64 @@ export const patientRoutes: FastifyPluginAsync = async app => {
           where: { tenantId: request.auth.tenantId, patientId: id, status: { not: 'ended' } },
           data: { status: 'ended', endedAt: now },
         });
-        const currentRpmPeriodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+        const currentRpmPeriodStart = rpmPeriodBounds(now).start;
+        const signedReadinessRows = await tx.rPMBillingReadiness.findMany({
+          where: {
+            tenantId: request.auth.tenantId,
+            patientId: id,
+            OR: [
+              { periodStart: { gte: currentRpmPeriodStart } },
+              { periodEnd: { gt: currentRpmPeriodStart } },
+            ],
+            providerSignoffAt: { not: null },
+          },
+          orderBy: [{ periodStart: 'asc' }, { id: 'asc' }],
+          select: { id: true, periodStart: true, periodEnd: true },
+        });
+        let signedReadinessRowsInvalidated = 0;
+        for (const signedRow of signedReadinessRows) {
+          const startBounds = rpmPeriodBounds(signedRow.periodStart);
+          const periodReference = startBounds.start.getTime() === signedRow.periodStart.getTime()
+            ? signedRow.periodStart
+            : new Date(signedRow.periodEnd.getTime() - 1);
+          const bounds = rpmPeriodBounds(periodReference);
+          const period = {
+            ...bounds,
+            // The archive event is the evidence cutoff for the current period.
+            // A future row is dirty legacy state, so its canonical lower bound
+            // is the only truthful in-period cutoff.
+            asOf: new Date(Math.min(
+              Math.max(now.getTime(), bounds.start.getTime()),
+              bounds.end.getTime() - 1,
+            )),
+          };
+          if (await invalidateRpmProviderSignoff(tx, {
+            tenantId: request.auth.tenantId,
+            patientId: id,
+            period,
+            reason: 'patient_archived',
+            actorUserId: request.auth.userId,
+            requestId: request.id,
+            ipAddress: request.ip,
+            userAgent: request.headers['user-agent'],
+            mutationResourceId: id,
+            readinessId: signedRow.id,
+            auditAction: 'rpm.provider_signoff_invalidated',
+            auditSource: 'patient_archive',
+            occurredAt: now,
+          })) signedReadinessRowsInvalidated++;
+        }
         const quarantinedReadiness = await tx.rPMBillingReadiness.updateMany({
           // Preserve closed historical provider attestations as retained audit
           // evidence; only current/future operational readiness is deactivated.
-          where: { tenantId: request.auth.tenantId, patientId: id, periodStart: { gte: currentRpmPeriodStart } },
+          where: {
+            tenantId: request.auth.tenantId,
+            patientId: id,
+            OR: [
+              { periodStart: { gte: currentRpmPeriodStart } },
+              { periodEnd: { gt: currentRpmPeriodStart } },
+            ],
+          },
           data: {
             providerSignoffUserId: null,
             providerSignoffAt: null,
@@ -386,6 +440,7 @@ export const patientRoutes: FastifyPluginAsync = async app => {
             portalAccessDisabled: true,
             patientDeviceEnrollmentsEnded: endedEnrollments.count,
             rpmReadinessRowsQuarantined: quarantinedReadiness.count,
+            rpmSignedReadinessRowsInvalidated: signedReadinessRowsInvalidated,
             archivedAt: now.toISOString(),
           },
         } });

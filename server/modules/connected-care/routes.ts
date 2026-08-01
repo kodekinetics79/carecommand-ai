@@ -34,6 +34,7 @@ import {
   activeRpmEnrollmentPatientIds,
   computeAndStoreRpmReadiness,
   isRpmAggregateQuarantineError,
+  RPM_AGGREGATE_LOCK_TIMEOUT_MS,
 } from '../../lib/connectedCare/rpmReadinessService';
 import { isVerifiedRpmConsentMetadata, RPM_CONSENT_TEMPLATE, rpmConsentDisclosureSha256 } from '../../lib/connectedCare/rpmConsent';
 
@@ -322,7 +323,9 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     const names = await patientNames(tenantId, patientIds);
     const computedRows = await Promise.all(patientIds.map(async pid => {
       try {
-        const { row, result, readingDays, evidence } = await computeAndStoreRpmReadiness(tenantId, pid, referenceTime);
+        const { row, result, readingDays, evidence } = await computeAndStoreRpmReadiness(
+          tenantId, pid, referenceTime, RPM_AGGREGATE_LOCK_TIMEOUT_MS,
+        );
         return {
           patientId: pid, patientName: names.get(pid) ?? 'Unknown', status: result.status,
           missing: result.missing, requirements: result.requirements, readingDays,
@@ -520,8 +523,10 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
       requestId: request.id,
     });
 
-    const { readings } = normalizeWebhook(key, request.body);
-    type NormalizedReading = (typeof readings)[number];
+    const normalized = normalizeWebhook(key, request.body);
+    const { normalizedItems, receivedCount } = normalized;
+    type NormalizedReading = (typeof normalizedItems)[number]['reading'];
+    type ItemFailure = { itemIndex: number; code: string };
     type PreparedReading = {
       reading: NormalizedReading;
       patientId: string;
@@ -535,10 +540,73 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
       assignedToUserId: string | null;
     };
 
+    const terminalReceipt = async (input: {
+      status: 'rejected' | 'error';
+      httpStatus: number;
+      errorCode: string;
+      validCount: number;
+      invalidCount: number;
+      failures?: ItemFailure[];
+    }) => {
+      await db.deviceProviderSyncLog.create({
+        data: {
+          tenantId,
+          providerKind: 'device',
+          providerKey: key,
+          direction: 'inbound',
+          event: 'webhook',
+          status: input.status,
+          httpStatus: input.httpStatus,
+          signatureValid: true,
+          readingsIngested: 0,
+          alertsCreated: 0,
+          message: input.status === 'rejected'
+            ? 'Webhook batch rejected atomically because one or more readings failed validation'
+            : 'Webhook batch failed atomically; no readings, alerts, or clinical audits were committed',
+          payload: {
+            requestId: request.id,
+            receivedCount,
+            validCount: input.validCount,
+            invalidCount: input.invalidCount,
+            errorCode: input.errorCode,
+            failures: input.failures ?? [],
+            reconciliationRequired: input.status === 'error',
+          },
+        },
+      });
+    };
+
+    // Reject on the adapter's original-item accounting before any patient,
+    // rules, readings, alerts, or clinical evidence queries can partially act.
+    if (receivedCount === 0 || normalized.failures.length > 0) {
+      await terminalReceipt({
+        status: 'rejected', httpStatus: 200,
+        errorCode: receivedCount === 0 ? 'empty_reading_batch' : 'reading_normalization_failed',
+        validCount: normalizedItems.length,
+        invalidCount: normalized.failures.length,
+        failures: normalized.failures,
+      });
+      return reply.send({
+        received: receivedCount,
+        valid: normalizedItems.length,
+        ingested: 0,
+        alertsCreated: 0,
+        duplicates: 0,
+        invalid: normalized.failures.length,
+        rejected: true,
+        errorCode: receivedCount === 0 ? 'empty_reading_batch' : 'reading_normalization_failed',
+        failures: normalized.failures,
+        signatureValid,
+      });
+    }
+
     const prepared: PreparedReading[] = [];
-    let invalid = 0;
-    for (const reading of readings) {
-      if (!isPlausibleNormalizedReading(reading)) { invalid++; continue; }
+    const validationFailures: ItemFailure[] = [];
+    for (const { itemIndex, reading } of normalizedItems) {
+      if (!isPlausibleNormalizedReading(reading)) {
+        validationFailures.push({ itemIndex, code: 'implausible_reading' });
+        continue;
+      }
       let patientId = reading.patientId ?? null;
       let branchId: string | null = null;
       if (patientId) {
@@ -549,7 +617,10 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
             select: { patientId: true, branchId: true },
           }),
         ]);
-        if (!patient || !enrollment?.branchId || enrollment.branchId !== patient.branchId) { invalid++; continue; }
+        if (!patient || !enrollment?.branchId || enrollment.branchId !== patient.branchId) {
+          validationFailures.push({ itemIndex, code: 'patient_authority_invalid' });
+          continue;
+        }
         patientId = enrollment.patientId;
         branchId = enrollment.branchId;
       } else if (reading.patientExternalRef) {
@@ -569,7 +640,10 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
           branchId = eligible[0]!.branchId;
         }
       }
-      if (!patientId || !branchId) { invalid++; continue; }
+      if (!patientId || !branchId) {
+        validationFailures.push({ itemIndex, code: 'patient_authority_invalid' });
+        continue;
+      }
 
       const payloadFingerprint = readingDedupeKey({
         providerKey: key,
@@ -614,38 +688,19 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
       });
     }
 
-    const terminalReceipt = async (input: { status: 'rejected' | 'error'; httpStatus: number; errorCode: string; invalidCount: number }) => {
-      await db.deviceProviderSyncLog.create({
-        data: {
-          tenantId,
-          providerKind: 'device',
-          providerKey: key,
-          direction: 'inbound',
-          event: 'webhook',
-          status: input.status,
-          httpStatus: input.httpStatus,
-          signatureValid: true,
-          readingsIngested: 0,
-          alertsCreated: 0,
-          message: input.status === 'rejected'
-            ? 'Webhook batch rejected atomically because one or more readings failed validation'
-            : 'Webhook batch failed atomically; no readings, alerts, or clinical audits were committed',
-          payload: {
-            requestId: request.id,
-            receivedCount: readings.length,
-            invalidCount: input.invalidCount,
-            errorCode: input.errorCode,
-            reconciliationRequired: input.status === 'error',
-          },
-        },
-      });
-    };
-
     // A mixed-validity delivery is rejected as one unit; no clinically valid
     // prefix can be committed while later items are silently discarded.
-    if (invalid > 0) {
-      await terminalReceipt({ status: 'rejected', httpStatus: 200, errorCode: 'reading_validation_failed', invalidCount: invalid });
-      return reply.send({ received: readings.length, ingested: 0, alertsCreated: 0, duplicates: 0, invalid, rejected: true, signatureValid });
+    if (validationFailures.length > 0) {
+      await terminalReceipt({
+        status: 'rejected', httpStatus: 200, errorCode: 'reading_validation_failed',
+        validCount: prepared.length, invalidCount: validationFailures.length, failures: validationFailures,
+      });
+      return reply.send({
+        received: receivedCount, valid: prepared.length,
+        ingested: 0, alertsCreated: 0, duplicates: 0,
+        invalid: validationFailures.length, rejected: true, signatureValid,
+        errorCode: 'reading_validation_failed', failures: validationFailures,
+      });
     }
 
     try {
@@ -766,7 +821,7 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
         });
         return { ingested, alertsCreated, duplicates };
       });
-      return reply.send({ received: readings.length, ...outcome, invalid: 0, signatureValid });
+      return reply.send({ received: receivedCount, valid: prepared.length, ...outcome, invalid: 0, signatureValid });
     } catch (error) {
       const statusCode = typeof (error as { statusCode?: unknown })?.statusCode === 'number'
         ? (error as { statusCode: number }).statusCode
@@ -775,6 +830,7 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
         status: 'error',
         httpStatus: statusCode >= 400 && statusCode < 600 ? statusCode : 500,
         errorCode: statusCode === 409 ? 'reading_identity_or_authority_conflict' : 'webhook_batch_failed',
+        validCount: prepared.length,
         invalidCount: 0,
       });
       throw error;

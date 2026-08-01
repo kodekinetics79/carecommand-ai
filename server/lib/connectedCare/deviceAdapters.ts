@@ -44,7 +44,29 @@ export function isPlausibleNormalizedReading(reading: NormalizedReading, now = n
 
 export interface WebhookParseResult {
   readings: NormalizedReading[];
+  normalizedItems: Array<{ itemIndex: number; reading: NormalizedReading }>;
+  failures: WebhookNormalizationFailure[];
+  receivedCount: number;
   meta: Record<string, unknown>;
+}
+
+export type WebhookNormalizationFailureCode =
+  | 'malformed_item'
+  | 'empty_item'
+  | 'missing_reading_type'
+  | 'unknown_reading_type'
+  | 'empty_value'
+  | 'unparseable_value'
+  | 'unparseable_numeric_value'
+  | 'unparseable_secondary_value'
+  | 'invalid_captured_at'
+  | 'invalid_identifier'
+  | 'invalid_unit';
+
+/** Index + machine-safe reason only. Never retain provider payload values. */
+export interface WebhookNormalizationFailure {
+  itemIndex: number;
+  code: WebhookNormalizationFailureCode;
 }
 
 const READING_TYPES = new Set(['glucose', 'blood_pressure', 'oxygen', 'weight', 'temperature', 'heart_rate', 'ecg']);
@@ -149,43 +171,124 @@ function toNumber(v: unknown): number | undefined {
 }
 
 interface RawItem {
-  patientExternalRef?: string; patient_id?: string; userId?: string; patientId?: string;
-  id?: string; externalId?: string; readingId?: string;
-  readingType?: string; type?: string; value?: unknown; measure?: unknown; numericValue?: unknown;
-  valueSecondary?: unknown; unit?: string; capturedAt?: string; timestamp?: string;
+  patientExternalRef?: unknown; patient_id?: unknown; userId?: unknown; patientId?: unknown;
+  id?: unknown; externalId?: unknown; readingId?: unknown;
+  readingType?: unknown; type?: unknown; value?: unknown; measure?: unknown; numericValue?: unknown;
+  valueSecondary?: unknown; unit?: unknown; capturedAt?: unknown; timestamp?: unknown;
 }
 
 /**
  * Normalize an inbound webhook body into canonical readings. Accepts
- * `{ readings: [...] }`, `{ data: [...] }`, or a single reading object.
- * Unknown reading types and unparseable values are dropped (validation).
+ * `{ readings: [...] }`, `{ data: [...] }`, or a single reading object. Every
+ * original item is accounted for: invalid items produce an index + reason and
+ * are never silently dropped or copied into logs.
  */
 export function normalizeWebhook(providerKey: string, body: unknown): WebhookParseResult {
-  const root = body as { readings?: RawItem[]; data?: RawItem[] } | RawItem | null;
-  const items: RawItem[] = Array.isArray((root as { readings?: RawItem[] })?.readings)
-    ? (root as { readings: RawItem[] }).readings
-    : Array.isArray((root as { data?: RawItem[] })?.data)
-      ? (root as { data: RawItem[] }).data
-      : root ? [root as RawItem] : [];
+  const root = body && typeof body === 'object' && !Array.isArray(body)
+    ? body as Record<string, unknown>
+    : null;
+  const items: unknown[] = Array.isArray(body)
+    ? body
+    : root && Object.hasOwn(root, 'readings')
+      ? Array.isArray(root.readings) ? root.readings : [root.readings]
+      : root && Object.hasOwn(root, 'data')
+        ? Array.isArray(root.data) ? root.data : [root.data]
+        : body == null ? [] : [body];
 
   const readings: NormalizedReading[] = [];
-  for (const it of items) {
+  const normalizedItems: WebhookParseResult['normalizedItems'] = [];
+  const failures: WebhookNormalizationFailure[] = [];
+  const fail = (itemIndex: number, code: WebhookNormalizationFailureCode) => failures.push({ itemIndex, code });
+  for (const [itemIndex, rawItem] of items.entries()) {
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      fail(itemIndex, 'malformed_item');
+      continue;
+    }
+    const it = rawItem as RawItem;
+    if (Object.keys(it).length === 0) {
+      fail(itemIndex, 'empty_item');
+      continue;
+    }
     const readingType = String(it.readingType ?? it.type ?? '').trim();
-    if (!READING_TYPES.has(readingType)) continue;
+    if (!readingType) {
+      fail(itemIndex, 'missing_reading_type');
+      continue;
+    }
+    if (!READING_TYPES.has(readingType)) {
+      fail(itemIndex, 'unknown_reading_type');
+      continue;
+    }
     const rawValue = it.value ?? it.measure;
     const value = rawValue == null ? '' : String(rawValue);
-    if (!value) continue;
-    readings.push({
-      patientExternalRef: it.patientExternalRef ?? it.patient_id ?? it.userId ?? undefined,
-      patientId: it.patientId ?? undefined,
-      externalId: it.externalId ?? it.readingId ?? it.id ?? undefined,
+    if (!value.trim()) {
+      fail(itemIndex, 'empty_value');
+      continue;
+    }
+    if (typeof rawValue !== 'string' && typeof rawValue !== 'number') {
+      fail(itemIndex, 'unparseable_value');
+      continue;
+    }
+    const explicitNumeric = Object.hasOwn(it, 'numericValue');
+    const numericValue = explicitNumeric ? toNumber(it.numericValue) : toNumber(rawValue);
+    if (explicitNumeric && numericValue === undefined) {
+      fail(itemIndex, 'unparseable_numeric_value');
+      continue;
+    }
+    if (readingType !== 'ecg' && numericValue === undefined) {
+      fail(itemIndex, 'unparseable_value');
+      continue;
+    }
+    const explicitSecondary = Object.hasOwn(it, 'valueSecondary');
+    const valueSecondary = toNumber(it.valueSecondary);
+    if (explicitSecondary && valueSecondary === undefined) {
+      fail(itemIndex, 'unparseable_secondary_value');
+      continue;
+    }
+    const capturedValue = it.capturedAt ?? it.timestamp;
+    if (capturedValue != null
+      && typeof capturedValue !== 'string'
+      && typeof capturedValue !== 'number'
+      && !(capturedValue instanceof Date)) {
+      fail(itemIndex, 'invalid_captured_at');
+      continue;
+    }
+    const capturedAt = capturedValue == null
+      ? new Date()
+      : capturedValue instanceof Date ? new Date(capturedValue.getTime()) : new Date(capturedValue);
+    if (!Number.isFinite(capturedAt.getTime())) {
+      fail(itemIndex, 'invalid_captured_at');
+      continue;
+    }
+    const identifierValues = [it.patientExternalRef, it.patient_id, it.userId, it.patientId, it.externalId, it.readingId, it.id]
+      .filter(value => value !== undefined && value !== null);
+    if (identifierValues.some(identifier => !['string', 'number'].includes(typeof identifier))) {
+      fail(itemIndex, 'invalid_identifier');
+      continue;
+    }
+    if (it.unit != null && typeof it.unit !== 'string') {
+      fail(itemIndex, 'invalid_unit');
+      continue;
+    }
+    const stringOrUndefined = (candidate: unknown): string | undefined => candidate == null ? undefined : String(candidate);
+    const reading: NormalizedReading = {
+      patientExternalRef: stringOrUndefined(it.patientExternalRef ?? it.patient_id ?? it.userId),
+      patientId: stringOrUndefined(it.patientId),
+      externalId: stringOrUndefined(it.externalId ?? it.readingId ?? it.id),
       readingType,
       value,
-      numericValue: toNumber(it.numericValue) ?? toNumber(rawValue),
-      valueSecondary: toNumber(it.valueSecondary),
+      numericValue,
+      valueSecondary,
       unit: it.unit ?? undefined,
-      capturedAt: it.capturedAt ? new Date(it.capturedAt) : it.timestamp ? new Date(it.timestamp) : new Date(),
-    });
+      capturedAt,
+    };
+    readings.push(reading);
+    normalizedItems.push({ itemIndex, reading });
   }
-  return { readings, meta: { providerKey, count: readings.length } };
+  return {
+    readings,
+    normalizedItems,
+    failures,
+    receivedCount: items.length,
+    meta: { providerKey, receivedCount: items.length, validCount: readings.length, invalidCount: failures.length },
+  };
 }

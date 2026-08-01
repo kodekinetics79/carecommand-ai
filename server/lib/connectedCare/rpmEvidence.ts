@@ -285,6 +285,10 @@ export interface SignoffInvalidationInput {
   ipAddress?: string | null;
   userAgent?: string | null;
   mutationResourceId?: string | null;
+  readinessId?: string;
+  auditAction?: 'connectedcare.rpm.signoff_invalidated' | 'rpm.provider_signoff_invalidated';
+  auditSource?: string;
+  occurredAt?: Date;
 }
 
 export async function invalidateRpmProviderSignoff(
@@ -292,11 +296,48 @@ export async function invalidateRpmProviderSignoff(
   input: SignoffInvalidationInput,
 ): Promise<boolean> {
   const current = await tx.rPMBillingReadiness.findFirst({
-    where: { tenantId: input.tenantId, patientId: input.patientId, periodStart: input.period.start },
-    select: { id: true, providerSignoffAt: true, providerSignoffEvidenceHash: true, providerSignoffEvidenceVersion: true },
+    where: {
+      tenantId: input.tenantId,
+      patientId: input.patientId,
+      ...(input.readinessId ? { id: input.readinessId } : { periodStart: input.period.start }),
+    },
+    select: {
+      id: true,
+      providerSignoffUserId: true,
+      providerSignoffAt: true,
+      providerSignoffEvidenceHash: true,
+      providerSignoffEvidenceVersion: true,
+    },
   });
   if (!current?.providerSignoffAt) return false;
 
+  // Persist the immutable record of exactly what is about to be cleared first.
+  // Both statements share the caller's transaction, so either both commit or
+  // neither does.
+  await tx.auditEvent.create({
+    data: {
+      tenantId: input.tenantId,
+      actorUserId: input.actorUserId ?? null,
+      action: input.auditAction ?? 'connectedcare.rpm.signoff_invalidated',
+      resource: 'rpmEvidenceCompleteness',
+      resourceId: input.patientId,
+      requestId: input.requestId ?? null,
+      ipAddress: input.ipAddress ?? null,
+      userAgent: input.userAgent ?? null,
+      metadata: {
+        reason: input.reason,
+        mutationResourceId: input.mutationResourceId ?? null,
+        priorProviderSignoffUserId: current.providerSignoffUserId,
+        priorProviderSignoffAt: current.providerSignoffAt.toISOString(),
+        priorEvidenceVersion: current.providerSignoffEvidenceVersion,
+        priorEvidenceHash: current.providerSignoffEvidenceHash,
+        source: input.auditSource ?? 'evidence_mutation',
+        provenance: input.reason,
+        ...rpmPeriodAuditMetadata(input.period),
+      },
+      occurredAt: input.occurredAt,
+    },
+  });
   await tx.rPMBillingReadiness.update({
     where: { id: current.id },
     data: {
@@ -306,27 +347,6 @@ export async function invalidateRpmProviderSignoff(
       providerSignoffEvidenceVersion: null,
       status: 'NEEDS_REVIEW',
       missingRequirements: ['Provider signoff'],
-    },
-  });
-  await tx.auditEvent.create({
-    data: {
-      tenantId: input.tenantId,
-      actorUserId: input.actorUserId ?? null,
-      action: 'connectedcare.rpm.signoff_invalidated',
-      resource: 'rpmEvidenceCompleteness',
-      resourceId: input.patientId,
-      requestId: input.requestId ?? null,
-      ipAddress: input.ipAddress ?? null,
-      userAgent: input.userAgent ?? null,
-      metadata: {
-        reason: input.reason,
-        mutationResourceId: input.mutationResourceId ?? null,
-        priorEvidenceVersion: current.providerSignoffEvidenceVersion,
-        priorEvidenceHash: current.providerSignoffEvidenceHash,
-        source: 'evidence_mutation',
-        provenance: input.reason,
-        ...rpmPeriodAuditMetadata(input.period),
-      },
     },
   });
   return true;

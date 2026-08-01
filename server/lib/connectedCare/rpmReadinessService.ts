@@ -7,10 +7,17 @@ import {
   rpmPeriodBounds,
 } from './rpmEvidence';
 
-export async function computeAndStoreRpmReadiness(tenantId: string, patientId: string, referenceTime: Date) {
+export const RPM_AGGREGATE_LOCK_TIMEOUT_MS = 500;
+
+export async function computeAndStoreRpmReadiness(
+  tenantId: string,
+  patientId: string,
+  referenceTime: Date,
+  lifecycleLockTimeoutMs?: number,
+) {
   const period = rpmPeriodBounds(referenceTime);
   return db.$transaction(async tx => {
-    await lockRpmEvidence(tx, tenantId, patientId, period.start);
+    await lockRpmEvidence(tx, tenantId, patientId, period.start, undefined, lifecycleLockTimeoutMs);
     const evidence = await buildRpmEvidenceSnapshot(tx, tenantId, patientId, period);
     const existing = await tx.rPMBillingReadiness.findFirst({ where: { tenantId, patientId, periodStart: period.start } });
     const providerSignoff = Boolean(
@@ -66,7 +73,7 @@ export async function countProviderReviewedRpmEvidencePatients(
   const uniquePatientIds = await activeRpmEnrollmentPatientIds(tenantId, { patientIds });
   const readiness = await Promise.all(uniquePatientIds.map(async patientId => {
     try {
-      return await computeAndStoreRpmReadiness(tenantId, patientId, referenceTime);
+      return await computeAndStoreRpmReadiness(tenantId, patientId, referenceTime, RPM_AGGREGATE_LOCK_TIMEOUT_MS);
     } catch (error) {
       if (isRpmAggregateQuarantineError(error)) return null;
       throw error;
@@ -105,8 +112,7 @@ export async function activeRpmEnrollmentPatientIds(
 
 export function isRpmAggregateQuarantineError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const candidate = error as { code?: unknown; statusCode?: unknown; cause?: unknown };
+  const candidate = error as { code?: unknown; cause?: unknown };
   return candidate.code === 'patient_lifecycle_changed'
-    || candidate.code === 'patient_mutation_busy'
     || isRpmAggregateQuarantineError(candidate.cause);
 }
