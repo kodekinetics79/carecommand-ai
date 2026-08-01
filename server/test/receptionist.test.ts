@@ -17,6 +17,24 @@ const phoneFor = (id: string) => `+1${(BigInt(`0x${id.replaceAll('-', '').slice(
 async function makeTenant() {
   const id = randomUUID();
   await db.tenant.create({ data: { id, name: `rt-${id.slice(0, 6)}`, slug: `rt-${id.slice(0, 8)}` } });
+  await db.schedulingPolicy.upsert({
+    where: { tenantId: id },
+    update: {
+      selfBookEnabled: true,
+      requireEligibilityForSelfBook: false,
+      requireIntakeForSelfBook: false,
+      maxHorizonDays: 90,
+      minNoticeHours: 0,
+    },
+    create: {
+      tenantId: id,
+      selfBookEnabled: true,
+      requireEligibilityForSelfBook: false,
+      requireIntakeForSelfBook: false,
+      maxHorizonDays: 90,
+      minNoticeHours: 0,
+    },
+  });
   tenants.push(id);
   const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'X', timezone: 'UTC', active: true } });
   const user = await db.user.create({ data: { tenantId: id, role: 'PROVIDER', active: true, email: `pv-${id.slice(0, 8)}@rt.test`, displayName: 'Provider' } });
