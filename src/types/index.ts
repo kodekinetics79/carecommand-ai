@@ -62,6 +62,7 @@ export interface Patient {
   email: string;
   visitCount: number;
   outstandingBalance: number;
+  updatedAt: string;
 }
 
 export interface Appointment {

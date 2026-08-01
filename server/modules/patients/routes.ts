@@ -8,6 +8,8 @@ import { runWithTenantContext } from '../../lib/tenantContext';
 import { Prisma } from '../../generated/prisma/client';
 import { maskedMemberIdentifier, redactMemberEquivalentReference } from '../../lib/insurancePrivacy';
 import { eligibilityDecisionMetadata, isConfirmedActiveCoverage } from '../../lib/insuranceValidation';
+import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
+import { acquirePatientLifecycleLock, isPatientLifecycleLockTimeout } from '../../lib/patientLifecycle';
 
 // Patient mutations now gate on the action permission `patient:write` (default
 // matrix: OWNER/ADMIN/MANAGER/FRONT_DESK — preserving prior role membership)
@@ -57,6 +59,7 @@ const patientInput = z.object({
 // so an empty PATCH is a 400 rather than a silent no-op. branchId is intentionally
 // not editable here (moving a patient across branches is a separate operation).
 const patientUpdateInput = z.object({
+  expectedUpdatedAt: z.coerce.date(),
   externalRef: z.string().trim().min(1).max(120).optional(),
   firstName: z.string().trim().min(1).max(80).optional(),
   lastName: z.string().trim().min(1).max(80).optional(),
@@ -65,84 +68,14 @@ const patientUpdateInput = z.object({
   phone: z.string().trim().max(40).optional(),
   lifecycleStage: z.enum(['NEW', 'ACTIVE', 'AT_RISK', 'INACTIVE', 'LOST', 'RETAINED']).optional(),
   tags: z.array(z.string().trim().min(1).max(40)).max(30).optional(),
-}).refine(input => Object.keys(input).length > 0, {
+}).refine(input => Object.keys(input).some(key => key !== 'expectedUpdatedAt'), {
   message: 'At least one field must be provided to update',
 });
 
-type PatientIdentity = {
-  externalRef?: string | null;
-  firstName: string;
-  lastName: string;
-  dateOfBirth?: Date | null;
-  email?: string | null;
-  phone?: string | null;
-};
-
-const canonicalText = (value: string) => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
-const canonicalPhone = (value?: string | null) => value?.replace(/\D/g, '') || null;
-const canonicalDate = (value?: Date | null) => value ? value.toISOString().slice(0, 10) : null;
-
-function identityKeys(tenantId: string, identity: PatientIdentity) {
-  const name = `${canonicalText(identity.firstName)}|${canonicalText(identity.lastName)}`;
-  const keys = [
-    identity.externalRef ? `external:${canonicalText(identity.externalRef)}` : null,
-    identity.email ? `email-name:${canonicalText(identity.email)}|${name}` : null,
-    canonicalPhone(identity.phone) ? `phone-name:${canonicalPhone(identity.phone)}|${name}` : null,
-    canonicalDate(identity.dateOfBirth) ? `dob-name:${canonicalDate(identity.dateOfBirth)}|${name}` : null,
-  ].filter((key): key is string => Boolean(key));
-  return [...new Set(keys)].sort().map(key => `patient.identity:${tenantId}:${key}`);
-}
-
-async function lockPatientIdentity(tx: Prisma.TransactionClient, tenantId: string, identity: PatientIdentity) {
-  // Each canonical identifier is locked independently and in sorted order.
-  // Thus adding/removing an unrelated payload field cannot evade serialization,
-  // and requests sharing more than one key cannot deadlock each other.
-  for (const key of identityKeys(tenantId, identity)) {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}::text, 0))::text AS locked`;
-  }
-}
-
-async function findIdentityCollision(
-  tx: Prisma.TransactionClient,
-  tenantId: string,
-  identity: PatientIdentity,
-  excludeId?: string,
-) {
-  const externalRef = identity.externalRef ? canonicalText(identity.externalRef) : null;
-  const firstName = canonicalText(identity.firstName);
-  const lastName = canonicalText(identity.lastName);
-  const rows = await tx.patient.findMany({
-    where: {
-      tenantId,
-      ...(excludeId ? { id: { not: excludeId } } : {}),
-      OR: [
-        ...(externalRef ? [{ externalRef: { equals: identity.externalRef!, mode: 'insensitive' as const } }] : []),
-        {
-          deletedAt: null,
-          firstName: { equals: identity.firstName, mode: 'insensitive' },
-          lastName: { equals: identity.lastName, mode: 'insensitive' },
-        },
-      ],
-    },
-    select: { id: true, deletedAt: true, externalRef: true, firstName: true, lastName: true, dateOfBirth: true, email: true, phone: true },
-  });
-  for (const row of rows) {
-    if (externalRef && row.externalRef && canonicalText(row.externalRef) === externalRef) {
-      return { id: row.id, reason: row.deletedAt ? 'archived_external_ref' as const : 'external_ref' as const };
-    }
-    const sameName = canonicalText(row.firstName) === firstName && canonicalText(row.lastName) === lastName;
-    if (!sameName || row.deletedAt) continue;
-    if (identity.email && row.email && canonicalText(identity.email) === canonicalText(row.email)) return { id: row.id, reason: 'email_name' as const };
-    if (canonicalPhone(identity.phone) && canonicalPhone(identity.phone) === canonicalPhone(row.phone)) return { id: row.id, reason: 'phone_name' as const };
-    if (canonicalDate(identity.dateOfBirth) && canonicalDate(identity.dateOfBirth) === canonicalDate(row.dateOfBirth)) return { id: row.id, reason: 'dob_name' as const };
-  }
-  return null;
-}
-
-function identityConflict(app: Parameters<FastifyPluginAsync>[0], reason?: string) {
-  return app.httpErrors.conflict(reason === 'archived_external_ref'
-    ? 'This external reference belongs to an archived patient. Restore or reconcile that record before reusing the identifier.'
-    : 'A possible duplicate patient already exists. Review the existing record before continuing.');
+function identityConflict(app: Parameters<FastifyPluginAsync>[0]) {
+  // Deliberately non-oracular: never disclose whether the collision is an
+  // archived record, email, telephone, external reference, or demographic.
+  return app.httpErrors.conflict('The patient record could not be saved because it conflicts with another record or changed concurrently. Refresh and review before retrying.');
 }
 
 export const patientRoutes: FastifyPluginAsync = async app => {
@@ -334,9 +267,8 @@ export const patientRoutes: FastifyPluginAsync = async app => {
       const patient = await runWithTenantContext(request.auth.tenantId, async tx => {
         const branch = await tx.branch.findFirst({ where: { id: input.branchId, tenantId: request.auth.tenantId, active: true }, select: { id: true } });
         if (!branch) throw app.httpErrors.badRequest('Branch must be active and belong to this tenant');
-        await lockPatientIdentity(tx, request.auth.tenantId, input);
-        const duplicate = await findIdentityCollision(tx, request.auth.tenantId, input);
-        if (duplicate) throw identityConflict(app, duplicate.reason);
+        await lockPatientIdentities(tx, request.auth.tenantId, [input]);
+        if (await findPatientIdentityCollision(tx, request.auth.tenantId, input)) throw identityConflict(app);
         const created = await tx.patient.create({ data: { tenantId: request.auth.tenantId, ...input } });
         await tx.auditEvent.create({ data: {
           tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
@@ -355,20 +287,37 @@ export const patientRoutes: FastifyPluginAsync = async app => {
   // ----- Correct a patient record (name / contact / demographics) -------------
   app.patch('/:id', { preHandler: canWritePatients }, async request => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const parsed = patientUpdateInput.parse(request.body);
+    const { expectedUpdatedAt, ...parsed } = patientUpdateInput.parse(request.body);
     const input = { ...parsed, ...(parsed.phone !== undefined ? { phone: `${parsed.phone.trim().startsWith('+') ? '+' : ''}${parsed.phone.replace(/\D/g, '')}` } : {}) };
-    const patient = await runWithTenantContext(request.auth.tenantId, tx => tx.patient.findFirst({
-      where: { id, tenantId: request.auth.tenantId, deletedAt: null, ...branchScope(request) },
-    }));
-    if (!patient) throw app.httpErrors.notFound('Patient not found');
-
-    const identity = { ...patient, ...input };
     try {
       return await runWithTenantContext(request.auth.tenantId, async tx => {
-        await lockPatientIdentity(tx, request.auth.tenantId, identity);
-        const duplicate = await findIdentityCollision(tx, request.auth.tenantId, identity, patient.id);
-        if (duplicate) throw identityConflict(app, duplicate.reason);
-        const updated = await tx.patient.update({ where: { id: patient.id }, data: input });
+        await acquirePatientLifecycleLock(tx, { tenantId: request.auth.tenantId, patientId: id });
+        const rows = await tx.$queryRaw<Array<PatientIdentity & { id: string; branchId: string; updatedAt: Date; deletedAt: Date | null }>>`
+          SELECT id, "branchId", "externalRef", "firstName", "lastName", "dateOfBirth", email, phone, "updatedAt", "deletedAt"
+          FROM "Patient"
+          WHERE id = ${id}::uuid AND "tenantId" = ${request.auth.tenantId}::uuid
+          FOR UPDATE
+        `;
+        const patient = rows[0];
+        if (!patient || patient.deletedAt || (request.auth.branchId && patient.branchId !== request.auth.branchId)) throw app.httpErrors.notFound('Patient not found');
+        if (patient.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+          const alreadyApplied = Object.entries(input).every(([field, value]) => {
+            const current = patient[field as keyof typeof patient];
+            if (current instanceof Date && value instanceof Date) return current.getTime() === value.getTime();
+            if (Array.isArray(current) && Array.isArray(value)) return JSON.stringify(current) === JSON.stringify(value);
+            return current === value;
+          });
+          if (alreadyApplied) return tx.patient.findUniqueOrThrow({ where: { id: patient.id } });
+          throw identityConflict(app);
+        }
+        const identity = { ...patient, ...input };
+        // Lock both the current and proposed identities in deterministic order,
+        // preventing concurrent swaps and duplicate email/telephone races.
+        await lockPatientIdentities(tx, request.auth.tenantId, [patient, identity]);
+        if (await findPatientIdentityCollision(tx, request.auth.tenantId, identity, patient.id)) throw identityConflict(app);
+        const changed = await tx.patient.updateMany({ where: { id: patient.id, tenantId: request.auth.tenantId, deletedAt: null, updatedAt: expectedUpdatedAt }, data: input });
+        if (changed.count !== 1) throw identityConflict(app);
+        const updated = await tx.patient.findUniqueOrThrow({ where: { id: patient.id } });
         await tx.auditEvent.create({ data: {
           tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
           action: 'patient.updated', resource: 'patient', resourceId: patient.id,
@@ -386,25 +335,45 @@ export const patientRoutes: FastifyPluginAsync = async app => {
   // ----- Soft-delete a patient (deletedAt convention; never hard-delete PHI) --
   app.delete('/:id', { preHandler: canWritePatients }, async request => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const patient = await runWithTenantContext(request.auth.tenantId, tx => tx.patient.findFirst({
-      where: { id, tenantId: request.auth.tenantId, deletedAt: null, ...branchScope(request) },
-    }));
-    if (!patient) throw app.httpErrors.notFound('Patient not found');
-
-    const futureAppointments = await runWithTenantContext(request.auth.tenantId, tx => tx.appointment.count({
-      where: { tenantId: request.auth.tenantId, patientId: patient.id, deletedAt: null, startsAt: { gte: new Date() }, status: { notIn: ['CANCELED', 'NO_SHOW', 'COMPLETED'] } },
-    }));
-    if (futureAppointments > 0) throw app.httpErrors.conflict('Resolve or cancel future appointments before deactivating this patient');
-
-    // Revoke portal access in the same transaction as the soft delete. Existing
-    // portal JWTs are also rejected by the active-patient checks.
-    await runWithTenantContext(request.auth.tenantId, async tx => {
-      await tx.patient.update({ where: { id: patient.id }, data: { deletedAt: new Date() } });
-      await tx.patientPortalAccount.updateMany({ where: { tenantId: request.auth.tenantId, patientId: patient.id }, data: { status: 'disabled' } });
-    });
-    await audit(request, { action: 'patient.deleted', resource: 'patient', resourceId: patient.id });
-    return { deleted: true, id: patient.id };
+    try {
+      await runWithTenantContext(request.auth.tenantId, async tx => {
+        await acquirePatientLifecycleLock(tx, { tenantId: request.auth.tenantId, patientId: id });
+        const rows = await tx.$queryRaw<Array<{ id: string; branchId: string; deletedAt: Date | null }>>`
+          SELECT id, "branchId", "deletedAt" FROM "Patient"
+          WHERE id = ${id}::uuid AND "tenantId" = ${request.auth.tenantId}::uuid
+          FOR UPDATE
+        `;
+        const patient = rows[0];
+        if (!patient || patient.deletedAt || (request.auth.branchId && patient.branchId !== request.auth.branchId)) throw app.httpErrors.notFound('Patient not found');
+        const now = new Date();
+        // Prisma's PostgreSQL interactive transaction uses one connection;
+        // issue statements sequentially instead of manufacturing parallelism.
+        const futureAppointments = await tx.appointment.count({ where: { tenantId: request.auth.tenantId, patientId: id, deletedAt: null, startsAt: { gte: now }, status: { notIn: ['CANCELED', 'NO_SHOW', 'COMPLETED'] } } });
+        const activeRequests = await tx.appointmentRequest.count({ where: { tenantId: request.auth.tenantId, patientId: id, status: { in: ['PENDING_REVIEW', 'MISSING_INFO'] }, OR: [{ requestedDateTime: null }, { requestedDateTime: { gte: now } }] } });
+        if (futureAppointments > 0 || activeRequests > 0) throw app.httpErrors.conflict('Resolve future appointments and active appointment requests before archiving this patient.');
+        await tx.patient.update({ where: { id }, data: { deletedAt: now } });
+        await tx.patientPortalAccount.updateMany({ where: { tenantId: request.auth.tenantId, patientId: id }, data: { status: 'disabled' } });
+        await tx.auditEvent.create({ data: {
+          tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+          action: 'patient.deleted', resource: 'patient', resourceId: id,
+          requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+          metadata: { portalAccessDisabled: true },
+        } });
+      });
+    } catch (error) {
+      if (isPatientLifecycleLockTimeout(error)) throw app.httpErrors.conflict('The patient record is busy. Retry after the current scheduling operation completes.');
+      throw error;
+    }
+    return { deleted: true, id };
   });
+
+  app.post('/:id/merge', { preHandler: canWritePatients }, async (_request, reply) => reply.code(501).send({
+    error: 'patient_merge_unavailable', message: 'Patient merge and duplicate resolution are not available. No records were changed.',
+  }));
+
+  app.post('/:id/restore', { preHandler: canWritePatients }, async (_request, reply) => reply.code(501).send({
+    error: 'patient_restore_unavailable', message: 'Archived patient restore is not available. No records were changed.',
+  }));
 
   app.post('/:id/consents', { preHandler: canWritePatients }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);

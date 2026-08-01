@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
-import { ArrowLeft, Star, ShieldCheck, CalendarDays, TrendingUp, AlertCircle, Sparkles, Zap, CheckCircle2, Clock, Pencil, ClipboardList } from 'lucide-react';
+import { ArrowLeft, ShieldCheck, CalendarDays, TrendingUp, AlertCircle, Zap, CheckCircle2, Clock, Pencil, ClipboardList } from 'lucide-react';
 import BentoCard from '../components/ui/BentoCard';
 import ProgressBar from '../components/ui/ProgressBar';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import { apiRequest, setupRequiredGuidance } from '../lib/api';
-import { mapAppointment, mapPatient, mapProviderProfile, type ApiPatient, type ApiProviderProfile } from '../lib/apiAdapters';
+import { mapAppointment, mapPatient, type ApiPatient } from '../lib/apiAdapters';
 import { intakeApi } from '../lib/intake';
 import { checkEligibility, ELIGIBILITY_SERVICE_TYPE_OPTIONS, type EligibilityVerification } from '../lib/revenueProtection';
 import { useApiResource } from '../hooks/useApiResource';
@@ -56,8 +56,6 @@ export default function PatientProfile() {
   const [intakeState, setIntakeState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [intakeNotice, setIntakeNotice] = useState<string | null>(null);
   const { data: branchOptions } = useApiResource<ApiBranchOption, ApiBranchOption>('/v1/branches?limit=100', [], row => row);
-  const { data: providerRecords } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
-  const assignedDoctor = providerRecords.find(d => d.branchId === patient?.branchId);
   const branch = branchOptions.find(b => b.id === patient?.branchId);
 
   useEffect(() => {
@@ -217,6 +215,7 @@ export default function PatientProfile() {
           email: editForm.email.trim() || undefined,
           phone: editForm.phone.trim() || undefined,
           dateOfBirth: editForm.dateOfBirth || undefined,
+          expectedUpdatedAt: patient.updatedAt,
         }),
       });
       setShowEdit(false);
@@ -371,14 +370,14 @@ export default function PatientProfile() {
 
       {showEdit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setShowEdit(false)}>
-          <div className="w-full max-w-md rounded-2xl bg-[var(--s1)] border border-[var(--b2)] p-5 shadow-xl" onClick={e => e.stopPropagation()}>
-            <p className="text-sm font-bold text-t1 mb-3">Edit Customer Record</p>
-            {editError && <p className="text-[11px] text-red-v mb-2">{editError}</p>}
+          <div role="dialog" aria-modal="true" aria-labelledby="patient-edit-title" className="w-full max-w-md rounded-2xl bg-[var(--s1)] border border-[var(--b2)] p-5 shadow-xl" onClick={e => e.stopPropagation()}>
+            <p id="patient-edit-title" className="text-sm font-bold text-t1 mb-3">Edit patient record</p>
+            {editError && <p role="alert" className="text-[11px] text-red-v mb-2">{editError}</p>}
             <div className="grid grid-cols-2 gap-2.5">
-              <input value={editForm.firstName} onChange={e => setEditForm(f => ({ ...f, firstName: e.target.value }))} placeholder="First name" className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
-              <input value={editForm.lastName} onChange={e => setEditForm(f => ({ ...f, lastName: e.target.value }))} placeholder="Last name" className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
-              <input value={editForm.email} onChange={e => setEditForm(f => ({ ...f, email: e.target.value }))} placeholder="Email" className="col-span-2 px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
-              <input value={editForm.phone} onChange={e => setEditForm(f => ({ ...f, phone: e.target.value }))} placeholder="Phone" className="col-span-2 px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
+              <input aria-label="First name" value={editForm.firstName} onChange={e => setEditForm(f => ({ ...f, firstName: e.target.value }))} placeholder="First name" className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
+              <input aria-label="Last name" value={editForm.lastName} onChange={e => setEditForm(f => ({ ...f, lastName: e.target.value }))} placeholder="Last name" className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
+              <input aria-label="Email" type="email" value={editForm.email} onChange={e => setEditForm(f => ({ ...f, email: e.target.value }))} placeholder="Email" className="col-span-2 px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
+              <input aria-label="Phone" type="tel" value={editForm.phone} onChange={e => setEditForm(f => ({ ...f, phone: e.target.value }))} placeholder="Phone" className="col-span-2 px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
               <label className="col-span-2 flex items-center gap-2 text-[11px] text-t3">
                 <span className="shrink-0">Date of birth</span>
                 <input type="date" aria-label="Date of birth" value={editForm.dateOfBirth} onChange={e => setEditForm(f => ({ ...f, dateOfBirth: e.target.value }))} className="flex-1 px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
@@ -457,8 +456,8 @@ export default function PatientProfile() {
             <div className="space-y-2.5">
               {[
                 { label: 'Branch', value: branch?.name ?? '—' },
-                { label: 'Assigned Provider', value: assignedDoctor?.name ?? '—' },
-                { label: 'Consented Channel', value: patient.preferredChannel?.toUpperCase() ?? 'None recorded' },
+                { label: 'Provider assignment', value: 'Not available from this record' },
+                { label: 'Latest channel grant', value: patient.preferredChannel?.toUpperCase() ?? 'None recorded' },
                 { label: 'Total Visits', value: `${patient.visitCount} visits` },
               ].map((item) => (
                 <div key={item.label} className="flex items-center justify-between gap-3 py-2 border-b border-[var(--b1)] last:border-0">
@@ -571,7 +570,7 @@ export default function PatientProfile() {
                   <p className="text-xs font-semibold text-t2">{ch.label}</p>
                   {ch.granted
                     ? <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-v"><CheckCircle2 className="w-3 h-3" /> Opted in</span>
-                    : <span className="flex items-center gap-1 text-[10px] font-bold text-t3"><Clock className="w-3 h-3" /> Not consented</span>
+                    : <span className="flex items-center gap-1 text-[10px] font-bold text-t3"><Clock className="w-3 h-3" /> No current grant recorded</span>
                   }
                 </div>
               ))}
@@ -589,24 +588,15 @@ export default function PatientProfile() {
             </BentoCard>
           )}
 
-          {/* AI snapshot */}
-          <BentoCard title="Engagement Snapshot" subtitle="Automated insight" headerRight={<Sparkles className="w-4 h-4 text-violet-v" />}>
-            <p className="text-xs text-t2 leading-relaxed mb-3">
-              {patient.name} is a <strong className="text-t1">{patient.lifecycleStage.replace('-', ' ')}</strong> customer with strong lifetime value. Recent service history suggests an ideal opportunity for a follow-up campaign and review request.
-            </p>
+          <BentoCard title="Record Signals" subtitle="Recorded facts only" headerRight={<ShieldCheck className="w-4 h-4 text-t3" />}>
             <div className="space-y-2">
-              <div className="flex items-center gap-2 text-[11px] text-t2"><ShieldCheck className="w-3.5 h-3.5 text-emerald-v shrink-0" /> No consent issues detected</div>
-              <div className="flex items-center gap-2 text-[11px] text-t2"><CalendarDays className="w-3.5 h-3.5 text-indigo shrink-0" /> Follow-up task pending for service rebook</div>
+              <div className="flex items-center gap-2 text-[11px] text-t2"><ShieldCheck className="w-3.5 h-3.5 text-t3 shrink-0" /> Lifecycle stage: {patient.lifecycleStage.replace('-', ' ')}</div>
+              <div className="flex items-center gap-2 text-[11px] text-t2"><CalendarDays className="w-3.5 h-3.5 text-indigo shrink-0" /> {patient.nextVisit ? `Next recorded visit: ${formatDate(patient.nextVisit)}` : 'No future visit is recorded on this profile'}</div>
               {patient.churnRisk >= 60 && (
-                <div className="flex items-center gap-2 text-[11px] text-red-v"><AlertCircle className="w-3.5 h-3.5 shrink-0" /> High churn risk — prioritise outreach</div>
+                <div className="flex items-center gap-2 text-[11px] text-red-v"><AlertCircle className="w-3.5 h-3.5 shrink-0" /> Recorded churn-risk score is {patient.churnRisk}%; review the underlying data before acting</div>
               )}
-              {!patient.consentStatus.marketing && (
-                <div className="flex items-center gap-2 text-[11px] text-amber-v"><AlertCircle className="w-3.5 h-3.5 shrink-0" /> No marketing consent — limit to transactional messages</div>
-              )}
+              <div className="flex items-center gap-2 text-[11px] text-amber-v"><AlertCircle className="w-3.5 h-3.5 shrink-0" /> Delivery authorization is not available on this profile. Validate purpose, destination, consent, and suppression gates in the governed outreach workflow.</div>
             </div>
-            <button type="button" onClick={() => navigate('/reviews')} className="mt-3 w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[var(--violet-soft)] border border-[var(--b2)] text-xs font-semibold text-violet-v hover:bg-[var(--s3)] transition-colors">
-              <Star className="w-3.5 h-3.5" /> Request review from this customer
-            </button>
           </BentoCard>
         </div>
       </div>

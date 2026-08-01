@@ -9,6 +9,7 @@ import { evaluateDepositForAppointment, getAppointmentPaymentSummaries, handleAp
 import { recordWorkflowEvent } from '../../lib/intelligence';
 import { clinicLocalDateRange, findSlotConflict, formatClinicInstant, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, validateIanaTimezone } from '../../lib/scheduling';
 import { runWithTenantContext } from '../../lib/tenantContext';
+import { lockActivePatient } from '../../lib/patientLifecycle';
 
 const uuid = z.string().uuid();
 
@@ -180,9 +181,11 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
     let creation: {
       appointment: Awaited<ReturnType<typeof db.appointment.create>>;
       branch: { id: string; name: string; timezone: string };
-    } | { conflict: Awaited<ReturnType<typeof findSlotConflict>> };
+    } | { conflict: Awaited<ReturnType<typeof findSlotConflict>> } | { invalidPatient: true };
     try {
       creation = await runWithTenantContext(request.auth.tenantId, async tx => {
+        const patient = await lockActivePatient(tx, { tenantId: request.auth.tenantId, patientId: input.patientId, branchId: input.branchId });
+        if (!patient) return { invalidPatient: true } as const;
         const branch = await tx.branch.findFirst({
           where: { id: input.branchId, tenantId: request.auth.tenantId, active: true },
           select: { id: true, name: true, timezone: true },
@@ -193,8 +196,6 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
         catch { throw app.httpErrors.conflict('Appointment branch timezone is missing or invalid; booking is blocked'); }
         if (submittedTimezone !== branchTimezone) throw app.httpErrors.conflict('Submitted timezone does not match the authoritative branch timezone');
 
-        const patient = await tx.patient.findFirst({ where: { id: input.patientId, branchId: input.branchId, tenantId: request.auth.tenantId, deletedAt: null }, select: { id: true } });
-        if (!patient) throw app.httpErrors.badRequest('Patient and branch must belong to this tenant');
         if (input.providerProfileId) {
           const provider = await tx.providerProfile.findFirst({ where: { id: input.providerProfileId, tenantId: request.auth.tenantId, branchId: input.branchId }, select: { id: true } });
           if (!provider) throw app.httpErrors.badRequest('Provider does not belong to this tenant and branch');
@@ -220,6 +221,7 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
       if (isDoubleBookConflictError(error)) return reply.code(409).send({ error: 'already_booked', message: 'Provider is already booked for this time' });
       throw error;
     }
+    if ('invalidPatient' in creation) throw app.httpErrors.badRequest('Patient and branch must belong to this tenant');
     if ('conflict' in creation) return reply.code(409).send({ error: creation.conflict, message: `Slot unavailable: ${creation.conflict}` });
     const { appointment, branch: appointmentBranch } = creation;
     await audit(request, { action: 'appointment.created', resource: 'appointment', resourceId: appointment.id });

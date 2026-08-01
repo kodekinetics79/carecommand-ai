@@ -6,6 +6,7 @@ import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess } from '../../lib/scope';
 import { recordWorkflowEvent } from '../../lib/intelligence';
 import { computeProviderSlots, findSlotConflict, formatClinicInstant, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, validateIanaTimezone } from '../../lib/scheduling';
+import { lockActivePatient } from '../../lib/patientLifecycle';
 
 // ===========================================================================
 // Provider scheduling — recurring availability, one-off time-off, open-slot
@@ -153,9 +154,11 @@ export const schedulingRoutes: FastifyPluginAsync = async app => {
     // Conflict check + create in one transaction so the slot can't be double-booked
     // between check and insert. The DB exclusion constraint is the final guard if a
     // concurrent booking still races past the in-transaction check.
-    let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> } | { appointment: Awaited<ReturnType<typeof db.appointment.create>> };
+    let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> | 'patient_inactive' } | { appointment: Awaited<ReturnType<typeof db.appointment.create>> };
     try {
       result = await db.$transaction(async tx => {
+        const patient = await lockActivePatient(tx, { tenantId: request.auth.tenantId, patientId: body.patientId, branchId: provider.branchId });
+        if (!patient) return { conflict: 'patient_inactive' as const };
         const currentProvider = await tx.providerProfile.findFirst({
           where: { id: providerId, tenantId: request.auth.tenantId, branchId: provider.branchId },
           select: { branch: { select: { active: true, timezone: true } } },

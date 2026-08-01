@@ -43,6 +43,10 @@ for (const statement of statements) {
   // Prisma cannot represent a partial unique index. This migration-owned
   // destination authority constraint is expected to appear as a drop in diff.
   if (statement === 'DROP INDEX "ReceptionistClinic_active_phone_unique"') continue;
+  // Prisma cannot represent expression-based canonical patient identity
+  // indexes. They are migration-owned and verified by patient concurrency tests.
+  if (statement === 'DROP INDEX "Patient_active_canonical_email_key"') continue;
+  if (statement === 'DROP INDEX "Patient_active_canonical_phone_key"') continue;
 
   unexpected.push(statement);
 }

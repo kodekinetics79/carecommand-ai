@@ -7,6 +7,8 @@ import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, su
 import { computeProviderSlots, findSlotConflict, formatClinicInstant, getLockedSchedulingPolicy, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
 import { evaluateDepositForAppointment } from '../../lib/deposits';
 import { canonicalDncDestination } from '../../lib/receptionist/dncFence';
+import { lockActivePatient, acquirePatientLifecycleLock } from '../../lib/patientLifecycle';
+import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
 
 // Appointment states a patient can still act on from the portal. COMPLETED /
 // ARRIVED / NO_SHOW are terminal-for-the-patient (staff-only from here on).
@@ -127,16 +129,20 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.post('/appointment-requests', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
     const body = z.object({ service: z.string().trim().min(2).max(120), requestedDateTime: z.coerce.date().optional(), notes: z.string().trim().max(500).optional() }).parse(request.body);
-    const patient = await db.patient.findUnique({ where: { id: patientId }, select: { branchId: true, firstName: true, lastName: true, email: true, phone: true } });
-    // Idempotent: an identical pending request from this patient is returned as-is.
-    const existing = await db.appointmentRequest.findFirst({ where: { tenantId, patientId, status: 'PENDING_REVIEW', requestedService: body.service, requestedDateTime: body.requestedDateTime ?? null } });
-    if (existing) return reply.code(200).send({ id: existing.id, status: existing.status, deduped: true });
-    const row = await db.$transaction(async tx => {
+    const result = await db.$transaction(async tx => {
+      const active = await lockActivePatient(tx, { tenantId, patientId });
+      if (!active) return { inactive: true } as const;
+      const patient = await tx.patient.findUniqueOrThrow({ where: { id: patientId }, select: { branchId: true, firstName: true, lastName: true, email: true, phone: true } });
+      // Idempotency check runs under the same lifecycle lock as creation.
+      const existing = await tx.appointmentRequest.findFirst({ where: { tenantId, patientId, status: 'PENDING_REVIEW', requestedService: body.service, requestedDateTime: body.requestedDateTime ?? null } });
+      if (existing) return { existing } as const;
       const created = await tx.appointmentRequest.create({ data: { tenantId, branchId: patient?.branchId ?? null, patientId, requestedService: body.service, requestedDateTime: body.requestedDateTime, collectedName: `${patient?.firstName ?? ''} ${patient?.lastName ?? ''}`.trim(), collectedEmail: patient?.email ?? null, collectedPhone: patient?.phone ?? null, source: 'patient_portal', status: 'PENDING_REVIEW', rawCollectedFields: body.notes ? { notes: body.notes } : undefined } });
       await portalAudit(tenantId, 'portal.appointmentRequest.created', created.id, request, { service: body.service }, { critical: true, tx });
-      return created;
+      return { created } as const;
     });
-    return reply.code(201).send({ id: row.id, status: row.status, deduped: false });
+    if ('inactive' in result) return reply.code(401).send({ error: 'portal_unauthorized' });
+    if ('existing' in result && result.existing) return reply.code(200).send({ id: result.existing.id, status: result.existing.status, deduped: true });
+    return reply.code(201).send({ id: result.created.id, status: result.created.status, deduped: false });
   });
 
   // ===== Self-scheduling (direct booking on real availability) ===========
@@ -238,9 +244,11 @@ export const portalRoutes: FastifyPluginAsync = async app => {
 
     // DB exclusion constraint is the final guard if a concurrent booking races
     // past the in-transaction conflict check.
-    let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> } | { appointment: Awaited<ReturnType<typeof db.appointment.create>> };
+    let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> | 'patient_inactive' } | { appointment: Awaited<ReturnType<typeof db.appointment.create>> };
     try {
       result = await db.$transaction(async tx => {
+        const patient = await lockActivePatient(tx, { tenantId, patientId, branchId: provider.branchId });
+        if (!patient) return { conflict: 'patient_inactive' as const };
         const currentPolicy = await getLockedSchedulingPolicy(tenantId, tx);
         if (!currentPolicy.selfBookEnabled) throw app.httpErrors.forbidden('Online self-booking is not available at this clinic.');
         const transactionNow = Date.now();
@@ -609,17 +617,36 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   // ===== Profile & communication preferences =============================
   app.get('/profile', async request => {
     const { patientId } = request.portal!;
-    const p = await db.patient.findUnique({ where: { id: patientId }, select: { firstName: true, lastName: true, email: true, phone: true } });
-    return { firstName: p?.firstName ?? '', lastName: p?.lastName ?? '', email: p?.email ?? '', phone: p?.phone ?? '' };
+    const p = await db.patient.findUnique({ where: { id: patientId }, select: { firstName: true, lastName: true, email: true, phone: true, updatedAt: true } });
+    return { firstName: p?.firstName ?? '', lastName: p?.lastName ?? '', email: p?.email ?? '', phone: p?.phone ?? '', updatedAt: p?.updatedAt.toISOString() ?? null };
   });
-  app.patch('/profile', async request => {
+  app.patch('/profile', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
-    const body = z.object({ email: z.string().email().trim().optional(), phone: z.string().trim().max(40).optional() }).refine(value => value.email !== undefined || value.phone !== undefined, { message: 'Provide an email or phone update.' }).parse(request.body);
-    await db.$transaction(async tx => {
-      await tx.patient.update({ where: { id: patientId }, data: { email: body.email, phone: body.phone } });
+    const body = z.object({ email: z.string().email().trim().toLowerCase().optional(), phone: z.string().trim().max(40).optional(), expectedUpdatedAt: z.coerce.date() }).refine(value => value.email !== undefined || value.phone !== undefined, { message: 'Provide an email or phone update.' }).parse(request.body);
+    const normalized = { email: body.email, phone: body.phone === undefined ? undefined : `${body.phone.trim().startsWith('+') ? '+' : ''}${body.phone.replace(/\D/g, '')}` };
+    const outcome = await db.$transaction(async tx => {
+      await acquirePatientLifecycleLock(tx, { tenantId, patientId });
+      const rows = await tx.$queryRaw<Array<PatientIdentity & { id: string; updatedAt: Date; deletedAt: Date | null }>>`
+        SELECT id, "externalRef", "firstName", "lastName", "dateOfBirth", email, phone, "updatedAt", "deletedAt"
+        FROM "Patient" WHERE id = ${patientId}::uuid AND "tenantId" = ${tenantId}::uuid FOR UPDATE
+      `;
+      const current = rows[0];
+      if (!current || current.deletedAt) return false;
+      if (current.updatedAt.getTime() !== body.expectedUpdatedAt.getTime()) {
+        const alreadyApplied = (normalized.email === undefined || current.email === normalized.email)
+          && (normalized.phone === undefined || current.phone === normalized.phone);
+        return alreadyApplied;
+      }
+      const identity = { ...current, ...normalized };
+      await lockPatientIdentities(tx, tenantId, [current, identity]);
+      if (await findPatientIdentityCollision(tx, tenantId, identity, patientId)) return false;
+      const changed = await tx.patient.updateMany({ where: { id: patientId, tenantId, deletedAt: null, updatedAt: body.expectedUpdatedAt }, data: normalized });
+      if (changed.count !== 1) return false;
       await tx.patientPortalAccount.updateMany({ where: { tenantId, patientId }, data: { email: body.email, phone: body.phone } });
       await portalAudit(tenantId, 'portal.profile.updated', patientId, request, undefined, { critical: true, tx });
+      return true;
     });
+    if (!outcome) return reply.code(409).send({ error: 'profile_conflict', message: 'The profile could not be saved because it conflicts with another record or changed concurrently. Refresh and review before retrying.' });
     return { ok: true };
   });
 

@@ -15,6 +15,7 @@ export interface ApiPatient {
   tags: string[];
   lastVisitAt?: string | null;
   nextVisitAt?: string | null;
+  updatedAt: string;
   appointments?: ApiAppointment[];
   consentEvents?: Array<{ purpose: 'SMS' | 'WHATSAPP' | 'EMAIL' | 'MARKETING'; granted: boolean }>;
   _count?: { appointments?: number };
@@ -303,6 +304,7 @@ export function mapPatient(row: ApiPatient): Patient {
     email: row.email ?? '',
     visitCount: row._count?.appointments ?? row.appointments?.length ?? 0,
     outstandingBalance: Number(row.outstandingBalance),
+    updatedAt: row.updatedAt,
   };
 }
 

@@ -144,7 +144,8 @@ describe('patients — edit + soft-delete (onboarding blocker)', () => {
     expect(denied.statusCode).toBe(403);
     expect(denied.json().permission).toBe('patient:write');
 
-    const ok = await app.inject({ method: 'PATCH', url: `/v1/patients/${t.patientId}`, headers: auth(tok(t.id, t.users.ADMIN)), payload: { firstName: 'Corrected', phone: '+15551234' } });
+    const current = await db.patient.findUniqueOrThrow({ where: { id: t.patientId } });
+    const ok = await app.inject({ method: 'PATCH', url: `/v1/patients/${t.patientId}`, headers: auth(tok(t.id, t.users.ADMIN)), payload: { firstName: 'Corrected', phone: '+15551234', expectedUpdatedAt: current.updatedAt.toISOString() } });
     expect(ok.statusCode).toBe(200);
     expect(ok.json().firstName).toBe('Corrected');
     expect(ok.json().phone).toBe('+15551234');

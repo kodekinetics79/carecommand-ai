@@ -21,6 +21,7 @@ import { restrictCallToBasicAttributes } from '../retell';
 import { CONFIRMATION_OUTBOX_SOURCE, processAppointmentConfirmations } from './confirmationOutbox';
 import { lockDncDestinationFence } from './dncFence';
 import { acquireReceptionistCallLifecycleLock } from './callLifecycleLock';
+import { lockActivePatient } from '../patientLifecycle';
 
 // Real-time tools the AI receptionist invokes DURING a call (Retell custom
 // functions). Each returns a JSON result with a `message` the agent can speak.
@@ -1039,9 +1040,14 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
       return review('Canonical scheduler rejected an off-grid slot', ['preferredDateTime'], `I'm sorry — that time is not an available appointment slot. I recorded the same request for staff review.`);
     }
 
-    let patient = verifiedExistingPatientId
-      ? await tx.patient.findFirst({ where: { id: verifiedExistingPatientId, tenantId: ctx.tenantId, deletedAt: null }, select: { id: true } })
+    // Lock order remains call -> provider slot -> patient lifecycle.
+    const activePatient = verifiedExistingPatientId
+      ? await lockActivePatient(tx, { tenantId: ctx.tenantId, patientId: verifiedExistingPatientId, branchId: trusted.branchId! })
       : null;
+    let patient = activePatient ? { id: activePatient.id } : null;
+    if (verifiedExistingPatientId && !patient) {
+      return review('Verified patient is no longer active', ['identityVerification'], 'A team member must review the patient record before booking.');
+    }
     if (!patient) {
       patient = await tx.patient.create({
         data: { tenantId: ctx.tenantId, branchId: trusted.branchId!, firstName, lastName, phone, email, lifecycleStage: 'NEW' },

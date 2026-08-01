@@ -774,9 +774,10 @@ export function ClientPayments() {
 
 /* ------------------------------------------------------------------- Profile */
 export function ClientProfile() {
-  const [p, setP] = useState<{ firstName: string; lastName: string; email: string; phone: string } | null>(null);
+  const [p, setP] = useState<{ firstName: string; lastName: string; email: string; phone: string; updatedAt: string } | null>(null);
   const [email, setEmail] = useState(''); const [phone, setPhone] = useState('');
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   useEffect(() => {
     let a = true;
@@ -792,7 +793,7 @@ export function ClientProfile() {
     return () => { a = false; };
   }, []);
   if (loadError) return <LoadError title="Profile unavailable" message={loadError} />;
-  async function save() { setBusy(true); setMsg(null); try { await portalClient.saveProfile({ email: email.trim() || undefined, phone: phone.trim() || undefined }); setMsg('Saved.'); } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); } }
+  async function save() { if (!p) return; setBusy(true); setMsg(null); setSaveFailed(false); try { await portalClient.saveProfile({ email: email.trim() || undefined, phone: phone.trim() || undefined, expectedUpdatedAt: p.updatedAt }); const refreshed = await portalClient.profile(); setP(refreshed); setEmail(refreshed.email); setPhone(refreshed.phone); setMsg('Saved.'); } catch (e) { setSaveFailed(true); setMsg(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); } }
   const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
   if (!p) return <Skel n={2} />;
   return (
@@ -802,7 +803,7 @@ export function ClientProfile() {
         <div><p className="text-[11px] uppercase tracking-wide text-t3">Name</p><p className="text-sm font-semibold text-t1">{p.firstName} {p.lastName}</p></div>
         <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Email</span><input className={inp} type="email" value={email} onChange={e => setEmail(e.target.value)} /></label>
         <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Phone</span><input className={inp} value={phone} onChange={e => setPhone(e.target.value)} /></label>
-        <div className="flex items-center gap-3"><button type="button" disabled={busy} onClick={save} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save changes</button>{msg && <span className="text-[12px] text-emerald-v">{msg}</span>}</div>
+        <div className="flex items-center gap-3"><button type="button" disabled={busy} onClick={save} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save changes</button>{msg && <span role={saveFailed ? 'alert' : 'status'} className={`text-[12px] ${saveFailed ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</span>}</div>
       </div>
     </div>
   );

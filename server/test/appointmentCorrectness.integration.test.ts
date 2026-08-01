@@ -118,7 +118,7 @@ describe('appointment correctness — name, double-book, reschedule, DOB', () =>
     expect(created.statusCode).toBe(201);
     expect(created.json().dateOfBirth?.slice(0, 10)).toBe('1906-12-09');
     const pid = created.json().id;
-    const edited = await app.inject({ method: 'PATCH', url: `/v1/patients/${pid}`, headers: staff(t), payload: { dateOfBirth: '1906-12-10' } });
+    const edited = await app.inject({ method: 'PATCH', url: `/v1/patients/${pid}`, headers: staff(t), payload: { dateOfBirth: '1906-12-10', expectedUpdatedAt: created.json().updatedAt } });
     expect(edited.statusCode).toBe(200);
     expect(edited.json().dateOfBirth?.slice(0, 10)).toBe('1906-12-10');
     // And it is returned on a read.

@@ -246,7 +246,7 @@ describe('patient identity safeguards', () => {
 
     const archivedReuse = await app.inject({ method: 'POST', url: '/v1/patients', headers, payload: { branchId: t.branchA.id, externalRef: archived.externalRef, firstName: 'New', lastName: 'Record' } });
     const inactiveBranch = await app.inject({ method: 'POST', url: '/v1/patients', headers, payload: { branchId: t.branchB.id, externalRef: 'INACTIVE-BRANCH', firstName: 'Ina', lastName: 'Ctive' } });
-    const collision = await app.inject({ method: 'PATCH', url: `/v1/patients/${activeB.id}`, headers, payload: { externalRef: activeA.externalRef } });
+    const collision = await app.inject({ method: 'PATCH', url: `/v1/patients/${activeB.id}`, headers, payload: { externalRef: activeA.externalRef, expectedUpdatedAt: activeB.updatedAt.toISOString() } });
     expect([archivedReuse.statusCode, inactiveBranch.statusCode, collision.statusCode]).toEqual([409, 400, 409]);
     expect((await db.patient.findUniqueOrThrow({ where: { id: activeB.id } })).externalRef).toBe('ACTIVE-B');
   });
