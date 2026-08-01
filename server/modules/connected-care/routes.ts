@@ -63,8 +63,24 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
   app.get('/enrollments', async request => {
     const rows = await db.patientDeviceEnrollment.findMany({ where: { tenantId: request.auth.tenantId, ...branchScope(request) }, orderBy: { enrolledAt: 'desc' }, take: 200 });
     const names = await patientNames(request.auth.tenantId, rows.map(r => r.patientId));
+    const consentRows = await db.patientConsent.findMany({
+      where: { tenantId: request.auth.tenantId, patientId: { in: [...new Set(rows.map(row => row.patientId))] }, consentType: 'rpm' },
+      select: { patientId: true, granted: true, method: true, grantedAt: true, revokedAt: true, updatedAt: true },
+    });
+    const consentByPatient = new Map(consentRows.map(consent => [consent.patientId, consent]));
     await audit(request, { action: 'connectedcare.enrollment.list_read', resource: 'patientDeviceEnrollment', metadata: { count: rows.length } });
-    return rows.map(r => ({ id: r.id, patientId: r.patientId, patientName: names.get(r.patientId) ?? 'Unknown', providerKey: r.providerKey, programType: r.programType, status: r.status, externalRef: r.externalRef, enrolledAt: r.enrolledAt, endedAt: r.endedAt }));
+    return rows.map(r => {
+      const consent = consentByPatient.get(r.patientId);
+      return {
+        id: r.id, patientId: r.patientId, patientName: names.get(r.patientId) ?? 'Unknown',
+        providerKey: r.providerKey, programType: r.programType, status: r.status,
+        externalRef: r.externalRef, enrolledAt: r.enrolledAt, endedAt: r.endedAt,
+        rpmConsent: consent ? {
+          granted: consent.granted, method: consent.method, grantedAt: consent.grantedAt,
+          revokedAt: consent.revokedAt, updatedAt: consent.updatedAt,
+        } : null,
+      };
+    });
   });
 
   app.post('/enrollments', { preHandler: manageRoles }, async (request, reply) => {
@@ -77,7 +93,8 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       const device = await db.device.findFirst({ where: { id: input.deviceId, tenantId, active: true, OR: [{ branchId: patient.branchId }, { branchId: null }] }, select: { id: true } });
       if (!device) throw app.httpErrors.badRequest('Device is not active for this tenant and branch');
     }
-    const period = rpmPeriodBounds();
+    const referenceTime = new Date();
+    const period = rpmPeriodBounds(referenceTime);
     const row = await db.$transaction(async tx => {
       await lockRpmEvidence(tx, tenantId, input.patientId, period.start);
       if (input.externalRef) {
@@ -87,7 +104,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       }
       const enrollment = await tx.patientDeviceEnrollment.upsert({
         where: { tenantId_patientId_providerKey: { tenantId, patientId: input.patientId, providerKey: input.providerKey } },
-        create: { tenantId, patientId: input.patientId, branchId: patient.branchId, providerKey: input.providerKey, programType: input.programType, externalRef: input.externalRef, deviceId: input.deviceId, status: 'active', enrolledAt: new Date() },
+        create: { tenantId, patientId: input.patientId, branchId: patient.branchId, providerKey: input.providerKey, programType: input.programType, externalRef: input.externalRef, deviceId: input.deviceId, status: 'active', enrolledAt: referenceTime },
         update: { branchId: patient.branchId, status: 'active', programType: input.programType, externalRef: input.externalRef ?? undefined, deviceId: input.deviceId ?? undefined, endedAt: null },
         select: { id: true, status: true },
       });
@@ -118,10 +135,11 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     if (!existing) throw app.httpErrors.notFound('Enrollment not found');
     if (!existing.branchId) throw app.httpErrors.conflict('Enrollment is missing branch attribution');
     assertBranchAccess(request, existing.branchId);
-    const period = rpmPeriodBounds();
+    const referenceTime = new Date();
+    const period = rpmPeriodBounds(referenceTime);
     const row = await db.$transaction(async tx => {
       await lockRpmEvidence(tx, request.auth.tenantId, existing.patientId, period.start);
-      const updated = await tx.patientDeviceEnrollment.update({ where: { id }, data: { status, endedAt: status === 'ended' ? new Date() : null }, select: { id: true, status: true } });
+      const updated = await tx.patientDeviceEnrollment.update({ where: { id }, data: { status, endedAt: status === 'ended' ? referenceTime : null }, select: { id: true, status: true } });
       await invalidateRpmProviderSignoff(tx, {
         tenantId: request.auth.tenantId, patientId: existing.patientId,
         periodStart: period.start, reason: 'enrollment_mutated',
@@ -151,7 +169,14 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
   });
 
   app.post('/consent', { preHandler: manageRoles }, async (request, reply) => {
-    const input = z.object({ patientId: uuid, consentType: z.enum(['rpm', 'communication', 'data_sharing']).default('rpm'), granted: z.boolean(), method: z.enum(['verbal', 'written', 'portal', 'esign']).optional() }).parse(request.body);
+    const input = z.object({
+      patientId: uuid,
+      consentType: z.enum(['rpm', 'communication', 'data_sharing']).default('rpm'),
+      granted: z.boolean(),
+      method: z.enum(['verbal', 'written', 'portal', 'esign']).optional(),
+    }).superRefine((value, context) => {
+      if (value.granted && !value.method) context.addIssue({ code: 'custom', path: ['method'], message: 'Consent capture method is required when consent is granted' });
+    }).parse(request.body);
     const tenantId = request.auth.tenantId;
     await assertPatientEnrollmentAccess(request, input.patientId);
     const evidenceVersion = randomUUID();
@@ -177,6 +202,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
           ipAddress: request.ip,
           userAgent: request.headers['user-agent'],
           metadata: { evidenceVersion, evidenceCapturedAt: evidenceCapturedAt.toISOString(), consentType: input.consentType, granted: input.granted, method: input.method ?? null, source: 'authenticated_staff_attestation', snapshotId: current.id },
+          occurredAt: evidenceCapturedAt,
         },
       });
       if (input.consentType === 'rpm') {
@@ -189,7 +215,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       }
       return current;
     });
-    if (input.consentType === 'rpm') await computeAndStoreRpmReadiness(tenantId, input.patientId).catch(() => {});
+    if (input.consentType === 'rpm') await computeAndStoreRpmReadiness(tenantId, input.patientId, evidenceCapturedAt).catch(() => {});
     return reply.code(201).send({ ...row, evidenceVersion, evidenceModel: 'immutable_audit_version' });
   });
 
@@ -213,14 +239,26 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
   // RPM billing readiness
   app.get('/rpm-readiness', async request => {
     const tenantId = request.auth.tenantId;
+    const referenceTime = new Date();
+    const referencePeriod = rpmPeriodBounds(referenceTime);
     const enrollments = await db.patientDeviceEnrollment.findMany({ where: { tenantId, ...branchScope(request), status: 'active', programType: 'rpm' }, select: { patientId: true } });
     const patientIds = [...new Set(enrollments.map(e => e.patientId))];
     const names = await patientNames(tenantId, patientIds);
     const rows = await Promise.all(patientIds.map(async pid => {
-      const { row, result, readingDays } = await computeAndStoreRpmReadiness(tenantId, pid);
-      return { patientId: pid, patientName: names.get(pid) ?? 'Unknown', status: result.status, missing: result.missing, requirements: result.requirements, readingDays, reviewMinutes: row.reviewMinutes, communicationFlag: row.communicationFlag, providerSignoffAt: row.providerSignoffAt, minReadingDays: RPM_MIN_READING_DAYS };
+      const { row, result, readingDays, evidence } = await computeAndStoreRpmReadiness(tenantId, pid, referenceTime);
+      return {
+        patientId: pid, patientName: names.get(pid) ?? 'Unknown', status: result.status,
+        missing: result.missing, requirements: result.requirements, readingDays,
+        reviewMinutes: row.reviewMinutes, communicationFlag: row.communicationFlag,
+        providerSignoffAt: row.providerSignoffAt, minReadingDays: RPM_MIN_READING_DAYS,
+        evidenceVersion: evidence.version, evidenceHash: evidence.hash,
+        referencePeriod: {
+          key: referencePeriod.key, timeZone: referencePeriod.timeZone,
+          start: referencePeriod.start, endExclusive: referencePeriod.end, asOf: referencePeriod.asOf,
+        },
+      };
     }));
-    await audit(request, { action: 'connectedcare.rpm_readiness.read', resource: 'rpmBillingReadiness', metadata: { patientCount: rows.length } });
+    await audit(request, { action: 'connectedcare.rpm_readiness.read', resource: 'rpmBillingReadiness', metadata: { patientCount: rows.length, referencePeriod: referencePeriod.key, periodTimeZone: referencePeriod.timeZone, evidenceAsOf: referencePeriod.asOf.toISOString() } });
     return rows.sort((a, b) => (a.status === 'READY' ? 1 : 0) - (b.status === 'READY' ? 1 : 0));
   });
 
@@ -236,11 +274,12 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       communicationFlag: z.boolean().default(false),
     }).parse(request.body ?? {});
     const tenantId = request.auth.tenantId;
-    const period = rpmPeriodBounds();
+    const referenceTime = new Date();
+    const period = rpmPeriodBounds(referenceTime);
     await assertPatientEnrollmentAccess(request, patientId, true);
     const elapsedMs = input.endedAt.getTime() - input.startedAt.getTime();
     if (elapsedMs < 60_000 || elapsedMs > 4 * 60 * 60_000) throw app.httpErrors.badRequest('Review session must be between 1 and 240 minutes');
-    if (input.startedAt < period.start || input.endedAt > new Date(Date.now() + 60_000)) throw app.httpErrors.badRequest('Review session is outside the current period');
+    if (input.startedAt < period.start || input.endedAt >= period.end || input.endedAt > new Date(referenceTime.getTime() + 60_000)) throw app.httpErrors.badRequest('Review session is outside the current UTC period');
     const reviewMinutes = Math.floor(elapsedMs / 60_000);
     const recorded = await db.$transaction(async tx => {
       await lockRpmEvidence(tx, tenantId, patientId, period.start);
@@ -258,7 +297,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
         const priorEnd = typeof metadata.endedAt === 'string' ? new Date(metadata.endedAt) : null;
         if (priorStart && priorEnd && input.startedAt < priorEnd && input.endedAt > priorStart) throw app.httpErrors.conflict('Review session overlaps evidence already recorded for this patient');
       }
-      await tx.auditEvent.create({ data: { tenantId, actorUserId: request.auth.userId, action: 'connectedcare.rpm.review_evidence_recorded', resource: 'rpmReviewSession', resourceId: input.reviewEventId, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { patientId, sourceRef: input.sourceRef, provenance: input.provenance, startedAt: input.startedAt.toISOString(), endedAt: input.endedAt.toISOString(), reviewMinutes, communicationFlag: input.communicationFlag } } });
+      await tx.auditEvent.create({ data: { tenantId, actorUserId: request.auth.userId, action: 'connectedcare.rpm.review_evidence_recorded', resource: 'rpmReviewSession', resourceId: input.reviewEventId, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], occurredAt: referenceTime, metadata: { patientId, sourceRef: input.sourceRef, provenance: input.provenance, startedAt: input.startedAt.toISOString(), endedAt: input.endedAt.toISOString(), reviewMinutes, communicationFlag: input.communicationFlag, referencePeriod: period.key, periodTimeZone: period.timeZone } } });
       await invalidateRpmProviderSignoff(tx, {
         tenantId, patientId, periodStart: period.start,
         reason: 'review_evidence_mutated', actorUserId: request.auth.userId,
@@ -267,7 +306,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       });
       return true;
     });
-    const { result } = await computeAndStoreRpmReadiness(tenantId, patientId);
+    const { result } = await computeAndStoreRpmReadiness(tenantId, patientId, referenceTime);
     return { ...result, recorded, reviewEventId: input.reviewEventId, reviewMinutes: recorded ? reviewMinutes : 0 };
   });
 
@@ -275,7 +314,8 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
   app.post('/rpm-readiness/:patientId/signoff', { preHandler: providerRole }, async request => {
     const { patientId } = z.object({ patientId: uuid }).parse(request.params);
     const tenantId = request.auth.tenantId;
-    const period = rpmPeriodBounds();
+    const referenceTime = new Date();
+    const period = rpmPeriodBounds(referenceTime);
     const { patient } = await assertPatientEnrollmentAccess(request, patientId, true);
     const clinician = await db.user.findFirst({
       where: { id: request.auth.userId, tenantId, active: true, role: 'PROVIDER', providerProfile: { is: { tenantId, branchId: patient.branchId } } },
@@ -283,9 +323,16 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     });
     if (!clinician?.providerProfile) throw app.httpErrors.forbidden('An active provider profile in the patient branch is required for signoff');
     const providerProfileId = clinician.providerProfile.id;
+    const expected = z.object({
+      expectedEvidenceVersion: z.literal('rpm-readiness-evidence-v2'),
+      expectedEvidenceHash: z.string().regex(/^[a-f0-9]{64}$/),
+    }).strict().parse(request.body ?? {});
     return db.$transaction(async tx => {
       await lockRpmEvidence(tx, tenantId, patientId, period.start);
       const evidence = await buildRpmEvidenceSnapshot(tx, tenantId, patientId, period);
+      if (expected.expectedEvidenceVersion !== evidence.version || expected.expectedEvidenceHash !== evidence.hash) {
+        throw app.httpErrors.conflict('RPM evidence changed after provider review; refresh the evidence checklist and review again');
+      }
       const withoutSignoff = computeRpmReadiness({
         consentGranted: evidence.consentGranted,
         enrollmentActive: evidence.enrollmentActive,
@@ -297,7 +344,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       if (withoutSignoff.status === 'MISSING_REQUIREMENTS') {
         throw app.httpErrors.conflict(`Provider signoff requires complete current evidence: ${withoutSignoff.missing.join('; ')}`);
       }
-      const signoffAt = new Date();
+      const signoffAt = referenceTime;
       const result = computeRpmReadiness({
         consentGranted: evidence.consentGranted,
         enrollmentActive: evidence.enrollmentActive,
@@ -339,7 +386,9 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
             providerProfileId, signedAt: signoffAt.toISOString(),
             evidenceModel: 'canonical_versioned_snapshot',
             evidenceVersion: evidence.version, evidenceHash: evidence.hash,
+            referencePeriod: period.key, periodTimeZone: period.timeZone,
           },
+          occurredAt: signoffAt,
         },
       });
       return result;

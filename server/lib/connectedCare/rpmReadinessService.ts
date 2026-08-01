@@ -7,8 +7,8 @@ import {
   rpmPeriodBounds,
 } from './rpmEvidence';
 
-export async function computeAndStoreRpmReadiness(tenantId: string, patientId: string, now = new Date()) {
-  const period = rpmPeriodBounds(now);
+export async function computeAndStoreRpmReadiness(tenantId: string, patientId: string, referenceTime: Date) {
+  const period = rpmPeriodBounds(referenceTime);
   return db.$transaction(async tx => {
     await lockRpmEvidence(tx, tenantId, patientId, period.start);
     const evidence = await buildRpmEvidenceSnapshot(tx, tenantId, patientId, period);
@@ -59,8 +59,8 @@ export async function computeAndStoreRpmReadiness(tenantId: string, patientId: s
  */
 export async function countCurrentReadyRpmPatients(
   tenantId: string,
+  referenceTime: Date,
   patientIds?: string[] | null,
-  now = new Date(),
 ): Promise<number> {
   if (patientIds && patientIds.length === 0) return 0;
   const enrollments = await db.patientDeviceEnrollment.findMany({
@@ -73,6 +73,6 @@ export async function countCurrentReadyRpmPatients(
     select: { patientId: true },
   });
   const uniquePatientIds = [...new Set(enrollments.map(enrollment => enrollment.patientId))];
-  const readiness = await Promise.all(uniquePatientIds.map(patientId => computeAndStoreRpmReadiness(tenantId, patientId, now)));
+  const readiness = await Promise.all(uniquePatientIds.map(patientId => computeAndStoreRpmReadiness(tenantId, patientId, referenceTime)));
   return readiness.filter(item => item.result.status === 'READY').length;
 }

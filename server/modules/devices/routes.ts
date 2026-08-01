@@ -133,7 +133,7 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
 
     const statusChanged = input.status && input.status !== existing.status;
     const configKeys = Object.keys(input).filter(k => k !== 'status' && k !== 'active');
-    const period = rpmPeriodBounds();
+    const period = rpmPeriodBounds(new Date());
     const updated = await db.$transaction(async tx => {
       const row = await tx.device.update({
         where: { id: existing.id },
@@ -198,7 +198,7 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
     const existing = await db.device.findFirst({ where: { id, tenantId } });
     if (!existing) throw app.httpErrors.notFound('Device not found');
     if (existing.branchId) await assertBranchAccess(request, existing.branchId);
-    const period = rpmPeriodBounds();
+    const period = rpmPeriodBounds(new Date());
     await db.$transaction(async tx => {
       await tx.device.update({ where: { id: existing.id }, data: { active: false, status: 'offline' } });
       await tx.deviceEvent.create({ data: { tenantId, deviceId: id, actorUserId: request.auth.userId, type: 'deactivated', fromStatus: existing.status, toStatus: 'offline', message: 'Device deactivated' } });
@@ -242,13 +242,14 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
     if (def.category !== 'MANUAL' && !hasRequired) throw app.httpErrors.badRequest(`Missing required config: ${required.join(', ')}`);
     const status = devStatus(def.category, mode, hasRequired);
     const encryptedConfig = Object.keys(config).length ? encryptSecret(JSON.stringify(config)) : null;
+    const webhookConfigured = def.supportsWebhook && (config.webhookSecret ?? '').trim().length > 0;
     const row = await db.deviceProvider.upsert({
       where: { tenantId_providerKey: { tenantId: request.auth.tenantId, providerKey: key } },
-      create: { tenantId: request.auth.tenantId, providerKey: key, displayName: def.displayName, category: def.category, mode, status, encryptedConfig },
-      update: { mode, status, ...(encryptedConfig ? { encryptedConfig } : {}) },
-      select: { id: true, providerKey: true, status: true, mode: true },
+      create: { tenantId: request.auth.tenantId, providerKey: key, displayName: def.displayName, category: def.category, mode, status, encryptedConfig, webhookConfigured },
+      update: { mode, status, webhookConfigured, ...(encryptedConfig ? { encryptedConfig } : {}) },
+      select: { id: true, providerKey: true, status: true, mode: true, webhookConfigured: true },
     });
-    await audit(request, { action: 'device.provider.configured', resource: 'deviceProvider', resourceId: row.id, metadata: { providerKey: key, mode, status } });
+    await audit(request, { action: 'device.provider.configured', resource: 'deviceProvider', resourceId: row.id, metadata: { providerKey: key, mode, status, webhookConfigured } });
     return reply.send(row);
   });
 
@@ -256,10 +257,15 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
     const { key } = z.object({ key: devProviderKey }).parse(request.params);
     const def = DEVICE_PROVIDERS.find(p => p.key === key)!;
     const row = await db.deviceProvider.findFirst({ where: { tenantId: request.auth.tenantId, providerKey: key } });
-    let healthStatus = 'error';
-    let message = 'Provider is not configured.';
-    if (def.category === 'MANUAL') { healthStatus = 'healthy'; message = 'Manual entry is always available.'; }
-    else if (row && (row.status === 'SANDBOX' || row.status === 'ACTIVE')) { healthStatus = 'healthy'; message = `Credentials present (${row.mode}).`; }
+    let healthStatus = 'not_configured';
+    let message = 'Provider configuration is not present. No external connectivity test was performed.';
+    if (def.category === 'MANUAL') {
+      healthStatus = 'local_workflow_available';
+      message = 'The controlled manual-entry workflow is available; this does not verify an external device connection.';
+    } else if (row && (row.status === 'SANDBOX' || row.status === 'ACTIVE')) {
+      healthStatus = 'configuration_present';
+      message = `Stored ${row.mode} configuration is present; this check did not contact the external provider.`;
+    }
     const updated = await db.deviceProvider.upsert({
       where: { tenantId_providerKey: { tenantId: request.auth.tenantId, providerKey: key } },
       create: { tenantId: request.auth.tenantId, providerKey: key, displayName: def.displayName, category: def.category, status: def.category === 'MANUAL' ? 'ACTIVE' : 'NOT_CONFIGURED', lastHealthCheckAt: new Date(), lastHealthStatus: healthStatus, healthMessage: message },

@@ -44,6 +44,7 @@ function signWebhook(secret: string, payload: unknown): { raw: string; sig: stri
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
+const RPM_TEST_REFERENCE_TIME = new Date('2026-07-20T12:00:00.000Z');
 
 async function makeTenant(planKey: 'enterprise' | 'starter') {
   const id = randomUUID();
@@ -117,7 +118,19 @@ async function prepareCompleteRpmEvidence(t: TenantFixture, deviceId?: string) {
   return { admin, now, firstReviewStartedAt: startedAt };
 }
 
+async function signoffRpm(patientId: string, headers: Record<string, string>) {
+  const readiness = (await app.inject({ method: 'GET', url: '/v1/connected-care/rpm-readiness', headers })).json() as Array<{ patientId: string; evidenceVersion: string; evidenceHash: string }>;
+  const evidence = readiness.find(row => row.patientId === patientId);
+  if (!evidence) throw new Error('RPM readiness fixture is missing');
+  return app.inject({
+    method: 'POST', url: `/v1/connected-care/rpm-readiness/${patientId}/signoff`, headers,
+    payload: { expectedEvidenceVersion: evidence.evidenceVersion, expectedEvidenceHash: evidence.evidenceHash },
+  });
+}
+
 beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(RPM_TEST_REFERENCE_TIME);
   app = await buildApp();
   for (const definition of PLANS.filter(plan => plan.key === 'enterprise' || plan.key === 'starter')) {
     const plan = await db.subscriptionPlan.upsert({
@@ -138,6 +151,7 @@ afterAll(async () => {
   for (const id of createdTenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await app?.close();
   await db.$disconnect();
+  vi.useRealTimers();
 });
 
 describe('insurance provider registry + eligibility (integration)', () => {
@@ -289,16 +303,20 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     const t = await makeTenant('enterprise');
     const admin = tok(t.id, t.adminUserId);
     await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(admin), payload: { patientId: t.patientId, providerKey: 'manual' } });
-    await app.inject({ method: 'POST', url: '/v1/connected-care/consent', headers: auth(admin), payload: { patientId: t.patientId, consentType: 'rpm', granted: true } });
+    await app.inject({ method: 'POST', url: '/v1/connected-care/consent', headers: auth(admin), payload: { patientId: t.patientId, consentType: 'rpm', granted: true, method: 'written' } });
 
     const readiness = JSON.parse((await app.inject({ method: 'GET', url: '/v1/connected-care/rpm-readiness', headers: auth(admin) })).body);
     expect(readiness.length).toBe(1);
     // Fresh patient has no device-days yet → not billable, requirement listed.
     expect(readiness[0].status).toBe('MISSING_REQUIREMENTS');
     expect(readiness[0].requirements.some((r: { key: string; met: boolean }) => r.key === 'reading_days' && !r.met)).toBe(true);
+    expect(readiness[0].referencePeriod).toMatchObject({ key: '2026-07', timeZone: 'UTC' });
+    expect(readiness[0].referencePeriod.asOf).toBe(RPM_TEST_REFERENCE_TIME.toISOString());
+    expect(readiness[0].evidenceVersion).toBe('rpm-readiness-evidence-v2');
+    expect(readiness[0].evidenceHash).toMatch(/^[a-f0-9]{64}$/);
 
     // Fail closed: an under-qualified record cannot capture provider signoff.
-    const signed = await app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: auth(tok(t.id, t.providerUserId)) });
+    const signed = await signoffRpm(t.patientId, auth(tok(t.id, t.providerUserId)));
     expect(signed.statusCode).toBe(409);
     expect(signed.json().message).toContain('complete current evidence');
     const stored = await db.rPMBillingReadiness.findFirstOrThrow({ where: { tenantId: t.id, patientId: t.patientId } });
@@ -312,7 +330,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     const { admin, firstReviewStartedAt } = await prepareCompleteRpmEvidence(t);
     const provider = auth(tok(t.id, t.providerUserId));
 
-    const signed = await app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: provider });
+    const signed = await signoffRpm(t.patientId, provider);
     expect(signed.statusCode).toBe(200);
     expect(signed.json().status).toBe('READY');
     const firstSnapshot = await db.rPMBillingReadiness.findFirstOrThrow({ where: { tenantId: t.id, patientId: t.patientId } });
@@ -345,7 +363,13 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     const invalidationAudit = await db.auditEvent.findFirstOrThrow({ where: { tenantId: t.id, action: 'connectedcare.rpm.signoff_invalidated', resourceId: t.patientId }, orderBy: { occurredAt: 'desc' } });
     expect(invalidationAudit.metadata).toMatchObject({ reason: 'review_evidence_mutated', priorEvidenceHash: firstSnapshot.providerSignoffEvidenceHash });
 
-    const reSigned = await app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: provider });
+    const staleEvidence = await app.inject({
+      method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: provider,
+      payload: { expectedEvidenceVersion: firstSnapshot.providerSignoffEvidenceVersion, expectedEvidenceHash: firstSnapshot.providerSignoffEvidenceHash },
+    });
+    expect(staleEvidence.statusCode).toBe(409);
+    expect(staleEvidence.json().message).toContain('changed after provider review');
+    const reSigned = await signoffRpm(t.patientId, provider);
     expect(reSigned.statusCode).toBe(200);
     expect(reSigned.json().status).toBe('READY');
     const renewed = await db.rPMBillingReadiness.findFirstOrThrow({ where: { tenantId: t.id, patientId: t.patientId } });
@@ -357,14 +381,14 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
   it('ignores forged readiness aggregates and makes AI/monitoring consumers recompute current evidence', async () => {
     const t = await makeTenant('enterprise');
     const { admin } = await prepareRpmBaseEvidence(t);
-    const period = rpmPeriodBounds();
-    await inTenant(t, () => computeAndStoreRpmReadiness(t.id, t.patientId));
+    const period = rpmPeriodBounds(new Date());
+    await inTenant(t, () => computeAndStoreRpmReadiness(t.id, t.patientId, new Date()));
     await db.rPMBillingReadiness.update({
       where: { tenantId_patientId_periodStart: { tenantId: t.id, patientId: t.patientId, periodStart: period.start } },
       data: { reviewMinutes: 999, communicationFlag: true, status: 'READY' },
     });
 
-    const refused = await app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: auth(tok(t.id, t.providerUserId)) });
+    const refused = await signoffRpm(t.patientId, auth(tok(t.id, t.providerUserId)));
     expect(refused.statusCode).toBe(409);
     expect(refused.json().message).toContain('20 clinical review minutes');
     expect(refused.json().message).toContain('Patient communication');
@@ -382,7 +406,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     const t = await makeTenant('enterprise');
     await prepareCompleteRpmEvidence(t);
     const provider = auth(tok(t.id, t.providerUserId));
-    expect((await app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: provider })).json().status).toBe('READY');
+    expect((await signoffRpm(t.patientId, provider)).json().status).toBe('READY');
     const asOf = new Date();
     const currentPeriod = rpmPeriodBounds(asOf);
     const initial = await inTenant(t, () => computeAndStoreRpmReadiness(t.id, t.patientId, asOf));
@@ -400,7 +424,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(rolled.result.status).toBe('MISSING_REQUIREMENTS');
     expect(rolled.evidence.reviewMinutes).toBe(0);
     expect(rolled.evidence.communicationFlag).toBe(false);
-    expect(await inTenant(t, () => countCurrentReadyRpmPatients(t.id, null, nextMonth))).toBe(0);
+    expect(await inTenant(t, () => countCurrentReadyRpmPatients(t.id, nextMonth))).toBe(0);
 
     const historical = await db.rPMBillingReadiness.findUniqueOrThrow({ where: { tenantId_patientId_periodStart: { tenantId: t.id, patientId: t.patientId, periodStart: currentPeriod.start } } });
     const current = await db.rPMBillingReadiness.findUniqueOrThrow({ where: { tenantId_patientId_periodStart: { tenantId: t.id, patientId: t.patientId, periodStart: rolled.period.start } } });
@@ -414,7 +438,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     const device = await db.device.create({ data: { tenantId: t.id, branchId: t.branchId, name: 'RPM Monitor', deviceType: 'vitals_monitor', status: 'online', active: true, lastSeenAt: new Date(now.getTime() - 48 * 60 * 60_000) } });
     const { admin } = await prepareCompleteRpmEvidence(t, device.id);
     const provider = auth(tok(t.id, t.providerUserId));
-    expect((await app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: provider })).json().status).toBe('READY');
+    expect((await signoffRpm(t.patientId, provider)).json().status).toBe('READY');
 
     const detected = await detectOfflineDevices(t.id, 24, now);
     expect(detected.flipped).toBe(1);
@@ -423,19 +447,19 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(invalidated).toMatchObject({ status: 'NEEDS_REVIEW', providerSignoffAt: null, providerSignoffEvidenceHash: null });
     expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'connectedcare.rpm.signoff_invalidated', resourceId: t.patientId, metadata: { path: ['reason'], equals: 'offline_detector_device_status_mutated' } } })).toBe(1);
 
-    expect((await app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: provider })).json().status).toBe('READY');
+    expect((await signoffRpm(t.patientId, provider)).json().status).toBe('READY');
     const online = await app.inject({ method: 'PATCH', url: `/v1/devices/${device.id}`, headers: admin, payload: { status: 'online' } });
     expect(online.statusCode).toBe(200);
-    expect((await app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: provider })).json().status).toBe('READY');
+    expect((await signoffRpm(t.patientId, provider)).json().status).toBe('READY');
     const detectorNow = new Date(now.getTime() + 25 * 60 * 60_000);
     const [raceDetection, raceSignoff] = await Promise.all([
       detectOfflineDevices(t.id, 24, detectorNow),
-      app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: provider }),
+      signoffRpm(t.patientId, provider),
     ]);
     expect(raceDetection.flipped).toBe(1);
     expect(raceSignoff.statusCode).toBe(200);
     const finalRow = await db.rPMBillingReadiness.findUniqueOrThrow({ where: { tenantId_patientId_periodStart: { tenantId: t.id, patientId: t.patientId, periodStart: period.start } } });
-    const finalEvidence = await inTenant(t, () => db.$transaction(tx => buildRpmEvidenceSnapshot(tx, t.id, t.patientId, rpmPeriodBounds())));
+    const finalEvidence = await inTenant(t, () => db.$transaction(tx => buildRpmEvidenceSnapshot(tx, t.id, t.patientId, rpmPeriodBounds(new Date()))));
     if (finalRow.providerSignoffAt) {
       expect(finalRow.status).toBe('READY');
       expect(finalRow.providerSignoffEvidenceHash).toBe(finalEvidence.hash);
@@ -447,7 +471,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
   it('invalidates the historical billing period containing a late backdated reading', async () => {
     const t = await makeTenant('enterprise');
     const { admin } = await prepareRpmBaseEvidence(t);
-    const currentPeriod = rpmPeriodBounds();
+    const currentPeriod = rpmPeriodBounds(new Date());
     const priorAsOf = new Date(currentPeriod.start.getTime() - 60_000);
     const priorPeriod = rpmPeriodBounds(priorAsOf);
     await db.rPMBillingReadiness.create({ data: {
@@ -504,6 +528,9 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     const t = await makeTenant('enterprise');
     const admin = auth(tok(t.id, t.adminUserId));
     await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: admin, payload: { patientId: t.patientId, providerKey: 'manual' } });
+    const missingCaptureMethod = await app.inject({ method: 'POST', url: '/v1/connected-care/consent', headers: admin, payload: { patientId: t.patientId, consentType: 'rpm', granted: true } });
+    expect(missingCaptureMethod.statusCode).toBe(400);
+    expect(await db.patientConsent.count({ where: { tenantId: t.id, patientId: t.patientId } })).toBe(0);
     const granted = await app.inject({ method: 'POST', url: '/v1/connected-care/consent', headers: admin, payload: { patientId: t.patientId, consentType: 'rpm', granted: true, method: 'written' } });
     const revoked = await app.inject({ method: 'POST', url: '/v1/connected-care/consent', headers: admin, payload: { patientId: t.patientId, consentType: 'rpm', granted: false, method: 'written' } });
     expect(granted.statusCode).toBe(201);
@@ -514,6 +541,22 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(versions.map(v => (v.metadata as { granted: boolean }).granted)).toEqual([true, false]);
     const readiness = (await app.inject({ method: 'GET', url: '/v1/connected-care/rpm-readiness', headers: admin })).json() as Array<{ requirements: Array<{ key: string; met: boolean }> }>;
     expect(readiness[0]?.requirements.find(r => r.key === 'consent')?.met).toBe(false);
+  });
+
+  it('reports provider configuration checks without claiming external connectivity', async () => {
+    const t = await makeTenant('enterprise');
+    const admin = auth(tok(t.id, t.adminUserId));
+    const manual = await app.inject({ method: 'POST', url: '/v1/devices/providers/manual/health-check', headers: admin });
+    expect(manual.statusCode).toBe(200);
+    expect(manual.json()).toMatchObject({ lastHealthStatus: 'local_workflow_available' });
+    expect(manual.json().healthMessage).toContain('does not verify an external device connection');
+
+    const setup = await app.inject({ method: 'POST', url: '/v1/devices/providers/withings/configure', headers: admin, payload: { mode: 'sandbox', config: { clientId: 'synthetic-client', clientSecret: 'synthetic-secret', webhookSecret: 'synthetic-webhook-secret' } } });
+    expect(setup.json()).toMatchObject({ webhookConfigured: true });
+    const configured = await app.inject({ method: 'POST', url: '/v1/devices/providers/withings/health-check', headers: admin });
+    expect(configured.statusCode).toBe(200);
+    expect(configured.json()).toMatchObject({ lastHealthStatus: 'configuration_present' });
+    expect(configured.json().healthMessage).toContain('did not contact the external provider');
   });
 
   it('makes RPM review evidence idempotent and rejects duplicate-source or overlapping time inflation', async () => {
@@ -553,7 +596,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect((await app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: auth(tok(t.id, wrongBranchUser.id)) })).statusCode).toBe(403);
     // The correctly scoped provider passes identity/profile authorization and
     // reaches the independent evidence-completeness gate.
-    const signed = await app.inject({ method: 'POST', url: `/v1/connected-care/rpm-readiness/${t.patientId}/signoff`, headers: auth(tok(t.id, t.providerUserId)) });
+    const signed = await signoffRpm(t.patientId, auth(tok(t.id, t.providerUserId)));
     expect(signed.statusCode).toBe(409);
     expect(signed.json().message).toContain('complete current evidence');
   });

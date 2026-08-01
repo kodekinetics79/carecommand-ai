@@ -27,7 +27,7 @@ export const aiContextBuilder = {
       db.readingAlert.count({ where: { tenantId, alertType: 'missed_reading', status: { in: OPEN } } }),
       db.device.count({ where: { tenantId, active: true, status: { in: ['offline', 'error'] } } }),
       db.eligibilityVerification.count({ where: { tenantId, checkedAt: { gte: dayStart }, coverageStatus: { in: ['INACTIVE', 'ERROR'] } } }),
-      countCurrentReadyRpmPatients(tenantId),
+      countCurrentReadyRpmPatients(tenantId, new Date()),
       db.readingAlert.count({ where: { tenantId, status: { in: OPEN } } }),
     ]);
     const metrics: EvidenceRef[] = [

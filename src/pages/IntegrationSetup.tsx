@@ -7,6 +7,7 @@ interface ConfigField { key: string; label: string; secret: boolean; required: b
 interface Provider {
   key: string; displayName: string; category: string; supportsSandbox: boolean; supportsWebhook?: boolean; note: string;
   configFields: ConfigField[]; status: string; mode: string; configured: boolean;
+  webhookConfigured?: boolean;
   lastHealthCheckAt: string | null; lastHealthStatus: string | null; healthMessage: string | null; lastSyncAt?: string | null;
 }
 
@@ -75,6 +76,11 @@ function ProviderRow({ p, kind, onChanged }: { p: Provider; kind: 'insurance' | 
   const [config, setConfig] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const statusLabel = kind === 'devices' && p.status === 'ACTIVE'
+    ? 'Production config stored'
+    : kind === 'devices' && p.status === 'SANDBOX'
+      ? 'Sandbox config stored'
+      : STATUS_LABEL[p.status] ?? p.status;
 
   async function configure() {
     setBusy('save'); setMsg(null);
@@ -98,13 +104,14 @@ function ProviderRow({ p, kind, onChanged }: { p: Provider; kind: 'insurance' | 
           <div className="flex items-center gap-2 flex-wrap">
             <p className="text-[13px] font-bold text-t1">{p.displayName}</p>
             <span className="text-[10px] font-semibold uppercase tracking-wide text-t3 bg-[var(--s3)] rounded px-1.5 py-0.5">{CATEGORY_LABEL[p.category] ?? p.category}</span>
-            <span className={`badge ${STATUS_BADGE[p.status] ?? 'badge'}`}>{STATUS_LABEL[p.status] ?? p.status}</span>
+            <span className={`badge ${kind === 'devices' && p.status !== 'NOT_CONFIGURED' ? 'badge-amber' : STATUS_BADGE[p.status] ?? 'badge'}`}>{statusLabel}</span>
             {p.status !== 'NOT_CONFIGURED' && <span className="text-[10.5px] text-t3">· {p.mode}</span>}
+            {kind === 'devices' && p.supportsWebhook && <span className="text-[10.5px] text-t3">· signed webhook {p.webhookConfigured ? 'configured' : 'not configured'}</span>}
           </div>
           <p className="text-[11.5px] text-t3 mt-1 leading-snug max-w-2xl">{p.note}</p>
           {p.lastHealthCheckAt && (
             <p className="text-[10.5px] mt-1">
-              <span className={p.lastHealthStatus === 'healthy' ? 'text-emerald-v' : 'text-red-v'}>Health: {p.lastHealthStatus}</span>
+              <span className={p.lastHealthStatus === 'configuration_present' || p.lastHealthStatus === 'local_workflow_available' ? 'text-amber-v' : 'text-red-v'}>Configuration check: {p.lastHealthStatus?.replaceAll('_', ' ')}</span>
               <span className="text-t3"> · {p.healthMessage} · checked {relTime(p.lastHealthCheckAt)}</span>
             </p>
           )}
@@ -114,7 +121,7 @@ function ProviderRow({ p, kind, onChanged }: { p: Provider; kind: 'insurance' | 
             <button type="button" onClick={() => setOpen(v => !v)} className="inline-flex items-center gap-1 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)]"><Settings2 className="w-3 h-3" /> Configure</button>
           )}
           <button type="button" disabled={busy === 'health'} onClick={healthCheck} className="inline-flex items-center gap-1 rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
-            {busy === 'health' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Activity className="w-3 h-3" />} Health check
+            {busy === 'health' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Activity className="w-3 h-3" />} Check configuration
           </button>
         </div>
       </div>

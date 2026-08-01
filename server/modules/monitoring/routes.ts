@@ -315,6 +315,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
   // ── Morning briefing (stored signals for today + live counts) ──────────────
   app.get('/morning-briefing', async request => {
     const tenantId = request.auth.tenantId;
+    const referenceTime = new Date();
     const scope = branchScope(request);
     const dayStart = startOfToday();
     const overnight = new Date(Date.now() - 12 * 36e5);
@@ -330,7 +331,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
       db.readingAlert.count({ where: { tenantId, ...scope, status: { in: OPEN_STATUSES } } }),
       db.eligibilityVerification.count({ where: { tenantId, ...scope, checkedAt: { gte: dayStart } } }),
       db.eligibilityVerification.count({ where: { tenantId, ...scope, checkedAt: { gte: dayStart }, coverageStatus: { in: ['INACTIVE', 'ERROR'] } } }),
-      countCurrentReadyRpmPatients(tenantId, branchPatientIds),
+      countCurrentReadyRpmPatients(tenantId, referenceTime, branchPatientIds),
       db.readingAlert.findMany({ where: { tenantId, ...scope, status: { in: OPEN_STATUSES }, severity: { in: ['high', 'critical'] } }, select: { patientId: true }, distinct: ['patientId'] }),
     ]);
     const pNames = await patientNameMap(tenantId, signals.map(s => s.patientId));

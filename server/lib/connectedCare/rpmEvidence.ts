@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Prisma } from '../../generated/prisma/client';
 
 export const RPM_EVIDENCE_VERSION = 'rpm-readiness-evidence-v2';
+export const RPM_PERIOD_TIMEZONE = 'UTC' as const;
 
 export interface RpmPeriod {
   /** Inclusive immutable UTC calendar-month billing boundary. */
@@ -10,6 +11,10 @@ export interface RpmPeriod {
   end: Date;
   /** Current evidence cutoff within the fixed billing period. */
   asOf: Date;
+  /** Stable YYYY-MM identifier for API, audit, and UI correlation. */
+  key: string;
+  /** Billing boundaries are intentionally UTC and never server-local time. */
+  timeZone: typeof RPM_PERIOD_TIMEZONE;
 }
 
 export interface RpmEvidenceSnapshot {
@@ -22,12 +27,14 @@ export interface RpmEvidenceSnapshot {
   communicationFlag: boolean;
 }
 
-export function rpmPeriodBounds(now = new Date()): RpmPeriod {
-  const requestedAsOf = new Date(now);
+export function rpmPeriodBounds(referenceTime: Date): RpmPeriod {
+  const requestedAsOf = new Date(referenceTime);
+  if (!Number.isFinite(requestedAsOf.getTime())) throw new RangeError('RPM reference time must be a valid Date');
   const start = new Date(Date.UTC(requestedAsOf.getUTCFullYear(), requestedAsOf.getUTCMonth(), 1));
   const end = new Date(Date.UTC(requestedAsOf.getUTCFullYear(), requestedAsOf.getUTCMonth() + 1, 1));
   const asOf = new Date(Math.min(requestedAsOf.getTime(), end.getTime() - 1));
-  return { start, end, asOf };
+  const key = `${start.getUTCFullYear()}-${String(start.getUTCMonth() + 1).padStart(2, '0')}`;
+  return { start, end, asOf, key, timeZone: RPM_PERIOD_TIMEZONE };
 }
 
 export async function lockRpmEvidence(

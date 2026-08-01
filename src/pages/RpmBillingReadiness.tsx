@@ -8,6 +8,8 @@ interface Requirement { key: string; label: string; met: boolean }
 interface ReadinessRow {
   patientId: string; patientName: string; status: string; missing: string[]; requirements: Requirement[];
   readingDays: number; reviewMinutes: number; communicationFlag: boolean; providerSignoffAt: string | null; minReadingDays: number;
+  evidenceVersion: 'rpm-readiness-evidence-v2'; evidenceHash: string;
+  referencePeriod: { key: string; timeZone: 'UTC'; start: string; endExclusive: string; asOf: string };
 }
 
 const STATUS_BADGE: Record<string, string> = { READY: 'badge-emerald', NEEDS_REVIEW: 'badge-amber', MISSING_REQUIREMENTS: 'badge-red' };
@@ -27,11 +29,11 @@ export default function RpmBillingReadiness() {
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, [load]);
 
-  async function signoff(patientId: string) {
+  async function signoff(row: ReadinessRow) {
     const kind = 'signoff';
-    setBusy(`${patientId}-${kind}`);
+    setBusy(`${row.patientId}-${kind}`);
     try {
-      await apiRequest(`/v1/connected-care/rpm-readiness/${patientId}/signoff`, { method: 'POST' });
+      await apiRequest(`/v1/connected-care/rpm-readiness/${row.patientId}/signoff`, { method: 'POST', body: JSON.stringify({ expectedEvidenceVersion: row.evidenceVersion, expectedEvidenceHash: row.evidenceHash }) });
       await load();
     } catch (e) { setError(e instanceof Error ? e.message : 'Action failed'); }
     finally { setBusy(null); }
@@ -42,12 +44,12 @@ export default function RpmBillingReadiness() {
   return (
     <div className="space-y-4 pb-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="badge badge-emerald inline-flex items-center gap-1"><DollarSign className="w-3 h-3" />{readyCount} billing-ready</span>
+        <span className="badge badge-emerald inline-flex items-center gap-1"><DollarSign className="w-3 h-3" />{readyCount} provider-reviewed evidence set{readyCount === 1 ? '' : 's'}</span>
         <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] bg-white px-3 py-1.5 text-[13px] font-semibold text-t1 hover:bg-[var(--s2)] transition"><RefreshCw className="w-3.5 h-3.5 text-t3" /> Refresh</button>
       </div>
       {error && <div className="rounded-xl border border-[var(--b1)] bg-[var(--amber-soft)] p-3 text-[13px] text-amber-v">{error}</div>}
 
-      <BentoCard title="RPM Billing Readiness" subtitle="Operational readiness only — never auto-submits a claim. Provider signoff required.">
+      <BentoCard title="RPM Evidence Readiness" subtitle="Operational evidence checklist only — not coding advice, coverage determination, or a submitted claim. Provider review is required.">
         {loading ? <div className="space-y-2">{Array.from({ length: 3 }).map((_, i) => <div key={i} className="skeleton-line h-28 rounded-xl" />)}</div>
           : rows.length === 0 ? <EmptyStatePremium icon={<DollarSign className="w-5 h-5" />} title="No RPM enrollments" description="Enroll patients in an RPM program to track billing readiness here." />
           : (
@@ -61,6 +63,7 @@ export default function RpmBillingReadiness() {
                         <span className={`badge ${STATUS_BADGE[r.status] ?? 'badge'}`}>{STATUS_LABEL[r.status] ?? r.status}</span>
                       </div>
                       <p className="text-[11px] text-t3 mt-0.5">{r.readingDays}/{r.minReadingDays} device-days · {r.reviewMinutes} review min · {r.communicationFlag ? 'communicated' : 'no comms'} · {r.providerSignoffAt ? 'signed off' : 'awaiting signoff'}</p>
+                      <p className="text-[11px] text-t3 mt-0.5">Reference period {r.referencePeriod.key} ({r.referencePeriod.timeZone}) · evidence through {new Date(r.referencePeriod.asOf).toLocaleString()}</p>
                     </div>
                   </div>
                   <div className="grid gap-1.5 sm:grid-cols-2 mb-3">
@@ -73,7 +76,7 @@ export default function RpmBillingReadiness() {
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[11px] text-t3">Review minutes and communications are accepted only from source-attributed clinical sessions.</span>
-                    <button type="button" disabled={busy === `${r.patientId}-signoff` || !!r.providerSignoffAt} onClick={() => signoff(r.patientId)} className="inline-flex items-center gap-1 rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === `${r.patientId}-signoff` ? <Loader2 className="w-3 h-3 animate-spin" /> : <PenLine className="w-3 h-3" />} Provider signoff</button>
+                    <button type="button" disabled={busy === `${r.patientId}-signoff` || !!r.providerSignoffAt || r.status !== 'NEEDS_REVIEW'} title={r.status === 'MISSING_REQUIREMENTS' ? 'Complete every evidence requirement before provider review' : undefined} onClick={() => signoff(r)} className="inline-flex items-center gap-1 rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === `${r.patientId}-signoff` ? <Loader2 className="w-3 h-3 animate-spin" /> : <PenLine className="w-3 h-3" />} Record provider review</button>
                   </div>
                 </div>
               ))}

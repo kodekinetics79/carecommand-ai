@@ -5,7 +5,7 @@ import EmptyStatePremium from '../components/ui/EmptyStatePremium';
 import { apiRequest } from '../lib/api';
 import { crmService, type CrmPatient } from '../lib/crmService';
 
-interface Enrollment { id: string; patientId: string; patientName: string; providerKey: string; programType: string; status: string; externalRef: string | null; enrolledAt: string; endedAt: string | null }
+interface Enrollment { id: string; patientId: string; patientName: string; providerKey: string; programType: string; status: string; externalRef: string | null; enrolledAt: string; endedAt: string | null; rpmConsent: { granted: boolean; method: string | null; grantedAt: string | null; revokedAt: string | null; updatedAt: string } | null }
 interface DeviceProvider { key: string; displayName: string; status: string }
 
 const STATUS_BADGE: Record<string, string> = { active: 'badge-emerald', paused: 'badge-amber', ended: 'badge' };
@@ -47,8 +47,12 @@ export default function PatientEnrollments() {
     finally { setBusy(null); }
   }
   async function grantConsent(patientId: string, granted: boolean) {
+    const confirmed = window.confirm(granted
+      ? 'Confirm that the patient gave verbal RPM consent and that you are authorized to record this staff attestation.'
+      : 'Confirm that the patient revoked RPM consent. Billing-readiness signoff will be invalidated.');
+    if (!confirmed) return;
     setBusy(`consent-${patientId}`);
-    try { await apiRequest('/v1/connected-care/consent', { method: 'POST', body: JSON.stringify({ patientId, consentType: 'rpm', granted, method: 'verbal' }) }); }
+    try { await apiRequest('/v1/connected-care/consent', { method: 'POST', body: JSON.stringify({ patientId, consentType: 'rpm', granted, method: 'verbal' }) }); await load(); }
     catch (e) { setError(e instanceof Error ? e.message : 'Consent update failed'); }
     finally { setBusy(null); }
   }
@@ -78,7 +82,7 @@ export default function PatientEnrollments() {
         </div>
       )}
 
-      <BentoCard title="Active & Past Enrollments" subtitle="Program, provider, status — with consent capture">
+      <BentoCard title="Active & Past Enrollments" subtitle="Program and provider status with staff-attested RPM consent evidence">
         {loading ? <div className="space-y-2">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton-line h-12 rounded-lg" />)}</div>
           : rows.length === 0 ? <EmptyStatePremium icon={<UserPlus className="w-5 h-5" />} title="No enrollments yet" description="Enroll a patient into a monitoring program to start receiving device readings." />
           : (
@@ -94,7 +98,7 @@ export default function PatientEnrollments() {
                       <td className="px-4 py-2.5 whitespace-nowrap"><span className={`badge ${STATUS_BADGE[e.status] ?? 'badge'}`}>{e.status}</span></td>
                       <td className="px-4 py-2.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
-                          <button type="button" disabled={busy === `consent-${e.patientId}`} onClick={() => grantConsent(e.patientId, true)} title="Grant RPM consent" className="inline-flex items-center gap-1 rounded-lg border border-[var(--b1)] px-2 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)] disabled:opacity-50"><ShieldCheck className="w-3 h-3" /> Consent</button>
+                          <button type="button" disabled={busy === `consent-${e.patientId}`} onClick={() => grantConsent(e.patientId, !e.rpmConsent?.granted)} title={e.rpmConsent?.granted ? 'Record patient revocation' : 'Record staff attestation of patient consent'} className="inline-flex items-center gap-1 rounded-lg border border-[var(--b1)] px-2 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)] disabled:opacity-50"><ShieldCheck className="w-3 h-3" /> {e.rpmConsent?.granted ? 'Consent recorded' : e.rpmConsent ? 'Consent revoked' : 'Record consent'}</button>
                           {e.status === 'active' && <button type="button" disabled={busy === e.id} onClick={() => setStatus(e, 'paused')} title="Pause" className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-[var(--b1)] text-t3 hover:bg-[var(--s3)]"><Pause className="w-3.5 h-3.5" /></button>}
                           {e.status === 'paused' && <button type="button" disabled={busy === e.id} onClick={() => setStatus(e, 'active')} title="Resume" className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-[var(--b1)] text-t3 hover:bg-[var(--s3)]"><Play className="w-3.5 h-3.5" /></button>}
                           {e.status !== 'ended' && <button type="button" disabled={busy === e.id} onClick={() => setStatus(e, 'ended')} title="End enrollment" className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-[var(--b1)] text-t3 hover:text-red-v hover:border-red-v/30"><Square className="w-3.5 h-3.5" /></button>}
