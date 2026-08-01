@@ -886,7 +886,7 @@ export default function RevenueProtection() {
                       <p className="mt-1 text-xs text-t3">{row.note}</p>
                       <p className="mt-2 text-xs text-t3">Payment {row.paymentRequestId.slice(0, 8)} · payment status {row.paymentStatus ?? 'unavailable'} · evidence ledger v{row.paymentLedgerVersion}</p>
                       {row.reviewNote && <p className="mt-1 text-xs text-t3">Review: {row.reviewNote}</p>}
-                      {row.reviewBlockReason && row.status === 'pending_review' && <p className="mt-1 text-xs text-amber-v">Review blocked: {row.reviewBlockReason.replaceAll('_', ' ')}</p>}
+                      {row.approvalBlockReason && row.status === 'pending_review' && <p className="mt-1 text-xs text-amber-v">Approval blocked: {row.approvalBlockReason.replaceAll('_', ' ')}</p>}
                     </div>
                     <div className="text-right">
                       <p className="text-xl font-bold text-t1">{formatCurrency(row.amount)}</p>
@@ -895,8 +895,8 @@ export default function RevenueProtection() {
                   </div>
                   {row.status === 'pending_review' && (
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <button type="button" disabled={!row.canReview || actionBusy === `reconciliation-${row.id}`} onClick={() => void handleReviewReconciliation(row, 'approve')} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Approve as independent reviewer</button>
-                      <button type="button" disabled={!row.canReview || actionBusy === `reconciliation-${row.id}`} onClick={() => void handleReviewReconciliation(row, 'reject')} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Reject evidence</button>
+                      <button type="button" disabled={!row.canApprove || actionBusy === `reconciliation-${row.id}`} onClick={() => void handleReviewReconciliation(row, 'approve')} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Approve as independent reviewer</button>
+                      <button type="button" disabled={!row.canReject || actionBusy === `reconciliation-${row.id}`} onClick={() => void handleReviewReconciliation(row, 'reject')} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Reject stale or unsupported evidence</button>
                     </div>
                   )}
                 </article>
@@ -935,9 +935,9 @@ export default function RevenueProtection() {
                       <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handlePrepareDispute(row)} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Prepare evidence response</button>
                     )}
                     {((row.kind === 'refund' && ['approved', 'provider_dispatching', 'provider_failed'].includes(row.status)) || (row.kind === 'dispute' && row.status === 'response_ready')) && (
-                      <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleInitiateOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Queue provider operation</button>
+                      <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleInitiateOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">{row.kind === 'dispute' ? 'Route to manual provider submission' : 'Queue provider operation'}</button>
                     )}
-                    {row.kind === 'provider_session_cancellation' && ['requested', 'provider_dispatching', 'provider_failed'].includes(row.status) && (
+                    {row.kind === 'provider_session_cancellation' && ['requested', 'provider_dispatching', 'provider_pending', 'provider_failed'].includes(row.status) && (
                       <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleInitiateOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Deactivate provider checkout</button>
                     )}
                     {['requested', 'approved', 'provider_failed', 'needs_response', 'response_ready'].includes(row.status) && (

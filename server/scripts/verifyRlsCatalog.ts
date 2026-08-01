@@ -73,6 +73,7 @@ const TENANT_APPEND_ONLY_TABLES = new Set([
   'CampaignConsentEvidenceEvent',
   'CampaignInboundEvent',
   'ComplianceEvidenceVersion',
+  'PaymentProviderReference',
 ]);
 const TENANT_READ_ONLY_EVIDENCE_TABLES = new Set([
   'CampaignLegacyIntegrityEvent',

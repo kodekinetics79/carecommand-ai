@@ -47,12 +47,18 @@ try {
   const validRequest = randomUUID();
   const excessiveRefundRequest = randomUUID();
   const mismatchedTransactionRequest = randomUUID();
+  const providerAliasRequestA = randomUUID();
+  const providerAliasRequestB = randomUUID();
+  const collidingProviderReference = `ch_${randomUUID()}`;
   await owner.query(`INSERT INTO "PaymentRequest" (id,"tenantId","branchId",amount,currency,status,reason,mode,"updatedAt") VALUES
     ($1,$2,$3,0,'USD','pending','zero','mock',now()),
     ($4,$2,$3,10,'usd','pending','currency','mock',now()),
     ($5,$2,$3,100,'USD','pending','valid','mock',now()),
     ($6,$2,$3,100,'USD','collected','refund over settlement','live',now()),
-    ($7,$2,$3,100,'USD','collected','transaction currency mismatch','live',now())`, [zeroRequest, tenantId, branchId, badCurrencyRequest, validRequest, excessiveRefundRequest, mismatchedTransactionRequest]);
+    ($7,$2,$3,100,'USD','collected','transaction currency mismatch','live',now()),
+    ($8,$2,$3,25,'USD','collected','provider alias a','live',now()),
+    ($9,$2,$3,25,'USD','collected','provider alias b','live',now())`, [zeroRequest, tenantId, branchId, badCurrencyRequest, validRequest, excessiveRefundRequest, mismatchedTransactionRequest, providerAliasRequestA, providerAliasRequestB]);
+  await owner.query(`UPDATE "PaymentRequest" SET "providerReference"=$1 WHERE id IN ($2,$3)`, [collidingProviderReference, providerAliasRequestA, providerAliasRequestB]);
   const zeroTxn = randomUUID();
   const badCurrencyTxn = randomUUID();
   await owner.query(`INSERT INTO "PaymentTransaction" (id,"tenantId","branchId",amount,currency,status,mode,"updatedAt") VALUES
@@ -85,6 +91,7 @@ try {
     { message: 'PatientResponsibilityEstimate', repair: () => owner.query('DELETE FROM "PatientResponsibilityEstimate" WHERE id=$1', [badEstimate]) },
     { message: 'DepositRequirement contains unsafe', repair: () => owner.query('DELETE FROM "DepositRequirement" WHERE id=$1', [badDeposit]) },
     { message: 'multiple DepositRequirement', repair: () => owner.query('DELETE FROM "DepositRequirement" WHERE id=$1', [duplicateDepositB]) },
+    { message: 'one external provider reference maps to multiple', repair: () => owner.query('UPDATE "PaymentRequest" SET "providerReference"=$1 WHERE id=$2', [`pi_${randomUUID()}`, providerAliasRequestB]) },
   ];
   for (const scenario of cases) {
     let failure = '';
@@ -97,6 +104,8 @@ try {
   invariant(Number(constraints.rows[0]?.count) === 3, 'Money constraints were not validated after clean repair');
   const uniqueDeposit = await owner.query<{ count: string }>(`SELECT count(*)::text count FROM pg_indexes WHERE indexname='DepositRequirement_paymentRequestId_key'`);
   invariant(Number(uniqueDeposit.rows[0]?.count) === 1, 'One-payment-request/one-deposit invariant missing');
+  const providerAliases = await owner.query<{ count: string }>(`SELECT count(*)::text count FROM "PaymentProviderReference" WHERE "paymentRequestId" IN ($1,$2)`, [providerAliasRequestA, providerAliasRequestB]);
+  invariant(Number(providerAliases.rows[0]?.count) === 2, 'Legacy external provider aliases were not backfilled');
   console.log('Payment integrity dirty-upgrade verifier PASS: every legacy money domain fails safe, then repaired data migrates with validated constraints.');
 } finally {
   await owner.end();

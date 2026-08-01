@@ -112,6 +112,18 @@ export async function resolveStripePaymentRequest(
   return { tenantId: rows[0].tenant_id, resourceId: rows[0].resource_id };
 }
 
+/** Resolve any signed Stripe lifecycle alias (cs_/pi_/ch_/dp_/re_) to one payment. */
+export async function resolveStripeProviderReference(
+  verifiedProviderReference: string,
+): Promise<IngressTenantResolution | null> {
+  const rows = await db.$queryRaw<IngressTenantRow[]>`
+    SELECT tenant_id, resource_id
+    FROM app_resolve_stripe_provider_reference(${verifiedProviderReference}::text)
+  `;
+  if (rows.length !== 1) return null;
+  return { tenantId: rows[0].tenant_id, resourceId: rows[0].resource_id };
+}
+
 /** Intake-specific resolver preserves valid-token, read-only final-state access. */
 export async function resolveIntakeTokenTenant(verifiedTokenHash: string): Promise<IngressTenantResolution | null> {
   const rows = await db.$queryRaw<IngressTenantRow[]>`

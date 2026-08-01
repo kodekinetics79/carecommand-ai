@@ -63,6 +63,21 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'payment_integrity_preflight: multiple DepositRequirement rows allocate one PaymentRequest';
   END IF;
+  IF EXISTS (
+    WITH provider_references AS (
+      SELECT p."providerReference" AS reference, p.id AS payment_request_id
+      FROM "PaymentRequest" p
+      WHERE p.mode IN ('live', 'sandbox') AND p."providerReference" ~ '^(cs|pi|ch|dp|re)_'
+      UNION ALL
+      SELECT t."providerReference", t."paymentRequestId"
+      FROM "PaymentTransaction" t
+      JOIN "PaymentRequest" p ON p.id = t."paymentRequestId"
+      WHERE p.mode IN ('live', 'sandbox') AND t."providerReference" ~ '^(cs|pi|ch|dp|re)_'
+    )
+    SELECT 1 FROM provider_references GROUP BY reference HAVING count(DISTINCT payment_request_id) > 1
+  ) THEN
+    RAISE EXCEPTION 'payment_integrity_preflight: one external provider reference maps to multiple PaymentRequests';
+  END IF;
 END
 $preflight$;
 
@@ -212,6 +227,88 @@ CREATE POLICY "PaymentOperationCase_insert" ON "PaymentOperationCase" FOR INSERT
 CREATE POLICY "PaymentOperationCase_update" ON "PaymentOperationCase" FOR UPDATE TO app_rls USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
 CREATE POLICY "PaymentOperationCase_delete" ON "PaymentOperationCase" FOR DELETE TO app_rls USING (app_rls_tenant_allowed("tenantId"));
 
+-- Stripe uses different immutable identifiers for the same payment lifecycle.
+-- Persist the cs_/pi_/ch_/dp_/re_ aliases learned from signed provider facts so
+-- later refunds/disputes can resolve without trusting optional metadata.
+CREATE TABLE "PaymentProviderReference" (
+  "id" UUID NOT NULL,
+  "tenantId" UUID NOT NULL,
+  "paymentRequestId" UUID NOT NULL,
+  "provider" VARCHAR(32) NOT NULL,
+  "reference" VARCHAR(255) NOT NULL,
+  "referenceType" VARCHAR(40) NOT NULL,
+  "sourceEventId" VARCHAR(255),
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL,
+  CONSTRAINT "PaymentProviderReference_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "PaymentProviderReference_provider_check" CHECK ("provider" IN ('stripe')),
+  CONSTRAINT "PaymentProviderReference_reference_check" CHECK ("reference" ~ '^(cs|pi|ch|dp|re)_'),
+  CONSTRAINT "PaymentProviderReference_type_check" CHECK ("referenceType" IN ('checkout_session', 'payment_intent', 'charge', 'dispute', 'refund')),
+  CONSTRAINT "PaymentProviderReference_tenant_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT "PaymentProviderReference_request_fkey" FOREIGN KEY ("tenantId", "paymentRequestId") REFERENCES "PaymentRequest"("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE
+);
+
+CREATE UNIQUE INDEX "PaymentProviderReference_provider_reference_key" ON "PaymentProviderReference"("provider", "reference");
+CREATE INDEX "PaymentProviderReference_tenantId_paymentRequestId_referenc_idx" ON "PaymentProviderReference"("tenantId", "paymentRequestId", "referenceType");
+
+INSERT INTO "PaymentProviderReference" ("id", "tenantId", "paymentRequestId", "provider", "reference", "referenceType", "createdAt", "updatedAt")
+SELECT gen_random_uuid(), refs."tenantId", refs."paymentRequestId", 'stripe', refs.reference,
+  CASE
+    WHEN refs.reference LIKE 'cs\_%' ESCAPE '\' THEN 'checkout_session'
+    WHEN refs.reference LIKE 'pi\_%' ESCAPE '\' THEN 'payment_intent'
+    WHEN refs.reference LIKE 'ch\_%' ESCAPE '\' THEN 'charge'
+    WHEN refs.reference LIKE 'dp\_%' ESCAPE '\' THEN 'dispute'
+    ELSE 'refund'
+  END,
+  CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM (
+  SELECT DISTINCT ON (source.reference)
+    source."tenantId", source."paymentRequestId", source.reference
+  FROM (
+    SELECT p."tenantId", p.id AS "paymentRequestId", p."providerReference" AS reference
+    FROM "PaymentRequest" p
+    WHERE p.mode IN ('live', 'sandbox') AND p."providerReference" ~ '^(cs|pi|ch|dp|re)_'
+    UNION ALL
+    SELECT p."tenantId", t."paymentRequestId", t."providerReference"
+    FROM "PaymentTransaction" t
+    JOIN "PaymentRequest" p ON p.id = t."paymentRequestId"
+    WHERE p.mode IN ('live', 'sandbox') AND t."providerReference" ~ '^(cs|pi|ch|dp|re)_'
+  ) source
+  ORDER BY source.reference, source."paymentRequestId"
+) refs;
+
+ALTER TABLE "PaymentProviderReference" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "PaymentProviderReference" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "PaymentProviderReference_select" ON "PaymentProviderReference" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "PaymentProviderReference_insert" ON "PaymentProviderReference" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
+
+CREATE OR REPLACE FUNCTION app_resolve_stripe_provider_reference(lookup_value text)
+RETURNS TABLE(tenant_id uuid, resource_id uuid)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+SET row_security = off
+AS $fn$
+  WITH matches AS (
+    SELECT p."tenantId", p.id
+    FROM public."PaymentRequest" p
+    JOIN public."Tenant" t ON t.id = p."tenantId" AND t.status = 'active'
+    WHERE p."providerReference" = lookup_value
+    UNION
+    SELECT a."tenantId", a."paymentRequestId"
+    FROM public."PaymentProviderReference" a
+    JOIN public."Tenant" t ON t.id = a."tenantId" AND t.status = 'active'
+    WHERE a.provider = 'stripe' AND a.reference = lookup_value
+  )
+  SELECT m."tenantId", m.id
+  FROM matches m
+  WHERE (SELECT count(*) FROM matches) = 1
+  LIMIT 1
+$fn$;
+
+REVOKE ALL ON FUNCTION app_resolve_stripe_provider_reference(text) FROM PUBLIC;
+
 -- The request id is not tenant authority by itself. The caller first verifies
 -- Stripe's HMAC over the exact raw body, then this SECURITY DEFINER resolver
 -- admits a single active-tenant mapping and tenant context is established.
@@ -234,7 +331,9 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rls') THEN
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "PaymentReconciliationCase" TO app_rls;
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "PaymentOperationCase" TO app_rls;
+    GRANT SELECT, INSERT ON TABLE "PaymentProviderReference" TO app_rls;
     GRANT EXECUTE ON FUNCTION app_resolve_stripe_payment_request(text) TO app_rls;
+    GRANT EXECUTE ON FUNCTION app_resolve_stripe_provider_reference(text) TO app_rls;
   END IF;
 END
 $do$;

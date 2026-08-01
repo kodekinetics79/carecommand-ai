@@ -81,6 +81,7 @@ const APPEND_ONLY = new Set([
   'CampaignConsentEvidenceEvent',
   'CampaignInboundEvent',
   'ComplianceEvidenceVersion',
+  'PaymentProviderReference',
 ]);
 const READ_ONLY_EVIDENCE = new Set([
   'CampaignLegacyIntegrityEvent',
@@ -983,6 +984,11 @@ export class RlsBehaviorHarness {
       values.set('paymentLedgerVersion', 0);
       values.set('providerTargetAmount', 1);
       values.set('providerAppliedAmount', 0);
+    }
+    if (table === 'PaymentProviderReference') {
+      values.set('provider', 'stripe');
+      values.set('reference', `ch_${tenantId}`);
+      values.set('referenceType', 'charge');
     }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver

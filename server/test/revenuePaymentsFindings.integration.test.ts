@@ -17,6 +17,7 @@ const { recomputeEntitlements } = await import('../lib/entitlements');
 const { runInTenantContext } = await import('../lib/tenantContext');
 const { cancelAppointmentWithFinancialFence } = await import('../lib/deposits');
 const { PLANS } = await import('../modules/subscriptions/catalog');
+const { env } = await import('../config/env');
 
 let app: FastifyInstance;
 const tenants: string[] = [];
@@ -145,8 +146,9 @@ describe('independent revenue/payments findings closure', () => {
     expect(evidence.statusCode).toBe(200);
     expect(evidence.json()).toMatchObject({ status: 'response_ready' });
     const initiated = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`, headers: headers(t, t.ownerId), payload: { version: evidence.json().version } });
-    expect(initiated.statusCode).toBe(200);
-    expect(initiated.json()).toMatchObject({ status: 'provider_pending', providerOperationSucceeded: false });
+    expect(initiated.statusCode).toBe(409);
+    expect(initiated.json()).toMatchObject({ status: 'provider_failed', lastErrorCode: 'MANUAL_PROVIDER_DISPUTE_SUBMISSION_REQUIRED', manualProviderActionRequired: true, providerOperationSucceeded: false });
+    expect(await db.paymentOperationCase.count({ where: { id: operation.id, status: 'provider_pending' } })).toBe(0);
   });
 
   it('atomically fences cancellation money state and quarantines a provider settlement arriving after cancellation', async () => {
@@ -161,7 +163,7 @@ describe('independent revenue/payments findings closure', () => {
     expect(await db.appointment.findUnique({ where: { id: appointment.id } })).toMatchObject({ status: 'CANCELED' });
     expect(await db.paymentRequest.findUnique({ where: { id: payment.id } })).toMatchObject({ status: 'cancelled_reconciliation_required', publicToken: null, paymentUrl: null });
     expect(await db.depositRequirement.findUnique({ where: { id: requirement.id } })).toMatchObject({ status: 'cancelled' });
-    expect(await db.paymentOperationCase.count({ where: { paymentRequestId: payment.id, kind: 'provider_session_cancellation', status: 'provider_pending' } })).toBe(1);
+    expect(await db.paymentOperationCase.count({ where: { paymentRequestId: payment.id, kind: 'provider_session_cancellation', status: 'requested' } })).toBe(1);
 
     const late = await webhook({ id: `evt_${randomUUID()}`, type: 'charge.succeeded', data: { object: { id: payment.providerReference, amount: 5000, currency: 'usd' } } });
     expect(late.json()).toMatchObject({ reconciliationRequired: true, status: 'post_cancel_settlement_detected' });
@@ -206,6 +208,11 @@ describe('independent revenue/payments findings closure', () => {
       expect(submit.statusCode, status).toBe(409);
       const review = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-reconciliations/${pending.id}/review`, headers: headers(t, t.reviewerId), payload: { decision: 'approve', note: 'This terminal payment must reject approval.' } });
       expect(review.statusCode, status).toBe(409);
+      const staleView = await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations/${pending.id}`, headers: headers(t, t.reviewerId) });
+      expect(staleView.json(), status).toMatchObject({ canApprove: false, canReject: true, approvalBlockReason: 'payment_terminal', rejectionBlockReason: null });
+      const rejection = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-reconciliations/${pending.id}/review`, headers: headers(t, t.reviewerId), payload: { decision: 'reject', note: 'Rejecting evidence made stale by the terminal payment lifecycle.' } });
+      expect(rejection.statusCode, status).toBe(200);
+      expect(rejection.json()).toMatchObject({ status: 'rejected' });
     }
     expect(await db.paymentTransaction.count({ where: { tenantId: t.id, paymentRequest: { patientId: patient.id } } })).toBe(0);
     expect(Number((await db.patient.findUniqueOrThrow({ where: { id: patient.id } })).outstandingBalance)).toBe(600);
@@ -230,7 +237,7 @@ describe('independent revenue/payments findings closure', () => {
     const first = await app.inject({ method: 'GET', url: '/v1/revenue-protection/payment-reconciliations?limit=1', headers: scopedHeaders });
     expect(first.statusCode).toBe(200);
     expect(first.json().cases).toHaveLength(1);
-    expect(first.json().cases[0]).toMatchObject({ branchId: t.branchId, canReview: true, requestedByName: 'Branch Requester', paymentLedgerCurrent: true });
+    expect(first.json().cases[0]).toMatchObject({ branchId: t.branchId, canReview: true, canApprove: true, canReject: true, requestedByName: 'Branch Requester', paymentLedgerCurrent: true });
     expect(first.json().nextCursor).toEqual(expect.any(String));
     const second = await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations?limit=1&cursor=${first.json().nextCursor}`, headers: scopedHeaders });
     expect(second.statusCode).toBe(200);
@@ -238,7 +245,7 @@ describe('independent revenue/payments findings closure', () => {
     expect(second.json().cases[0].branchId).toBe(t.branchId);
     const foreignCursor = await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations?cursor=${b1.id}`, headers: scopedHeaders });
     expect(foreignCursor.statusCode).toBe(400);
-    expect((await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations/${a1.id}`, headers: scopedHeaders })).json()).toMatchObject({ id: a1.id, evidenceReference: a1.evidenceReference, canReview: true });
+    expect((await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations/${a1.id}`, headers: scopedHeaders })).json()).toMatchObject({ id: a1.id, evidenceReference: a1.evidenceReference, canReview: true, canApprove: true, canReject: true });
     expect((await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations/${b1.id}`, headers: scopedHeaders })).statusCode).toBe(403);
 
     const otherTenant = await tenant();
@@ -324,5 +331,168 @@ describe('independent revenue/payments findings closure', () => {
     expect(confirmed.statusCode).toBe(200);
     expect(await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } })).toMatchObject({ status: 'succeeded', fanoutStatus: 'completed', lastErrorCode: null });
     expect(Number((await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } })).providerAppliedAmount)).toBe(20);
+  });
+
+  it('persists normal cs/pi/ch aliases so metadata-free signed disputes resolve and refunds target the charge', async () => {
+    const t = await tenant();
+    const checkoutSession = `cs_${randomUUID()}`;
+    const paymentIntent = `pi_${randomUUID()}`;
+    const charge = `ch_${randomUUID()}`;
+    const dispute = `dp_${randomUUID()}`;
+    const payment = await db.paymentRequest.create({ data: {
+      tenantId: t.id, branchId: t.branchId, amount: 64, currency: 'USD', status: 'link_sent', reason: 'Stripe alias chain', mode: 'live', providerReference: checkoutSession,
+    } });
+
+    expect((await webhook({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: {
+      id: checkoutSession, payment_intent: paymentIntent, payment_status: 'paid', amount_total: 6400, currency: 'usd',
+    } } })).statusCode).toBe(200);
+    expect((await webhook({ id: `evt_${randomUUID()}`, type: 'payment_intent.succeeded', data: { object: {
+      id: paymentIntent, latest_charge: charge, amount_received: 6400, currency: 'usd',
+    } } })).statusCode).toBe(200);
+    const disputeResult = await webhook({ id: `evt_${randomUUID()}`, type: 'charge.dispute.created', data: { object: {
+      id: dispute, charge, amount: 6400, currency: 'usd', status: 'needs_response', reason: 'unrecognized',
+    } } });
+    expect(disputeResult.statusCode).toBe(200);
+    expect(await db.paymentOperationCase.count({ where: { paymentRequestId: payment.id, kind: 'dispute', providerReference: dispute } })).toBe(1);
+    expect((await db.paymentProviderReference.findMany({ where: { paymentRequestId: payment.id }, select: { reference: true } })).map(row => row.reference).sort())
+      .toEqual([charge, checkoutSession, dispute, paymentIntent].sort());
+
+    const currentPayment = await db.paymentRequest.findUniqueOrThrow({ where: { id: payment.id } });
+    const refund = await db.paymentOperationCase.create({ data: {
+      tenantId: t.id, branchId: t.branchId, paymentRequestId: payment.id, kind: 'refund', status: 'approved', amount: 10, currency: 'USD', reason: 'Alias-selected refund.',
+      evidence: { references: ['alias-refund-review'] }, requestedByUserId: t.ownerId, approvedByUserId: t.reviewerId, approvedAt: new Date(), paymentLedgerVersion: currentPayment.ledgerVersion, providerTargetAmount: 10,
+    } });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorKey = env.STRIPE_SECRET_KEY;
+    const priorFetch = globalThis.fetch;
+    let capturedBody = '';
+    try {
+      env.PAYMENT_PROVIDER = 'stripe';
+      env.STRIPE_SECRET_KEY = 'sk_test_adversarial_alias';
+      globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        capturedBody = String(init?.body ?? '');
+        return new Response(JSON.stringify({ id: `re_${randomUUID()}`, status: 'pending' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      });
+      const initiated = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-operations/${refund.id}/initiate`, headers: headers(t, t.reviewerId), payload: { version: refund.version } });
+      expect(initiated.statusCode).toBe(200);
+      expect(initiated.json()).toMatchObject({ status: 'provider_pending', providerOperationSucceeded: false });
+      expect(new URLSearchParams(capturedBody).get('charge')).toBe(charge);
+      expect(new URLSearchParams(capturedBody).get('payment_intent')).toBeNull();
+    } finally {
+      env.PAYMENT_PROVIDER = priorProvider;
+      env.STRIPE_SECRET_KEY = priorKey;
+      globalThis.fetch = priorFetch;
+    }
+  });
+
+  it('executes legacy provider_pending session cancellation and never regresses a faster signed expiry webhook', async () => {
+    const t = await tenant();
+    const checkoutSession = `cs_${randomUUID()}`;
+    const payment = await db.paymentRequest.create({ data: {
+      tenantId: t.id, branchId: t.branchId, amount: 45, currency: 'USD', status: 'cancelled_reconciliation_required', reason: 'Legacy cancellation recovery', mode: 'live', providerReference: checkoutSession,
+    } });
+    const operation = await db.paymentOperationCase.create({ data: {
+      tenantId: t.id, branchId: t.branchId, paymentRequestId: payment.id, kind: 'provider_session_cancellation', status: 'provider_pending', amount: 0, currency: 'USD', reason: 'Recover the previously stranded provider session expiration.',
+      evidence: { providerReference: checkoutSession }, providerReference: checkoutSession, requestedByUserId: t.ownerId, initiatedAt: new Date(), fanoutStatus: 'pending', paymentLedgerVersion: payment.ledgerVersion, providerTargetAmount: 0,
+    } });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorKey = env.STRIPE_SECRET_KEY;
+    const priorFetch = globalThis.fetch;
+    let idempotencyKey = '';
+    try {
+      env.PAYMENT_PROVIDER = 'stripe';
+      env.STRIPE_SECRET_KEY = 'sk_test_adversarial_expiry';
+      globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        idempotencyKey = String(new Headers(init?.headers).get('idempotency-key') ?? '');
+        const signed = await webhook({ id: `evt_${randomUUID()}`, type: 'checkout.session.expired', data: { object: { id: checkoutSession } } });
+        expect(signed.statusCode).toBe(200);
+        throw new Error('synthetic transport loss after Stripe emitted the signed expiry');
+      });
+      const initiated = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`, headers: headers(t, t.ownerId), payload: { version: operation.version } });
+      expect(initiated.statusCode).toBe(200);
+      expect(initiated.json()).toMatchObject({ status: 'succeeded', providerOperationSucceeded: true, lastErrorCode: null });
+      expect(idempotencyKey).toBe(`carecommand-expire:${operation.id}`);
+      expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: payment.id } })).toMatchObject({ status: 'cancelled' });
+    } finally {
+      env.PAYMENT_PROVIDER = priorProvider;
+      env.STRIPE_SECRET_KEY = priorKey;
+      globalThis.fetch = priorFetch;
+    }
+  });
+
+  it('truthfully fails and idempotently retries a session expiration after transport failure', async () => {
+    const t = await tenant();
+    const checkoutSession = `cs_${randomUUID()}`;
+    const payment = await db.paymentRequest.create({ data: {
+      tenantId: t.id, branchId: t.branchId, amount: 35, currency: 'USD', status: 'cancelled_reconciliation_required', reason: 'Retryable session expiration', mode: 'live', providerReference: checkoutSession,
+    } });
+    const operation = await db.paymentOperationCase.create({ data: {
+      tenantId: t.id, branchId: t.branchId, paymentRequestId: payment.id, kind: 'provider_session_cancellation', status: 'requested', amount: 0, currency: 'USD', reason: 'Expire the provider checkout with a recoverable request.',
+      evidence: { providerReference: checkoutSession }, providerReference: checkoutSession, requestedByUserId: t.ownerId, paymentLedgerVersion: payment.ledgerVersion, providerTargetAmount: 0,
+    } });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorKey = env.STRIPE_SECRET_KEY;
+    const priorFetch = globalThis.fetch;
+    const idempotencyKeys: string[] = [];
+    let calls = 0;
+    try {
+      env.PAYMENT_PROVIDER = 'stripe';
+      env.STRIPE_SECRET_KEY = 'sk_test_adversarial_expiry_retry';
+      globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        calls += 1;
+        idempotencyKeys.push(String(new Headers(init?.headers).get('idempotency-key') ?? ''));
+        if (calls === 1) throw new Error('synthetic transport failure before provider acknowledgement');
+        return new Response(JSON.stringify({ id: checkoutSession, status: 'expired' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      });
+      const failed = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`, headers: headers(t, t.ownerId), payload: { version: operation.version } });
+      expect(failed.statusCode).toBe(503);
+      expect(failed.json()).toMatchObject({ status: 'provider_failed', providerOperationSucceeded: false, retryable: true, lastErrorCode: 'PROVIDER_OPERATION_FAILED' });
+
+      const retried = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`, headers: headers(t, t.ownerId), payload: { version: failed.json().version } });
+      expect(retried.statusCode).toBe(200);
+      expect(retried.json()).toMatchObject({ status: 'succeeded', providerOperationSucceeded: true, lastErrorCode: null });
+      expect(idempotencyKeys).toEqual([`carecommand-expire:${operation.id}`, `carecommand-expire:${operation.id}`]);
+      expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: payment.id } })).toMatchObject({ status: 'cancelled' });
+    } finally {
+      env.PAYMENT_PROVIDER = priorProvider;
+      env.STRIPE_SECRET_KEY = priorKey;
+      globalThis.fetch = priorFetch;
+    }
+  });
+
+  it('keeps a refund webhook terminal when it wins the provider-dispatch acknowledgement race', async () => {
+    const t = await tenant();
+    const charge = `ch_${randomUUID()}`;
+    const payment = await db.paymentRequest.create({ data: {
+      tenantId: t.id, branchId: t.branchId, amount: 55, currency: 'USD', status: 'collected', reason: 'Fast refund webhook', mode: 'live', providerReference: charge,
+    } });
+    await db.paymentTransaction.create({ data: { tenantId: t.id, branchId: t.branchId, paymentRequestId: payment.id, amount: 55, currency: 'USD', status: 'succeeded', mode: 'live', providerReference: charge } });
+    const operation = await db.paymentOperationCase.create({ data: {
+      tenantId: t.id, branchId: t.branchId, paymentRequestId: payment.id, kind: 'refund', status: 'approved', amount: 15, currency: 'USD', reason: 'Webhook acknowledgement race.',
+      evidence: { references: ['fast-webhook-review'] }, requestedByUserId: t.ownerId, approvedByUserId: t.reviewerId, approvedAt: new Date(), paymentLedgerVersion: payment.ledgerVersion, providerTargetAmount: 15,
+    } });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorKey = env.STRIPE_SECRET_KEY;
+    const priorFetch = globalThis.fetch;
+    try {
+      env.PAYMENT_PROVIDER = 'stripe';
+      env.STRIPE_SECRET_KEY = 'sk_test_adversarial_refund_race';
+      globalThis.fetch = vi.fn(async () => {
+        const signed = await webhook({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: charge, amount_refunded: 1500, currency: 'usd' } } });
+        expect(signed.statusCode).toBe(200);
+        return new Response(JSON.stringify({ id: `re_${randomUUID()}`, status: 'pending' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      });
+      const initiated = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`, headers: headers(t, t.reviewerId), payload: { version: operation.version } });
+      expect(initiated.statusCode).toBe(200);
+      expect(initiated.json()).toMatchObject({ status: 'succeeded', providerOperationSucceeded: true, lastErrorCode: null });
+      const final = await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } });
+      expect(final.status).toBe('succeeded');
+      expect(Number(final.providerAppliedAmount)).toBe(15);
+      expect(final.completedAt).not.toBeNull();
+    } finally {
+      env.PAYMENT_PROVIDER = priorProvider;
+      env.STRIPE_SECRET_KEY = priorKey;
+      globalThis.fetch = priorFetch;
+    }
   });
 });

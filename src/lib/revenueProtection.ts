@@ -84,6 +84,10 @@ export interface PaymentReconciliationCase {
   providerReferencePresent: boolean;
   localCheckoutActive: boolean;
   canReview: boolean;
+  canApprove: boolean;
+  canReject: boolean;
+  approvalBlockReason?: string | null;
+  rejectionBlockReason?: string | null;
   reviewBlockReason?: string | null;
 }
 

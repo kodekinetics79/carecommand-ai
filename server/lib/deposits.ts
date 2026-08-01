@@ -299,21 +299,20 @@ export async function cancelAppointmentWithFinancialFence(
           data: { status: 'cancelled_reconciliation_required', paymentUrl: null, publicToken: null, linkExpiresAt: new Date(), ledgerVersion: { increment: 1 } },
         });
         const existingOperation = await tx.paymentOperationCase.findFirst({ where: {
-          tenantId, paymentRequestId: payment.id, kind: 'provider_session_cancellation', status: { in: ['provider_dispatching', 'provider_pending', 'provider_failed'] },
+          tenantId, paymentRequestId: payment.id, kind: 'provider_session_cancellation', status: { in: ['requested', 'provider_dispatching', 'provider_pending', 'provider_failed'] },
         } });
         if (!existingOperation) await tx.paymentOperationCase.create({ data: {
           tenantId,
           branchId: payment.branchId,
           paymentRequestId: payment.id,
           kind: 'provider_session_cancellation',
-          status: 'provider_pending',
+          status: 'requested',
           amount: 0,
           currency: payment.currency,
           reason: 'Appointment cancelled; external checkout session expiration is not yet provider-confirmed.',
           evidence: { appointmentId, providerReference: payment.providerReference, source: options.source },
           providerReference: payment.providerReference,
-          initiatedAt: new Date(),
-          fanoutStatus: 'pending',
+          fanoutStatus: 'not_required',
           requestedByUserId: options.actorUserId ?? undefined,
           paymentLedgerVersion: next.ledgerVersion,
           providerTargetAmount: 0,
