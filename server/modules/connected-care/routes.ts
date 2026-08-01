@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
-import type { PatientDeviceEnrollment } from '../../generated/prisma/client';
+import { Prisma, type PatientDeviceEnrollment } from '../../generated/prisma/client';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { db } from '../../lib/db';
@@ -45,6 +45,31 @@ const clinicalRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER', 'PROVIDER');
 const tenantAdminRoles = requireRoles('OWNER', 'ADMIN');
 const providerRole = requireRoles('PROVIDER');
 const deviceKey = z.enum(DEVICE_KEYS as [string, ...string[]]);
+const ENROLLMENT_EXTERNAL_REF_CONFLICT = 'Provider patient reference is unavailable for activation; update the provider mapping and retry';
+
+function isEnrollmentUniqueConflict(error: unknown) {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+}
+
+async function lockEnrollmentExternalRef(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  providerKey: string,
+  externalRef: string,
+  currentEnrollmentId?: string,
+) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`device-enrollment:${tenantId}:${providerKey}:${externalRef}`})::bigint)`;
+  return tx.patientDeviceEnrollment.findFirst({
+    where: {
+      tenantId,
+      providerKey,
+      externalRef,
+      status: { not: 'ended' },
+      ...(currentEnrollmentId ? { id: { not: currentEnrollmentId } } : {}),
+    },
+    select: { id: true },
+  });
+}
 
 async function assertPatientEnrollmentAccess(request: FastifyRequest, patientId: string, requireActiveRpm = false) {
   const tenantId = request.auth.tenantId;
@@ -154,36 +179,48 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     }
     const referenceTime = new Date();
     const period = rpmPeriodBounds(referenceTime);
-    const row = await db.$transaction(async tx => {
-      await lockRpmEvidence(tx, tenantId, input.patientId, period.start, patient.branchId);
-      if (externalRef) {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`device-enrollment:${tenantId}:${input.providerKey}:${externalRef}`})::bigint)`;
-        const collision = await tx.patientDeviceEnrollment.findFirst({ where: { tenantId, providerKey: input.providerKey, externalRef, patientId: { not: input.patientId }, status: { not: 'ended' } }, select: { id: true } });
-        if (collision) throw app.httpErrors.conflict('Provider patient reference is already assigned to another active enrollment');
-      }
-      const enrollment = await tx.patientDeviceEnrollment.upsert({
-        where: { tenantId_patientId_providerKey: { tenantId, patientId: input.patientId, providerKey: input.providerKey } },
-        create: { tenantId, patientId: input.patientId, branchId: patient.branchId, providerKey: input.providerKey, programType: input.programType, externalRef, deviceId: input.deviceId, status: 'active', enrolledAt: referenceTime },
-        update: { branchId: patient.branchId, status: 'active', programType: input.programType, externalRef: externalRef ?? undefined, deviceId: input.deviceId ?? undefined, endedAt: null },
-        select: { id: true, status: true },
+    let row;
+    try {
+      row = await db.$transaction(async tx => {
+        await lockRpmEvidence(tx, tenantId, input.patientId, period.start, patient.branchId);
+        const current = await tx.patientDeviceEnrollment.findUnique({
+          where: { tenantId_patientId_providerKey: { tenantId, patientId: input.patientId, providerKey: input.providerKey } },
+          select: { id: true, externalRef: true },
+        });
+        // Omitting externalRef preserves an existing mapping, so that retained
+        // canonical identity must be locked and checked before reactivation too.
+        const effectiveExternalRef = externalRef ?? current?.externalRef ?? undefined;
+        if (effectiveExternalRef) {
+          const collision = await lockEnrollmentExternalRef(tx, tenantId, input.providerKey, effectiveExternalRef, current?.id);
+          if (collision) throw app.httpErrors.conflict(ENROLLMENT_EXTERNAL_REF_CONFLICT);
+        }
+        const enrollment = await tx.patientDeviceEnrollment.upsert({
+          where: { tenantId_patientId_providerKey: { tenantId, patientId: input.patientId, providerKey: input.providerKey } },
+          create: { tenantId, patientId: input.patientId, branchId: patient.branchId, providerKey: input.providerKey, programType: input.programType, externalRef: effectiveExternalRef, deviceId: input.deviceId, status: 'active', enrolledAt: referenceTime },
+          update: { branchId: patient.branchId, status: 'active', programType: input.programType, externalRef: effectiveExternalRef, deviceId: input.deviceId ?? undefined, endedAt: null },
+          select: { id: true, status: true },
+        });
+        await invalidateRpmProviderSignoff(tx, {
+          tenantId, patientId: input.patientId, period,
+          reason: 'enrollment_mutated', actorUserId: request.auth.userId,
+          requestId: request.id, ipAddress: request.ip,
+          userAgent: request.headers['user-agent'], mutationResourceId: enrollment.id,
+        });
+        await tx.auditEvent.create({
+          data: {
+            tenantId, actorUserId: request.auth.userId,
+            action: 'connectedcare.enrollment.created', resource: 'patientDeviceEnrollment',
+            resourceId: enrollment.id, requestId: request.id, ipAddress: request.ip,
+            userAgent: request.headers['user-agent'],
+            metadata: { providerKey: input.providerKey, programType: input.programType },
+          },
+        });
+        return enrollment;
       });
-      await invalidateRpmProviderSignoff(tx, {
-        tenantId, patientId: input.patientId, period,
-        reason: 'enrollment_mutated', actorUserId: request.auth.userId,
-        requestId: request.id, ipAddress: request.ip,
-        userAgent: request.headers['user-agent'], mutationResourceId: enrollment.id,
-      });
-      await tx.auditEvent.create({
-        data: {
-          tenantId, actorUserId: request.auth.userId,
-          action: 'connectedcare.enrollment.created', resource: 'patientDeviceEnrollment',
-          resourceId: enrollment.id, requestId: request.id, ipAddress: request.ip,
-          userAgent: request.headers['user-agent'],
-          metadata: { providerKey: input.providerKey, programType: input.programType },
-        },
-      });
-      return enrollment;
-    });
+    } catch (error) {
+      if (isEnrollmentUniqueConflict(error)) throw app.httpErrors.conflict(ENROLLMENT_EXTERNAL_REF_CONFLICT);
+      throw error;
+    }
     return reply.code(201).send(row);
   });
 
@@ -196,25 +233,40 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     assertBranchAccess(request, existing.branchId);
     const referenceTime = new Date();
     const period = rpmPeriodBounds(referenceTime);
-    const row = await db.$transaction(async tx => {
-      await lockRpmEvidence(tx, request.auth.tenantId, existing.patientId, period.start, existing.branchId);
-      const updated = await tx.patientDeviceEnrollment.update({ where: { id }, data: { status, endedAt: status === 'ended' ? referenceTime : null }, select: { id: true, status: true } });
-      await invalidateRpmProviderSignoff(tx, {
-        tenantId: request.auth.tenantId, patientId: existing.patientId,
-        period, reason: 'enrollment_mutated',
-        actorUserId: request.auth.userId, requestId: request.id,
-        ipAddress: request.ip, userAgent: request.headers['user-agent'], mutationResourceId: id,
+    let row;
+    try {
+      row = await db.$transaction(async tx => {
+        await lockRpmEvidence(tx, request.auth.tenantId, existing.patientId, period.start, existing.branchId);
+        const current = await tx.patientDeviceEnrollment.findFirst({
+          where: { id, tenantId: request.auth.tenantId },
+          select: { id: true, patientId: true, providerKey: true, externalRef: true },
+        });
+        if (!current) throw app.httpErrors.notFound('Enrollment not found');
+        if (status === 'active' && current.externalRef) {
+          const collision = await lockEnrollmentExternalRef(tx, request.auth.tenantId, current.providerKey, current.externalRef, current.id);
+          if (collision) throw app.httpErrors.conflict(ENROLLMENT_EXTERNAL_REF_CONFLICT);
+        }
+        const updated = await tx.patientDeviceEnrollment.update({ where: { id }, data: { status, endedAt: status === 'ended' ? referenceTime : null }, select: { id: true, status: true } });
+        await invalidateRpmProviderSignoff(tx, {
+          tenantId: request.auth.tenantId, patientId: current.patientId,
+          period, reason: 'enrollment_mutated',
+          actorUserId: request.auth.userId, requestId: request.id,
+          ipAddress: request.ip, userAgent: request.headers['user-agent'], mutationResourceId: id,
+        });
+        await tx.auditEvent.create({
+          data: {
+            tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+            action: 'connectedcare.enrollment.updated', resource: 'patientDeviceEnrollment',
+            resourceId: id, requestId: request.id, ipAddress: request.ip,
+            userAgent: request.headers['user-agent'], metadata: { status },
+          },
+        });
+        return updated;
       });
-      await tx.auditEvent.create({
-        data: {
-          tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
-          action: 'connectedcare.enrollment.updated', resource: 'patientDeviceEnrollment',
-          resourceId: id, requestId: request.id, ipAddress: request.ip,
-          userAgent: request.headers['user-agent'], metadata: { status },
-        },
-      });
-      return updated;
-    });
+    } catch (error) {
+      if (isEnrollmentUniqueConflict(error)) throw app.httpErrors.conflict(ENROLLMENT_EXTERNAL_REF_CONFLICT);
+      throw error;
+    }
     return row;
   });
 

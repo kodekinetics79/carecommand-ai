@@ -578,6 +578,116 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(await db.patientDeviceEnrollment.count({ where: { tenantId: t.id, patientId: otherPatient.id } })).toBe(0);
   });
 
+  it('rejects reactivation when a retained or equivalent canonical provider reference has been reassigned, without partial writes', async () => {
+    const t = await makeTenant('enterprise');
+    const admin = auth(tok(t.id, t.adminUserId));
+    const originalNfd = `Reactivation-Cafe\u0301-${randomUUID()}`;
+    const canonicalNfc = originalNfd.normalize('NFC');
+    const reassignedPatient = await db.patient.create({
+      data: { tenantId: t.id, branchId: t.branchId, firstName: 'Reassigned', lastName: 'Patient', tags: [] },
+      select: { id: true },
+    });
+    const endedAt = new Date('2026-07-01T12:00:00.000Z');
+    const ended = await db.patientDeviceEnrollment.create({
+      data: {
+        tenantId: t.id, patientId: t.patientId, branchId: t.branchId,
+        providerKey: 'withings', programType: 'rpm', status: 'ended',
+        externalRef: canonicalNfc, endedAt,
+      },
+    });
+    const active = await db.patientDeviceEnrollment.create({
+      data: {
+        tenantId: t.id, patientId: reassignedPatient.id, branchId: t.branchId,
+        providerKey: 'withings', programType: 'rpm', status: 'active',
+        externalRef: canonicalNfc,
+      },
+    });
+    const auditCountBefore = await db.auditEvent.count({
+      where: { tenantId: t.id, resource: 'patientDeviceEnrollment', resourceId: ended.id },
+    });
+
+    const omitted = await app.inject({
+      method: 'POST', url: '/v1/connected-care/enrollments', headers: admin,
+      payload: { patientId: t.patientId, providerKey: 'withings' },
+    });
+    const equivalent = await app.inject({
+      method: 'POST', url: '/v1/connected-care/enrollments', headers: admin,
+      payload: { patientId: t.patientId, providerKey: 'withings', externalRef: originalNfd },
+    });
+    const patched = await app.inject({
+      method: 'PATCH', url: `/v1/connected-care/enrollments/${ended.id}`, headers: admin,
+      payload: { status: 'active' },
+    });
+
+    for (const response of [omitted, equivalent, patched]) {
+      expect(response.statusCode).toBe(409);
+      expect(response.json().message).toMatch(/provider mapping/i);
+      expect(response.body).not.toContain(originalNfd);
+      expect(response.body).not.toContain(canonicalNfc);
+    }
+    expect(await db.patientDeviceEnrollment.findUniqueOrThrow({ where: { id: ended.id } })).toMatchObject({
+      status: 'ended', externalRef: canonicalNfc, endedAt,
+    });
+    expect(await db.patientDeviceEnrollment.findUniqueOrThrow({ where: { id: active.id } })).toMatchObject({
+      status: 'active', externalRef: canonicalNfc, endedAt: null,
+    });
+    expect(await db.auditEvent.count({
+      where: { tenantId: t.id, resource: 'patientDeviceEnrollment', resourceId: ended.id },
+    })).toBe(auditCountBefore);
+
+    expect((await app.inject({
+      method: 'PATCH', url: `/v1/connected-care/enrollments/${active.id}`, headers: admin,
+      payload: { status: 'ended' },
+    })).statusCode).toBe(200);
+    expect((await app.inject({
+      method: 'PATCH', url: `/v1/connected-care/enrollments/${ended.id}`, headers: admin,
+      payload: { status: 'active' },
+    })).statusCode).toBe(200);
+    expect(await db.patientDeviceEnrollment.findUniqueOrThrow({ where: { id: ended.id } })).toMatchObject({
+      status: 'active', externalRef: canonicalNfc, endedAt: null,
+    });
+  });
+
+  it('serializes concurrent canonical-reference reactivations so exactly one wins and the loser remains ended', async () => {
+    const t = await makeTenant('enterprise');
+    const admin = auth(tok(t.id, t.adminUserId));
+    const canonicalRef = `concurrent-reactivation-${randomUUID()}`;
+    const secondPatient = await db.patient.create({
+      data: { tenantId: t.id, branchId: t.branchId, firstName: 'Concurrent', lastName: 'Patient', tags: [] },
+      select: { id: true },
+    });
+    const endedAt = new Date('2026-07-02T12:00:00.000Z');
+    const enrollments = await Promise.all([t.patientId, secondPatient.id].map(patientId => db.patientDeviceEnrollment.create({
+      data: {
+        tenantId: t.id, patientId, branchId: t.branchId,
+        providerKey: 'withings', programType: 'rpm', status: 'ended',
+        externalRef: canonicalRef, endedAt,
+      },
+      select: { id: true },
+    })));
+
+    const responses = await Promise.all(enrollments.map(enrollment => app.inject({
+      method: 'PATCH', url: `/v1/connected-care/enrollments/${enrollment.id}`, headers: admin,
+      payload: { status: 'active' },
+    })));
+    expect(responses.map(response => response.statusCode).sort()).toEqual([200, 409]);
+    expect(responses.find(response => response.statusCode === 409)?.json().message).toMatch(/provider mapping/i);
+
+    const rows = await db.patientDeviceEnrollment.findMany({
+      where: { id: { in: enrollments.map(enrollment => enrollment.id) } },
+      orderBy: { id: 'asc' },
+    });
+    expect(rows.filter(row => row.status === 'active')).toHaveLength(1);
+    expect(rows.filter(row => row.status === 'ended')).toHaveLength(1);
+    expect(rows.find(row => row.status === 'ended')).toMatchObject({ endedAt });
+    expect(await db.auditEvent.count({
+      where: {
+        tenantId: t.id, action: 'connectedcare.enrollment.updated',
+        resource: 'patientDeviceEnrollment', resourceId: { in: enrollments.map(enrollment => enrollment.id) },
+      },
+    })).toBe(1);
+  });
+
   it('deterministically rejects timestamp-less retries and idempotently replays the same valid timestamp', async () => {
     const t = await makeTenant('enterprise');
     const secret = `whsec-${randomUUID()}`;
