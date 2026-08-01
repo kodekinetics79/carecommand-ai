@@ -496,7 +496,7 @@ describe('synthetic backend receptionist control rehearsal', () => {
     });
     expect(await db.staffTask.findUniqueOrThrow({ where: { id: handoffTaskId } })).toMatchObject({
       tenantId: fixture.tenantId,
-      metadata: expect.objectContaining({ workflow: 'human_handoff' }),
+      metadata: expect.objectContaining({ workflow: 'receptionist_safety', kind: 'human_handoff' }),
     });
     safetyControls.add('EMERGENCY_AND_HUMAN_ESCALATION');
 
