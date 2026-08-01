@@ -385,14 +385,13 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     // STRICT ownership: must belong to this patient AND tenant, or 404.
     const appt = await db.appointment.findFirst({ where: { id, tenantId, patientId, deletedAt: null } });
     if (!appt) return reply.code(404).send({ error: 'not_found' });
-    if (appt.status === 'CANCELED') return { id, status: 'CANCELED', deduped: true }; // idempotent
-    if (!PATIENT_MUTABLE_STATUSES.includes(appt.status as (typeof PATIENT_MUTABLE_STATUSES)[number])) {
+    if (appt.status !== 'CANCELED' && !PATIENT_MUTABLE_STATUSES.includes(appt.status as (typeof PATIENT_MUTABLE_STATUSES)[number])) {
       return reply.code(409).send({ error: 'not_cancellable', message: 'This appointment can no longer be changed online. Please contact the clinic.' });
     }
 
     // Min-notice window: a patient may not self-cancel inside the clinic's notice window.
     const policy = await getSchedulingPolicy(tenantId);
-    if (policy.minNoticeHours > 0 && Date.now() > appt.startsAt.getTime() - policy.minNoticeHours * 3600_000) {
+    if (appt.status !== 'CANCELED' && policy.minNoticeHours > 0 && Date.now() > appt.startsAt.getTime() - policy.minNoticeHours * 3600_000) {
       return reply.code(422).send({ error: 'too_late_to_cancel', message: `Cancellations require at least ${policy.minNoticeHours} hours notice. Please contact the clinic to cancel.` });
     }
 
@@ -403,7 +402,15 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         const currentPolicy = await getLockedSchedulingPolicy(tenantId, tx);
         const current = await tx.appointment.findFirst({ where: { id, tenantId, patientId, deletedAt: null }, select: { status: true, startsAt: true } });
         if (!current) return { changed: true } as const;
-        if (current.status === 'CANCELED') return { deduped: true, needsManualRefund: false } as const;
+        if (current.status === 'CANCELED') {
+          const cancellation = await handleAppointmentCancellationDepositTx(tx, tenantId, id, null, request.id);
+          if (cancellation.revokedPaymentAuthorities > 0) {
+            await portalAudit(tenantId, 'portal.appointment.cancellation_reconciled', id, request, {
+              revokedPaymentAuthorities: cancellation.revokedPaymentAuthorities,
+            }, { critical: true, tx });
+          }
+          return { deduped: true, needsManualRefund: cancellation.needsManualRefund } as const;
+        }
         if (!PATIENT_MUTABLE_STATUSES.includes(current.status as (typeof PATIENT_MUTABLE_STATUSES)[number])) return { changed: true } as const;
         if (currentPolicy.minNoticeHours > 0 && Date.now() > current.startsAt.getTime() - currentPolicy.minNoticeHours * 3600_000) return { tooLate: true } as const;
         const changed = await tx.appointment.updateMany({
@@ -424,8 +431,8 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     if ('inactive' in deposit) return reply.code(401).send({ error: 'portal_unauthorized' });
     if ('tooLate' in deposit) return reply.code(422).send({ error: 'too_late_to_cancel', message: `Cancellations require at least ${policy.minNoticeHours} hours notice. Please contact the clinic to cancel.` });
     if ('changed' in deposit) return reply.code(409).send({ error: 'not_cancellable', message: 'This appointment changed while you were viewing it. Refresh and contact the clinic if needed.' });
-    if ('deduped' in deposit) return { id, status: 'CANCELED', deduped: true };
     await processAppointmentPaymentAuthorityIntents(tenantId, id);
+    if ('deduped' in deposit) return { id, status: 'CANCELED', deduped: true, deposit: { needsManualRefund: deposit.needsManualRefund } };
     return { id, status: 'CANCELED', deposit: { needsManualRefund: deposit.needsManualRefund } };
   });
 
@@ -858,21 +865,35 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   // ===== Payments & estimates (never settle from portal) =================
   app.get('/payments', async request => {
     const { tenantId, patientId } = request.portal!;
-    const rows = await db.paymentRequest.findMany({ where: { tenantId, patientId }, orderBy: { createdAt: 'desc' }, take: 30, select: { id: true, amount: true, currency: true, status: true, reason: true, paymentUrl: true, publicToken: true, linkExpiresAt: true, dueAt: true } });
+    const rows = await db.paymentRequest.findMany({
+      where: { tenantId, patientId },
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+      select: {
+        id: true, amount: true, currency: true, status: true, reason: true,
+        paymentUrl: true, linkExpiresAt: true, dueAt: true,
+        appointment: { select: { status: true, deletedAt: true } },
+        paymentAuthorityIntents: { where: { operation: 'deactivate' }, select: { id: true }, take: 1 },
+      },
+    });
     const now = new Date();
     return rows.map(p => {
       const live = !p.linkExpiresAt || p.linkExpiresAt > now;
       const settled = p.status === 'collected' || p.status === 'paid';
+      const authorityRevoked = p.status === 'cancelled'
+        || p.appointment?.status === 'CANCELED'
+        || Boolean(p.appointment?.deletedAt)
+        || p.paymentAuthorityIntents.length > 0;
       // The REAL, provider-hosted checkout page (absolute Stripe/mock URL the
       // provider returned). We never fabricate a link: when none exists (mock/
       // unconfigured or expired), payLink is null and the UI shows an honest
       // "not available — contact clinic" state instead of a dead 404.
-      const payLink = !settled && live ? safePaymentUrl(p.paymentUrl) : null;
+      const payLink = p.status === 'link_sent' && live && !authorityRevoked ? safePaymentUrl(p.paymentUrl) : null;
       return {
         id: p.id, amount: n(p.amount), currency: p.currency, status: p.status, reason: p.reason,
         payLink,
         // True when a balance is owed but no usable link exists yet (honest CTA).
-        payLinkUnavailable: !settled && !payLink,
+        payLinkUnavailable: !settled && !authorityRevoked && !payLink,
         dueAt: p.dueAt?.toISOString() ?? null,
       };
     });

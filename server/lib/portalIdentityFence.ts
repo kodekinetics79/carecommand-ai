@@ -7,6 +7,7 @@ export type LockedPortalAccount = {
   email: string | null;
   phone: string | null;
   status: string;
+  lockedUntil: Date | null;
 };
 
 export type PortalIdentityFencePurpose =
@@ -14,6 +15,7 @@ export type PortalIdentityFencePurpose =
   | 'request_link_issuance'
   | 'delivery_preflight'
   | 'request_link_promotion'
+  | 'token_verification'
   | 'signup_issuance'
   | 'staff_approval_issuance';
 type PortalIdentityFenceTestHook = (input: {
@@ -143,7 +145,7 @@ export async function lockActivePortalAccountById(
   purpose: 'profile_reconciliation',
 ): Promise<LockedPortalAccount | null> {
   const rows = await tx.$queryRaw<LockedPortalAccount[]>`
-    SELECT id, "tenantId", "patientId", email, phone, status
+    SELECT id, "tenantId", "patientId", email, phone, status, "lockedUntil"
     FROM "PatientPortalAccount"
     WHERE id = ${input.accountId}::uuid AND "tenantId" = ${input.tenantId}::uuid
       AND "patientId" = ${input.patientId}::uuid AND status = 'active'
@@ -161,7 +163,7 @@ export async function lockPortalAccountForRequestLink(
   await lockPortalContactFence(tx, { tenantId: input.tenantId, emails: [input.email], phones: [input.phone] });
   const canonical = contactPredicates(input);
   const rows = await tx.$queryRaw<LockedPortalAccount[]>`
-    SELECT id, "tenantId", "patientId", email, phone, status
+    SELECT id, "tenantId", "patientId", email, phone, status, "lockedUntil"
     FROM "PatientPortalAccount"
     WHERE "tenantId" = ${input.tenantId}::uuid
       AND status IN ('invited', 'active')
@@ -179,13 +181,13 @@ export async function lockPortalAccountForRequestLink(
 /** Promotion revalidates the same account/contact after provider delivery. */
 export async function lockPortalAccountForRequestLinkPromotion(
   tx: Prisma.TransactionClient,
-  input: { tenantId: string; patientId: string; accountId: string; email?: string; phone?: string },
-  purpose: 'delivery_preflight' | 'request_link_promotion' = 'request_link_promotion',
+  input: { tenantId: string; patientId: string; accountId: string; email?: string | null; phone?: string | null },
+  purpose: 'delivery_preflight' | 'request_link_promotion' | 'token_verification' = 'request_link_promotion',
 ): Promise<LockedPortalAccount | null> {
   await lockPortalContactFence(tx, { tenantId: input.tenantId, emails: [input.email], phones: [input.phone] });
-  const canonical = contactPredicates(input);
+  const canonical = contactPredicates({ email: input.email ?? undefined, phone: input.phone ?? undefined });
   const rows = await tx.$queryRaw<LockedPortalAccount[]>`
-    SELECT id, "tenantId", "patientId", email, phone, status
+    SELECT id, "tenantId", "patientId", email, phone, status, "lockedUntil"
     FROM "PatientPortalAccount"
     WHERE id = ${input.accountId}::uuid AND "tenantId" = ${input.tenantId}::uuid
       AND "patientId" = ${input.patientId}::uuid AND status IN ('invited', 'active')

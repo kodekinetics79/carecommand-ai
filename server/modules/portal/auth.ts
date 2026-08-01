@@ -313,11 +313,45 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       const currentToken = await tx.patientPortalToken.findFirst({ where: { id: row.id, tenantId: row.tenantId, accountId: row.accountId, tokenHash, type: 'magic_login' } });
       if (!currentToken || currentToken.usedAt) return { error: 'token_used' as const };
       if (currentToken.expiresAt <= now) return { error: 'token_expired' as const };
-      const account = await tx.patientPortalAccount.findFirst({ where: { id: row.accountId, tenantId: row.tenantId } });
-      if (!account || !['invited', 'active'].includes(account.status)) return { error: 'account_disabled' as const };
+      const observedAccount = await tx.patientPortalAccount.findFirst({ where: { id: row.accountId, tenantId: row.tenantId } });
+      if (!observedAccount || !['invited', 'active'].includes(observedAccount.status)) return { error: 'account_disabled' as const };
+
+      // A magic link is authority for the destination that received it, not a
+      // permanent binding to whichever patient owned that destination when it
+      // was issued. Fence the canonical contacts, lock/re-read the account,
+      // and prove that every destination still resolves to this one patient.
+      // This closes the issuance-to-redemption identity race atomically.
+      await lockPortalContactFence(tx, { tenantId: row.tenantId, emails: [observedAccount.email], phones: [observedAccount.phone] });
+      const account = await lockPortalAccountForRequestLinkPromotion(tx, {
+        tenantId: row.tenantId,
+        patientId: observedAccount.patientId,
+        accountId: observedAccount.id,
+        email: observedAccount.email,
+        phone: observedAccount.phone,
+      }, 'token_verification');
+      const identity = account ? await resolveExclusivePortalIdentity(tx, {
+        tenantId: account.tenantId,
+        email: account.email,
+        phone: account.phone,
+      }) : null;
+      const activePatientLock = account && identity?.patientId === account.patientId
+        ? await lockActivePatient(tx, { tenantId: account.tenantId, patientId: account.patientId })
+        : null;
+      if (!account || !identity || identity.patientId !== account.patientId || !activePatientLock) {
+        await tx.patientPortalToken.updateMany({
+          where: { tenantId: row.tenantId, accountId: row.accountId, type: { in: ['magic_login', PENDING_MAGIC_LOGIN] }, usedAt: null },
+          data: { usedAt: now },
+        });
+        await portalAudit(row.tenantId, 'portal.login.identity_changed', row.accountId, request, {
+          tokenInvalidated: true,
+        }, { critical: true, tx });
+        return { error: 'invalid_token' as const };
+      }
       if (account.lockedUntil && account.lockedUntil > now) return { error: 'account_locked' as const };
-      const activePatient = await tx.patient.findFirst({ where: { id: account.patientId, tenantId: account.tenantId, deletedAt: null }, select: { id: true, firstName: true } });
-      if (!activePatient) return { error: 'account_disabled' as const };
+      const activePatient = await tx.patient.findFirstOrThrow({
+        where: { id: account.patientId, tenantId: account.tenantId, deletedAt: null },
+        select: { firstName: true },
+      });
 
       const consumed = await tx.patientPortalToken.updateMany({
         where: { id: currentToken.id, tenantId: currentToken.tenantId, accountId: currentToken.accountId, tokenHash, type: 'magic_login', usedAt: null, expiresAt: { gt: now } },
@@ -339,6 +373,7 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       if (outcome.error === 'account_disabled') return reply.code(403).send({ error: 'account_disabled', message: 'This account is disabled.' });
       if (outcome.error === 'account_locked') return reply.code(423).send({ error: 'account_locked', message: 'Account temporarily locked. Try again later.' });
       if (outcome.error === 'token_expired') return reply.code(401).send({ error: 'token_expired', message: 'This link has expired. Request a new one.' });
+      if (outcome.error === 'invalid_token') return reply.code(401).send({ error: 'invalid_token', message: 'This sign-in link is invalid.' });
       return reply.code(401).send({ error: 'token_used', message: 'This link has already been used.' });
     }
 

@@ -1,6 +1,12 @@
 import type { Prisma } from '../generated/prisma/client';
 import { env } from '../config/env';
+import { resolveActiveJobTenantIds } from './jobTenantResolver';
+import { captureException } from './observability';
 import { runWithJobTenantContext } from './tenantContext';
+
+const PROCESSING_LEASE_MS = 5 * 60_000;
+const RETRY_DELAY_MS = 60_000;
+const MAX_ATTEMPTS = 10;
 
 type RevocationInput = {
   tenantId: string;
@@ -29,6 +35,12 @@ export async function revokeAppointmentPaymentAuthorityTx(
       tenantId: input.tenantId,
       appointmentId: input.appointmentId,
       status: { notIn: ['collected', 'paid', 'refunded'] },
+      OR: [
+        { status: { not: 'cancelled' } },
+        { paymentUrl: { not: null } },
+        { publicToken: { not: null } },
+        { paymentAuthorityIntents: { none: { operation: 'deactivate' } } },
+      ],
     },
     include: { paymentProviderConnection: { select: { providerKey: true } } },
   });
@@ -40,6 +52,12 @@ export async function revokeAppointmentPaymentAuthorityTx(
         id: payment.id,
         tenantId: input.tenantId,
         status: { notIn: ['collected', 'paid', 'refunded'] },
+        OR: [
+          { status: { not: 'cancelled' } },
+          { paymentUrl: { not: null } },
+          { publicToken: { not: null } },
+          { paymentAuthorityIntents: { none: { operation: 'deactivate' } } },
+        ],
       },
       data: { status: 'cancelled', paymentUrl: null, publicToken: null, linkExpiresAt: new Date() },
     });
@@ -52,6 +70,10 @@ export async function revokeAppointmentPaymentAuthorityTx(
         status: { notIn: ['collected', 'cancelled', 'waived', 'refunded'] },
       },
       data: { paymentRequestId: null, status: 'required' },
+    });
+    await tx.depositRequirement.updateMany({
+      where: { tenantId: input.tenantId, paymentRequestId: payment.id, status: 'cancelled' },
+      data: { paymentRequestId: null },
     });
     const provider = providerFor(payment);
     const localOnly = provider === 'mock' || !payment.providerReference;
@@ -127,43 +149,150 @@ async function stripeDeactivate(reference: string): Promise<void> {
   }
 }
 
-/** Best-effort outbox drain after the local transaction commits. */
-export async function processAppointmentPaymentAuthorityIntents(tenantId: string, appointmentId: string): Promise<void> {
-  try {
-    const intents = await runWithJobTenantContext(tenantId, tx => tx.paymentAuthorityIntent.findMany({
-      where: { tenantId, appointmentId, operation: 'deactivate', status: { in: ['pending', 'failed'] }, attemptCount: { lt: 10 } },
-      orderBy: { requestedAt: 'asc' },
-    }), 'worker:payment-authority');
-    for (const intent of intents) {
-      const claimed = await runWithJobTenantContext(tenantId, tx => tx.paymentAuthorityIntent.updateMany({
-        where: { id: intent.id, tenantId, status: { in: ['pending', 'failed'] }, attemptCount: intent.attemptCount },
-        data: { status: 'processing', attemptCount: { increment: 1 }, lastAttemptAt: new Date(), lastErrorCode: null },
-      }), 'worker:payment-authority');
-      if (claimed.count !== 1) continue;
-      try {
-        if (!intent.providerReference || intent.provider === 'mock') {
-          // Local authority was already revoked atomically.
-        } else if (intent.provider === 'stripe') {
-          await stripeDeactivate(intent.providerReference);
-        } else {
-          throw new Error('provider_deactivation_not_supported');
+export type PaymentAuthorityDrainSummary = {
+  inspected: number;
+  claimed: number;
+  completed: number;
+  failed: number;
+  recoveredLeases: number;
+  tenantErrors: number;
+};
+
+function emptySummary(): PaymentAuthorityDrainSummary {
+  return { inspected: 0, claimed: 0, completed: 0, failed: 0, recoveredLeases: 0, tenantErrors: 0 };
+}
+
+async function drainTenantPaymentAuthorityIntents(
+  tenantId: string,
+  input: { appointmentId?: string; allowImmediateFailedRetry: boolean; now: Date },
+): Promise<PaymentAuthorityDrainSummary> {
+  const summary = emptySummary();
+  const retryBefore = new Date(input.now.getTime() - RETRY_DELAY_MS);
+  const leaseExpiredBefore = new Date(input.now.getTime() - PROCESSING_LEASE_MS);
+  const intents = await runWithJobTenantContext(tenantId, tx => tx.paymentAuthorityIntent.findMany({
+    where: {
+      tenantId,
+      ...(input.appointmentId ? { appointmentId: input.appointmentId } : {}),
+      operation: 'deactivate',
+      OR: [
+        { status: 'pending', attemptCount: { lt: MAX_ATTEMPTS } },
+        { status: 'failed', attemptCount: { lt: MAX_ATTEMPTS }, ...(input.allowImmediateFailedRetry ? {} : { OR: [{ lastAttemptAt: null }, { lastAttemptAt: { lte: retryBefore } }] }) },
+        { status: 'processing', OR: [{ lastAttemptAt: null }, { lastAttemptAt: { lte: leaseExpiredBefore } }] },
+      ],
+    },
+    orderBy: { requestedAt: 'asc' },
+  }), 'worker:payment-authority');
+  summary.inspected = intents.length;
+
+  for (const intent of intents) {
+    const recoveredLease = intent.status === 'processing';
+    if (recoveredLease && intent.attemptCount >= MAX_ATTEMPTS) {
+      const exhausted = await runWithJobTenantContext(tenantId, async tx => {
+        const result = await tx.paymentAuthorityIntent.updateMany({
+          where: { id: intent.id, tenantId, status: 'processing', attemptCount: intent.attemptCount },
+          data: { status: 'failed', lastErrorCode: 'processing_lease_exhausted' },
+        });
+        if (result.count === 1) {
+          await tx.auditEvent.create({ data: {
+            tenantId,
+            action: 'payment.authority.processing_lease_exhausted',
+            resource: 'paymentAuthorityIntent',
+            resourceId: intent.id,
+            metadata: { paymentRequestId: intent.paymentRequestId, attemptCount: intent.attemptCount },
+          } });
         }
-        await runWithJobTenantContext(tenantId, tx => tx.paymentAuthorityIntent.update({
-          where: { id: intent.id }, data: { status: 'completed', completedAt: new Date(), lastErrorCode: null },
-        }), 'worker:payment-authority');
-      } catch (error) {
-        const code = error instanceof Error && ['stripe_not_configured', 'stripe_deactivation_failed', 'stripe_deactivation_unconfirmed', 'provider_deactivation_not_supported'].includes(error.message)
-          ? error.message : 'provider_deactivation_unavailable';
-        await runWithJobTenantContext(tenantId, tx => tx.paymentAuthorityIntent.update({
-          where: { id: intent.id }, data: { status: 'failed', lastErrorCode: code },
-        }), 'worker:payment-authority');
-      }
+        return result;
+      }, 'worker:payment-authority');
+      if (exhausted.count === 1) summary.failed += 1;
+      continue;
     }
-  } catch {
+    const claimed = await runWithJobTenantContext(tenantId, async tx => {
+      const result = await tx.paymentAuthorityIntent.updateMany({
+        where: { id: intent.id, tenantId, status: intent.status, attemptCount: intent.attemptCount },
+        data: { status: 'processing', attemptCount: { increment: 1 }, lastAttemptAt: input.now, lastErrorCode: null },
+      });
+      if (result.count === 1 && recoveredLease) {
+        await tx.auditEvent.create({ data: {
+          tenantId,
+          action: 'payment.authority.processing_lease_recovered',
+          resource: 'paymentAuthorityIntent',
+          resourceId: intent.id,
+          metadata: { paymentRequestId: intent.paymentRequestId, previousAttemptCount: intent.attemptCount },
+        } });
+      }
+      return result;
+    }, 'worker:payment-authority');
+    if (claimed.count !== 1) continue;
+    summary.claimed += 1;
+    if (recoveredLease) summary.recoveredLeases += 1;
+    const claimedAttemptCount = intent.attemptCount + 1;
+    try {
+      if (!intent.providerReference || intent.provider === 'mock') {
+        // Local authority was already revoked atomically.
+      } else if (intent.provider === 'stripe') {
+        await stripeDeactivate(intent.providerReference);
+      } else {
+        throw new Error('provider_deactivation_not_supported');
+      }
+      const completed = await runWithJobTenantContext(tenantId, tx => tx.paymentAuthorityIntent.updateMany({
+        where: { id: intent.id, tenantId, status: 'processing', attemptCount: claimedAttemptCount },
+        data: { status: 'completed', completedAt: new Date(), lastErrorCode: null },
+      }), 'worker:payment-authority');
+      if (completed.count === 1) summary.completed += 1;
+    } catch (error) {
+      const code = error instanceof Error && ['stripe_not_configured', 'stripe_deactivation_failed', 'stripe_deactivation_unconfirmed', 'provider_deactivation_not_supported'].includes(error.message)
+        ? error.message : 'provider_deactivation_unavailable';
+      const failed = await runWithJobTenantContext(tenantId, tx => tx.paymentAuthorityIntent.updateMany({
+        where: { id: intent.id, tenantId, status: 'processing', attemptCount: claimedAttemptCount },
+        data: { status: 'failed', lastErrorCode: code },
+      }), 'worker:payment-authority');
+      if (failed.count === 1) summary.failed += 1;
+    }
+  }
+  return summary;
+}
+
+/** Best-effort immediate drain after the local appointment transaction commits. */
+export async function processAppointmentPaymentAuthorityIntents(tenantId: string, appointmentId: string): Promise<PaymentAuthorityDrainSummary> {
+  try {
+    return await drainTenantPaymentAuthorityIntents(tenantId, { appointmentId, allowImmediateFailedRetry: true, now: new Date() });
+  } catch (error) {
     // Local revocation and its retry intent already committed. A drain failure
     // must not turn a successful cancellation into a misleading 5xx response;
     // the pending/failed intent remains durable for reconciliation.
+    captureException(error instanceof Error ? error : new Error(String(error)), {
+      route: 'payment-authority:inline-drain', tenantId,
+    });
+    return { ...emptySummary(), tenantErrors: 1 };
   }
+}
+
+/**
+ * Periodic durable reconciliation. It retries failed work after backoff and
+ * reclaims processing rows whose worker lease expired after a crash.
+ */
+export async function processPendingPaymentAuthorityIntents(
+  tenantIds?: string[],
+): Promise<PaymentAuthorityDrainSummary> {
+  const summary = emptySummary();
+  const ids = tenantIds ?? await resolveActiveJobTenantIds();
+  for (const tenantId of ids) {
+    try {
+      const tenantSummary = await drainTenantPaymentAuthorityIntents(tenantId, {
+        allowImmediateFailedRetry: false,
+        now: new Date(),
+      });
+      for (const key of ['inspected', 'claimed', 'completed', 'failed', 'recoveredLeases'] as const) {
+        summary[key] += tenantSummary[key];
+      }
+    } catch (error) {
+      summary.tenantErrors += 1;
+      captureException(error instanceof Error ? error : new Error(String(error)), {
+        route: 'payment-authority:scheduled-drain', tenantId,
+      });
+    }
+  }
+  return summary;
 }
 
 /** Used by the signed webhook to quarantine a settlement after local revoke. */

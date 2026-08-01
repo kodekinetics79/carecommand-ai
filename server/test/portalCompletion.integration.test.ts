@@ -44,6 +44,29 @@ afterAll(async () => {
 });
 
 describe('patient portal completion boundaries', () => {
+  it('revalidates exclusive contact ownership at redemption and invalidates ambiguous outstanding links', async () => {
+    const f = await fixture();
+    const magic = createMagicToken();
+    await db.patientPortalToken.create({ data: {
+      tenantId: f.tenantId,
+      accountId: f.account.id,
+      tokenHash: magic.hash,
+      type: 'magic_login',
+      expiresAt: new Date(Date.now() + 60_000),
+    } });
+    const sessionCountBefore = await db.patientPortalToken.count({ where: { accountId: f.account.id, type: 'session' } });
+
+    // The destination became ambiguous after issuance but before redemption.
+    await db.patient.update({ where: { id: f.other.id }, data: { email: ` ${f.account.email!.toUpperCase()} ` } });
+    const response = await app.inject({ method: 'POST', url: '/v1/portal/auth/verify', payload: { token: magic.raw } });
+
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error).toBe('invalid_token');
+    expect(await db.patientPortalToken.count({ where: { accountId: f.account.id, type: 'session' } })).toBe(sessionCountBefore);
+    expect((await db.patientPortalToken.findFirstOrThrow({ where: { tokenHash: magic.hash } })).usedAt).not.toBeNull();
+    expect(await db.auditEvent.count({ where: { tenantId: f.tenantId, action: 'portal.login.identity_changed', resourceId: f.account.id } })).toBe(1);
+  });
+
   it('does not issue a request-link credential when a contact ambiguously maps to multiple portal accounts', async () => {
     const f = await fixture();
     await db.patientPortalAccount.create({ data: { tenantId: f.tenantId, patientId: f.other.id, email: `  ${f.account.email!.toUpperCase()}  `, status: 'active' } });

@@ -475,11 +475,24 @@ export const paymentsPublicRoutes: FastifyPluginAsync = async app => {
     enterTenantContext({ tenantId: resolved.tenantId, actorId: resolved.resourceId, actorRole: 'PUBLIC_PAYMENT', source: 'portal', requestId: request.id });
     const pr = await db.paymentRequest.findFirst({
       where: { id: resolved.resourceId, publicToken: token },
-      include: { tenant: { select: { name: true } }, appointment: { select: { service: true, startsAt: true } } },
+      include: {
+        tenant: { select: { name: true } },
+        appointment: { select: { service: true, startsAt: true, status: true, deletedAt: true } },
+        paymentAuthorityIntents: { where: { operation: 'deactivate' }, select: { id: true }, take: 1 },
+      },
     });
     if (!pr) return reply.code(404).send({ error: 'not_found' });
     const expired = pr.linkExpiresAt ? pr.linkExpiresAt.getTime() < Date.now() : false;
-    const status = pr.status === 'collected' ? 'paid' : expired ? 'expired' : pr.status === 'failed' ? 'failed' : 'pending';
+    const revoked = pr.status === 'cancelled'
+      || pr.appointment?.status === 'CANCELED'
+      || Boolean(pr.appointment?.deletedAt)
+      || pr.paymentAuthorityIntents.length > 0;
+    const status = pr.status === 'collected' ? 'paid'
+      : revoked ? 'cancelled'
+      : expired ? 'expired'
+      : pr.status === 'failed' ? 'failed'
+      : pr.status === 'link_sent' ? 'pending'
+      : 'unavailable';
     return {
       clinicName: pr.tenant.name,
       service: pr.appointment?.service ?? 'Appointment deposit',

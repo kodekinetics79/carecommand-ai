@@ -1,24 +1,24 @@
 # M10 Patient Portal — Remediation Evidence
 
-Date: 2026-08-01  
-Delivery pod: portal identity, scheduling/deposit, insurance-integrity, accessibility, and PostgreSQL/RLS remediation  
+Date: 2026-08-01
+Delivery pod: portal identity, scheduling/deposit, insurance-integrity, accessibility, and PostgreSQL/RLS remediation
 Gate state: delivery evidence only; independent re-review is required and no acceptance is asserted
 
 ## Closed repository findings
 
 | Finding | Implemented control | Executable evidence | Delivery verdict |
 |---|---|---|---|
-| Credential destination ambiguity/race | Every supplied email/phone is resolved independently across active `Patient` demographics and active/invited `PatientPortalAccount` identities under the same canonical advisory fence. Request-link and signup require one exclusive patient across every identifier, then revalidate immediately before delivery and again before token promotion. Mixed, duplicated, stale, split-plane, or cross-patient identifiers fail closed. | `clinicalWorkflowHardening.integration.test.ts`, `portalCompletion.integration.test.ts`, `portalSignup.integration.test.ts` | PASS — independent re-review pending |
-| Cancellation/reschedule payment authority | Staff and portal cancellation/reschedule atomically change the appointment, revoke local URLs/tokens, detach unpaid deposit authority, and create one tenant-scoped `PaymentAuthorityIntent`. Stripe links/sessions complete only on confirmed provider terminal state; failures remain retryable. Signed late settlements after local revocation are quarantined without reducing AR or marking the deposit collected. | `portalAppointmentSelfService.integration.test.ts`, `payments.integration.test.ts`, `paymentsCheckoutBranchSecurity.integration.test.ts` | PASS — live provider and independent re-review pending |
+| Credential destination ambiguity/race | Every supplied email/phone is resolved independently across active `Patient` demographics and active/invited `PatientPortalAccount` identities under the same canonical advisory fence. Request-link and signup revalidate around delivery; token redemption now locks the same fence and re-proves one exclusive patient before consumption/session issuance. Ambiguous outstanding links are invalidated, and the upgrade migration expires all pre-control login links. | `clinicalWorkflowHardening.integration.test.ts`, `portalCompletion.integration.test.ts`, `portalSignup.integration.test.ts`, `portalLegacyAuthorityBackfill.integration.test.ts` | PASS — independent re-review pending |
+| Cancellation/reschedule payment authority | Staff and portal cancellation/reschedule atomically revoke local URLs/tokens, detach unpaid deposit authority, and create one tenant-scoped `PaymentAuthorityIntent`; idempotent cancellation retries also repair legacy authority. Portal/public reads suppress links whenever the appointment is cancelled/deleted or a deactivation intent exists. A migration revokes legacy cancelled-appointment links. The worker performs a boot/60-second drain, backs off failed rows, and reclaims or terminally surfaces expired processing leases. Stripe completion remains conditional on a confirmed provider terminal state. | `portalAppointmentSelfService.integration.test.ts`, `payments.integration.test.ts`, `paymentsCheckoutBranchSecurity.integration.test.ts`, `portalLegacyAuthorityBackfill.integration.test.ts` | PASS — live provider and independent re-review pending |
 | Portal insurance ambiguity/integrity | Initial primary bootstrap remains idempotent; later additions require explicit primary/secondary intent and a caller-supplied effective start for stable retry identity. Exact retries deduplicate. Replacement preserves omitted effective dates, requires version evidence, deduplicates an already-applied retry, and clears stale payer verification fields. | `portalCompletion.integration.test.ts`; `insurancePolicyIntegrity.integration.test.ts` in the expanded gate | PASS — independent re-review pending |
 | Payment-intent RLS and relationship integrity | The new outbox table is FORCE-RLS protected for `app_rls`. A database trigger rejects a payment authority row whose tenant, branch, patient, or appointment scope differs from its payment request. The direct behavioral inventory covers the new table. | `npm run rls:verify`; `npm run test:rls:behavior`; fresh disposable migration run | PASS — independent re-review pending |
-| Reschedule slot accessibility | Slot loading is announced with a polite status; provider failures clear stale choices, disable confirmation, and render an assertive alert rather than silently presenting an empty picker. | `portalRescheduleAccessibility.unit.test.tsx`; production TypeScript/Vite build | PASS for repository implementation; external assistive-technology validation open |
+| Slot-provider failure truth | Booking and reschedule loading clear stale choices. Provider failures disable the slot picker/confirmation, render an assertive error, and never misstate a provider outage as “No open slots.” | `portalRescheduleAccessibility.unit.test.tsx`; production TypeScript/Vite build | PASS for repository implementation; external assistive-technology validation open |
 
 ## Fresh verification ledger
 
-- Fresh disposable PostgreSQL database: all 106 migrations applied successfully.
-- Focused portal identity, self-service appointment, insurance, payment, and accessibility suite: PASS, 80/80 across 6 files.
-- Expanded portal, identity, scheduling, intake, insurance, deposits/payments, frontend-contract, and RLS-catalog suite: PASS, 288/288 across 27 files. Final payment/insurance review changes were revalidated separately: PASS, 31/31 across 2 files.
+- Fresh disposable PostgreSQL database: all 107 migrations applied successfully.
+- Focused portal identity, self-service appointment, insurance, payment, migration-upgrade, and accessibility suite: PASS, 84/84 across 7 files.
+- Expanded portal, identity, scheduling, intake, insurance, deposits/payments, frontend-contract, and RLS-catalog suite: PASS, 333/333 across 35 files under its required non-silent request-logging configuration.
 - RLS catalog: PASS; 144 application tables, 132 protected, 12 explicit exemptions, 132 RLS-enabled and FORCE RLS, 548 policies, runtime role non-superuser/non-BYPASSRLS with zero protected-table ownership.
 - RLS behavioral coverage: PASS, 1060/1060 across 131 direct adapters; the remaining protected table is function-only.
 - `npm run api:typecheck`: PASS.

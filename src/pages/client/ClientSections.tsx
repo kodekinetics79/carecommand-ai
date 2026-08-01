@@ -176,7 +176,7 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
     if (mode !== 'reschedule' || !providerId) return;
     let a = true;
     void (async () => {
-      if (a) { setSlotsLoading(true); setSlotError(null); }
+      if (a) { setSlotsLoading(true); setSlotError(null); setSlots([]); setSelectedSlot(''); }
       try {
         const data = await portalClient.bookingSlots(providerId, date);
         if (a) { setSlots(data.slots); setSelectedSlot(data.slots[0]?.startsAt ?? ''); }
@@ -243,8 +243,11 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
             <>
               <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">New date</span><input className={inp} type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
               <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Open slots</span>
-                <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots">
-                {slots.length === 0 ? <option value="">No open slots on this date</option> : slots.map(s => <option key={s.startsAt} value={s.startsAt}>{s.startsAtLocal.time} {s.startsAtLocal.timezoneLabel}</option>)}
+                <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots" disabled={slotsLoading || Boolean(slotError)}>
+                {slotError ? <option value="">Available times could not be loaded</option>
+                  : slotsLoading ? <option value="">Loading available times…</option>
+                  : slots.length === 0 ? <option value="">No open slots on this date</option>
+                  : slots.map(s => <option key={s.startsAt} value={s.startsAt}>{s.startsAtLocal.time} {s.startsAtLocal.timezoneLabel}</option>)}
                 </select>
               </label>
             </>
@@ -318,14 +321,23 @@ export function ClientRequests() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [bookingMsg, setBookingMsg] = useState<string | null>(null);
   const [bookingFailed, setBookingFailed] = useState(false);
+  const [bookingSlotsLoading, setBookingSlotsLoading] = useState(false);
   const [bookingBusy, setBookingBusy] = useState(false);
   async function load() { setRows(await portalClient.requests()); }
   async function loadSlots(nextProviderId = providerId, nextDate = bookingDate) {
     if (!nextProviderId || !nextDate) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); return; }
-    const data = await portalClient.bookingSlots(nextProviderId, nextDate);
-    setSlots(data.slots);
-    setSelectedSlot(data.slots[0]?.startsAt ?? '');
-    setBookingTimezone(data.timezone);
+    setBookingSlotsLoading(true); setBookingFailed(false); setBookingMsg(null); setSlots([]); setSelectedSlot(''); setBookingTimezone('');
+    try {
+      const data = await portalClient.bookingSlots(nextProviderId, nextDate);
+      setSlots(data.slots);
+      setSelectedSlot(data.slots[0]?.startsAt ?? '');
+      setBookingTimezone(data.timezone);
+    } catch (e) {
+      setBookingFailed(true);
+      setBookingMsg(e instanceof Error ? e.message : 'Available times could not be loaded. Try again or contact the clinic.');
+    } finally {
+      setBookingSlotsLoading(false);
+    }
   }
   useEffect(() => {
     let a = true;
@@ -348,6 +360,7 @@ export function ClientRequests() {
     let a = true;
     void (async () => {
       if (!providerId) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); return; }
+      if (a) { setBookingSlotsLoading(true); setBookingFailed(false); setBookingMsg(null); setSlots([]); setSelectedSlot(''); setBookingTimezone(''); }
       try {
         const data = await portalClient.bookingSlots(providerId, bookingDate);
         if (a) {
@@ -356,7 +369,9 @@ export function ClientRequests() {
           setBookingTimezone(data.timezone);
         }
       } catch (e) {
-        if (a) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); setBookingFailed(true); setBookingMsg(e instanceof Error ? e.message : 'Could not load slots'); }
+        if (a) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); setBookingFailed(true); setBookingMsg(e instanceof Error ? e.message : 'Available times could not be loaded. Try again or contact the clinic.'); }
+      } finally {
+        if (a) setBookingSlotsLoading(false);
       }
     })();
     return () => { a = false; };
@@ -417,8 +432,10 @@ export function ClientRequests() {
             </div>
             <label className="block space-y-1">
               <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Open slots</span>
-              <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots">
-                {slots.length === 0 ? <option value="">No open slots on this date</option> : slots.map(s => (
+              <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots" disabled={bookingSlotsLoading || bookingFailed}>
+                {bookingFailed ? <option value="">Available times could not be loaded</option>
+                  : bookingSlotsLoading ? <option value="">Loading available times…</option>
+                  : slots.length === 0 ? <option value="">No open slots on this date</option> : slots.map(s => (
                   <option key={s.startsAt} value={s.startsAt}>{s.startsAtLocal.time} {s.startsAtLocal.timezoneLabel}</option>
                 ))}
               </select>

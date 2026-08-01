@@ -25,7 +25,7 @@ const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { claimPaymentLink, persistProviderOutcome, finalizePaymentLink } = await import('../modules/payments/checkout');
 const { runInTenantContext } = await import('../lib/tenantContext');
-const { processAppointmentPaymentAuthorityIntents } = await import('../lib/paymentAuthority');
+const { processAppointmentPaymentAuthorityIntents, processPendingPaymentAuthorityIntents } = await import('../lib/paymentAuthority');
 const { env } = await import('../config/env');
 
 let app: FastifyInstance;
@@ -178,6 +178,30 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     }
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { id: intent.id } })).toMatchObject({ status: 'completed', attemptCount: 2, lastErrorCode: null });
+  });
+
+  it('reclaims an expired processing lease in the scheduled drain after a worker crash', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Crash', lastName: 'Recovery' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Lease recovery',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CANCELED', channel: 'EMAIL',
+    } });
+    const pr = await makePaymentRequest(t.id, t.branchId, {
+      patientId: patient.id, appointmentId: appointment.id, status: 'cancelled',
+      mode: 'mock', providerReference: null, paymentUrl: null, publicToken: null,
+    });
+    const intent = await db.paymentAuthorityIntent.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id,
+      paymentRequestId: pr.id, operation: 'deactivate', provider: 'mock', status: 'processing',
+      attemptCount: 1, lastAttemptAt: new Date(Date.now() - 10 * 60_000),
+    } });
+
+    const summary = await processPendingPaymentAuthorityIntents([t.id]);
+
+    expect(summary).toMatchObject({ inspected: 1, claimed: 1, completed: 1, recoveredLeases: 1, tenantErrors: 0 });
+    expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { id: intent.id } })).toMatchObject({ status: 'completed', attemptCount: 2 });
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'payment.authority.processing_lease_recovered', resourceId: intent.id } })).toBe(1);
   });
 
   it('rejects a webhook with an invalid signature (400)', async () => {

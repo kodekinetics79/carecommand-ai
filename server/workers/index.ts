@@ -8,6 +8,7 @@ import { env } from '../config/env';
 import { db } from '../lib/db';
 import { assertRlsRuntimeRole } from '../lib/rlsGuard';
 import { captureException, registerSentry } from '../lib/observability';
+import { processPendingPaymentAuthorityIntents } from '../lib/paymentAuthority';
 import { sampleQueueDepths } from '../lib/metrics';
 import { startWorkerMetricsServer } from './metricsServer';
 import {
@@ -42,7 +43,9 @@ export interface WorkerRuntime {
 }
 
 const AUTOPILOT_RECOVERY_INTERVAL_MS = 60_000;
+const PAYMENT_AUTHORITY_RECOVERY_INTERVAL_MS = 60_000;
 let activeAutopilotRecoveryPass: Promise<void> | null = null;
+let activePaymentAuthorityRecoveryPass: Promise<void> | null = null;
 
 function runAutopilotRecoveryPass(): Promise<void> {
   if (activeAutopilotRecoveryPass) return activeAutopilotRecoveryPass;
@@ -61,6 +64,25 @@ function runAutopilotRecoveryPass(): Promise<void> {
     }
   })();
   return activeAutopilotRecoveryPass;
+}
+
+function runPaymentAuthorityRecoveryPass(): Promise<void> {
+  if (activePaymentAuthorityRecoveryPass) return activePaymentAuthorityRecoveryPass;
+  activePaymentAuthorityRecoveryPass = (async () => {
+    try {
+      const summary = await processPendingPaymentAuthorityIntents();
+      if (summary.claimed > 0 || summary.tenantErrors > 0) {
+        console.info({ summary }, 'payment authority recovery pass completed');
+      }
+    } catch (error) {
+      captureException(error instanceof Error ? error : new Error(String(error)), {
+        route: 'worker:payment-authority-recovery-pass',
+      });
+    } finally {
+      activePaymentAuthorityRecoveryPass = null;
+    }
+  })();
+  return activePaymentAuthorityRecoveryPass;
 }
 
 /** Start all consumers and register schedules. Throws if queues are disabled. */
@@ -88,6 +110,9 @@ export async function startWorkers(): Promise<WorkerRuntime> {
   await runAutopilotRecoveryPass();
   const autopilotRecoveryTimer = setInterval(() => { void runAutopilotRecoveryPass(); }, AUTOPILOT_RECOVERY_INTERVAL_MS);
   autopilotRecoveryTimer.unref?.();
+  await runPaymentAuthorityRecoveryPass();
+  const paymentAuthorityRecoveryTimer = setInterval(() => { void runPaymentAuthorityRecoveryPass(); }, PAYMENT_AUTHORITY_RECOVERY_INTERVAL_MS);
+  paymentAuthorityRecoveryTimer.unref?.();
 
   // Publish queue backlog to the metrics registry so alerts can fire on a
   // growing/stuck queue. The worker is the source of truth for depth; sampling
@@ -103,6 +128,7 @@ export async function startWorkers(): Promise<WorkerRuntime> {
 
   const shutdown = async () => {
     clearInterval(autopilotRecoveryTimer);
+    clearInterval(paymentAuthorityRecoveryTimer);
     clearInterval(depthTimer);
     await Promise.allSettled(workers.map(worker => worker.close()));
     await Promise.allSettled([autopilotQueue.close(), complianceQueue.close(), campaignQueue.close(), monitoringQueue.close()]);

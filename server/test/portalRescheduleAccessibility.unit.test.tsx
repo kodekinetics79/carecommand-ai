@@ -29,6 +29,8 @@ describe('portal reschedule accessibility', () => {
     await waitFor(() => expect(portalMocks.bookingSlots).toHaveBeenCalled());
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Available times are temporarily unavailable.');
+    expect(screen.queryByText('No open slots on this date')).toBeNull();
+    expect((screen.getByRole('combobox', { name: 'Open slots' }) as HTMLSelectElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Confirm new time' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

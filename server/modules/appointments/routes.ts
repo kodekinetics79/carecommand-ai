@@ -249,26 +249,40 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
     const appointment = await runWithTenantContext(request.auth.tenantId, tx => tx.appointment.findFirst({ where: { id, tenantId: request.auth.tenantId, deletedAt: null } }));
     if (!appointment) throw app.httpErrors.notFound('Appointment not found');
     assertBranchAccess(request, appointment.branchId);
-    if (appointment.status === 'CANCELED') throw app.httpErrors.conflict('Appointment is already cancelled');
-    if (!STAFF_CANCELLABLE_STATUSES.includes(appointment.status as (typeof STAFF_CANCELLABLE_STATUSES)[number])) {
+    if (appointment.status !== 'CANCELED' && !STAFF_CANCELLABLE_STATUSES.includes(appointment.status as (typeof STAFF_CANCELLABLE_STATUSES)[number])) {
       throw app.httpErrors.conflict(`An appointment in ${appointment.status} status cannot be cancelled`);
     }
 
     const depositOutcome = await runWithTenantContext(request.auth.tenantId, async tx => {
-      const changed = await tx.appointment.updateMany({
-        where: { id, tenantId: request.auth.tenantId, status: appointment.status, deletedAt: null },
-        data: { status: 'CANCELED' },
+      const current = await tx.appointment.findFirst({
+        where: { id, tenantId: request.auth.tenantId, deletedAt: null },
+        select: { status: true },
       });
-      if (changed.count !== 1) throw app.httpErrors.conflict('Appointment changed concurrently; refresh and retry');
+      if (!current) throw app.httpErrors.notFound('Appointment not found');
+      const deduped = current.status === 'CANCELED';
+      if (!deduped && !STAFF_CANCELLABLE_STATUSES.includes(current.status as (typeof STAFF_CANCELLABLE_STATUSES)[number])) {
+        throw app.httpErrors.conflict(`An appointment in ${current.status} status cannot be cancelled`);
+      }
+      if (!deduped) {
+        const changed = await tx.appointment.updateMany({
+          where: { id, tenantId: request.auth.tenantId, status: current.status, deletedAt: null },
+          data: { status: 'CANCELED' },
+        });
+        if (changed.count !== 1) throw app.httpErrors.conflict('Appointment changed concurrently; refresh and retry');
+      }
       // Appointment state, local checkout revocation, provider outbox intent,
       // and deposit disposition are one transaction.
-      return handleAppointmentCancellationDepositTx(tx, request.auth.tenantId, id, request.auth.userId, request.id);
+      const outcome = await handleAppointmentCancellationDepositTx(tx, request.auth.tenantId, id, request.auth.userId, request.id);
+      return { ...outcome, deduped };
     });
     await processAppointmentPaymentAuthorityIntents(request.auth.tenantId, id);
-    await audit(request, { action: 'appointment.cancelled', resource: 'appointment', resourceId: id, metadata: { reason: reason.reason ?? null, needsManualRefund: depositOutcome.needsManualRefund } });
-    await recordWorkflowEvent(request.auth.tenantId, { eventType: 'appointment.cancelled', entityType: 'appointment', entityId: id, sourceModule: 'appointments', payload: { needsManualRefund: depositOutcome.needsManualRefund } });
+    if (!depositOutcome.deduped) {
+      await audit(request, { action: 'appointment.cancelled', resource: 'appointment', resourceId: id, metadata: { reason: reason.reason ?? null, needsManualRefund: depositOutcome.needsManualRefund } });
+      await recordWorkflowEvent(request.auth.tenantId, { eventType: 'appointment.cancelled', entityType: 'appointment', entityId: id, sourceModule: 'appointments', payload: { needsManualRefund: depositOutcome.needsManualRefund } });
+    }
+
     const summaries = await getAppointmentPaymentSummaries(request.auth.tenantId, [id]);
-    return { id, status: 'CANCELED', deposit: depositOutcome, payment: summaries.get(id) ?? null };
+    return { id, status: 'CANCELED', deduped: depositOutcome.deduped, deposit: depositOutcome, payment: summaries.get(id) ?? null };
   });
 
   // ----- Reschedule: preserve / idempotently re-evaluate the deposit -------
