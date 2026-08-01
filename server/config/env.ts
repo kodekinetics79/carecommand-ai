@@ -158,6 +158,9 @@ const baseEnvSchema = z.object({
   // Governance: keep PHI out of AI by default; cap daily spend; gate sensitive actions.
   AI_ENABLE_PHI: booleanString(false),
   AI_COST_BUDGET_DAILY_USD: z.coerce.number().nonnegative().default(5),
+  // Conservative budgeting estimate for hosted Ollama. It must remain
+  // positive so cloud mode can never silently bypass the daily cost fence.
+  AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS: z.coerce.number().positive().optional(),
   AI_REQUIRE_HUMAN_APPROVAL: booleanString(true),
   // ── Translation gateway ──────────────────────────────────────────────────
   // `auto` picks the first configured provider; MyMemory needs no key so the
@@ -402,6 +405,9 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
     }
     if (cfg.AI_PROVIDER === 'ollama' && cfg.OLLAMA_MODE === 'cloud' && !cfg.OLLAMA_API_KEY) {
       addProfileIssue('OLLAMA_API_KEY', 'Ollama cloud mode requires OLLAMA_API_KEY.');
+    }
+    if (cfg.AI_PROVIDER === 'ollama' && cfg.OLLAMA_MODE === 'cloud' && !cfg.AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS) {
+      addProfileIssue('AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS', 'Ollama cloud mode requires a calibrated positive cost estimate.');
     }
   }
 });

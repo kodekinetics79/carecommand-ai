@@ -71,10 +71,13 @@ export class OllamaProviderClient implements AiProviderClient {
     const body = await res.json() as { message?: { content?: string }; prompt_eval_count?: number; eval_count?: number };
     const promptTokens = body.prompt_eval_count;
     const completionTokens = body.eval_count;
+    const totalTokens = Number.isFinite(promptTokens) && Number.isFinite(completionTokens)
+      ? promptTokens! + completionTokens!
+      : undefined;
     return {
       text: body.message?.content ?? '',
       model, provider: this.provider, mode: this.mode,
-      usage: { promptTokens, completionTokens, totalTokens: (promptTokens ?? 0) + (completionTokens ?? 0) || undefined },
+      usage: { promptTokens, completionTokens, totalTokens },
       latencyMs,
     };
   }
@@ -167,10 +170,13 @@ export class ClaudeProviderClient implements AiProviderClient {
     const body = await res.json() as { content?: Array<{ text?: string }>; usage?: { input_tokens?: number; output_tokens?: number } };
     const promptTokens = body.usage?.input_tokens;
     const completionTokens = body.usage?.output_tokens;
+    const totalTokens = Number.isFinite(promptTokens) && Number.isFinite(completionTokens)
+      ? promptTokens! + completionTokens!
+      : undefined;
     return {
       text: body.content?.map(c => c.text ?? '').join('') ?? '',
       model, provider: this.provider,
-      usage: { promptTokens, completionTokens, totalTokens: (promptTokens ?? 0) + (completionTokens ?? 0) || undefined },
+      usage: { promptTokens, completionTokens, totalTokens },
       latencyMs,
     };
   }

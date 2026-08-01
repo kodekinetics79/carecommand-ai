@@ -132,7 +132,16 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
       status: z.enum(['PENDING', 'APPROVED', 'DISMISSED', 'EXECUTED', 'FAILED']).default('PENDING'),
     }).parse(request.query);
     const rows = await db.autopilotApproval.findMany({
-      where: { tenantId: request.auth.tenantId, status: query.status },
+      where: {
+        tenantId: request.auth.tenantId,
+        status: query.status,
+        // An approval is branch-visible only when its closed-schema action is
+        // explicitly bound to the reviewer's current branch. Tenant-wide,
+        // malformed, unsupported, and other-branch payloads fail closed.
+        ...(request.auth.branchId ? {
+          payload: { path: ['task', 'branchId'], equals: request.auth.branchId },
+        } : {}),
+      },
       orderBy: { createdAt: 'desc' },
       include: { playbook: { select: { key: true, name: true } } },
     });
@@ -294,10 +303,27 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     return db.$transaction(async transaction => {
       await lockAutopilotAuthority(transaction, request.auth.tenantId, id);
-      if (!await authorizeAutopilotReviewer(transaction, {
-        tenantId: request.auth.tenantId,
-        reviewerId: request.auth.userId,
-      })) throw app.httpErrors.forbidden('The reviewer is no longer authorized to dismiss this action.');
+      const existing = await transaction.autopilotApproval.findFirst({
+        where: { id, tenantId: request.auth.tenantId, status: 'PENDING' },
+      });
+      if (!existing) throw app.httpErrors.conflict('Approval is no longer pending');
+      const action = parseAutopilotStaffTaskAction(existing.payload);
+      if (action) {
+        const authorization = await authorizeAutopilotStaffTask(transaction, {
+          tenantId: request.auth.tenantId,
+          reviewerId: request.auth.userId,
+          action,
+        });
+        if (!authorization.ok) throw app.httpErrors.forbidden(authorization.reason);
+      } else {
+        if (request.auth.branchId) {
+          throw app.httpErrors.forbidden('Branch-restricted reviewers cannot dismiss an unscoped or unsupported action.');
+        }
+        if (!await authorizeAutopilotReviewer(transaction, {
+          tenantId: request.auth.tenantId,
+          reviewerId: request.auth.userId,
+        })) throw app.httpErrors.forbidden('The reviewer is no longer authorized to dismiss this action.');
+      }
       const approval = await transaction.autopilotApproval.updateMany({
         where: { id, tenantId: request.auth.tenantId, status: 'PENDING' },
         data: { status: 'DISMISSED', reviewedById: request.auth.userId, reviewedAt: new Date() },

@@ -1,6 +1,6 @@
 import { db } from '../db';
 import { env } from '../../config/env';
-import { aiGateway, AiGatewayBlockedError } from './gateway';
+import { aiGateway, AiGatewayBlockedError, startOfUtcDay } from './gateway';
 import { aiContextBuilder, type EvidenceRef, type OperationalSnapshot } from './context';
 import { z } from 'zod';
 import { runWithTenantContext } from '../tenantContext';
@@ -188,8 +188,11 @@ export const aiMorningBriefingService = {
 
 // ── AIUsageCostService ──────────────────────────────────────────────────────
 export const aiUsageCostService = {
-  async summary(tenantId: string) {
-    const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+  async summary(tenantId: string, now = new Date()) {
+    // Must match aiGateway's UTC-day enforcement boundary exactly. A local
+    // midnight view can otherwise report headroom that the gateway has already
+    // consumed (or hide spend belonging to the next UTC budget period).
+    const dayStart = startOfUtcDay(now);
     const [todayAgg, totalAgg, byOperation, recent] = await Promise.all([
       db.aIUsageLog.aggregate({ where: { tenantId, createdAt: { gte: dayStart } }, _sum: { estimatedCostUsd: true, totalTokens: true }, _count: { _all: true } }),
       db.aIUsageLog.aggregate({ where: { tenantId }, _sum: { estimatedCostUsd: true, totalTokens: true }, _count: { _all: true } }),
@@ -199,7 +202,13 @@ export const aiUsageCostService = {
     const todayCost = Number(todayAgg._sum.estimatedCostUsd ?? 0);
     return {
       budgetDailyUsd: env.AI_COST_BUDGET_DAILY_USD,
-      today: { requests: todayAgg._count._all, tokens: todayAgg._sum.totalTokens ?? 0, costUsd: todayCost, remainingUsd: Math.max(0, env.AI_COST_BUDGET_DAILY_USD - todayCost) },
+      today: {
+        periodStartUtc: dayStart.toISOString(),
+        requests: todayAgg._count._all,
+        tokens: todayAgg._sum.totalTokens ?? 0,
+        costUsd: todayCost,
+        remainingUsd: Math.max(0, env.AI_COST_BUDGET_DAILY_USD - todayCost),
+      },
       allTime: { requests: totalAgg._count._all, tokens: totalAgg._sum.totalTokens ?? 0, costUsd: Number(totalAgg._sum.estimatedCostUsd ?? 0) },
       byOperation: byOperation.map(b => ({ operation: b.operation, status: b.status, count: b._count._all })),
       recent: recent.map(r => ({ ...r, estimatedCostUsd: Number(r.estimatedCostUsd) })),

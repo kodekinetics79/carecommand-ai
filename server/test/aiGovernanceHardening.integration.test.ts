@@ -17,8 +17,8 @@ const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
 const { aiGateway, AiGatewayBlockedError } = await import('../lib/ai/gateway');
-const { MockProviderClient, OpenAIProviderClient } = await import('../lib/ai/providers');
-const { aiMorningBriefingService } = await import('../lib/ai/services');
+const { MockProviderClient, OllamaProviderClient, OpenAIProviderClient } = await import('../lib/ai/providers');
+const { aiMorningBriefingService, aiUsageCostService } = await import('../lib/ai/services');
 const { env } = await import('../config/env');
 const { runInTenantContext } = await import('../lib/tenantContext');
 
@@ -33,12 +33,14 @@ async function tenantFixture() {
   await db.tenantSubscription.create({ data: { tenantId, planId: plan.id, status: 'ACTIVE', startedAt: new Date() } });
   await recomputeEntitlements(tenantId, db);
   const branch = await db.branch.create({ data: { tenantId, name: 'Scoped clinic', location: 'Test' } });
-  const [owner, frontDesk, auditor] = await Promise.all([
+  const otherBranch = await db.branch.create({ data: { tenantId, name: 'Other clinic', location: 'Test' } });
+  const [owner, manager, frontDesk, auditor] = await Promise.all([
     db.user.create({ data: { tenantId, role: 'OWNER', active: true, email: `owner-${tenantId.slice(0, 8)}@example.test`, displayName: 'Owner' } }),
+    db.user.create({ data: { tenantId, branchId: branch.id, role: 'MANAGER', active: true, email: `manager-${tenantId.slice(0, 8)}@example.test`, displayName: 'Manager' } }),
     db.user.create({ data: { tenantId, branchId: branch.id, role: 'FRONT_DESK', active: true, email: `desk-${tenantId.slice(0, 8)}@example.test`, displayName: 'Front Desk' } }),
     db.user.create({ data: { tenantId, role: 'AUDITOR', active: true, email: `audit-${tenantId.slice(0, 8)}@example.test`, displayName: 'Auditor' } }),
   ]);
-  return { tenantId, branch, owner, frontDesk, auditor };
+  return { tenantId, branch, otherBranch, owner, manager, frontDesk, auditor };
 }
 
 function token(input: { tenantId: string; userId: string; role: string; branchId?: string }) {
@@ -77,6 +79,56 @@ describe('AI governance hardening', () => {
     expect((await app.inject({ method: 'GET', url: '/v1/advisory/brief', headers: desk })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/v1/autopilot/playbooks', headers: desk })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url: `/v1/autopilot/approvals/${approval.id}/approve`, headers: desk })).statusCode).toBe(403);
+  });
+
+  it('denies every tenant-wide AI endpoint to a branch-bound manager even when the role grants ai permissions', async () => {
+    const t = await tenantFixture();
+    const manager = headers(token({ tenantId: t.tenantId, userId: t.manager.id, role: 'MANAGER', branchId: t.branch.id }));
+    const requests = await Promise.all([
+      app.inject({ method: 'GET', url: '/v1/ai/recommendations', headers: manager }),
+      app.inject({ method: 'GET', url: '/v1/ai/usage', headers: manager }),
+      app.inject({ method: 'GET', url: '/v1/ai/evaluations', headers: manager }),
+      app.inject({ method: 'POST', url: '/v1/ai/recommendations/generate', headers: manager }),
+      app.inject({ method: 'POST', url: '/v1/ai/providers/health-check', headers: manager }),
+    ]);
+    expect(requests.map(response => response.statusCode)).toEqual([403, 403, 403, 403, 403]);
+    expect(requests.every(response => response.json().message === 'Tenant-wide AI governance requires tenant-wide access')).toBe(true);
+    expect(await db.aIUsageLog.count({ where: { tenantId: t.tenantId } })).toBe(0);
+  });
+
+  it('shows and dismisses only approvals explicitly bound to a branch reviewer scope', async () => {
+    const t = await tenantFixture();
+    const manager = headers(token({ tenantId: t.tenantId, userId: t.manager.id, role: 'MANAGER', branchId: t.branch.id }));
+    const frontDesk = headers(token({ tenantId: t.tenantId, userId: t.frontDesk.id, role: 'FRONT_DESK', branchId: t.branch.id }));
+    const playbook = await db.autopilotPlaybook.create({ data: {
+      tenantId: t.tenantId, key: 'staff-task', name: 'Task', description: 'Task', config: {},
+    } });
+    const createApproval = (title: string, branchId?: string) => db.autopilotApproval.create({ data: {
+      tenantId: t.tenantId, playbookId: playbook.id, status: 'PENDING', title,
+      reason: 'Synthetic branch disclosure test', confidence: 80,
+      payload: { actionType: 'CREATE_STAFF_TASK', task: { title, priority: 'NORMAL', ...(branchId ? { branchId } : {}) } },
+    } });
+    const [own, other, tenantWide] = await Promise.all([
+      createApproval('Own branch task', t.branch.id),
+      createApproval('Other branch task', t.otherBranch.id),
+      createApproval('Tenant-wide task'),
+    ]);
+
+    // Reproduces the independent finding exactly: FRONT_DESK has read but not
+    // approval authority and must not receive another branch's title, reason,
+    // payload, assignee, or branch metadata.
+    const listed = await app.inject({ method: 'GET', url: '/v1/autopilot/approvals?status=PENDING', headers: frontDesk });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().map((row: { id: string }) => row.id)).toEqual([own.id]);
+    expect(listed.body).not.toContain(other.title);
+    expect(listed.body).not.toContain(tenantWide.title);
+
+    const denied = await app.inject({ method: 'POST', url: `/v1/autopilot/approvals/${other.id}/dismiss`, headers: manager });
+    expect(denied.statusCode).toBe(403);
+    expect((await db.autopilotApproval.findUniqueOrThrow({ where: { id: other.id } })).status).toBe('PENDING');
+    const dismissed = await app.inject({ method: 'POST', url: `/v1/autopilot/approvals/${own.id}/dismiss`, headers: manager });
+    expect(dismissed.statusCode).toBe(200);
+    expect(dismissed.json()).toEqual({ id: own.id, status: 'DISMISSED' });
   });
 
   it('blocks deterministic tenant phrases before any provider call and never echoes the question', async () => {
@@ -211,6 +263,100 @@ describe('AI governance hardening', () => {
     } finally {
       Object.assign(env, { AI_PROVIDER: original.provider, OPENAI_API_KEY: original.key });
     }
+  });
+
+  it('retains a positive hosted reservation and fails closed when provider usage is absent', async () => {
+    const t = await tenantFixture();
+    const original = { provider: env.AI_PROVIDER, key: env.OPENAI_API_KEY };
+    Object.assign(env, { AI_PROVIDER: 'openai', OPENAI_API_KEY: 'synthetic-test-key' });
+    await db.aIUsageLog.create({ data: {
+      tenantId: t.tenantId, provider: 'openai', model: 'synthetic', operation: 'recommendation',
+      status: 'ok', estimatedCostUsd: 4.997,
+    } });
+    const providerCall = vi.spyOn(OpenAIProviderClient.prototype, 'generate').mockResolvedValue({
+      text: '{}', model: 'synthetic', provider: 'openai', usage: {}, latencyMs: 1,
+    });
+    try {
+      await expect(runInTenantContext(
+        { tenantId: t.tenantId, actorId: t.owner.id, actorRole: 'OWNER', source: 'request' },
+        () => aiGateway.generate({
+          tenantId: t.tenantId, actorUserId: t.owner.id, operation: 'recommendation',
+          messages: [{ role: 'user', content: 'synthetic governed request' }],
+        }),
+      )).rejects.toThrow(/governed token usage/i);
+      const usage = await db.aIUsageLog.findFirstOrThrow({ where: {
+        tenantId: t.tenantId, operation: 'recommendation', error: 'provider_usage_unavailable',
+      } });
+      expect(usage).toMatchObject({ status: 'error', error: 'provider_usage_unavailable' });
+      expect(Number(usage.estimatedCostUsd)).toBeGreaterThan(0);
+      await expect(runInTenantContext(
+        { tenantId: t.tenantId, actorId: t.owner.id, actorRole: 'OWNER', source: 'request' },
+        () => aiGateway.generate({
+          tenantId: t.tenantId, actorUserId: t.owner.id, operation: 'recommendation',
+          messages: [{ role: 'user', content: 'another large governed request'.repeat(20) }],
+        }),
+      )).rejects.toMatchObject({ reason: 'budget_exceeded' });
+      expect(providerCall).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.assign(env, { AI_PROVIDER: original.provider, OPENAI_API_KEY: original.key });
+    }
+  });
+
+  it('reserves and meters hosted Ollama at a positive conservative rate', async () => {
+    const t = await tenantFixture();
+    const original = {
+      provider: env.AI_PROVIDER, mode: env.OLLAMA_MODE, key: env.OLLAMA_API_KEY,
+      rate: env.AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS,
+    };
+    Object.assign(env, {
+      AI_PROVIDER: 'ollama', OLLAMA_MODE: 'cloud', OLLAMA_API_KEY: 'synthetic-test-key',
+      AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS: undefined,
+    });
+    vi.spyOn(OllamaProviderClient.prototype, 'generate').mockResolvedValue({
+      text: '{}', model: 'synthetic', provider: 'ollama', mode: 'cloud', usage: { totalTokens: 10 }, latencyMs: 1,
+    });
+    try {
+      expect(() => aiGateway.resolveProvider()).toThrow(/calibrated positive/i);
+      env.AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS = 0.002;
+      const result = await runInTenantContext(
+        { tenantId: t.tenantId, actorId: t.owner.id, actorRole: 'OWNER', source: 'request' },
+        () => aiGateway.generate({
+          tenantId: t.tenantId, actorUserId: t.owner.id, operation: 'recommendation',
+          messages: [{ role: 'user', content: 'synthetic governed request' }],
+        }),
+      );
+      expect(result.estimatedCostUsd).toBeGreaterThan(0);
+      const usage = await db.aIUsageLog.findUniqueOrThrow({ where: { id: result.usageLogId } });
+      expect(usage).toMatchObject({ provider: 'ollama', mode: 'cloud', status: 'ok', totalTokens: 10 });
+      expect(Number(usage.estimatedCostUsd)).toBeGreaterThan(0);
+    } finally {
+      Object.assign(env, {
+        AI_PROVIDER: original.provider, OLLAMA_MODE: original.mode, OLLAMA_API_KEY: original.key,
+        AI_OLLAMA_CLOUD_RATE_USD_PER_1K_TOKENS: original.rate,
+      });
+    }
+  });
+
+  it('reports usage using the same UTC-day boundary enforced by the gateway', async () => {
+    const t = await tenantFixture();
+    await db.aIUsageLog.createMany({ data: [
+      {
+        tenantId: t.tenantId, provider: 'openai', model: 'synthetic', operation: 'recommendation',
+        status: 'ok', estimatedCostUsd: 1, createdAt: new Date('2026-07-31T23:30:00.000Z'),
+      },
+      {
+        tenantId: t.tenantId, provider: 'openai', model: 'synthetic', operation: 'recommendation',
+        status: 'ok', estimatedCostUsd: 2, createdAt: new Date('2026-08-01T00:30:00.000Z'),
+      },
+    ] });
+    const summary = await runInTenantContext(
+      { tenantId: t.tenantId, actorId: t.owner.id, actorRole: 'OWNER', source: 'request' },
+      () => aiUsageCostService.summary(t.tenantId, new Date('2026-08-01T02:00:00.000Z')),
+    );
+    expect(summary.today).toMatchObject({
+      periodStartUtc: '2026-08-01T00:00:00.000Z', requests: 1, costUsd: 2,
+    });
+    expect(summary.allTime).toMatchObject({ requests: 2, costUsd: 3 });
   });
 
   it('does not permit triage APIs to fabricate execution and serializes terminal decisions with audit', async () => {

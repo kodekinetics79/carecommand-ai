@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
 import { requirePermission } from '../../lib/permissions';
@@ -8,8 +8,18 @@ import { aiRecommendationService, aiUsageCostService } from '../../lib/ai/servic
 const readRoles = requirePermission('ai:read');
 const manageRoles = requirePermission('ai:manage');
 
+async function requireTenantWideAiScope(request: FastifyRequest) {
+  if (request.auth.branchId) {
+    throw request.server.httpErrors.forbidden('Tenant-wide AI governance requires tenant-wide access');
+  }
+}
+
 export const aiRoutes: FastifyPluginAsync = async app => {
   app.addHook('preHandler', readRoles);
+  // Recommendation evidence, usage, evaluations, budgets and provider health
+  // are tenant-wide. Until these services accept an explicit branch scope,
+  // granting ai:* never permits a branch-bound account to consume them.
+  app.addHook('preHandler', requireTenantWideAiScope);
 
   // Generate evidence-backed AI recommendations (rate-limited; calls the model).
   app.post('/recommendations/generate', { preHandler: manageRoles, config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
