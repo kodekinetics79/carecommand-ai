@@ -24,14 +24,19 @@ import {
   ELIGIBILITY_SERVICE_TYPE_OPTIONS,
   createDepositRule,
   createPaymentLink,
+  approvePaymentOperation,
+  cancelPaymentOperation,
   fetchAppointmentVerificationQueue,
+  fetchPaymentOperations,
   fetchRevenueProtectionIntegrationStatus,
   fetchRevenueProtectionOverview,
   markEligibilityVerified,
+  initiatePaymentOperation,
+  prepareDisputeEvidence,
+  requestRefund,
   updateAlertStatus,
   updateDepositRequirementStatus,
   updateDepositRule,
-  updatePaymentStatus,
   updatePriorAuthStatus,
   type DepositRequirement,
   type DepositRule,
@@ -42,6 +47,7 @@ import {
   type RevenueProtectionIntegrationStatus,
   type RevenueProtectionOverview,
   type AppointmentVerificationQueueRow,
+  type PaymentOperationCase,
 } from '../lib/revenueProtection';
 
 type ClinicOption = { id: string; name: string; location: string };
@@ -157,6 +163,8 @@ export default function RevenueProtection() {
   const [appointmentQueue, setAppointmentQueue] = useState<AppointmentVerificationQueueRow[]>([]);
   const [queueLoading, setQueueLoading] = useState(true);
   const [queueError, setQueueError] = useState<string | null>(null);
+  const [paymentOperations, setPaymentOperations] = useState<PaymentOperationCase[]>([]);
+  const [operationsLoading, setOperationsLoading] = useState(true);
   const [ruleDraft, setRuleDraft] = useState({
     name: 'Same-day deposit',
     ruleType: 'same-day',
@@ -191,6 +199,32 @@ export default function RevenueProtection() {
       active = false;
     };
   }, [selectedClinicId, reload]);
+
+  const refreshPaymentOperations = useCallback(async () => {
+    setOperationsLoading(true);
+    try {
+      const result = await fetchPaymentOperations(selectedClinicId === 'all' ? undefined : selectedClinicId);
+      setPaymentOperations(result.cases);
+    } finally {
+      setOperationsLoading(false);
+    }
+  }, [selectedClinicId]);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      setOperationsLoading(true);
+      try {
+        const result = await fetchPaymentOperations(selectedClinicId === 'all' ? undefined : selectedClinicId);
+        if (active) setPaymentOperations(result.cases);
+      } catch (loadError) {
+        if (active) setActionError(loadError instanceof Error ? loadError.message : 'Unable to load payment operations');
+      } finally {
+        if (active) setOperationsLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [selectedClinicId, overview]);
 
   async function withRefresh<T>(key: string, action: () => Promise<T>) {
     setActionBusy(key);
@@ -265,26 +299,43 @@ export default function RevenueProtection() {
     }));
   };
 
-  const handleMarkPaymentCollected = async (row: PaymentActionRow) => {
-    const collectedAmount = row.amount ?? row.recommendedCollectAmount;
-    if (!row.paymentRequestId && collectedAmount == null) {
-      setActionError('Collection cannot be recorded because no reviewed amount is available.');
-      return;
-    }
-    await withRefresh(`collected-${row.id}`, () => {
-      if (row.paymentRequestId) {
-        return updatePaymentStatus(row.paymentRequestId, 'collected', row.providerReference ?? undefined);
-      }
-      return updateDepositRequirementStatus(row.id, {
-        status: 'collected',
-        collectedAmount: collectedAmount!,
-        reason: row.reason,
-      });
-    });
+  const handleRequestRefund = async (row: PaymentActionRow) => {
+    if (!row.paymentRequestId && !row.id) return;
+    const amount = Number(window.prompt('Refund amount (provider-confirmed funds only)', String(row.amount ?? '')));
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    const reason = window.prompt('Refund reason (minimum 10 characters)');
+    const evidence = window.prompt('Provider/evidence reference (no card data or clinical notes)');
+    if (!reason || !evidence) return;
+    await withRefresh(`refund-${row.id}`, () => requestRefund(row.paymentRequestId ?? row.id, { amount, reason, evidenceReferences: [evidence] }));
+    await refreshPaymentOperations();
   };
 
-  const handleFlagFollowUp = async (row: PaymentActionRow) => {
-    await withRefresh(`followup-${row.id}`, () => updatePaymentStatus(row.id, 'follow_up_required'));
+  const handleApproveOperation = async (row: PaymentOperationCase) => {
+    const note = window.prompt('Approval note (a different privileged reviewer is required)');
+    if (!note) return;
+    await withRefresh(`operation-${row.id}`, () => approvePaymentOperation(row.id, row.version, note));
+    await refreshPaymentOperations();
+  };
+
+  const handlePrepareDispute = async (row: PaymentOperationCase) => {
+    const evidence = window.prompt('Evidence reference (secure repository identifier only)');
+    const note = window.prompt('Provider response summary (minimum 10 characters)');
+    if (!evidence || !note) return;
+    await withRefresh(`operation-${row.id}`, () => prepareDisputeEvidence(row.id, row.version, [evidence], note));
+    await refreshPaymentOperations();
+  };
+
+  const handleInitiateOperation = async (row: PaymentOperationCase) => {
+    await withRefresh(`operation-${row.id}`, () => initiatePaymentOperation(row.id, row.version));
+    setMessage('Provider operation queued. Success is not recorded until a verified provider webhook confirms it.');
+    await refreshPaymentOperations();
+  };
+
+  const handleCancelOperation = async (row: PaymentOperationCase) => {
+    const note = window.prompt('Cancellation/rejection reason (minimum 10 characters)');
+    if (!note) return;
+    await withRefresh(`operation-${row.id}`, () => cancelPaymentOperation(row.id, row.version, note));
+    await refreshPaymentOperations();
   };
 
   const handleWaiveDeposit = async (row: DepositRequirement) => {
@@ -704,7 +755,9 @@ export default function RevenueProtection() {
                 <p className="text-xs font-bold uppercase tracking-widest text-t3">Integration status</p>
                 <div className="mt-2 space-y-2 text-sm text-t1">
                   <p>{integrationStatus?.payment.label ?? 'Mock Mode'}</p>
-                  <p className="text-xs text-t3">Configured: {integrationStatus?.payment.configured ? 'Yes' : 'No'}</p>
+                  <p className="text-xs text-t3">API credentials: {integrationStatus?.payment.apiConfigured ?? integrationStatus?.payment.configured ? 'Configured' : 'Missing'}</p>
+                  <p className="text-xs text-t3">Signed webhook verifier: {integrationStatus?.payment.webhookVerified ? 'Configured' : 'Missing'}</p>
+                  <p className="text-xs text-t3">Operational readiness: {integrationStatus?.payment.operationallyReady ?? integrationStatus?.payment.configured ? 'Ready for configured mode' : 'Setup required'}</p>
                 </div>
               </div>
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
@@ -735,22 +788,11 @@ export default function RevenueProtection() {
                     </div>
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={actionBusy === `collected-${row.id}`}
-                      onClick={() => void handleMarkPaymentCollected(row)}
-                      className="rounded-xl bg-[var(--emerald)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
-                    >
-                      {actionBusy === `collected-${row.id}` ? 'Saving…' : 'Mark Payment Collected'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={actionBusy === `followup-${row.id}`}
-                      onClick={() => void handleFlagFollowUp(row)}
-                      className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition disabled:opacity-50"
-                    >
-                      {actionBusy === `followup-${row.id}` ? 'Saving…' : 'Flag Front Desk Follow-Up'}
-                    </button>
+                    {['collected', 'partially_collected', 'partially_refunded', 'cancelled_refund_required', 'cancelled_settlement_detected'].includes(row.status) && (
+                      <button type="button" disabled={actionBusy === `refund-${row.id}`} onClick={() => void handleRequestRefund(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition disabled:opacity-50">
+                        {actionBusy === `refund-${row.id}` ? 'Submitting…' : 'Request Refund Review'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={!row.paymentUrl}
@@ -760,6 +802,46 @@ export default function RevenueProtection() {
                     >
                       Open Link
                     </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </BentoCard>
+
+          <BentoCard title="Refund, Dispute & Provider Operation Queue" subtitle="Durable two-person review, evidence deadlines, and provider-confirmed outcomes">
+            {operationsLoading && <p className="text-xs text-t3">Loading operator queue…</p>}
+            {!operationsLoading && paymentOperations.length === 0 && <p className="text-xs text-t3">No refund, dispute, or external session operations are pending in this clinic scope.</p>}
+            <div className="space-y-2">
+              {paymentOperations.map(row => (
+                <div key={row.id} className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-bold text-t1">{row.kind.replaceAll('_', ' ')}</p>
+                        <span className={riskBadgeClass(row.status)}>{row.status}</span>
+                        {row.fanoutStatus === 'failed' && <span className="badge badge-red">follow-up delivery failed</span>}
+                      </div>
+                      <p className="mt-1 text-xs text-t3">{row.reason}</p>
+                      <p className="mt-2 text-xs text-t3">Case {row.id.slice(0, 8)} · ledger v{row.paymentLedgerVersion} · case v{row.version}</p>
+                      {row.deadlineAt && <p className="mt-1 text-xs font-semibold text-red-v">Provider deadline: {new Date(row.deadlineAt).toLocaleString()}</p>}
+                      {row.lastErrorCode && <p className="mt-1 text-xs text-red-v">Action required: {row.lastErrorCode}</p>}
+                    </div>
+                    <p className="text-xl font-bold text-t1">{row.amount > 0 ? formatCurrency(row.amount) : 'No money claim'}</p>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {row.kind === 'refund' && row.status === 'requested' && (
+                      <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleApproveOperation(row)} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Approve as second reviewer</button>
+                    )}
+                    {row.kind === 'dispute' && ['needs_response', 'provider_failed'].includes(row.status) && (
+                      <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handlePrepareDispute(row)} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Prepare evidence response</button>
+                    )}
+                    {((row.kind === 'refund' && row.status === 'approved') || (row.kind === 'dispute' && row.status === 'response_ready')) && (
+                      <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleInitiateOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Queue provider operation</button>
+                    )}
+                    {['requested', 'approved', 'provider_failed', 'needs_response', 'response_ready'].includes(row.status) && (
+                      <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleCancelOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Cancel / reject case</button>
+                    )}
+                    {row.status === 'provider_pending' && <span className="text-xs text-t3">Awaiting verified provider webhook; no success is claimed.</span>}
                   </div>
                 </div>
               ))}
@@ -865,30 +947,6 @@ export default function RevenueProtection() {
                       className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition"
                     >
                       Request Deposit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleMarkPaymentCollected({
-                        id: row.id,
-                        branchId: row.branchId,
-                        branchName: row.branchName,
-                        patientId: row.patientId,
-                        patientName: row.patientName,
-                        appointmentId: row.appointmentId,
-                        appointmentService: row.appointmentService,
-                        paymentRequestId: row.paymentRequestId ?? null,
-                        amount: row.requiredAmount,
-                        currency: 'USD',
-                        status: row.status,
-                        reason: row.reason,
-                        mode: row.mode,
-                        paymentUrl: null,
-                        providerReference: null,
-                        dueAt: row.dueAt,
-                      })}
-                      className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition"
-                    >
-                      Mark Collected
                     </button>
                   </div>
                 </div>

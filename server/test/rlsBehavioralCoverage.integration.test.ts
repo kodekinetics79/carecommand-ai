@@ -15,7 +15,7 @@ if (!process.env.RLS_DISPOSABLE_DB) {
   describe('RLS behavioral evidence execution guard', () => {
     it('requires the explicit disposable-database lifecycle', () => {
       expect(process.env.RLS_DISPOSABLE_DB).toBeUndefined();
-      expect(RLS_TABLE_ADAPTERS).toHaveLength(131);
+      expect(RLS_TABLE_ADAPTERS).toHaveLength(132);
     });
   });
 } else {
@@ -30,9 +30,9 @@ if (!process.env.RLS_DISPOSABLE_DB) {
   });
 
   describe('RLS behavioral adapter inventory', () => {
-    it('contains exactly one adapter for all 131 deployed protected tables', () => {
-      expect(RLS_TABLE_ADAPTERS).toHaveLength(131);
-      expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(131);
+    it('contains exactly one adapter for all 132 deployed protected tables', () => {
+      expect(RLS_TABLE_ADAPTERS).toHaveLength(132);
+      expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(132);
     });
 
     it('rejects eligibility provenance outside the closed decision-source vocabulary', async () => {
@@ -199,6 +199,17 @@ if (!process.env.RLS_DISPOSABLE_DB) {
     it('accepts the validated webhook actor shape and rejects malformed actor input', async () => {
       await expect(harness.publicIngressVisibility({ table: 'ReceptionistCallLog', actorRole: 'WEBHOOK' }))
         .resolves.toEqual({ valid: 1, wrongTenant: 0, forged: 0 });
+    });
+  });
+
+  describe('payment case hardened tenant context', () => {
+    it('requires a live actor, allowlisted source, and active tenant for reconciliation and operation cases', async () => {
+      await expect(harness.paymentCaseContextHardening()).resolves.toEqual({
+        active: [1, 1],
+        suspended: [0, 0],
+        noActor: [0, 0],
+        forgedSource: [0, 0],
+      });
     });
   });
 

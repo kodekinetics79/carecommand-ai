@@ -137,6 +137,7 @@ model Tenant {
   paymentRequests                     PaymentRequest[]
   paymentTransactions                 PaymentTransaction[]
   paymentReconciliationCases          PaymentReconciliationCase[]
+  paymentOperationCases               PaymentOperationCase[]
   depositRules                        DepositRule[]
   depositRequirements                 DepositRequirement[]
   revenueProtectionAlerts             RevenueProtectionAlert[]
@@ -269,6 +270,8 @@ model User {
   eligibilityReviews EligibilityVerification[] @relation("EligibilityReviewer")
   paymentReconciliationsRequested PaymentReconciliationCase[] @relation("PaymentReconciliationRequester")
   paymentReconciliationsReviewed  PaymentReconciliationCase[] @relation("PaymentReconciliationReviewer")
+  paymentOperationsRequested      PaymentOperationCase[] @relation("PaymentOperationRequester")
+  paymentOperationsApproved       PaymentOperationCase[] @relation("PaymentOperationApprover")
 
   @@unique([tenantId, email])
   @@unique([tenantId, id])
@@ -304,6 +307,7 @@ model Branch {
   paymentRequests                PaymentRequest[]
   paymentTransactions            PaymentTransaction[]
   paymentReconciliationCases     PaymentReconciliationCase[]
+  paymentOperationCases          PaymentOperationCase[]
   depositRules                   DepositRule[]
   depositRequirements            DepositRequirement[]
   revenueProtectionAlerts        RevenueProtectionAlert[]
@@ -1087,6 +1091,12 @@ model PaymentRequest {
   // (no guessable tenant/patient ids exposed) and an optional link expiry.
   publicToken                 String?                    @unique @db.Uuid
   linkExpiresAt               DateTime?
+  // Monotonic local ledger generation. Manual evidence is approved only
+  // against the exact generation it reserved.
+  ledgerVersion               Int                        @default(0)
+  // Stripe charge.refunded reports a cumulative amount. Persisting the last
+  // accepted cumulative value lets webhooks apply only the monotonic delta.
+  providerRefundedAmount      Decimal                    @default(0) @db.Decimal(12, 2)
   createdAt                   DateTime                   @default(now())
   updatedAt                   DateTime                   @updatedAt
   tenant                      Tenant                     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -1097,6 +1107,7 @@ model PaymentRequest {
   paymentTransactions         PaymentTransaction[]
   depositRequirements         DepositRequirement[]
   reconciliationCases         PaymentReconciliationCase[]
+  operationCases              PaymentOperationCase[]
 
   @@unique([tenantId, id])
   @@index([tenantId, branchId, status])
@@ -1145,6 +1156,7 @@ model PaymentReconciliationCase {
   note               String   @db.VarChar(500)
   status             String   @default("pending_review") @db.VarChar(32)
   requestedByUserId String   @db.Uuid
+  paymentLedgerVersion Int
   reviewedByUserId  String?  @db.Uuid
   reviewNote         String?  @db.VarChar(500)
   reviewedAt         DateTime?
@@ -1159,6 +1171,47 @@ model PaymentReconciliationCase {
   @@unique([tenantId, evidenceReference])
   @@index([tenantId, branchId, status, createdAt])
   @@index([tenantId, paymentRequestId, status])
+}
+
+// Durable operator workflow for refunds, disputes, and external checkout
+// cancellation. Provider calls remain asynchronous and webhook-confirmed; a
+// local transition never claims external money movement succeeded.
+model PaymentOperationCase {
+  id                    String   @id @default(uuid()) @db.Uuid
+  tenantId              String   @db.Uuid
+  branchId              String   @db.Uuid
+  paymentRequestId      String   @db.Uuid
+  kind                  String   @db.VarChar(40)
+  status                String   @db.VarChar(40)
+  amount                Decimal  @db.Decimal(12, 2)
+  currency              String   @db.VarChar(3)
+  reason                String   @db.VarChar(500)
+  evidence              Json?
+  deadlineAt            DateTime?
+  providerReference     String?  @db.VarChar(255)
+  providerEventId       String?  @db.VarChar(255)
+  requestedByUserId     String?  @db.Uuid
+  approvedByUserId      String?  @db.Uuid
+  approvedAt            DateTime?
+  initiatedAt           DateTime?
+  completedAt           DateTime?
+  fanoutStatus          String   @default("not_required") @db.VarChar(32)
+  lastErrorCode         String?  @db.VarChar(120)
+  version               Int      @default(1)
+  paymentLedgerVersion  Int
+  providerTargetAmount  Decimal  @default(0) @db.Decimal(12, 2)
+  providerAppliedAmount Decimal  @default(0) @db.Decimal(12, 2)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  tenant                Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "PaymentOperationCase_tenant_fkey")
+  branch                Branch         @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, map: "PaymentOperationCase_branch_fkey")
+  paymentRequest        PaymentRequest @relation(fields: [tenantId, paymentRequestId], references: [tenantId, id], onDelete: Restrict, map: "PaymentOperationCase_request_fkey")
+  requestedBy           User?          @relation("PaymentOperationRequester", fields: [tenantId, requestedByUserId], references: [tenantId, id], onDelete: Restrict, map: "PaymentOperationCase_requester_fkey")
+  approvedBy            User?          @relation("PaymentOperationApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: Restrict, map: "PaymentOperationCase_approver_fkey")
+
+  @@unique([tenantId, providerEventId])
+  @@index([tenantId, branchId, status, createdAt])
+  @@index([tenantId, paymentRequestId, kind, status])
 }
 
 model DepositRule {
@@ -1199,7 +1252,7 @@ model DepositRequirement {
   patientId        String?         @db.Uuid
   appointmentId    String?         @db.Uuid
   depositRuleId    String?         @db.Uuid
-  paymentRequestId String?         @db.Uuid
+  paymentRequestId String?         @unique @db.Uuid
   status           String
   requiredAmount   Decimal         @default(0) @db.Decimal(12, 2)
   collectedAmount  Decimal         @default(0) @db.Decimal(12, 2)

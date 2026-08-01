@@ -1911,14 +1911,14 @@ async function loadOverview(context: RevenueContext, branchId?: string) {
   // under-reports past 50 contributing rows. All numbers are tenant-scoped (and,
   // for RLS tables, read under tenant context). The returned shape is unchanged.
   const { start: dueStart, end: dueEnd } = todayRange();
-  // Statuses that are NOT genuinely-open AR. `expired`/`failed`/`cancelled` requests
-  // are dead (and expiry spawns a fresh row, so the same balance would otherwise be
-  // counted twice); `collected`/`refunded` are settled. Only truly-open requests are
-  // owed money. This prevents the stale-AR over-count.
-  const NON_OPEN_REQUEST_STATUSES = ['collected', 'failed', 'expired', 'cancelled', 'refunded'];
+  // Statuses that are NOT genuinely-open AR. Failed/expired and cancellation-
+  // fenced requests are dead (and expiry may spawn a fresh row). Collected and
+  // refunded requests remain in the calculation because transaction-ledger net
+  // determines whether the original balance is paid or restored after refund.
+  const NON_OPEN_REQUEST_STATUSES = ['failed', 'expired', 'cancelled', 'cancelled_reconciliation_required', 'cancelled_refund_required', 'cancelled_settlement_detected', 'cancelled_partially_refunded', 'cancelled_refunded'];
   const [
     paymentsDueTodayCount,
-    unpaidBalancesAgg,
+    ledgerPaymentRequests,
     depositsCollectedAgg,
     failedPaymentsCount,
     succeededTransactionsAgg,
@@ -1926,12 +1926,13 @@ async function loadOverview(context: RevenueContext, branchId?: string) {
     revenueAtRiskAgg,
     collectedDeposits,
     succeededTxnRequestRows,
+    ledgerTransactions,
   ] = await Promise.all([
     db.paymentRequest.count({ where: { tenantId: context.tenantId, ...filter, status: 'pending', dueAt: { gte: dueStart, lt: dueEnd } } }),
-    db.paymentRequest.aggregate({ _sum: { amount: true }, where: { tenantId: context.tenantId, ...filter, status: { notIn: NON_OPEN_REQUEST_STATUSES } } }),
+    db.paymentRequest.findMany({ where: { tenantId: context.tenantId, ...filter }, select: { id: true, amount: true, status: true, appointment: { select: { status: true } } } }),
     runWithTenantContext(context.tenantId, tx => tx.depositRequirement.aggregate({ _sum: { collectedAmount: true }, where: { tenantId: context.tenantId, ...filter, status: 'collected' } })),
     db.paymentTransaction.count({ where: { tenantId: context.tenantId, ...filter, status: 'failed' } }),
-    db.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: context.tenantId, ...filter, status: { in: ['succeeded', 'paid'] } } }),
+    db.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: context.tenantId, ...filter, status: { in: ['succeeded', 'paid', 'post_cancel_succeeded'] } } }),
     db.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: context.tenantId, ...filter, status: 'refunded' } }),
     runWithTenantContext(context.tenantId, tx => tx.revenueProtectionAlert.aggregate({ _sum: { estimatedValue: true }, where: { tenantId: context.tenantId, ...filter, status: { not: 'resolved' } } })),
     // Collected deposits (to add manually-collected ones that have no transaction).
@@ -1939,9 +1940,23 @@ async function loadOverview(context: RevenueContext, branchId?: string) {
     // Payment requests that already have a succeeded/paid transaction — a collected
     // deposit linked to one of these is ALREADY counted in the transaction total.
     db.paymentTransaction.findMany({ where: { tenantId: context.tenantId, ...filter, status: { in: ['succeeded', 'paid'] }, paymentRequestId: { not: null } }, select: { paymentRequestId: true } }),
+    db.paymentTransaction.groupBy({ by: ['paymentRequestId', 'status'], where: { tenantId: context.tenantId, ...filter, paymentRequestId: { not: null }, status: { in: ['succeeded', 'paid', 'post_cancel_succeeded', 'refunded'] } }, _sum: { amount: true } }),
   ]);
 
-  const unpaidBalancesTotal = toNumber(unpaidBalancesAgg._sum.amount);
+  const ledgerByRequest = new Map<string, { collected: number; refunded: number }>();
+  for (const row of ledgerTransactions) {
+    if (!row.paymentRequestId) continue;
+    const value = ledgerByRequest.get(row.paymentRequestId) ?? { collected: 0, refunded: 0 };
+    if (row.status === 'refunded') value.refunded += toNumber(row._sum.amount);
+    else value.collected += toNumber(row._sum.amount);
+    ledgerByRequest.set(row.paymentRequestId, value);
+  }
+  const unpaidBalancesTotal = ledgerPaymentRequests.reduce((total, request) => {
+    if (NON_OPEN_REQUEST_STATUSES.includes(request.status) || request.appointment?.status === 'CANCELED') return total;
+    const ledger = ledgerByRequest.get(request.id) ?? { collected: 0, refunded: 0 };
+    const netCollected = Math.max(0, ledger.collected - ledger.refunded);
+    return total + Math.max(0, toNumber(request.amount) - Math.min(toNumber(request.amount), netCollected));
+  }, 0);
   const depositsCollectedTotal = toNumber(depositsCollectedAgg._sum.collectedAmount);
   // revenueProtected must count each economic event ONCE. A webhook-settled deposit is
   // written as BOTH a succeeded paymentTransaction AND a collected DepositRequirement,
@@ -1956,6 +1971,8 @@ async function loadOverview(context: RevenueContext, branchId?: string) {
     .filter(d => !d.paymentRequestId || !succeededTxnRequestIds.has(d.paymentRequestId))
     .reduce((sum, d) => sum + toNumber(d.collectedAmount), 0);
   const netTransactionsTotal = toNumber(succeededTransactionsAgg._sum.amount) - toNumber(refundedTransactionsAgg._sum.amount);
+  const grossCollectedTotal = toNumber(succeededTransactionsAgg._sum.amount);
+  const refundedTotal = toNumber(refundedTransactionsAgg._sum.amount);
   const summary = {
     paymentsDueToday: paymentsDueTodayCount,
     // copaysExpected and unpaidBalances share the same definition (genuinely-open requests).
@@ -1964,6 +1981,10 @@ async function loadOverview(context: RevenueContext, branchId?: string) {
     unpaidBalances: unpaidBalancesTotal,
     failedPayments: failedPaymentsCount,
     revenueProtected: netTransactionsTotal + manualDepositsTotal,
+    grossCollected: grossCollectedTotal + manualDepositsTotal,
+    refunded: refundedTotal,
+    netCollected: netTransactionsTotal + manualDepositsTotal,
+    outstanding: unpaidBalancesTotal,
     revenueAtRisk: toNumber(revenueAtRiskAgg._sum.estimatedValue),
   };
 
@@ -2039,7 +2060,8 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const insuranceProvider = createInsuranceProvider();
     const paymentProvider = createPaymentProvider();
     const insuranceConfigured = env.INSURANCE_PROVIDER === 'mock' || (env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY));
-    const paymentConfigured = env.PAYMENT_PROVIDER === 'mock' || (env.PAYMENT_PROVIDER === 'stripe' && Boolean(env.STRIPE_SECRET_KEY));
+    const providerReadiness = paymentProviderStatus();
+    const paymentConfigured = providerReadiness.operationallyReady;
     const [recentRuns, payerList] = await Promise.all([
       db.integrationRunLog.findMany({
         where: { tenantId: request.auth.tenantId, ...branchFilter(request, undefined) },
@@ -2071,6 +2093,9 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
             : `${paymentProvider.displayName} Active`)
           : 'Mock Mode',
         configured: paymentConfigured,
+        apiConfigured: providerReadiness.configured,
+        webhookVerified: providerReadiness.webhookVerified,
+        operationallyReady: providerReadiness.operationallyReady,
       },
       payerCount: payerList.length,
       recentRuns: recentRuns.length,
@@ -3059,7 +3084,12 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
           _sum: { amount: true },
           where: { tenantId: request.auth.tenantId, paymentRequestId: id, status: { in: ['succeeded', 'paid'] } },
         });
-        const remaining = roundMoney(toNumber(fresh.amount) - toNumber(paid._sum.amount));
+        const pendingReservations = await tx.paymentReconciliationCase.aggregate({
+          _sum: { amount: true },
+          where: { tenantId: request.auth.tenantId, paymentRequestId: id, status: 'pending_review' },
+        });
+        const remaining = roundMoney(toNumber(fresh.amount) - toNumber(paid._sum.amount) - toNumber(pendingReservations._sum.amount));
+        if (remaining <= 0) throw app.httpErrors.conflict('The remaining balance is already fully reserved or collected');
         if (body.amount > remaining) throw app.httpErrors.badRequest('Reconciliation amount exceeds the remaining requested balance');
         const row = await tx.paymentReconciliationCase.create({
           data: {
@@ -3071,6 +3101,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
             evidenceReference: body.evidenceReference,
             note: body.note,
             requestedByUserId: request.auth.userId,
+            paymentLedgerVersion: fresh.ledgerVersion,
           },
         });
         await tx.auditEvent.create({ data: paymentAuditData(request, 'payment.reconciliation.requested', 'paymentReconciliationCase', row.id, { paymentRequestId: fresh.id, amount: body.amount, currency: fresh.currency }) });
@@ -3111,6 +3142,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
 
       const payment = await tx.paymentRequest.findFirst({ where: { id: row.paymentRequestId, tenantId: request.auth.tenantId } });
       if (!payment || ['refunded', 'cancelled'].includes(payment.status)) throw app.httpErrors.conflict('Payment request is no longer eligible for reconciliation');
+      if (payment.ledgerVersion !== row.paymentLedgerVersion) throw app.httpErrors.conflict('Payment ledger changed after evidence was submitted; reject this case and create a new one');
       const paid = await tx.paymentTransaction.aggregate({
         _sum: { amount: true },
         where: { tenantId: request.auth.tenantId, paymentRequestId: payment.id, status: { in: ['succeeded', 'paid'] } },
@@ -3138,7 +3170,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         },
       });
       const fullyCollected = totalPaid === requested;
-      await tx.paymentRequest.update({ where: { id: payment.id }, data: { status: fullyCollected ? 'collected' : 'partially_collected' } });
+      await tx.paymentRequest.update({ where: { id: payment.id }, data: { status: fullyCollected ? 'collected' : 'partially_collected', ledgerVersion: { increment: 1 } } });
       const requirements = await tx.depositRequirement.findMany({ where: { tenantId: payment.tenantId, paymentRequestId: payment.id } });
       for (const requirement of requirements) {
         const next = roundMoney(toNumber(requirement.collectedAmount) + amount);
@@ -3154,6 +3186,172 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       return approved;
     });
     return reply.send({ id: result.id, paymentRequestId: result.paymentRequestId, status: result.status, reviewedAt: result.reviewedAt?.toISOString() ?? null });
+  });
+
+  // ----- Refund/dispute/provider-operation queue --------------------------
+  const operationCaseView = (row: {
+    id: string; paymentRequestId: string; branchId: string; kind: string; status: string;
+    amount: Prisma.Decimal; currency: string; reason: string; evidence: Prisma.JsonValue | null;
+    deadlineAt: Date | null; providerReference: string | null; requestedByUserId: string | null;
+    approvedByUserId: string | null; approvedAt: Date | null; initiatedAt: Date | null;
+    completedAt: Date | null; fanoutStatus: string; lastErrorCode: string | null; version: number;
+    paymentLedgerVersion: number; createdAt: Date; updatedAt: Date;
+  }) => ({
+    ...row,
+    amount: toNumber(row.amount),
+    deadlineAt: row.deadlineAt?.toISOString() ?? null,
+    approvedAt: row.approvedAt?.toISOString() ?? null,
+    initiatedAt: row.initiatedAt?.toISOString() ?? null,
+    completedAt: row.completedAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  });
+
+  app.get('/payment-operations', { preHandler: [paymentsFeature, billingRead] }, async request => {
+    const query = z.object({
+      branchId: uuid.optional(),
+      kind: z.enum(['refund', 'dispute', 'provider_session_cancellation']).optional(),
+      status: z.string().trim().min(2).max(40).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+    }).strict().parse(request.query);
+    const rows = await runWithTenantContext(request.auth.tenantId, tx => tx.paymentOperationCase.findMany({
+      where: { tenantId: request.auth.tenantId, ...branchFilter(request, query.branchId), ...(query.kind ? { kind: query.kind } : {}), ...(query.status ? { status: query.status } : {}) },
+      orderBy: [{ deadlineAt: 'asc' }, { createdAt: 'asc' }],
+      take: query.limit,
+    }));
+    await audit(request, { action: 'payment.operation.list', resource: 'paymentOperationCase', metadata: { count: rows.length } });
+    return { cases: rows.map(operationCaseView) };
+  });
+
+  app.get('/payment-operations/:id', { preHandler: [paymentsFeature, billingRead] }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const row = await runWithTenantContext(request.auth.tenantId, tx => tx.paymentOperationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } }));
+    if (!row) throw app.httpErrors.notFound('Payment operation case not found');
+    assertBranchAccess(request, row.branchId);
+    await audit(request, { action: 'payment.operation.read', resource: 'paymentOperationCase', resourceId: id });
+    return operationCaseView(row);
+  });
+
+  app.post('/payment/:id/refunds', { preHandler: [paymentsFeature, billingWrite] }, async (request, reply) => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({ amount: moneyAmount, reason: z.string().trim().min(10).max(500), evidenceReferences: z.array(z.string().trim().min(3).max(160)).min(1).max(20) }).strict().parse(request.body);
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.request:' + id}, 0))`;
+      const payment = await tx.paymentRequest.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!payment) throw app.httpErrors.notFound('Payment request not found');
+      assertBranchAccess(request, payment.branchId);
+      const settled = await tx.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: request.auth.tenantId, paymentRequestId: id, status: { in: ['succeeded', 'paid', 'post_cancel_succeeded'] } } });
+      const refunded = await tx.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: request.auth.tenantId, paymentRequestId: id, status: 'refunded' } });
+      const reserved = await tx.paymentOperationCase.aggregate({ _sum: { amount: true }, where: { tenantId: request.auth.tenantId, paymentRequestId: id, kind: 'refund', status: { in: ['requested', 'approved', 'provider_pending', 'provider_failed'] } } });
+      const available = roundMoney(toNumber(settled._sum.amount) - toNumber(refunded._sum.amount) - toNumber(reserved._sum.amount));
+      if (body.amount > available) throw app.httpErrors.conflict('Refund amount exceeds the unrefunded, unreserved settlement balance');
+      const created = await tx.paymentOperationCase.create({ data: {
+        tenantId: request.auth.tenantId,
+        branchId: payment.branchId,
+        paymentRequestId: id,
+        kind: 'refund',
+        status: 'requested',
+        amount: body.amount,
+        currency: payment.currency,
+        reason: body.reason,
+        evidence: { references: body.evidenceReferences },
+        requestedByUserId: request.auth.userId,
+        paymentLedgerVersion: payment.ledgerVersion,
+        providerTargetAmount: roundMoney(toNumber(payment.providerRefundedAmount) + toNumber(reserved._sum.amount) + body.amount),
+      } });
+      await tx.auditEvent.create({ data: paymentAuditData(request, 'payment.refund.requested', 'paymentOperationCase', created.id, { paymentRequestId: id, amount: body.amount, currency: payment.currency }) });
+      return created;
+    });
+    return reply.code(201).send(operationCaseView(row));
+  });
+
+  app.post('/payment-operations/:id/approve', { preHandler: [paymentsFeature, billingWrite] }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({ version: z.number().int().positive(), note: z.string().trim().min(10).max(500) }).strict().parse(request.body);
+    if (!COLLECT_PRIVILEGED_ROLES.includes(request.auth.role as typeof COLLECT_PRIVILEGED_ROLES[number])) throw app.httpErrors.forbidden('Your role cannot approve provider money operations');
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.operation:' + id}, 0))`;
+      const current = await tx.paymentOperationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!current) throw app.httpErrors.notFound('Payment operation case not found');
+      assertBranchAccess(request, current.branchId);
+      if (current.kind !== 'refund' || current.status !== 'requested' || current.version !== body.version) throw app.httpErrors.conflict('Operation case changed; refresh before approval');
+      if (current.requestedByUserId === request.auth.userId) throw app.httpErrors.forbidden('The requester cannot approve their own refund');
+      const payment = await tx.paymentRequest.findUniqueOrThrow({ where: { id: current.paymentRequestId } });
+      if (payment.ledgerVersion !== current.paymentLedgerVersion) throw app.httpErrors.conflict('Payment ledger changed after the refund request; create a new request');
+      const updated = await tx.paymentOperationCase.update({ where: { id }, data: {
+        status: 'approved', approvedByUserId: request.auth.userId, approvedAt: new Date(), evidence: { ...asRecord(current.evidence), approvalNote: body.note }, version: { increment: 1 },
+      } });
+      await tx.auditEvent.create({ data: paymentAuditData(request, 'payment.refund.approved', 'paymentOperationCase', id, { paymentRequestId: current.paymentRequestId, amount: toNumber(current.amount) }) });
+      return updated;
+    });
+    return operationCaseView(row);
+  });
+
+  app.post('/payment-operations/:id/cancel', { preHandler: [paymentsFeature, billingWrite] }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({ version: z.number().int().positive(), note: z.string().trim().min(10).max(500) }).strict().parse(request.body);
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.operation:' + id}, 0))`;
+      const current = await tx.paymentOperationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!current) throw app.httpErrors.notFound('Payment operation case not found');
+      assertBranchAccess(request, current.branchId);
+      const cancellable = ['requested', 'approved', 'provider_failed', 'needs_response', 'response_ready'].includes(current.status);
+      if (!cancellable || current.version !== body.version) throw app.httpErrors.conflict('Operation case changed or can no longer be cancelled');
+      const isOwnUnreviewedRequest = current.status === 'requested' && current.requestedByUserId === request.auth.userId;
+      const isPrivilegedReviewer = COLLECT_PRIVILEGED_ROLES.includes(request.auth.role as typeof COLLECT_PRIVILEGED_ROLES[number]);
+      if (!isOwnUnreviewedRequest && !isPrivilegedReviewer) throw app.httpErrors.forbidden('Your role cannot cancel this provider money operation');
+      const updated = await tx.paymentOperationCase.update({ where: { id }, data: {
+        status: 'cancelled', completedAt: new Date(), fanoutStatus: 'not_required', lastErrorCode: null,
+        evidence: { ...asRecord(current.evidence), cancellationNote: body.note }, version: { increment: 1 },
+      } });
+      await tx.auditEvent.create({ data: paymentAuditData(request, `payment.${current.kind}.operation.cancelled`, 'paymentOperationCase', id, {
+        paymentRequestId: current.paymentRequestId,
+        previousStatus: current.status,
+        cancellationNote: body.note,
+      }) });
+      return updated;
+    });
+    return operationCaseView(row);
+  });
+
+  app.post('/payment-operations/:id/evidence', { preHandler: [paymentsFeature, billingWrite] }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({ version: z.number().int().positive(), evidenceReferences: z.array(z.string().trim().min(3).max(160)).min(1).max(30), responseNote: z.string().trim().min(10).max(500) }).strict().parse(request.body);
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.operation:' + id}, 0))`;
+      const current = await tx.paymentOperationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!current) throw app.httpErrors.notFound('Payment operation case not found');
+      assertBranchAccess(request, current.branchId);
+      if (current.kind !== 'dispute' || !['needs_response', 'provider_failed'].includes(current.status) || current.version !== body.version) throw app.httpErrors.conflict('Dispute case changed; refresh before adding evidence');
+      if (current.deadlineAt && current.deadlineAt.getTime() <= Date.now()) throw app.httpErrors.conflict('The provider evidence deadline has passed; escalate for manual provider review');
+      const updated = await tx.paymentOperationCase.update({ where: { id }, data: {
+        status: 'response_ready', evidence: { ...asRecord(current.evidence), references: body.evidenceReferences, responseNote: body.responseNote }, fanoutStatus: 'not_required', lastErrorCode: null, version: { increment: 1 },
+      } });
+      await tx.auditEvent.create({ data: paymentAuditData(request, 'payment.dispute.evidence.prepared', 'paymentOperationCase', id, { paymentRequestId: current.paymentRequestId, evidenceCount: body.evidenceReferences.length }) });
+      return updated;
+    });
+    return operationCaseView(row);
+  });
+
+  app.post('/payment-operations/:id/initiate', { preHandler: [paymentsFeature, billingWrite] }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({ version: z.number().int().positive() }).strict().parse(request.body);
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.operation:' + id}, 0))`;
+      const current = await tx.paymentOperationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!current) throw app.httpErrors.notFound('Payment operation case not found');
+      assertBranchAccess(request, current.branchId);
+      const allowed = (current.kind === 'refund' && current.status === 'approved') || (current.kind === 'dispute' && current.status === 'response_ready');
+      if (!allowed || current.version !== body.version) throw app.httpErrors.conflict('Operation case changed or is not ready for provider initiation');
+      const payment = await tx.paymentRequest.findUniqueOrThrow({ where: { id: current.paymentRequestId } });
+      if (payment.ledgerVersion !== current.paymentLedgerVersion) throw app.httpErrors.conflict('Payment ledger changed before provider initiation; create a new reviewed operation');
+      const updated = await tx.paymentOperationCase.update({ where: { id }, data: {
+        status: 'provider_pending', initiatedAt: new Date(), fanoutStatus: 'pending', lastErrorCode: null, version: { increment: 1 },
+      } });
+      await tx.auditEvent.create({ data: paymentAuditData(request, `payment.${current.kind}.provider_operation.requested`, 'paymentOperationCase', id, { paymentRequestId: current.paymentRequestId }) });
+      return updated;
+    });
+    return { ...operationCaseView(row), providerOperationRequired: true, providerOperationSucceeded: false };
   });
 
   // Stripe webhook moved to the public, signature-verified plugin
@@ -3458,23 +3656,24 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
     const succeeded = ['checkout.session.completed', 'payment_intent.succeeded', 'charge.succeeded'].includes(event.type)
       || object.payment_status === 'paid';
     const refunded = event.type === 'charge.refunded';
-    const disputed = event.type === 'charge.dispute.created';
+    const disputed = ['charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed'].includes(event.type);
     const failed = ['payment_intent.payment_failed', 'charge.failed'].includes(event.type);
     const expired = ['checkout.session.expired', 'payment_link.expired'].includes(event.type);
 
     // Reconcile against the ACTUAL settled amount reported by Stripe (minor units),
     // not the requested amount — a partial/adjusted settlement must be recorded truthfully.
     const eventMinorUnits = strictMinorUnits(object.amount_total, object.amount_received, object.amount);
-    const refundMinorUnits = strictMinorUnits(object.amount_refunded, object.amount);
+    const refundMinorUnits = strictMinorUnits(object.amount_refunded);
     const eventCurrency = typeof object.currency === 'string' ? object.currency.toUpperCase() : null;
     const quarantineMoneyEvent = async (reason: string) => {
       await db.$transaction(async tx => {
         const locked = await lockStripeReconciliation(tx, eventId, paymentRequest.id);
         if (locked.eventComplete) return;
         const preservesPaidFact = ['collected', 'partially_collected', 'partially_refunded', 'reconciliation_required_paid'].includes(locked.paymentStatus ?? '');
+        const preservesCancellation = (locked.paymentStatus ?? '').startsWith('cancelled_') || locked.paymentStatus === 'cancelled';
         await tx.paymentRequest.updateMany({
           where: { id: paymentRequest.id, tenantId: paymentRequest.tenantId },
-          data: { status: preservesPaidFact ? 'reconciliation_required_paid' : 'reconciliation_required', paymentUrl: null, publicToken: null, linkExpiresAt: new Date() },
+          data: { status: preservesCancellation ? locked.paymentStatus! : preservesPaidFact ? 'reconciliation_required_paid' : 'reconciliation_required', paymentUrl: null, publicToken: null, linkExpiresAt: new Date() },
         });
         await tx.auditEvent.create({
           data: {
@@ -3500,12 +3699,60 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       return reply.code(200).send({ received: true, reconciliationRequired: true, error: 'PAYMENT_CURRENCY_MISMATCH' });
     }
     const settledAmount = eventMinorUnits == null ? 0 : eventMinorUnits / 100;
-    const refundAmount = refundMinorUnits == null ? 0 : refundMinorUnits / 100;
+    // Stripe charge.refunded.amount_refunded is cumulative for the charge.
+    // The transaction below derives a monotonic delta from the last accepted
+    // cumulative provider value; this variable intentionally means cumulative.
+    const refundCumulativeAmount = refundMinorUnits == null ? 0 : refundMinorUnits / 100;
 
     if (succeeded) {
       const successResult = await db.$transaction(async tx => {
         const locked = await lockStripeReconciliation(tx, eventId, paymentRequest.id);
         if (locked.eventComplete) return 'duplicate' as const;
+        if (locked.paymentStatus === 'cancelled_reconciliation_required') {
+          const next = await tx.paymentRequest.update({
+            where: { id: paymentRequest.id },
+            data: { status: 'cancelled_settlement_detected', paymentUrl: null, publicToken: null, linkExpiresAt: new Date(), ledgerVersion: { increment: 1 } },
+          });
+          await tx.paymentTransaction.create({ data: {
+            tenantId: paymentRequest.tenantId,
+            branchId: paymentRequest.branchId,
+            patientId: paymentRequest.patientId ?? undefined,
+            appointmentId: paymentRequest.appointmentId ?? undefined,
+            paymentRequestId: paymentRequest.id,
+            amount: settledAmount,
+            currency: paymentRequest.currency,
+            status: 'post_cancel_succeeded',
+            mode: paymentRequest.mode,
+            providerReference: typeof object.id === 'string' ? object.id : paymentRequest.providerReference ?? undefined,
+            receivedAt: new Date(),
+            rawResponse: { eventId: event.id, type: event.type, source: 'stripe-webhook', postCancellation: true, settledAmount },
+          } });
+          await tx.paymentOperationCase.updateMany({
+            where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, kind: 'provider_session_cancellation', status: 'provider_pending' },
+            data: { status: 'provider_failed', fanoutStatus: 'failed', lastErrorCode: 'SETTLED_AFTER_CANCELLATION', completedAt: new Date(), version: { increment: 1 } },
+          });
+          const existingRefund = await tx.paymentOperationCase.findFirst({ where: {
+            tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, kind: 'refund', status: { in: ['requested', 'approved', 'provider_pending', 'provider_failed'] },
+          } });
+          if (!existingRefund) await tx.paymentOperationCase.create({ data: {
+            tenantId: paymentRequest.tenantId,
+            branchId: paymentRequest.branchId,
+            paymentRequestId: paymentRequest.id,
+            kind: 'refund',
+            status: 'requested',
+            amount: settledAmount,
+            currency: paymentRequest.currency,
+            reason: 'Provider settled after appointment cancellation; refund review is required.',
+            evidence: { eventId: event.id, appointmentId: paymentRequest.appointmentId, postCancellation: true },
+            providerEventId: event.id,
+            paymentLedgerVersion: next.ledgerVersion,
+            providerTargetAmount: settledAmount,
+          } });
+          await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.post_cancel_settlement.detected', resource: 'paymentRequest', resourceId: paymentRequest.id, metadata: { eventId: event.id, settledAmount, appointmentId: paymentRequest.appointmentId } } });
+          await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId: event.id, type: event.type } } });
+          await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
+          return 'post_cancel_settlement' as const;
+        }
         if (!['pending', 'link_sent', 'provider_pending', 'reconciliation_required', 'reconciliation_required_paid'].includes(locked.paymentStatus ?? '')) {
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return 'terminal_state' as const;
@@ -3535,6 +3782,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             paymentUrl: null,
             publicToken: null,
             linkExpiresAt: new Date(),
+            ledgerVersion: { increment: 1 },
           },
         });
         // Appointment Checkout: settle the linked deposit requirement(s) at the
@@ -3571,6 +3819,15 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             responseSummary: { paymentRequestId: paymentRequest.id, settledAmount, requestedAmount, settlementDisposition },
           },
         });
+        await tx.integrationRunLog.create({ data: {
+          tenantId: paymentRequest.tenantId,
+          branchId: paymentRequest.branchId,
+          provider: 'internal-workflow',
+          providerMode: paymentRequest.mode,
+          operation: 'payment.success.workflow_fanout',
+          status: 'pending',
+          requestSummary: { eventId: event.id, paymentRequestId: paymentRequest.id },
+        } });
         await tx.auditEvent.create({
           data: {
             tenantId: paymentRequest.tenantId,
@@ -3589,14 +3846,17 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       });
       if (successResult === 'duplicate') return reply.code(200).send({ received: true, duplicate: true });
       if (successResult === 'terminal_state') return reply.code(200).send({ received: true, ignored: 'terminal_payment_state' });
+      if (successResult === 'post_cancel_settlement') return reply.code(200).send({ received: true, reconciliationRequired: true, status: 'post_cancel_settlement_detected' });
       // The money movement, mandatory audit, and idempotency completion above
       // are already committed. Workflow propagation is optional downstream
       // fan-out: its failure must never turn a durably processed Stripe event
       // into a 500 that invites needless provider redelivery.
       try {
         await recordWorkflowEvent(paymentRequest.tenantId, { eventType: 'payment.succeeded', entityType: 'paymentRequest', entityId: paymentRequest.id, sourceModule: 'payments', payload: { appointmentId: paymentRequest.appointmentId } });
+        await db.integrationRunLog.updateMany({ where: { tenantId: paymentRequest.tenantId, operation: 'payment.success.workflow_fanout', status: 'pending', requestSummary: { path: ['eventId'], equals: event.id } }, data: { status: 'success', responseSummary: { delivered: true } } });
       } catch (error) {
         request.log.warn({ err: error, eventId: event.id, operation: 'payment_success_workflow_event' }, 'Optional payment success workflow event fan-out failed');
+        await db.integrationRunLog.updateMany({ where: { tenantId: paymentRequest.tenantId, operation: 'payment.success.workflow_fanout', status: 'pending', requestSummary: { path: ['eventId'], equals: event.id } }, data: { status: 'failed', errorMessage: 'PAYMENT_SUCCESS_WORKFLOW_FANOUT_FAILED' } });
       }
       if (successResult === 'partial' || successResult === 'overpayment') {
         try {
@@ -3626,18 +3886,35 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       const refundResult = await db.$transaction(async tx => {
         const locked = await lockStripeReconciliation(tx, eventId, paymentRequest.id);
         if (locked.eventComplete) return 'duplicate' as const;
-        if (!['collected', 'partially_collected', 'reconciliation_required_paid', 'partially_refunded'].includes(locked.paymentStatus ?? '')) {
+        if (!['collected', 'partially_collected', 'reconciliation_required_paid', 'partially_refunded', 'cancelled_settlement_detected', 'cancelled_refund_required', 'cancelled_partially_refunded'].includes(locked.paymentStatus ?? '')) {
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return 'terminal_state' as const;
         }
-        const settled = await tx.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: { in: ['succeeded', 'paid'] } } });
+        const currentPayment = await tx.paymentRequest.findUniqueOrThrow({ where: { id: paymentRequest.id } });
+        const settled = await tx.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: { in: ['succeeded', 'paid', 'post_cancel_succeeded'] } } });
+        const arBearingSettled = await tx.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: { in: ['succeeded', 'paid'] } } });
         const alreadyRefunded = await tx.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: 'refunded' } });
         const settledTotal = toNumber(settled._sum.amount);
-        const previousRefundTotal = toNumber(alreadyRefunded._sum.amount);
-        if (refundAmount > roundMoney(settledTotal - previousRefundTotal)) {
+        const transactionRefundTotal = toNumber(alreadyRefunded._sum.amount);
+        const previousProviderCumulative = toNumber(currentPayment.providerRefundedAmount);
+        if (Math.abs(transactionRefundTotal - previousProviderCumulative) > 0.001) {
+          return 'provider_refund_state_mismatch' as const;
+        }
+        if (refundCumulativeAmount < previousProviderCumulative) {
+          await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.refund.out_of_order_ignored', resource: 'paymentRequest', resourceId: paymentRequest.id, metadata: { eventId: event.id, previousProviderCumulative, receivedProviderCumulative: refundCumulativeAmount } } });
+          await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
+          return 'out_of_order' as const;
+        }
+        if (refundCumulativeAmount === previousProviderCumulative) {
+          await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.refund.cumulative_replay_ignored', resource: 'paymentRequest', resourceId: paymentRequest.id, metadata: { eventId: event.id, providerCumulative: refundCumulativeAmount } } });
+          await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
+          return 'cumulative_replay' as const;
+        }
+        if (refundCumulativeAmount > settledTotal) {
           return 'refund_exceeds_settlement' as const;
         }
-        const cumulativeRefund = roundMoney(previousRefundTotal + refundAmount);
+        const refundDelta = roundMoney(refundCumulativeAmount - previousProviderCumulative);
+        const cumulativeRefund = refundCumulativeAmount;
         const netSettled = roundMoney(settledTotal - cumulativeRefund);
         await tx.paymentTransaction.create({
           data: {
@@ -3646,16 +3923,21 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             patientId: paymentRequest.patientId ?? undefined,
             appointmentId: paymentRequest.appointmentId ?? undefined,
             paymentRequestId: paymentRequest.id,
-            amount: refundAmount,
+            amount: refundDelta,
             currency: paymentRequest.currency,
             status: 'refunded',
             mode: paymentRequest.mode,
             providerReference: typeof object.id === 'string' ? object.id : paymentRequest.providerReference ?? undefined,
             receivedAt: new Date(),
-            rawResponse: { eventId: event.id, type: event.type, source: 'stripe-webhook', refundAmount },
+            rawResponse: { eventId: event.id, type: event.type, source: 'stripe-webhook', refundDelta, providerCumulative: refundCumulativeAmount },
           },
         });
-        await tx.paymentRequest.update({ where: { id: paymentRequest.id }, data: { status: netSettled === 0 ? 'refunded' : 'partially_refunded' } });
+        const cancelledPayment = currentPayment.status.startsWith('cancelled_');
+        await tx.paymentRequest.update({ where: { id: paymentRequest.id }, data: {
+          status: cancelledPayment ? (netSettled === 0 ? 'cancelled_refunded' : 'cancelled_partially_refunded') : (netSettled === 0 ? 'refunded' : 'partially_refunded'),
+          providerRefundedAmount: refundCumulativeAmount,
+          ledgerVersion: { increment: 1 },
+        } });
         const requirements = await tx.depositRequirement.findMany({ where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: { not: 'waived' } } });
         for (const requirement of requirements) {
           const remainingDeposit = Math.min(netSettled, toNumber(requirement.requiredAmount));
@@ -3667,12 +3949,34 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
         // AR reconciliation: a refund restores the previously-reduced outstanding balance.
         if (paymentRequest.patientId) {
           const requestedAmount = toNumber(paymentRequest.amount);
-          const arBefore = Math.min(requestedAmount, Math.max(0, settledTotal - previousRefundTotal));
-          const arAfter = Math.min(requestedAmount, Math.max(0, netSettled));
+          // Only settlements accepted before cancellation reduced patient AR.
+          // A quarantined post-cancellation settlement must never make a later
+          // refund inflate AR that was not reduced in the first place.
+          const arBearingTotal = toNumber(arBearingSettled._sum.amount);
+          const arBefore = Math.min(requestedAmount, Math.max(0, arBearingTotal - previousProviderCumulative));
+          const arAfter = Math.min(requestedAmount, Math.max(0, arBearingTotal - refundCumulativeAmount));
           const amountRestoredToAr = roundMoney(arBefore - arAfter);
           if (amountRestoredToAr > 0) {
             await tx.patient.updateMany({ where: { id: paymentRequest.patientId, tenantId: paymentRequest.tenantId }, data: { outstandingBalance: { increment: amountRestoredToAr } } });
           }
+        }
+        const refundCases = await tx.paymentOperationCase.findMany({
+          where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, kind: 'refund', status: { in: ['approved', 'provider_pending', 'provider_failed', 'requested'] } },
+          orderBy: { providerTargetAmount: 'asc' },
+        });
+        for (const operation of refundCases) {
+          const target = toNumber(operation.providerTargetAmount);
+          const start = roundMoney(target - toNumber(operation.amount));
+          const applied = roundMoney(Math.max(0, Math.min(toNumber(operation.amount), refundCumulativeAmount - start)));
+          const fulfilled = applied === toNumber(operation.amount);
+          await tx.paymentOperationCase.update({ where: { id: operation.id }, data: {
+            status: fulfilled ? 'succeeded' : 'provider_pending',
+            providerAppliedAmount: applied,
+            fanoutStatus: fulfilled ? 'completed' : 'pending',
+            completedAt: fulfilled ? new Date() : null,
+            lastErrorCode: null,
+            version: { increment: 1 },
+          } });
         }
         await tx.integrationRunLog.create({
           data: {
@@ -3683,7 +3987,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             operation: 'webhook.refund',
             status: 'success',
             requestSummary: { eventId: event.id, type: event.type },
-            responseSummary: { paymentRequestId: paymentRequest.id, refundAmount, cumulativeRefund, netSettled },
+            responseSummary: { paymentRequestId: paymentRequest.id, refundDelta, providerCumulative: refundCumulativeAmount, netSettled },
           },
         });
         await tx.auditEvent.create({
@@ -3692,7 +3996,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             action: 'payment.refunded',
             resource: 'paymentRequest',
             resourceId: paymentRequest.id,
-            metadata: { eventId: event.id, appointmentId: paymentRequest.appointmentId, refundAmount, cumulativeRefund, netSettled },
+            metadata: { eventId: event.id, appointmentId: paymentRequest.appointmentId, refundDelta, providerCumulative: refundCumulativeAmount, netSettled },
           },
         });
         await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId: event.id, type: event.type } } });
@@ -3704,6 +4008,12 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       });
       if (refundResult === 'duplicate') return reply.code(200).send({ received: true, duplicate: true });
       if (refundResult === 'terminal_state') return reply.code(200).send({ received: true, ignored: 'terminal_payment_state' });
+      if (refundResult === 'out_of_order') return reply.code(200).send({ received: true, ignored: 'out_of_order_cumulative_refund' });
+      if (refundResult === 'cumulative_replay') return reply.code(200).send({ received: true, ignored: 'cumulative_refund_replay' });
+      if (refundResult === 'provider_refund_state_mismatch') {
+        await quarantineMoneyEvent('provider_refund_state_mismatch');
+        return reply.code(200).send({ received: true, reconciliationRequired: true, error: 'PROVIDER_REFUND_STATE_MISMATCH' });
+      }
       if (refundResult === 'refund_exceeds_settlement') {
         await quarantineMoneyEvent('refund_exceeds_settled_amount');
         return reply.code(200).send({ received: true, reconciliationRequired: true, error: 'REFUND_EXCEEDS_SETTLED_AMOUNT' });
@@ -3715,6 +4025,47 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       const disputeResult = await db.$transaction(async tx => {
         const locked = await lockStripeReconciliation(tx, eventId, paymentRequest.id);
         if (locked.eventComplete) return 'duplicate' as const;
+        const providerDisputeId = typeof object.id === 'string' ? object.id : null;
+        const providerStatus = typeof object.status === 'string' ? object.status.toLowerCase() : null;
+        const evidenceDetails = asRecord(object.evidence_details);
+        const dueBySeconds = strictMinorUnits(evidenceDetails.due_by);
+        const deadlineAt = dueBySeconds == null ? null : new Date(dueBySeconds * 1000);
+        const disputeStatus = providerStatus === 'won' ? 'won' : providerStatus === 'lost' ? 'lost' : providerStatus === 'under_review' ? 'submitted' : 'needs_response';
+        const existingCase = providerDisputeId ? await tx.paymentOperationCase.findFirst({ where: {
+          tenantId: paymentRequest.tenantId,
+          paymentRequestId: paymentRequest.id,
+          kind: 'dispute',
+          providerReference: providerDisputeId,
+        } }) : null;
+        if (existingCase) {
+          await tx.paymentOperationCase.update({ where: { id: existingCase.id }, data: {
+            status: disputeStatus,
+            deadlineAt,
+            evidence: { providerStatus, reasonCode: typeof object.reason === 'string' ? object.reason : null, evidenceDue: Boolean(evidenceDetails.due_by) },
+            fanoutStatus: disputeStatus === 'needs_response' ? 'pending' : existingCase.fanoutStatus,
+            completedAt: ['won', 'lost'].includes(disputeStatus) ? new Date() : null,
+            version: { increment: 1 },
+          } });
+        } else {
+          await tx.paymentOperationCase.create({ data: {
+            tenantId: paymentRequest.tenantId,
+            branchId: paymentRequest.branchId,
+            paymentRequestId: paymentRequest.id,
+            kind: 'dispute',
+            status: disputeStatus,
+            amount: eventMinorUnits == null ? 0 : eventMinorUnits / 100,
+            currency: paymentRequest.currency,
+            reason: 'Provider dispute requires operator evidence review and a deadline-bound response.',
+            evidence: { providerStatus, reasonCode: typeof object.reason === 'string' ? object.reason : null, evidenceDue: Boolean(evidenceDetails.due_by) },
+            deadlineAt,
+            providerReference: providerDisputeId,
+            providerEventId: event.id,
+            fanoutStatus: disputeStatus === 'needs_response' ? 'pending' : 'not_required',
+            paymentLedgerVersion: paymentRequest.ledgerVersion,
+            providerTargetAmount: 0,
+            completedAt: ['won', 'lost'].includes(disputeStatus) ? new Date() : null,
+          } });
+        }
         await tx.integrationRunLog.create({
           data: {
             tenantId: paymentRequest.tenantId, branchId: paymentRequest.branchId,
@@ -3749,8 +4100,16 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             actionLink: paymentRequest.appointmentId ? `appointment/${paymentRequest.appointmentId}` : null,
           },
         }));
+        await runWithTenantContext(paymentRequest.tenantId, tx => tx.paymentOperationCase.updateMany({
+          where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, kind: 'dispute', fanoutStatus: 'pending' },
+          data: { fanoutStatus: 'completed', lastErrorCode: null, version: { increment: 1 } },
+        }));
       } catch (error) {
         request.log.warn({ err: error, eventId: event.id, operation: 'payment_dispute_alert' }, 'Optional payment dispute alert fan-out failed');
+        await runWithTenantContext(paymentRequest.tenantId, tx => tx.paymentOperationCase.updateMany({
+          where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, kind: 'dispute', fanoutStatus: 'pending' },
+          data: { fanoutStatus: 'failed', lastErrorCode: 'DISPUTE_ALERT_FANOUT_FAILED', version: { increment: 1 } },
+        }));
       }
     } else if (failed || expired) {
       const newStatus = failed ? 'failed' : 'expired';

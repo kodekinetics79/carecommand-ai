@@ -2,6 +2,48 @@
 -- reconciliation, and a signed-webhook bootstrap for the pre-reserved internal
 -- PaymentRequest id carried in Stripe metadata/client_reference_id.
 
+-- Fail-safe dirty-upgrade preflight. These domains were historically permitted
+-- by the base schema. They cannot be repaired without inventing financial facts,
+-- so deployment stops before any DDL and identifies the unsafe domain.
+DO $preflight$
+BEGIN
+  IF EXISTS (SELECT 1 FROM "PaymentRequest" WHERE "amount" <= 0) THEN
+    RAISE EXCEPTION 'payment_integrity_preflight: PaymentRequest contains non-positive legacy amounts';
+  END IF;
+  IF EXISTS (SELECT 1 FROM "PaymentRequest" WHERE "currency" !~ '^[A-Z]{3}$') THEN
+    RAISE EXCEPTION 'payment_integrity_preflight: PaymentRequest contains invalid legacy currencies';
+  END IF;
+  IF EXISTS (SELECT 1 FROM "PaymentTransaction" WHERE "amount" <= 0) THEN
+    RAISE EXCEPTION 'payment_integrity_preflight: PaymentTransaction contains non-positive legacy amounts';
+  END IF;
+  IF EXISTS (SELECT 1 FROM "PaymentTransaction" WHERE "currency" !~ '^[A-Z]{3}$') THEN
+    RAISE EXCEPTION 'payment_integrity_preflight: PaymentTransaction contains invalid legacy currencies';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM "PatientResponsibilityEstimate"
+    WHERE "estimatedInsurancePortion" < 0
+       OR "estimatedPatientResponsibility" < 0
+       OR "recommendedCollectAmount" < 0
+       OR "recommendedCollectAmount" > "estimatedPatientResponsibility"
+  ) THEN
+    RAISE EXCEPTION 'payment_integrity_preflight: PatientResponsibilityEstimate contains unsafe legacy money facts';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM "DepositRequirement"
+    WHERE "requiredAmount" < 0 OR "collectedAmount" < 0 OR "collectedAmount" > "requiredAmount"
+  ) THEN
+    RAISE EXCEPTION 'payment_integrity_preflight: DepositRequirement contains unsafe legacy money facts';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM "DepositRequirement"
+    WHERE "paymentRequestId" IS NOT NULL
+    GROUP BY "paymentRequestId" HAVING count(*) > 1
+  ) THEN
+    RAISE EXCEPTION 'payment_integrity_preflight: multiple DepositRequirement rows allocate one PaymentRequest';
+  END IF;
+END
+$preflight$;
+
 ALTER TABLE "PatientResponsibilityEstimate"
   ADD CONSTRAINT "PatientResponsibilityEstimate_nonnegative_money_check"
   CHECK (
@@ -13,10 +55,26 @@ ALTER TABLE "PatientResponsibilityEstimate"
 
 ALTER TABLE "PaymentRequest"
   ADD CONSTRAINT "PaymentRequest_positive_amount_check" CHECK ("amount" > 0),
-  ADD CONSTRAINT "PaymentRequest_currency_check" CHECK ("currency" ~ '^[A-Z]{3}$');
+  ADD CONSTRAINT "PaymentRequest_currency_check" CHECK ("currency" ~ '^[A-Z]{3}$'),
+  ADD COLUMN "ledgerVersion" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN "providerRefundedAmount" DECIMAL(12,2) NOT NULL DEFAULT 0,
+  ADD CONSTRAINT "PaymentRequest_provider_refund_check" CHECK ("providerRefundedAmount" >= 0);
 
 CREATE UNIQUE INDEX "PaymentRequest_tenantId_id_key"
   ON "PaymentRequest"("tenantId", "id");
+
+UPDATE "PaymentRequest" p
+SET "providerRefundedAmount" = refunds.total
+FROM (
+  SELECT "paymentRequestId", sum("amount") AS total
+  FROM "PaymentTransaction"
+  WHERE "paymentRequestId" IS NOT NULL AND "status" = 'refunded'
+  GROUP BY "paymentRequestId"
+) refunds
+WHERE p.id = refunds."paymentRequestId";
+
+CREATE UNIQUE INDEX "DepositRequirement_paymentRequestId_key"
+  ON "DepositRequirement"("paymentRequestId");
 
 ALTER TABLE "PaymentTransaction"
   ADD CONSTRAINT "PaymentTransaction_positive_amount_check" CHECK ("amount" > 0),
@@ -43,6 +101,7 @@ CREATE TABLE "PaymentReconciliationCase" (
   "note" VARCHAR(500) NOT NULL,
   "status" VARCHAR(32) NOT NULL DEFAULT 'pending_review',
   "requestedByUserId" UUID NOT NULL,
+  "paymentLedgerVersion" INTEGER NOT NULL,
   "reviewedByUserId" UUID,
   "reviewNote" VARCHAR(500),
   "reviewedAt" TIMESTAMP(3),
@@ -67,16 +126,69 @@ CREATE TABLE "PaymentReconciliationCase" (
 
 CREATE UNIQUE INDEX "PaymentReconciliationCase_tenantId_evidenceReference_key"
   ON "PaymentReconciliationCase"("tenantId", "evidenceReference");
-CREATE INDEX "PaymentReconciliationCase_tenantId_branchId_status_createdAt_idx"
+CREATE INDEX "PaymentReconciliationCase_tenantId_branchId_status_createdA_idx"
   ON "PaymentReconciliationCase"("tenantId", "branchId", "status", "createdAt");
 CREATE INDEX "PaymentReconciliationCase_tenantId_paymentRequestId_status_idx"
   ON "PaymentReconciliationCase"("tenantId", "paymentRequestId", "status");
 
 ALTER TABLE "PaymentReconciliationCase" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "PaymentReconciliationCase" FORCE ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON "PaymentReconciliationCase"
-  USING ("tenantId" = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid)
-  WITH CHECK ("tenantId" = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
+CREATE POLICY "PaymentReconciliationCase_select" ON "PaymentReconciliationCase" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "PaymentReconciliationCase_insert" ON "PaymentReconciliationCase" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "PaymentReconciliationCase_update" ON "PaymentReconciliationCase" FOR UPDATE TO app_rls USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "PaymentReconciliationCase_delete" ON "PaymentReconciliationCase" FOR DELETE TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+
+CREATE TABLE "PaymentOperationCase" (
+  "id" UUID NOT NULL,
+  "tenantId" UUID NOT NULL,
+  "branchId" UUID NOT NULL,
+  "paymentRequestId" UUID NOT NULL,
+  "kind" VARCHAR(40) NOT NULL,
+  "status" VARCHAR(40) NOT NULL,
+  "amount" DECIMAL(12,2) NOT NULL,
+  "currency" VARCHAR(3) NOT NULL,
+  "reason" VARCHAR(500) NOT NULL,
+  "evidence" JSONB,
+  "deadlineAt" TIMESTAMP(3),
+  "providerReference" VARCHAR(255),
+  "providerEventId" VARCHAR(255),
+  "requestedByUserId" UUID,
+  "approvedByUserId" UUID,
+  "approvedAt" TIMESTAMP(3),
+  "initiatedAt" TIMESTAMP(3),
+  "completedAt" TIMESTAMP(3),
+  "fanoutStatus" VARCHAR(32) NOT NULL DEFAULT 'not_required',
+  "lastErrorCode" VARCHAR(120),
+  "version" INTEGER NOT NULL DEFAULT 1,
+  "paymentLedgerVersion" INTEGER NOT NULL,
+  "providerTargetAmount" DECIMAL(12,2) NOT NULL DEFAULT 0,
+  "providerAppliedAmount" DECIMAL(12,2) NOT NULL DEFAULT 0,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL,
+  CONSTRAINT "PaymentOperationCase_pkey" PRIMARY KEY ("id"),
+  CONSTRAINT "PaymentOperationCase_kind_check" CHECK ("kind" IN ('refund', 'dispute', 'provider_session_cancellation')),
+  CONSTRAINT "PaymentOperationCase_status_check" CHECK ("status" IN ('requested', 'approved', 'provider_pending', 'provider_failed', 'succeeded', 'needs_response', 'response_ready', 'submitted', 'won', 'lost', 'cancelled')),
+  CONSTRAINT "PaymentOperationCase_money_check" CHECK ("amount" >= 0 AND "currency" ~ '^[A-Z]{3}$'),
+  CONSTRAINT "PaymentOperationCase_provider_amount_check" CHECK ("providerTargetAmount" >= 0 AND "providerAppliedAmount" >= 0 AND "providerAppliedAmount" <= "amount"),
+  CONSTRAINT "PaymentOperationCase_fanout_check" CHECK ("fanoutStatus" IN ('not_required', 'pending', 'failed', 'completed')),
+  CONSTRAINT "PaymentOperationCase_version_check" CHECK ("version" > 0 AND "paymentLedgerVersion" >= 0),
+  CONSTRAINT "PaymentOperationCase_distinct_approver_check" CHECK ("approvedByUserId" IS NULL OR "approvedByUserId" IS DISTINCT FROM "requestedByUserId"),
+  CONSTRAINT "PaymentOperationCase_tenant_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT "PaymentOperationCase_branch_fkey" FOREIGN KEY ("tenantId", "branchId") REFERENCES "Branch"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT "PaymentOperationCase_request_fkey" FOREIGN KEY ("tenantId", "paymentRequestId") REFERENCES "PaymentRequest"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT "PaymentOperationCase_requester_fkey" FOREIGN KEY ("tenantId", "requestedByUserId") REFERENCES "User"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT "PaymentOperationCase_approver_fkey" FOREIGN KEY ("tenantId", "approvedByUserId") REFERENCES "User"("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE
+);
+
+CREATE UNIQUE INDEX "PaymentOperationCase_tenantId_providerEventId_key" ON "PaymentOperationCase"("tenantId", "providerEventId");
+CREATE INDEX "PaymentOperationCase_tenantId_branchId_status_createdAt_idx" ON "PaymentOperationCase"("tenantId", "branchId", "status", "createdAt");
+CREATE INDEX "PaymentOperationCase_tenantId_paymentRequestId_kind_status_idx" ON "PaymentOperationCase"("tenantId", "paymentRequestId", "kind", "status");
+ALTER TABLE "PaymentOperationCase" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "PaymentOperationCase" FORCE ROW LEVEL SECURITY;
+CREATE POLICY "PaymentOperationCase_select" ON "PaymentOperationCase" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "PaymentOperationCase_insert" ON "PaymentOperationCase" FOR INSERT TO app_rls WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "PaymentOperationCase_update" ON "PaymentOperationCase" FOR UPDATE TO app_rls USING (app_rls_tenant_allowed("tenantId")) WITH CHECK (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY "PaymentOperationCase_delete" ON "PaymentOperationCase" FOR DELETE TO app_rls USING (app_rls_tenant_allowed("tenantId"));
 
 -- The request id is not tenant authority by itself. The caller first verifies
 -- Stripe's HMAC over the exact raw body, then this SECURITY DEFINER resolver
@@ -99,6 +211,7 @@ DO $do$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rls') THEN
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "PaymentReconciliationCase" TO app_rls;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "PaymentOperationCase" TO app_rls;
     GRANT EXECUTE ON FUNCTION app_resolve_stripe_payment_request(text) TO app_rls;
   END IF;
 END

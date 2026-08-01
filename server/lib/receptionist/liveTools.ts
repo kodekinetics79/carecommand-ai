@@ -4,7 +4,7 @@ import type { Prisma } from '../../generated/prisma/client';
 import { toE164, isValidE164 } from '../campaigns';
 import { getOpenSlots, parseSlot, speakTime, SLOT_MIN } from './availability';
 import { computeProviderSlots, findSlotConflict, formatClinicInstant, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../scheduling';
-import { evaluateDepositForAppointment } from '../deposits';
+import { cancelAppointmentWithFinancialFence, evaluateDepositForAppointment } from '../deposits';
 import {
   bookAppointmentToolFingerprint,
   fingerprintJson,
@@ -598,23 +598,32 @@ export async function cancelAppointment(ctx: ToolContext, args: Record<string, u
     return { cancelled: false, needs_human: true, message: `Cancellations require at least ${policy.minNoticeHours} hours notice. I can connect you with the front desk.` };
   }
   const reason = sanitizeText(args.reason, 240);
-  const outcome = await db.$transaction(async tx => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-cancel:${ctx.tenantId}:${appointmentId}`})::bigint)`;
-    const changed = await tx.appointment.updateMany({ where: { id: appointmentId, tenantId: ctx.tenantId, patientId, status: { in: [...VOICE_MUTABLE_STATUSES] }, deletedAt: null }, data: { status: 'CANCELED' } });
-    if (changed.count !== 1) return null;
-    const requirements = await tx.depositRequirement.findMany({ where: { tenantId: ctx.tenantId, appointmentId, status: { notIn: ['cancelled', 'waived'] } }, select: { id: true, status: true } });
-    const needsManualRefund = requirements.some(row => row.status === 'collected');
-    for (const requirement of requirements.filter(row => row.status !== 'collected')) {
-      await tx.depositRequirement.update({ where: { id: requirement.id }, data: { status: 'cancelled' } });
-      await tx.auditEvent.create({ data: { tenantId: ctx.tenantId, actorUserId: null, action: 'deposit.cancelled', resource: 'depositRequirement', resourceId: requirement.id, userAgent: 'retell-webhook', metadata: { appointmentId, source: 'verified_live_call' } } });
-    }
-    await tx.auditEvent.create({ data: { tenantId: ctx.tenantId, actorUserId: null, action: 'receptionist.appointment.cancelled', resource: 'appointment', resourceId: appointmentId, userAgent: 'retell-webhook', metadata: { reason, needsManualRefund, via: 'verified_live_call' } } });
-    await tx.businessEvent.create({ data: { tenantId: ctx.tenantId, eventType: 'appointment.cancelled', entityType: 'appointment', entityId: appointmentId, sourceModule: 'receptionist', payload: { needsManualRefund } } });
-    await tx.idempotencyKey.delete({ where: { scope_key: { scope: 'receptionist.voice-change-confirmation', key: pendingChangeKey(ctx, pending.token) } } });
-    return { needsManualRefund };
-  });
-  if (!outcome) return { cancelled: false, needs_human: true, message: 'That appointment changed while we were speaking. I can connect you with the front desk.' };
-  return { cancelled: true, appointment_id: appointmentId, needs_manual_refund: outcome.needsManualRefund, message: outcome.needsManualRefund ? 'The appointment is cancelled. A payment was previously collected, so staff must review any refund; I have not promised or issued one.' : 'Your appointment is cancelled.' };
+  try {
+    const outcome = await cancelAppointmentWithFinancialFence(ctx.tenantId, appointmentId, {
+      patientId,
+      expectedAppointmentStatuses: [...VOICE_MUTABLE_STATUSES],
+      auditAction: 'receptionist.appointment.cancelled',
+      reason,
+      userAgent: 'retell-webhook',
+      source: 'verified_live_call',
+      sourceModule: 'receptionist',
+      finalize: tx => tx.idempotencyKey.delete({ where: { scope_key: { scope: 'receptionist.voice-change-confirmation', key: pendingChangeKey(ctx, pending.token) } } }).then(() => undefined),
+    });
+    return {
+      cancelled: true,
+      appointment_id: appointmentId,
+      needs_manual_refund: outcome.needsManualRefund,
+      needs_provider_reconciliation: outcome.needsProviderReconciliation,
+      message: outcome.needsManualRefund
+        ? 'The appointment is cancelled. A payment was previously collected, so staff must review any refund; I have not promised or issued one.'
+        : outcome.needsProviderReconciliation
+          ? 'The appointment is cancelled and local checkout access is closed. Staff must confirm the external payment session is closed; I have not claimed that provider action succeeded.'
+          : 'Your appointment is cancelled.',
+    };
+  } catch (error) {
+    if ((error as Error).message === 'appointment_changed_concurrently') return { cancelled: false, needs_human: true, message: 'That appointment changed while we were speaking. I can connect you with the front desk.' };
+    throw error;
+  }
 }
 
 /** Reschedule only the verified patient's own appointment into a canonical open slot. */

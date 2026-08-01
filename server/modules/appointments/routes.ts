@@ -258,14 +258,15 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
       // Appointment, unpaid deposit, and local checkout revocation are one
       // transaction. External processor sessions are never claimed cancelled;
       // they are placed in an explicit reconciliation queue.
-      depositOutcome = await handleAppointmentCancellationDeposit(request.auth.tenantId, id, request.auth.userId, appointment.status);
+      depositOutcome = await handleAppointmentCancellationDeposit(request.auth.tenantId, id, request.auth.userId, appointment.status, {
+        requestId: request.id,
+        userAgent: request.headers['user-agent'],
+        reason: reason.reason ?? null,
+      });
     } catch (error) {
       if ((error as Error).message === 'appointment_changed_concurrently') throw app.httpErrors.conflict('Appointment changed concurrently; refresh and retry');
       throw error;
     }
-    await audit(request, { action: 'appointment.cancelled', resource: 'appointment', resourceId: id, metadata: { reason: reason.reason ?? null, needsManualRefund: depositOutcome.needsManualRefund, needsProviderReconciliation: depositOutcome.needsProviderReconciliation } });
-    await recordWorkflowEvent(request.auth.tenantId, { eventType: 'appointment.cancelled', entityType: 'appointment', entityId: id, sourceModule: 'appointments', payload: { needsManualRefund: depositOutcome.needsManualRefund, needsProviderReconciliation: depositOutcome.needsProviderReconciliation } });
-
     const summaries = await getAppointmentPaymentSummaries(request.auth.tenantId, [id]);
     return { id, status: 'CANCELED', deposit: depositOutcome, payment: summaries.get(id) ?? null };
   });

@@ -82,6 +82,26 @@ for (const statement of statements) {
   if (PARTNER_REPORT_MIGRATION_ONLY_STATEMENTS.has(statement)) continue;
   if (COMPLIANCE_MIGRATION_ONLY_STATEMENTS.has(statement)) continue;
 
+  // These four private migration preflight/capture tables are deliberately
+  // absent from Prisma. They are sealed from the runtime role and retained as
+  // immutable partner-report migration evidence.
+  if (
+    statement ===
+      'ALTER TABLE "_carecommand_partner_report_legacy_capture_v2" DROP CONSTRAINT "_carecommand_partner_report_legacy_capture_v2_runId_fkey"' ||
+    statement === 'DROP TABLE "_carecommand_partner_report_legacy_capture"' ||
+    statement === 'DROP TABLE "_carecommand_partner_report_legacy_capture_v2"' ||
+    statement === 'DROP TABLE "_carecommand_partner_report_preflight_run"' ||
+    statement === 'DROP TABLE "_carecommand_partner_report_preflight_run_v2"'
+  ) continue;
+
+  // Prisma derives this equivalent name for the tenant-scoped review
+  // relation. The physical FK and its columns/actions are verified by the
+  // catalog integrity gate; this is a name-only difference.
+  if (
+    statement ===
+    'ALTER TABLE "PartnerReport" RENAME CONSTRAINT "PartnerReport_reviewedByUser_fkey" TO "PartnerReport_tenantId_reviewedByUserId_fkey"'
+  ) continue;
+
   unexpected.push(statement);
 }
 

@@ -199,12 +199,18 @@ async function seed(): Promise<void> {
 
   const packets: Prisma.PatientIntakePacketCreateManyInput[] = [];
   const documents: Prisma.PatientIntakeDocumentCreateManyInput[] = [];
+  const submittedPacketIds: string[] = [];
   for (let index = 0; index < profile.documents; index += 1) {
     const patientIndex = index % patientIds.length;
     const packetId = stableUuid('intake-packet', index);
+    const submitted = index % 3 === 0;
+    if (submitted) submittedPacketIds.push(packetId);
     packets.push({
       id: packetId, tenantId: patientTenant[patientIndex], patientId: patientIds[patientIndex],
-      status: index % 3 === 0 ? 'submitted' : 'draft', source: 'synthetic_profile', readinessScore: index % 3 === 0 ? 100 : 50,
+      // Child evidence must exist before a packet becomes immutable. Seed every
+      // packet as draft, insert its deterministic documents, then perform the
+      // ordinary guarded draft -> submitted transition below.
+      status: 'draft', source: 'synthetic_profile', readinessScore: submitted ? 100 : 50,
       metadata: { synthetic: true, scenario: `DOC-${index + 1}` }, createdAt: now, updatedAt: now,
     });
     documents.push({
@@ -218,6 +224,12 @@ async function seed(): Promise<void> {
   for (let offset = 0; offset < packets.length; offset += 500) {
     await db.patientIntakePacket.createMany({ data: packets.slice(offset, offset + 500) });
     await db.patientIntakeDocument.createMany({ data: documents.slice(offset, offset + 500) });
+  }
+  for (let offset = 0; offset < submittedPacketIds.length; offset += 500) {
+    await db.patientIntakePacket.updateMany({
+      where: { id: { in: submittedPacketIds.slice(offset, offset + 500) } },
+      data: { status: 'submitted', submittedAt: now, updatedAt: now },
+    });
   }
 
   const appointments: Prisma.AppointmentCreateManyInput[] = [];

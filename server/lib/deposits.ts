@@ -30,20 +30,30 @@ async function writeAudit(tenantId: string, actorUserId: string | null, action: 
 }
 
 // --- Provider configuration status (truthful; never fakes success) ---------
-export interface PaymentProviderStatus { provider: string; mode: string; configured: boolean; mock: boolean; setupRequired: boolean }
+export interface PaymentProviderStatus {
+  provider: string;
+  mode: string;
+  configured: boolean;
+  webhookVerified: boolean;
+  operationallyReady: boolean;
+  mock: boolean;
+  setupRequired: boolean;
+}
 
 export function paymentProviderStatus(): PaymentProviderStatus {
   const provider = env.PAYMENT_PROVIDER;
   if (provider === 'mock') {
-    return { provider, mode: 'mock', configured: true, mock: true, setupRequired: false };
+    return { provider, mode: 'mock', configured: true, webhookVerified: true, operationallyReady: true, mock: true, setupRequired: false };
   }
   if (provider === 'stripe') {
-    const configured = Boolean(env.STRIPE_SECRET_KEY);
-    const mode = !configured ? 'unconfigured' : env.STRIPE_SECRET_KEY!.startsWith('sk_test_') || env.NODE_ENV !== 'production' ? 'sandbox' : 'live';
-    return { provider, mode, configured, mock: false, setupRequired: !configured };
+    const apiConfigured = Boolean(env.STRIPE_SECRET_KEY);
+    const webhookVerified = Boolean(env.STRIPE_WEBHOOK_SECRET);
+    const operationallyReady = apiConfigured && webhookVerified;
+    const mode = !apiConfigured ? 'unconfigured' : env.STRIPE_SECRET_KEY!.startsWith('sk_test_') || env.NODE_ENV !== 'production' ? 'sandbox' : 'live';
+    return { provider, mode, configured: apiConfigured, webhookVerified, operationallyReady, mock: false, setupRequired: !operationallyReady };
   }
   // square / authorize_net / clover / paypal: not implemented → setup required.
-  return { provider, mode: 'unconfigured', configured: false, mock: false, setupRequired: true };
+  return { provider, mode: 'unconfigured', configured: false, webhookVerified: false, operationallyReady: false, mock: false, setupRequired: true };
 }
 
 // --- Deposit rule matching --------------------------------------------------
@@ -178,25 +188,46 @@ export async function evaluateDepositForAppointment(
 
 // On cancellation: void an unpaid requirement. Never fakes a refund — a paid
 // deposit is left intact and flagged for manual review.
-export async function handleAppointmentCancellationDeposit(
+export interface AppointmentFinancialCancellationOptions {
+  actorUserId?: string | null;
+  expectedAppointmentStatuses: AppointmentStatus[];
+  patientId?: string;
+  auditAction: string;
+  reason?: string | null;
+  requestId?: string;
+  userAgent?: string;
+  source: 'staff' | 'patient_portal' | 'verified_live_call';
+  sourceModule: 'appointments' | 'portal' | 'receptionist';
+  finalize?: (tx: Prisma.TransactionClient) => Promise<void>;
+}
+
+// Canonical cancellation boundary used by staff, portal and AI Receptionist.
+// Appointment state, local checkout revocation, deposit/payment fencing,
+// reconciliation cancellation, operator cases and mandatory audit evidence are
+// committed together. External provider expiration/refund remains explicitly
+// pending until a verified provider webhook confirms it.
+export async function cancelAppointmentWithFinancialFence(
   tenantId: string,
   appointmentId: string,
-  actorUserId?: string | null,
-  expectedAppointmentStatus?: AppointmentStatus,
+  options: AppointmentFinancialCancellationOptions,
 ): Promise<{ updated: number; needsManualRefund: boolean; needsProviderReconciliation: boolean }> {
   return runWithTenantContext(tenantId, async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'appointment.cancel:' + tenantId + ':' + appointmentId}, 0))`;
-    if (expectedAppointmentStatus) {
-      const changed = await tx.appointment.updateMany({
-        where: { id: appointmentId, tenantId, status: expectedAppointmentStatus, deletedAt: null },
-        data: { status: 'CANCELED' },
-      });
-      if (changed.count !== 1) throw new Error('appointment_changed_concurrently');
-    }
+    const changed = await tx.appointment.updateMany({
+      where: {
+        id: appointmentId,
+        tenantId,
+        ...(options.patientId ? { patientId: options.patientId } : {}),
+        status: { in: options.expectedAppointmentStatuses },
+        deletedAt: null,
+      },
+      data: { status: 'CANCELED' },
+    });
+    if (changed.count !== 1) throw new Error('appointment_changed_concurrently');
 
     const requirements = await tx.depositRequirement.findMany({
       where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'waived'] } },
-      select: { id: true, status: true, collectedAmount: true },
+      select: { id: true, status: true, collectedAmount: true, paymentRequestId: true },
     });
     const requests = await tx.paymentRequest.findMany({
       where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'refunded', 'failed', 'expired'] } },
@@ -208,27 +239,86 @@ export async function handleAppointmentCancellationDeposit(
     for (const req of requirements) {
       if (toAmount(req.collectedAmount) > 0 || ['collected', 'partially_collected'].includes(req.status)) {
         needsManualRefund = true;
-        continue;
+        await tx.depositRequirement.update({ where: { id: req.id }, data: { status: 'refund_required' } });
+      } else {
+        await tx.depositRequirement.update({ where: { id: req.id }, data: { status: 'cancelled' } });
+        updated += 1;
       }
-      await tx.depositRequirement.update({ where: { id: req.id }, data: { status: 'cancelled' } });
-      await tx.auditEvent.create({ data: { tenantId, actorUserId: actorUserId ?? undefined, action: 'deposit.cancelled', resource: 'depositRequirement', resourceId: req.id, metadata: { appointmentId } } });
-      updated += 1;
+      await tx.auditEvent.create({ data: {
+        tenantId,
+        actorUserId: options.actorUserId ?? undefined,
+        action: toAmount(req.collectedAmount) > 0 ? 'deposit.refund.required' : 'deposit.cancelled',
+        resource: 'depositRequirement',
+        resourceId: req.id,
+        requestId: options.requestId,
+        userAgent: options.userAgent,
+        metadata: { appointmentId, source: options.source, paymentRequestId: req.paymentRequestId },
+      } });
     }
 
     for (const payment of requests) {
       if (['collected', 'partially_collected', 'partially_refunded', 'reconciliation_required_paid'].includes(payment.status)) {
         needsManualRefund = true;
-        continue;
-      }
-      const externalProvider = payment.mode === 'sandbox' || payment.mode === 'live';
-      if (externalProvider && (payment.paymentUrl || ['provider_pending', 'provider_outcome_unknown', 'reconciliation_required'].includes(payment.status))) {
-        needsProviderReconciliation = true;
-        await tx.paymentRequest.update({
-          where: { id: payment.id },
-          data: { status: 'reconciliation_required', paymentUrl: null, publicToken: null, linkExpiresAt: new Date() },
+        const totals = await tx.paymentTransaction.groupBy({
+          by: ['status'],
+          where: { tenantId, paymentRequestId: payment.id, status: { in: ['succeeded', 'paid', 'refunded'] } },
+          _sum: { amount: true },
         });
-        await tx.revenueProtectionAlert.create({
-          data: {
+        const gross = totals.filter(row => ['succeeded', 'paid'].includes(row.status)).reduce((sum, row) => sum + toAmount(row._sum.amount), 0);
+        const refunded = totals.filter(row => row.status === 'refunded').reduce((sum, row) => sum + toAmount(row._sum.amount), 0);
+        const refundable = Math.max(0, Math.round((gross - refunded) * 100) / 100);
+        const next = await tx.paymentRequest.update({
+          where: { id: payment.id },
+          data: { status: 'cancelled_refund_required', paymentUrl: null, publicToken: null, linkExpiresAt: new Date(), ledgerVersion: { increment: 1 } },
+        });
+        if (refundable > 0) {
+          const existingRefund = await tx.paymentOperationCase.findFirst({
+            where: { tenantId, paymentRequestId: payment.id, kind: 'refund', status: { in: ['requested', 'approved', 'provider_pending', 'provider_failed'] } },
+          });
+          if (!existingRefund) await tx.paymentOperationCase.create({ data: {
+            tenantId,
+            branchId: payment.branchId,
+            paymentRequestId: payment.id,
+            kind: 'refund',
+            status: 'requested',
+            amount: refundable,
+            currency: payment.currency,
+            reason: 'Appointment cancelled after collection; operator refund review required.',
+            evidence: { appointmentId, source: options.source },
+            requestedByUserId: options.actorUserId ?? undefined,
+            paymentLedgerVersion: next.ledgerVersion,
+            providerTargetAmount: toAmount(payment.providerRefundedAmount) + refundable,
+          } });
+        }
+      } else {
+        const externalProvider = payment.mode === 'sandbox' || payment.mode === 'live';
+        if (externalProvider && (payment.providerReference || payment.paymentUrl || ['provider_pending', 'provider_outcome_unknown', 'reconciliation_required'].includes(payment.status))) {
+        needsProviderReconciliation = true;
+        const next = await tx.paymentRequest.update({
+          where: { id: payment.id },
+          data: { status: 'cancelled_reconciliation_required', paymentUrl: null, publicToken: null, linkExpiresAt: new Date(), ledgerVersion: { increment: 1 } },
+        });
+        const existingOperation = await tx.paymentOperationCase.findFirst({ where: {
+          tenantId, paymentRequestId: payment.id, kind: 'provider_session_cancellation', status: { in: ['provider_pending', 'provider_failed'] },
+        } });
+        if (!existingOperation) await tx.paymentOperationCase.create({ data: {
+          tenantId,
+          branchId: payment.branchId,
+          paymentRequestId: payment.id,
+          kind: 'provider_session_cancellation',
+          status: 'provider_pending',
+          amount: 0,
+          currency: payment.currency,
+          reason: 'Appointment cancelled; external checkout session expiration is not yet provider-confirmed.',
+          evidence: { appointmentId, providerReference: payment.providerReference, source: options.source },
+          providerReference: payment.providerReference,
+          initiatedAt: new Date(),
+          fanoutStatus: 'pending',
+          requestedByUserId: options.actorUserId ?? undefined,
+          paymentLedgerVersion: next.ledgerVersion,
+          providerTargetAmount: 0,
+        } });
+        await tx.revenueProtectionAlert.create({ data: {
             tenantId,
             branchId: payment.branchId,
             patientId: payment.patientId ?? undefined,
@@ -243,11 +333,65 @@ export async function handleAppointmentCancellationDeposit(
             actionLink: `appointment/${appointmentId}`,
           },
         });
-      } else {
-        await tx.paymentRequest.update({ where: { id: payment.id }, data: { status: 'cancelled', paymentUrl: null, publicToken: null, linkExpiresAt: new Date() } });
+        } else {
+          await tx.paymentRequest.update({ where: { id: payment.id }, data: { status: 'cancelled', paymentUrl: null, publicToken: null, linkExpiresAt: new Date(), ledgerVersion: { increment: 1 } } });
+        }
       }
+      await tx.paymentReconciliationCase.updateMany({
+        where: { tenantId, paymentRequestId: payment.id, status: 'pending_review' },
+        data: { status: 'cancelled', reviewNote: 'Appointment cancellation fenced the payment request.' },
+      });
+      await tx.auditEvent.create({ data: {
+        tenantId,
+        actorUserId: options.actorUserId ?? undefined,
+        action: 'payment.cancelled.fenced',
+        resource: 'paymentRequest',
+        resourceId: payment.id,
+        requestId: options.requestId,
+        userAgent: options.userAgent,
+        metadata: { appointmentId, source: options.source },
+      } });
     }
+    await tx.auditEvent.create({ data: {
+      tenantId,
+      actorUserId: options.actorUserId ?? undefined,
+      action: options.auditAction,
+      resource: 'appointment',
+      resourceId: appointmentId,
+      requestId: options.requestId,
+      userAgent: options.userAgent,
+      metadata: { reason: options.reason ?? null, source: options.source, needsManualRefund, needsProviderReconciliation },
+    } });
+    await tx.businessEvent.create({ data: {
+      tenantId,
+      eventType: 'appointment.cancelled',
+      entityType: 'appointment',
+      entityId: appointmentId,
+      sourceModule: options.sourceModule,
+      payload: { needsManualRefund, needsProviderReconciliation },
+    } });
+    await options.finalize?.(tx);
     return { updated, needsManualRefund, needsProviderReconciliation };
+  });
+}
+
+export async function handleAppointmentCancellationDeposit(
+  tenantId: string,
+  appointmentId: string,
+  actorUserId?: string | null,
+  expectedAppointmentStatus?: AppointmentStatus,
+  audit?: { requestId?: string; userAgent?: string; reason?: string | null },
+): Promise<{ updated: number; needsManualRefund: boolean; needsProviderReconciliation: boolean }> {
+  if (!expectedAppointmentStatus) throw new Error('expected_appointment_status_required');
+  return cancelAppointmentWithFinancialFence(tenantId, appointmentId, {
+    actorUserId,
+    expectedAppointmentStatuses: [expectedAppointmentStatus],
+    auditAction: 'appointment.cancelled',
+    reason: audit?.reason,
+    requestId: audit?.requestId,
+    userAgent: audit?.userAgent,
+    source: 'staff',
+    sourceModule: 'appointments',
   });
 }
 

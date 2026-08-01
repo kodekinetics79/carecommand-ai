@@ -8,18 +8,19 @@ import type { PrismaClient } from '../../generated/prisma/client';
 export const TENANT_INTEGRITY_MANIFEST = Object.freeze({
   // Release-catalog invariants. Update only with an additive migration and its
   // corresponding RLS/restore verification.
-  releaseMigrations: 87,
-  forcedRlsTables: 131,
+  releaseMigrations: 106,
+  // Includes the Tenant root plus 132 tenant-scoped Prisma adapters.
+  forcedRlsTables: 133,
   // One generated branch companion was promoted to the stable Prisma-owned
   // AppointmentRequest_branchId_fkey in 20260731071000.
   compositeForeignKeys: 122,
   childSupportingIndexes: 123,
   parentUniqueIndexes: 31,
   totalManagedIndexes: 154,
-  // Eighteen managed indexes are structurally represented by ordinary Prisma
+  // Nineteen managed indexes are structurally represented by ordinary Prisma
   // indexes. Prisma therefore preserves them even though their physical names
   // use the migration-owned prefixes; only the remainder appears in diff SQL.
-  prismaDiffManagedIndexes: 136,
+  prismaDiffManagedIndexes: 135,
   foreignKeyPrefix: 'rls_fk_',
   childIndexPrefix: 'rls_ix_',
   parentIndexPrefix: 'rls_uq_',

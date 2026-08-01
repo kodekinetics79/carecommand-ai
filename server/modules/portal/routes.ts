@@ -5,7 +5,7 @@ import { db } from '../../lib/db';
 import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
 import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore, SECTION_TYPES, IntakeSectionValidationError } from '../../lib/intake';
 import { computeProviderSlots, findSlotConflict, formatClinicInstant, getLockedSchedulingPolicy, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
-import { evaluateDepositForAppointment } from '../../lib/deposits';
+import { cancelAppointmentWithFinancialFence, evaluateDepositForAppointment } from '../../lib/deposits';
 import { canonicalDncDestination, recordActiveDncRequestTx } from '../../lib/receptionist/dncFence';
 import { lockActivePatient, acquirePatientLifecycleLock, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
@@ -348,23 +348,24 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       return reply.code(422).send({ error: 'too_late_to_cancel', message: `Cancellations require at least ${policy.minNoticeHours} hours notice. Please contact the clinic to cancel.` });
     }
 
-    const deposit = await db.$transaction(async tx => {
-      const changed = await tx.appointment.updateMany({
-        where: { id, tenantId, patientId, status: { in: [...PATIENT_MUTABLE_STATUSES] }, deletedAt: null },
-        data: { status: 'CANCELED' },
+    try {
+      const deposit = await cancelAppointmentWithFinancialFence(tenantId, id, {
+        patientId,
+        expectedAppointmentStatuses: [...PATIENT_MUTABLE_STATUSES],
+        auditAction: 'appointment.cancelled',
+        reason: body.reason ?? null,
+        requestId: request.id,
+        source: 'patient_portal',
+        sourceModule: 'portal',
+        finalize: tx => portalAudit(tenantId, 'portal.appointment.cancelled', id, request, {
+          reason: body.reason ?? null,
+        }, { critical: true, tx }),
       });
-      if (changed.count !== 1) return null;
-      const requirements = await tx.depositRequirement.findMany({ where: { tenantId, appointmentId: id, status: { notIn: ['cancelled', 'waived'] } }, select: { id: true, status: true } });
-      const needsManualRefund = requirements.some(requirement => requirement.status === 'collected');
-      for (const requirement of requirements.filter(row => row.status !== 'collected')) {
-        await tx.depositRequirement.update({ where: { id: requirement.id }, data: { status: 'cancelled' } });
-        await tx.auditEvent.create({ data: { tenantId, actorUserId: null, action: 'deposit.cancelled', resource: 'depositRequirement', resourceId: requirement.id, requestId: request.id, metadata: { appointmentId: id, source: 'patient_portal' } } });
-      }
-      await portalAudit(tenantId, 'portal.appointment.cancelled', id, request, { reason: body.reason ?? null, needsManualRefund }, { critical: true, tx });
-      return { needsManualRefund };
-    });
-    if (!deposit) return reply.code(409).send({ error: 'not_cancellable', message: 'This appointment changed while you were viewing it. Refresh and contact the clinic if needed.' });
-    return { id, status: 'CANCELED', deposit: { needsManualRefund: deposit.needsManualRefund } };
+      return { id, status: 'CANCELED', deposit: { needsManualRefund: deposit.needsManualRefund, needsProviderReconciliation: deposit.needsProviderReconciliation } };
+    } catch (error) {
+      if ((error as Error).message === 'appointment_changed_concurrently') return reply.code(409).send({ error: 'not_cancellable', message: 'This appointment changed while you were viewing it. Refresh and contact the clinic if needed.' });
+      throw error;
+    }
   });
 
   app.post('/appointments/:id/reschedule', async (request, reply) => {

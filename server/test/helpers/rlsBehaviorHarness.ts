@@ -248,6 +248,33 @@ export class RlsBehaviorHarness {
     await this.preparePublicIngressFixtures();
   }
 
+  async paymentCaseContextHardening(): Promise<{ active: number[]; suspended: number[]; noActor: number[]; forgedSource: number[] }> {
+    const tables = ['PaymentReconciliationCase', 'PaymentOperationCase'] as const;
+    const countWith = async (actorId: string, source: string) => {
+      const client = await this.runtime.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`SELECT set_config('app.current_tenant_id',$1,true),set_config('app.current_actor_id',$2,true),set_config('app.current_actor_role','OWNER',true),set_config('app.current_context_source',$3,true)`, [this.tenantA, actorId, source]);
+        const counts: number[] = [];
+        for (const table of tables) {
+          const row = await client.query<{ count: string }>(`SELECT count(*)::text count FROM "${table}" WHERE "tenantId"=$1`, [this.tenantA]);
+          counts.push(Number(row.rows[0]?.count));
+        }
+        await client.query('ROLLBACK');
+        return counts;
+      } finally {
+        client.release();
+      }
+    };
+    const active = await countWith(this.actorA, 'request');
+    await this.owner.query(`UPDATE "Tenant" SET status='suspended' WHERE id=$1`, [this.tenantA]);
+    const suspended = await countWith(this.actorA, 'request');
+    await this.owner.query(`UPDATE "Tenant" SET status='active' WHERE id=$1`, [this.tenantA]);
+    const noActor = await countWith('', 'request');
+    const forgedSource = await countWith(this.actorA, 'forged');
+    return { active, suspended, noActor, forgedSource };
+  }
+
   async close(): Promise<void> {
     await Promise.all([this.owner.end(), this.runtime.end()]);
   }
@@ -938,6 +965,24 @@ export class RlsBehaviorHarness {
     if (table === 'PaymentRequest' || table === 'PaymentTransaction') {
       values.set('amount', 1);
       values.set('currency', 'USD');
+    }
+    if (table === 'PaymentReconciliationCase') {
+      values.set('amount', 1);
+      values.set('currency', 'USD');
+      values.set('status', 'pending_review');
+      values.set('paymentLedgerVersion', 0);
+      values.delete('reviewedByUserId');
+      values.delete('reviewedAt');
+    }
+    if (table === 'PaymentOperationCase') {
+      values.set('kind', 'refund');
+      values.set('status', 'requested');
+      values.set('amount', 1);
+      values.set('currency', 'USD');
+      values.set('reason', 'Synthetic RLS operation case');
+      values.set('paymentLedgerVersion', 0);
+      values.set('providerTargetAmount', 1);
+      values.set('providerAppliedAmount', 0);
     }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver

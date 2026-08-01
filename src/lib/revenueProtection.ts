@@ -27,10 +27,38 @@ export interface RevenueProtectionIntegrationStatus {
     mode: RevenueProtectionMode;
     label: string;
     configured: boolean;
+    apiConfigured?: boolean;
+    webhookVerified?: boolean;
+    operationallyReady?: boolean;
   };
   payerCount: number;
   recentRuns: number;
   latestRun?: { provider: string; providerMode: RevenueProtectionMode; operation: string; status: string; createdAt: string } | null;
+}
+
+export interface PaymentOperationCase {
+  id: string;
+  paymentRequestId: string;
+  branchId: string;
+  kind: 'refund' | 'dispute' | 'provider_session_cancellation';
+  status: string;
+  amount: number;
+  currency: string;
+  reason: string;
+  evidence?: unknown;
+  deadlineAt?: string | null;
+  providerReference?: string | null;
+  requestedByUserId?: string | null;
+  approvedByUserId?: string | null;
+  approvedAt?: string | null;
+  initiatedAt?: string | null;
+  completedAt?: string | null;
+  fanoutStatus: string;
+  lastErrorCode?: string | null;
+  version: number;
+  paymentLedgerVersion: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AppointmentVerificationQueueRow {
@@ -348,6 +376,33 @@ export async function updatePaymentStatus(id: string, status: string, providerRe
     method: 'PATCH',
     body: JSON.stringify({ status, providerReference }),
   });
+}
+
+export async function fetchPaymentOperations(branchId?: string) {
+  const params = new URLSearchParams();
+  if (branchId) params.set('branchId', branchId);
+  const suffix = params.size ? `?${params.toString()}` : '';
+  return apiRequest<{ cases: PaymentOperationCase[] }>(`/v1/revenue-protection/payment-operations${suffix}`);
+}
+
+export async function requestRefund(paymentRequestId: string, input: { amount: number; reason: string; evidenceReferences: string[] }) {
+  return apiRequest<PaymentOperationCase>(`/v1/revenue-protection/payment/${paymentRequestId}/refunds`, { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function approvePaymentOperation(id: string, version: number, note: string) {
+  return apiRequest<PaymentOperationCase>(`/v1/revenue-protection/payment-operations/${id}/approve`, { method: 'POST', body: JSON.stringify({ version, note }) });
+}
+
+export async function cancelPaymentOperation(id: string, version: number, note: string) {
+  return apiRequest<PaymentOperationCase>(`/v1/revenue-protection/payment-operations/${id}/cancel`, { method: 'POST', body: JSON.stringify({ version, note }) });
+}
+
+export async function prepareDisputeEvidence(id: string, version: number, evidenceReferences: string[], responseNote: string) {
+  return apiRequest<PaymentOperationCase>(`/v1/revenue-protection/payment-operations/${id}/evidence`, { method: 'POST', body: JSON.stringify({ version, evidenceReferences, responseNote }) });
+}
+
+export async function initiatePaymentOperation(id: string, version: number) {
+  return apiRequest<PaymentOperationCase & { providerOperationRequired: true; providerOperationSucceeded: false }>(`/v1/revenue-protection/payment-operations/${id}/initiate`, { method: 'POST', body: JSON.stringify({ version }) });
 }
 
 export async function updateDepositRule(id: string, input: Partial<DepositRule> & { branchId?: string | null }) {
