@@ -17,6 +17,7 @@ import {
   type PilotFieldSpec,
   PILOT_ENTITY_SPECS,
 } from '../../lib/pilotImport';
+import { findPatientIdentityCollision, lockPatientIdentities } from '../../lib/patientIdentity';
 
 const pilotAdmin = requirePlatformAccess('PLATFORM_ADMIN');
 const uuid = z.string().uuid();
@@ -500,12 +501,22 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
         const externalRef = row.values.externalRef?.trim() || `pilot-${operationId.slice(0, 24)}-${row.index}`;
         const existing = externalRef ? await tx.patient.findUnique({ where: { tenantId_externalRef: { tenantId, externalRef } } }) : null;
         if (existing) {
+          const currentIdentity = {
+            externalRef: existing.externalRef, firstName: existing.firstName, lastName: existing.lastName,
+            dateOfBirth: existing.dateOfBirth, email: existing.email, phone: existing.phone,
+          };
+          const proposedIdentity = { ...currentIdentity, firstName, lastName, ...(email ? { email } : {}), ...(phone ? { phone } : {}) };
+          await lockPatientIdentities(tx, tenantId, [currentIdentity, proposedIdentity]);
+          if (await findPatientIdentityCollision(tx, tenantId, proposedIdentity, existing.id)) { committed.skipped++; continue; }
           await tx.patient.update({
             where: { id: existing.id },
             data: { branchId: branch.id, firstName, lastName, ...(email ? { email } : {}), ...(phone ? { phone } : {}), lifecycleStage, tags },
           });
           committed.updated++;
         } else {
+          const identity = { firstName, lastName, externalRef, email, phone };
+          await lockPatientIdentities(tx, tenantId, [identity]);
+          if (await findPatientIdentityCollision(tx, tenantId, identity)) { committed.skipped++; continue; }
           await tx.patient.create({ data: { tenantId, branchId: branch.id, firstName, lastName, externalRef, ...(email ? { email } : {}), ...(phone ? { phone } : {}), lifecycleStage, tags } });
           committed.created++;
         }

@@ -18,8 +18,10 @@ describe('patient canonical identity migration contract', () => {
     expect(migration).toContain('CREATE OR REPLACE FUNCTION carecommand_canonical_patient_text');
     expect(migration).toContain('CREATE OR REPLACE FUNCTION carecommand_canonical_patient_phone');
     expect(migration.match(/IMMUTABLE/g)).toHaveLength(2);
-    expect(identity).toContain('carecommand_canonical_patient_text("externalRef")');
+    expect(identity).toContain('carecommand_canonical_patient_text(${identity.externalRef ?? null}::text)');
     expect(identity).toContain('carecommand_canonical_patient_text(email)');
     expect(identity).toContain('carecommand_canonical_patient_phone(phone)');
+    expect(identity).not.toContain('.toLowerCase()');
+    expect(identity).not.toContain('.normalize(');
   });
 });

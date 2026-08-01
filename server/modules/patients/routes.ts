@@ -49,7 +49,7 @@ const patientInput = z.object({
   lastName: z.string().trim().min(1).max(80),
   // Front-desk demographic capture / identity verification. Optional, date-only.
   dateOfBirth: z.coerce.date().refine(v => v <= new Date(), { message: 'dateOfBirth cannot be in the future' }).optional(),
-  email: z.string().email().trim().toLowerCase().optional(),
+  email: z.string().email().trim().optional(),
   phone: z.string().trim().max(40).optional(),
   lifecycleStage: z.enum(['NEW', 'ACTIVE', 'AT_RISK', 'INACTIVE', 'LOST', 'RETAINED']).default('NEW'),
   tags: z.array(z.string().trim().min(1).max(40)).max(30).default([]),
@@ -64,7 +64,7 @@ const patientUpdateInput = z.object({
   firstName: z.string().trim().min(1).max(80).optional(),
   lastName: z.string().trim().min(1).max(80).optional(),
   dateOfBirth: z.coerce.date().refine(v => v <= new Date(), { message: 'dateOfBirth cannot be in the future' }).optional(),
-  email: z.string().email().trim().toLowerCase().optional(),
+  email: z.string().email().trim().optional(),
   phone: z.string().trim().max(40).optional(),
   lifecycleStage: z.enum(['NEW', 'ACTIVE', 'AT_RISK', 'INACTIVE', 'LOST', 'RETAINED']).optional(),
   tags: z.array(z.string().trim().min(1).max(40)).max(30).optional(),
@@ -261,7 +261,7 @@ export const patientRoutes: FastifyPluginAsync = async app => {
 
   app.post('/', { preHandler: canWritePatients }, async (request, reply) => {
     const parsed = patientInput.parse(request.body);
-    const input = { ...parsed, phone: parsed.phone ? `${parsed.phone.trim().startsWith('+') ? '+' : ''}${parsed.phone.replace(/\D/g, '')}` : undefined };
+    const input = { ...parsed, phone: parsed.phone?.trim() || undefined };
     assertBranchAccess(request, input.branchId);
     try {
       const patient = await runWithTenantContext(request.auth.tenantId, async tx => {
@@ -288,7 +288,7 @@ export const patientRoutes: FastifyPluginAsync = async app => {
   app.patch('/:id', { preHandler: canWritePatients }, async request => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const { expectedUpdatedAt, ...parsed } = patientUpdateInput.parse(request.body);
-    const input = { ...parsed, ...(parsed.phone !== undefined ? { phone: `${parsed.phone.trim().startsWith('+') ? '+' : ''}${parsed.phone.replace(/\D/g, '')}` } : {}) };
+    const input = { ...parsed, ...(parsed.phone !== undefined ? { phone: parsed.phone.trim() } : {}) };
     try {
       return await runWithTenantContext(request.auth.tenantId, async tx => {
         await acquirePatientLifecycleLock(tx, { tenantId: request.auth.tenantId, patientId: id });
@@ -338,13 +338,16 @@ export const patientRoutes: FastifyPluginAsync = async app => {
     try {
       await runWithTenantContext(request.auth.tenantId, async tx => {
         await acquirePatientLifecycleLock(tx, { tenantId: request.auth.tenantId, patientId: id });
-        const rows = await tx.$queryRaw<Array<{ id: string; branchId: string; deletedAt: Date | null }>>`
-          SELECT id, "branchId", "deletedAt" FROM "Patient"
+        const rows = await tx.$queryRaw<Array<PatientIdentity & { id: string; branchId: string; deletedAt: Date | null }>>`
+          SELECT id, "branchId", "externalRef", "firstName", "lastName", "dateOfBirth", email, phone, "deletedAt" FROM "Patient"
           WHERE id = ${id}::uuid AND "tenantId" = ${request.auth.tenantId}::uuid
           FOR UPDATE
         `;
         const patient = rows[0];
         if (!patient || patient.deletedAt || (request.auth.branchId && patient.branchId !== request.auth.branchId)) throw app.httpErrors.notFound('Patient not found');
+        // Archival releases active-only identity indexes, so serialize it with
+        // creates/corrections using the same PostgreSQL-derived identity key.
+        await lockPatientIdentities(tx, request.auth.tenantId, [patient]);
         const now = new Date();
         // Prisma's PostgreSQL interactive transaction uses one connection;
         // issue statements sequentially instead of manufacturing parallelism.

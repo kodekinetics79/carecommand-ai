@@ -622,8 +622,8 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   });
   app.patch('/profile', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
-    const body = z.object({ email: z.string().email().trim().toLowerCase().optional(), phone: z.string().trim().max(40).optional(), expectedUpdatedAt: z.coerce.date() }).refine(value => value.email !== undefined || value.phone !== undefined, { message: 'Provide an email or phone update.' }).parse(request.body);
-    const normalized = { email: body.email, phone: body.phone === undefined ? undefined : `${body.phone.trim().startsWith('+') ? '+' : ''}${body.phone.replace(/\D/g, '')}` };
+    const body = z.object({ email: z.string().email().trim().optional(), phone: z.string().trim().max(40).optional(), expectedUpdatedAt: z.coerce.date() }).refine(value => value.email !== undefined || value.phone !== undefined, { message: 'Provide an email or phone update.' }).parse(request.body);
+    const normalized = { email: body.email, phone: body.phone?.trim() };
     const outcome = await db.$transaction(async tx => {
       await acquirePatientLifecycleLock(tx, { tenantId, patientId });
       const rows = await tx.$queryRaw<Array<PatientIdentity & { id: string; updatedAt: Date; deletedAt: Date | null }>>`

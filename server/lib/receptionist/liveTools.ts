@@ -22,6 +22,7 @@ import { CONFIRMATION_OUTBOX_SOURCE, processAppointmentConfirmations } from './c
 import { lockDncDestinationFence } from './dncFence';
 import { acquireReceptionistCallLifecycleLock } from './callLifecycleLock';
 import { lockActivePatient } from '../patientLifecycle';
+import { findPatientIdentityCollision, lockPatientIdentities } from '../patientIdentity';
 
 // Real-time tools the AI receptionist invokes DURING a call (Retell custom
 // functions). Each returns a JSON result with a `message` the agent can speak.
@@ -1049,6 +1050,11 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
       return review('Verified patient is no longer active', ['identityVerification'], 'A team member must review the patient record before booking.');
     }
     if (!patient) {
+      const newIdentity = { firstName, lastName, phone, email };
+      await lockPatientIdentities(tx, ctx.tenantId, [newIdentity]);
+      if (await findPatientIdentityCollision(tx, ctx.tenantId, newIdentity)) {
+        return review('Patient identity matches an existing record that was not verified for this call', ['identityVerification'], 'A team member must verify the patient record before booking.');
+      }
       patient = await tx.patient.create({
         data: { tenantId: ctx.tenantId, branchId: trusted.branchId!, firstName, lastName, phone, email, lifecycleStage: 'NEW' },
         select: { id: true },

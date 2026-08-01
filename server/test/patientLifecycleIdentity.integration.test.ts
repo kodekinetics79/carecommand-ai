@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 
@@ -12,7 +13,8 @@ vi.mock('../workers/queues', () => ({
 
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
-const { canonicalPatientPhone, canonicalPatientText } = await import('../lib/patientIdentity');
+const { canonicalPatientIdentity, findPatientIdentityCollision, patientIdentityKeys } = await import('../lib/patientIdentity');
+const canonicalMigration = readFileSync(new URL('../../prisma/migrations/20260801131000_patient_canonical_identity_contract/migration.sql', import.meta.url), 'utf8');
 
 let app: FastifyInstance;
 const tenantIds: string[] = [];
@@ -74,25 +76,48 @@ describe('patient lifecycle serialization', () => {
 });
 
 describe('patient identity CAS and privacy', () => {
-  it('keeps JavaScript and PostgreSQL canonical identity values identical for compatibility, whitespace, case, and phone variants', async () => {
-    const textVariants = [
-      '  ARI   PATIENT  ',
-      'ＡＲＩ\u00a0ＰＡＴＩＥＮＴ',
-      'Ari\u2003Patient',
-      '\tAri\nPatient\ufeff',
-    ];
-    for (const value of textVariants) {
-      const rows = await db.$queryRaw<Array<{ canonical: string }>>`
-        SELECT carecommand_canonical_patient_text(${value}) AS canonical
-      `;
-      expect(rows[0]?.canonical).toBe(canonicalPatientText(value));
-    }
-    const phone = '＋１ （６４６） ５５５－０１００';
-    const rows = await db.$queryRaw<Array<{ canonical: string | null }>>`
-      SELECT carecommand_canonical_patient_phone(${phone}) AS canonical
-    `;
-    expect(rows[0]?.canonical).toBe(canonicalPatientPhone(phone));
-    expect(rows[0]?.canonical).toBe('16465550100');
+  it('derives advisory keys from the exact PostgreSQL bytes used by collision checks and indexes', async () => {
+    const variants = ['İ', 'i\u0307', 'ΟΣ', 'οσ', 'ος', '  ＡＲＩ\u00a0', 'Ari\u2003', '\tAri\n\ufeff', 'Å'];
+    await db.$transaction(async tx => {
+      for (const firstName of variants) {
+        const identity = { firstName, lastName: 'ＰＡＴＩＥＮＴ', email: `${firstName}@EXAMPLE.INVALID`, phone: '＋１ （６４６） ５５５－０１００' };
+        const canonical = await canonicalPatientIdentity(tx, identity);
+        const rows = await tx.$queryRaw<Array<{ firstName: string; lastName: string; email: string; phone: string }>>`
+          SELECT carecommand_canonical_patient_text(${firstName}) AS "firstName",
+            carecommand_canonical_patient_text(${'ＰＡＴＩＥＮＴ'}) AS "lastName",
+            carecommand_canonical_patient_text(${identity.email}) AS email,
+            carecommand_canonical_patient_phone(${identity.phone}) AS phone
+        `;
+        expect(canonical).toMatchObject(rows[0]!);
+        const keys = await patientIdentityKeys(tx, '00000000-0000-0000-0000-000000000001', identity);
+        expect(keys).toContain(`patient.identity:00000000-0000-0000-0000-000000000001:phone-name:${rows[0]!.phone}|${rows[0]!.firstName}|${rows[0]!.lastName}`);
+      }
+    });
+  });
+
+  it('serializes PostgreSQL-equivalent Greek case variants before the same unique-index collision', async () => {
+    const t = await fixture();
+    const other = await db.patient.create({ data: { tenantId: t.tenantId, branchId: t.branchA.id, firstName: 'Other', lastName: 'Sigma', email: `other-sigma-${t.tenantId}@test.invalid` } });
+    const email = `shared-sigma-${t.tenantId}@test.invalid`;
+    const [upperCanonical, lowerCanonical] = await db.$transaction(async tx => {
+      const upper = await canonicalPatientIdentity(tx, { firstName: 'ΟΣ', lastName: 'Sigma', email });
+      const lower = await canonicalPatientIdentity(tx, { firstName: 'οσ', lastName: 'Sigma', email });
+      return [upper, lower];
+    });
+    expect(upperCanonical.firstName).toBe(lowerCanonical.firstName);
+    const update = (id: string, updatedAt: Date, firstName: string) => app.inject({
+      method: 'PATCH', url: `/v1/patients/${id}`, headers: auth(t),
+      payload: { firstName, lastName: 'Sigma', email, expectedUpdatedAt: updatedAt.toISOString() },
+    });
+    const responses = await Promise.all([
+      update(t.patient.id, t.patient.updatedAt, 'ΟΣ'),
+      update(other.id, other.updatedAt, 'οσ'),
+    ]);
+    expect(responses.map(response => response.statusCode).sort()).toEqual([200, 409]);
+    expect(await db.patient.count({ where: { tenantId: t.tenantId, email } })).toBe(1);
+    await db.$transaction(async tx => {
+      expect(await findPatientIdentityCollision(tx, t.tenantId, { firstName: 'ΟΣ', lastName: 'Sigma', email })).toBe(true);
+    });
   });
 
   it('enforces exact active same-name email/phone rules while allowing null identities and archived reuse', async () => {
@@ -142,8 +167,12 @@ describe('patient identity CAS and privacy', () => {
     const update = (id: string, updatedAt: Date) => app.inject({ method: 'PATCH', url: `/v1/patients/${id}`, headers: auth(t), payload: { phone, expectedUpdatedAt: updatedAt.toISOString() } });
     const responses = await Promise.all([update(t.patient.id, t.patient.updatedAt), update(other.id, other.updatedAt)]);
     expect(responses.map(response => response.statusCode).sort()).toEqual([200, 409]);
-    const rows = await db.patient.findMany({ where: { id: { in: [t.patient.id, other.id] } }, select: { id: true, phone: true } });
-    expect(rows.filter(row => row.phone === '+16465550100')).toHaveLength(1);
+    const rows = await db.$queryRaw<Array<{ id: string; canonicalPhone: string | null }>>`
+      SELECT id, carecommand_canonical_patient_phone(phone) AS "canonicalPhone"
+      FROM "Patient"
+      WHERE id IN (${t.patient.id}, ${other.id})
+    `;
+    expect(rows.filter(row => row.canonicalPhone === '16465550100')).toHaveLength(1);
     expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'patient.updated', resourceId: { in: [t.patient.id, other.id] } } })).toBe(1);
   });
 
@@ -156,5 +185,32 @@ describe('patient identity CAS and privacy', () => {
     const restore = await app.inject({ method: 'POST', url: `/v1/patients/${randomUUID()}/restore`, headers: auth(t) });
     expect([denied.statusCode, hidden.statusCode, merge.statusCode, restore.statusCode]).toEqual([403, 404, 501, 501]);
     expect(merge.json().message).toMatch(/No records were changed/);
+  });
+});
+
+describe('patient canonical dirty upgrade', () => {
+  it.skipIf(!process.env.RLS_DISPOSABLE_DB)('fails manually on PG-canonical duplicates without changing patient rows, then succeeds after resolution', async () => {
+    const tenantId = randomUUID();
+    tenantIds.push(tenantId);
+    await db.tenant.create({ data: { id: tenantId, name: 'Canonical dirty upgrade', slug: `canonical-dirty-${tenantId.slice(0, 8)}` } });
+    const branch = await db.branch.create({ data: { tenantId, name: 'Dirty', location: 'Dirty' } });
+    await db.$executeRawUnsafe('DROP INDEX "Patient_active_canonical_email_key"; DROP INDEX "Patient_active_canonical_phone_key";');
+    try {
+      await db.patient.createMany({ data: [
+        { tenantId, branchId: branch.id, firstName: 'ΟΣ', lastName: ' Compatibility ', email: 'SHARED@EXAMPLE.INVALID' },
+        { tenantId, branchId: branch.id, firstName: 'οσ', lastName: 'Ｃｏｍｐａｔｉｂｉｌｉｔｙ', email: 'shared@example.invalid' },
+      ] });
+      await expect(db.$executeRawUnsafe(canonicalMigration)).rejects.toThrow(/explicit manual resolution/);
+      expect(await db.patient.count({ where: { tenantId } })).toBe(2);
+      await db.tenant.delete({ where: { id: tenantId } });
+      await expect(db.$executeRawUnsafe(canonicalMigration)).resolves.toBeDefined();
+    } finally {
+      await db.tenant.delete({ where: { id: tenantId } }).catch(() => undefined);
+      const indexes = await db.$queryRaw<Array<{ email_index: string | null; phone_index: string | null }>>`
+        SELECT to_regclass('"Patient_active_canonical_email_key"')::text AS email_index,
+          to_regclass('"Patient_active_canonical_phone_key"')::text AS phone_index
+      `;
+      if (!indexes[0]?.email_index || !indexes[0]?.phone_index) await db.$executeRawUnsafe(canonicalMigration);
+    }
   });
 });
