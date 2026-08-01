@@ -60,6 +60,11 @@ describe('clinical cursor and review controls', () => {
     const reviewTrigger = screen.getByRole('button', { name: 'Attest review' });
     fireEvent.click(reviewTrigger);
     const reviewDialog = screen.getByRole('dialog', { name: 'Final review attestation' });
+    const backdrop = screen.getByTestId('clinical-dialog-backdrop');
+    const background = screen.getByText('Documents & Partner Reports').closest('[inert]');
+    expect(backdrop.className).toContain('fixed');
+    expect(background?.getAttribute('aria-hidden')).toBe('true');
+    expect(background?.className).toContain('pointer-events-none');
     expect(reviewDialog.getAttribute('aria-describedby')).toBeTruthy();
     const reviewCheckbox = within(reviewDialog).getByRole('checkbox');
     const cancel = within(reviewDialog).getByRole('button', { name: 'Cancel' });

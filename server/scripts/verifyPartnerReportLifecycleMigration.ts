@@ -11,9 +11,12 @@ import {
   buildDisposableDatabasePlan,
   DISPOSABLE_ACK,
 } from './withDisposableRlsDatabase';
+import { runPartnerReportLegacyPreflight } from './partnerReportLegacyPreflight';
 
+const PREFLIGHT_MIGRATION = '20260731095900_partner_report_legacy_preflight';
 const PRIOR_MIGRATION = '20260731100000_partner_report_lifecycle_integrity';
 const HARDENING_MIGRATION = '20260801000000_partner_report_atomic_workflow';
+const BRANCH_GUARD_MIGRATION = '20260801010000_partner_report_branch_preflight_guard';
 const MIGRATIONS = join(process.cwd(), 'prisma', 'migrations');
 function invariant(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 
@@ -59,6 +62,74 @@ async function runtimeTransaction<T>(
   }
 }
 
+async function runtimeRejection(
+  owner: Pool,
+  input: { tenantId: string; actorId: string; claimedRole: string },
+  operation: (client: PoolClient) => Promise<unknown>,
+): Promise<{ code: string; message: string }> {
+  try {
+    await runtimeTransaction(owner, input, operation);
+  } catch (error) {
+    const value = error as { code?: string; message?: string };
+    return { code: value.code ?? '', message: value.message ?? String(error) };
+  }
+  throw new Error('Expected app_rls operation to be rejected');
+}
+
+async function verifyAlreadyAppliedWithoutProvenanceIsBlocked() {
+  const blockedPlan = buildDisposableDatabasePlan({
+    migrationUrl: process.env.DATABASE_MIGRATION_URL,
+    acknowledgement: process.env.RLS_DISPOSABLE_DB_ACK,
+    nodeEnv: process.env.NODE_ENV,
+    suffix: `report_blocked_${Date.now()}_${randomBytes(2).toString('hex')}`,
+  });
+  assertGeneratedDisposableName(blockedPlan.databaseName);
+  const blockedAdmin = new Pool({ connectionString: blockedPlan.adminUrl, max: 1 });
+  const address = await blockedAdmin.query<{ server: string | null }>('SELECT inet_server_addr()::text AS server');
+  assertLocalServerAddress(address.rows[0]?.server ?? null);
+  await blockedAdmin.query(`CREATE DATABASE "${blockedPlan.databaseName}"`);
+  const blockedOwner = new Pool({ connectionString: blockedPlan.ownerUrl, max: 1 });
+  try {
+    await blockedOwner.query(`CREATE TABLE "_prisma_migrations" (
+      id varchar(36) PRIMARY KEY, checksum varchar(64) NOT NULL,
+      finished_at timestamptz, migration_name varchar(255) NOT NULL, logs text,
+      rolled_back_at timestamptz, started_at timestamptz NOT NULL DEFAULT now(),
+      applied_steps_count integer NOT NULL DEFAULT 0
+    )`);
+    const folders = (await readdir(MIGRATIONS, { withFileTypes: true }))
+      .filter(entry => entry.isDirectory() && entry.name < PRIOR_MIGRATION && entry.name !== PREFLIGHT_MIGRATION)
+      .map(entry => entry.name).sort();
+    for (const folder of folders) {
+      const sql = await readFile(join(MIGRATIONS, folder, 'migration.sql'), 'utf8');
+      await blockedOwner.query(sql);
+      await blockedOwner.query(`INSERT INTO "_prisma_migrations"
+        (id,checksum,finished_at,migration_name,started_at,applied_steps_count)
+        VALUES ($1,$2,now(),$3,now(),1)`, [randomUUID(), createHash('sha256').update(sql).digest('hex'), folder]);
+    }
+    const priorSql = await readFile(join(MIGRATIONS, PRIOR_MIGRATION, 'migration.sql'), 'utf8');
+    await blockedOwner.query(priorSql);
+    await blockedOwner.query(`INSERT INTO "_prisma_migrations"
+      (id,checksum,finished_at,migration_name,started_at,applied_steps_count)
+      VALUES ($1,$2,now(),$3,now(),1)`, [randomUUID(), createHash('sha256').update(priorSql).digest('hex'), PRIOR_MIGRATION]);
+
+    let wrapperBlocked = false;
+    try { await runPartnerReportLegacyPreflight(blockedPlan.ownerUrl); } catch (error) {
+      wrapperBlocked = /already applied without pre-normalization provenance/i.test(String(error));
+    }
+    invariant(wrapperBlocked, 'Canonical pre-deploy preflight did not block an already-a141 database without provenance');
+    let rawDeployBlocked = false;
+    try { await runPrismaDeploy(blockedPlan.ownerUrl); } catch (error) {
+      rawDeployBlocked = /legacy preflight proof is missing|explicit backup and manual reconciliation/i.test(String(error));
+    }
+    invariant(rawDeployBlocked, 'Raw prisma migrate deploy bypassed the missing pre-a141 provenance blocker');
+  } finally {
+    await blockedOwner.end();
+    assertGeneratedDisposableName(blockedPlan.databaseName);
+    await blockedAdmin.query(`DROP DATABASE "${blockedPlan.databaseName}" WITH (FORCE)`);
+    await blockedAdmin.end();
+  }
+}
+
 if (process.env.RLS_DISPOSABLE_DB_ACK !== DISPOSABLE_ACK) throw new Error(`Set RLS_DISPOSABLE_DB_ACK=${DISPOSABLE_ACK}`);
 const plan = buildDisposableDatabasePlan({
   migrationUrl: process.env.DATABASE_MIGRATION_URL,
@@ -96,15 +167,21 @@ try {
   const branchA = randomUUID(); const branchB = randomUUID();
   const ownerA = randomUUID(); const providerUser = randomUUID(); const reviewerA = randomUUID(); const frontDeskUser = randomUUID(); const reviewerB = randomUUID();
   const patientA = randomUUID(); const providerId = randomUUID();
+  const branchRestrictedOwner = randomUUID(); const clinicAccessOwner = randomUUID(); const tenantWideOwner = randomUUID();
   const unknown = randomUUID(); const missingReviewer = randomUUID(); const validReviewed = randomUUID();
-  const received = randomUUID(); const auditFailureReport = randomUUID();
+  const received = randomUUID(); const auditFailureReport = randomUUID(); const transitionReport = randomUUID();
   await owner.query(`INSERT INTO "Tenant" (id,name,slug,"updatedAt") VALUES ($1,'A',$2,now()),($3,'B',$4,now())`, [tenantA, `a-${tenantA}`, tenantB, `b-${tenantB}`]);
   await owner.query(`INSERT INTO "Branch" (id,"tenantId",name,location,"updatedAt") VALUES ($1,$2,'A','Synthetic',now()),($3,$2,'B','Synthetic',now())`, [branchA, tenantA, branchB]);
   await owner.query(`INSERT INTO "User" (id,"tenantId",email,"displayName",role,"branchId","updatedAt") VALUES
     ($1,$2,$3,'Owner A','OWNER',$4,now()),($5,$2,$6,'Provider','PROVIDER',$4,now()),
     ($7,$2,$8,'Review Provider','PROVIDER',$4,now()),($9,$2,$10,'Front Desk','FRONT_DESK',$4,now()),
-    ($11,$12,$13,'Reviewer B','OWNER',NULL,now())`,
-    [ownerA, tenantA, `a-${ownerA}@invalid.test`, branchA, providerUser, `p-${providerUser}@invalid.test`, reviewerA, `r-${reviewerA}@invalid.test`, frontDeskUser, `f-${frontDeskUser}@invalid.test`, reviewerB, tenantB, `b-${reviewerB}@invalid.test`]);
+    ($11,$12,$13,'Reviewer B','OWNER',NULL,now()),
+    ($14,$2,$15,'Branch Restricted','OWNER',$16,now()),
+    ($17,$2,$18,'Clinic Access Owner','OWNER',$16,now()),
+    ($19,$2,$20,'Tenant Wide Owner','OWNER',NULL,now())`,
+    [ownerA, tenantA, `a-${ownerA}@invalid.test`, branchA, providerUser, `p-${providerUser}@invalid.test`, reviewerA, `r-${reviewerA}@invalid.test`, frontDeskUser, `f-${frontDeskUser}@invalid.test`, reviewerB, tenantB, `b-${reviewerB}@invalid.test`, branchRestrictedOwner, `restricted-${branchRestrictedOwner}@invalid.test`, branchB, clinicAccessOwner, `clinic-${clinicAccessOwner}@invalid.test`, tenantWideOwner, `wide-${tenantWideOwner}@invalid.test`]);
+  await owner.query(`INSERT INTO "UserClinicAccess" (id,"tenantId","userId","branchId","isPrimary","updatedAt")
+    VALUES (gen_random_uuid(),$1,$2,$3,false,now())`, [tenantA, clinicAccessOwner, branchA]);
   await owner.query(`INSERT INTO "Patient" (id,"tenantId","branchId","firstName","lastName",tags,"updatedAt") VALUES ($1,$2,$3,'Synthetic','Patient',ARRAY[]::text[],now())`, [patientA, tenantA, branchA]);
   await owner.query(`INSERT INTO "ProviderProfile" (id,"tenantId","branchId","userId",specialty,"updatedAt") VALUES ($1,$2,$3,$4,'Primary Care',now())`, [providerId, tenantA, branchA, providerUser]);
   await owner.query(`INSERT INTO "Appointment" (id,"tenantId","branchId","patientId","providerProfileId",service,"startsAt","endsAt",channel,"updatedAt") VALUES
@@ -114,8 +191,12 @@ try {
     ($4,$2,$3,'Legacy missing reviewer','Synthetic','routine','doctor-reviewed',now(),NULL,now()),
     ($5,$2,$3,'Valid prior review','Synthetic','routine','doctor-reviewed',now(),$6,now()),
     ($7,$2,$3,'Received','Synthetic','urgent','result-received',NULL,NULL,now()),
-    ($8,$2,$3,'Audit rollback','Synthetic','routine','result-received',NULL,NULL,now())`,
-    [unknown, tenantA, branchA, missingReviewer, validReviewed, ownerA, received, auditFailureReport]);
+    ($8,$2,$3,'Audit rollback','Synthetic','routine','result-received',NULL,NULL,now()),
+    ($9,$2,$3,'Transition','Synthetic','routine','ordered',NULL,NULL,now())`,
+    [unknown, tenantA, branchA, missingReviewer, validReviewed, ownerA, received, auditFailureReport, transitionReport]);
+
+  const capture = await runPartnerReportLegacyPreflight(plan.ownerUrl);
+  invariant(capture.anomalies === 1 && !capture.priorApplied, 'Pre-a141 deploy preflight did not capture the dirty unknown exactly once');
 
   // Apply and record the historical migration exactly as Prisma did in an
   // already-deployed environment. The subsequent real deploy verifies its
@@ -130,6 +211,7 @@ try {
   const deployOutput = await runPrismaDeploy(plan.ownerUrl);
   invariant(!/modified since it was applied/i.test(deployOutput), 'Prisma reported a modified historical migration');
   invariant(deployOutput.includes(HARDENING_MIGRATION), 'Real Prisma deploy did not install the additive hardening migration');
+  invariant(deployOutput.includes(BRANCH_GUARD_MIGRATION), 'Real Prisma deploy did not install the branch/preflight guard migration');
   const ledger = await owner.query<{ checksum: string }>('SELECT checksum FROM "_prisma_migrations" WHERE migration_name=$1 AND finished_at IS NOT NULL', [PRIOR_MIGRATION]);
   invariant(ledger.rows[0]?.checksum === priorChecksum, 'Historical migration checksum changed during deploy');
   const primitiveCatalog = await owner.query<{ name: string; securityDefiner: boolean; config: string[] | null }>(`
@@ -144,7 +226,10 @@ try {
   'PartnerReport primitives are not SECURITY DEFINER with locked search_path and row security configuration');
 
   const normalized = await owner.query<{ status: string; urgency: string }>('SELECT status,urgency FROM "PartnerReport" WHERE id=$1', [unknown]);
-  invariant(normalized.rows[0]?.status === 'ordered' && normalized.rows[0]?.urgency === 'routine', 'Historical migration behavior was not preserved');
+  invariant(normalized.rows[0]?.status === 'legacy-quarantined' && normalized.rows[0]?.urgency === 'legacy-unclassified', 'Captured lossy legacy meaning was not quarantined after the immutable normalization');
+  const boundedCapture = await owner.query<{ statusSha256: string; urgencySha256: string }>(`SELECT "statusSha256","urgencySha256" FROM "_carecommand_partner_report_legacy_capture" WHERE "reportId"=$1`, [unknown]);
+  invariant(boundedCapture.rows[0]?.statusSha256.length === 64 && boundedCapture.rows[0]?.urgencySha256.length === 64
+    && !JSON.stringify(boundedCapture.rows).includes('mystery'), 'Legacy capture did not remain bounded and hash-safe');
   const quarantined = await owner.query<{ status: string; urgency: string }>('SELECT status,urgency FROM "PartnerReport" WHERE id=$1', [missingReviewer]);
   invariant(quarantined.rows[0]?.status === 'legacy-quarantined' && quarantined.rows[0]?.urgency === 'legacy-unclassified', 'Surviving ambiguous review evidence was not quarantined');
   const quarantineAudit = await owner.query<{ metadata: unknown }>(`SELECT metadata FROM "AuditEvent" WHERE "resourceId"=$1 AND action='partnerReport.legacyQuarantined'`, [missingReviewer]);
@@ -152,6 +237,54 @@ try {
 
   const runtimePrivileges = await owner.query<{ privilege_type: string }>(`SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee='app_rls' AND table_name='PartnerReport' ORDER BY privilege_type`);
   invariant(runtimePrivileges.rows.every(row => row.privilege_type === 'SELECT'), 'app_rls retained direct PartnerReport mutation privileges');
+
+  const branchActor = { tenantId: tenantA, actorId: branchRestrictedOwner, claimedRole: 'OWNER' };
+  const genericScopeMessage = 'PartnerReport mutation is not authorized for the requested scope';
+  const transitionTime = (await owner.query<{ updatedAt: Date }>('SELECT "updatedAt" FROM "PartnerReport" WHERE id=$1', [transitionReport])).rows[0]!.updatedAt;
+  const receivedBeforeReview = (await owner.query<{ updatedAt: Date }>('SELECT "updatedAt" FROM "PartnerReport" WHERE id=$1', [received])).rows[0]!.updatedAt;
+  const quarantineBeforeReconcile = (await owner.query<{ updatedAt: Date }>('SELECT "updatedAt" FROM "PartnerReport" WHERE id=$1', [missingReviewer])).rows[0]!.updatedAt;
+  const crossBranchErrors = await Promise.all([
+    runtimeRejection(owner, branchActor, client => client.query(
+      `SELECT app_create_partner_report($1,$2,$3,NULL,' ref ',' Type ',' Partner ','routine',' note ','cross-create','127.0.0.1','verifier')`,
+      [tenantA, branchRestrictedOwner, branchA])),
+    runtimeRejection(owner, branchActor, client => client.query(
+      `SELECT app_transition_partner_report_status($1,$2,$3,$4::timestamp,'result-received','integration',$5,'cross-transition','127.0.0.1','verifier')`,
+      [tenantA, branchRestrictedOwner, transitionReport, transitionTime, 'a'.repeat(64)])),
+    runtimeRejection(owner, branchActor, client => client.query(
+      `SELECT app_review_partner_report($1,$2,$3,$4::timestamp,NULL,true,true,'cross-review','127.0.0.1','verifier')`,
+      [tenantA, branchRestrictedOwner, received, receivedBeforeReview])),
+    runtimeRejection(owner, branchActor, client => client.query(
+      `SELECT app_reconcile_partner_report_legacy($1,$2,$3,$4::timestamp,'routine',true,'source_record_verified','cross-reconcile','127.0.0.1','verifier')`,
+      [tenantA, branchRestrictedOwner, missingReviewer, quarantineBeforeReconcile])),
+  ]);
+  invariant(crossBranchErrors.every(error => error.code === '42501' && error.message.includes(genericScopeMessage)),
+    'A direct app_rls cross-branch primitive did not fail with the non-oracular scope error');
+  const missingTargetError = await runtimeRejection(owner, branchActor, client => client.query(
+    `SELECT app_review_partner_report($1,$2,$3,now()::timestamp,NULL,true,true,'missing-review','127.0.0.1','verifier')`,
+    [tenantA, branchRestrictedOwner, randomUUID()]));
+  invariant(missingTargetError.code === '42501' && missingTargetError.message.includes(genericScopeMessage),
+    'Missing and cross-branch report targets are distinguishable through the primitive error contract');
+
+  const sameBranchCreated = await runtimeTransaction(owner, branchActor, client => client.query<{ id: string }>(
+    `SELECT app_create_partner_report($1,$2,$3,NULL,'  ref-1  ','  Imaging  ','  Partner A  ','routine','  bounded note  ','same-create','127.0.0.1','verifier') id`,
+    [tenantA, branchRestrictedOwner, branchB]));
+  const trimmed = await owner.query<{ providerRef: string; reportType: string; partner: string; summary: string }>(
+    `SELECT "providerRef","reportType",partner,summary FROM "PartnerReport" WHERE id=$1`, [sameBranchCreated.rows[0]!.id]);
+  invariant(trimmed.rows[0]?.providerRef === 'ref-1' && trimmed.rows[0]?.reportType === 'Imaging'
+    && trimmed.rows[0]?.partner === 'Partner A' && trimmed.rows[0]?.summary === 'bounded note',
+  'SQL create primitive did not trim API text fields');
+  const clinicAccessCreated = await runtimeTransaction(owner, { tenantId: tenantA, actorId: clinicAccessOwner, claimedRole: 'OWNER' }, client => client.query<{ id: string }>(
+    `SELECT app_create_partner_report($1,$2,$3,NULL,NULL,'Access','Partner','routine',NULL,'access-create','127.0.0.1','verifier') id`,
+    [tenantA, clinicAccessOwner, branchA]));
+  const tenantWideCreated = await runtimeTransaction(owner, { tenantId: tenantA, actorId: tenantWideOwner, claimedRole: 'OWNER' }, client => client.query<{ id: string }>(
+    `SELECT app_create_partner_report($1,$2,$3,NULL,NULL,'Wide','Partner','routine',NULL,'wide-create','127.0.0.1','verifier') id`,
+    [tenantA, tenantWideOwner, branchA]));
+  invariant(Boolean(clinicAccessCreated.rows[0]?.id && tenantWideCreated.rows[0]?.id),
+    'Persisted UserClinicAccess or tenant-wide OWNER scope did not authorize a branch mutation');
+  const oversized = await runtimeRejection(owner, { tenantId: tenantA, actorId: ownerA, claimedRole: 'OWNER' }, client => client.query(
+    `SELECT app_create_partner_report($1,$2,$3,NULL,$4,'Type','Partner','routine',$5,'bounded-create','127.0.0.1','verifier')`,
+    [tenantA, ownerA, branchA, 'p'.repeat(121), 's'.repeat(4001)]));
+  invariant(oversized.code === '23514', 'SQL primitive accepted API-overlimit providerRef/summary fields');
 
   let rejected = false;
   try {
@@ -237,4 +370,5 @@ try {
   await admin.end();
 }
 
-console.log('Partner-report immutable-checksum deploy, atomic audit, and app_rls adversarial verification passed');
+await verifyAlreadyAppliedWithoutProvenanceIsBlocked();
+console.log('Partner-report provenance-blocked deploy, branch-scoped atomic audit, and app_rls adversarial verification passed');

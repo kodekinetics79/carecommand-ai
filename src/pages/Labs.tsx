@@ -41,6 +41,7 @@ export default function Labs() {
   const canReview = capabilities?.canReview === true;
   const canReconcileLegacy = capabilities?.canReconcileLegacy === true;
   const activeDialogId = confirmingId ?? reconcilingId;
+  const activeReport = activeDialogId ? reportRecords.find(report => report.id === activeDialogId) : undefined;
   const actionNotes = [
     urgentCount > 0 ? { title: `${urgentCount} high-priority report${urgentCount === 1 ? '' : 's'} need routing`, desc: 'Priority is staff-recorded workflow metadata, not a clinical interpretation.', urgency: 'high' } : null,
     receivedCount > 0 ? { title: `${receivedCount} document${receivedCount === 1 ? '' : 's'} recorded as received`, desc: 'An authorized clinician may attest review after checking the source document.', urgency: 'medium' } : null,
@@ -130,7 +131,12 @@ export default function Labs() {
   }
 
   return (
-    <div className="space-y-6 pb-8">
+    <>
+    <div
+      inert={activeDialogId ? true : undefined}
+      aria-hidden={activeDialogId ? true : undefined}
+      className={`space-y-6 pb-8 ${activeDialogId ? 'pointer-events-none select-none' : ''}`}
+    >
       <PageHeader
         title="Documents & Partner Reports"
         subtitle="Registered document/report metadata and review attestations. This module is not a laboratory result system or EHR."
@@ -218,50 +224,6 @@ export default function Labs() {
                     </div>
                   </div>
                 </div>
-                {confirmingId === order.id && (
-                  <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={`review-title-${order.id}`} aria-describedby={`review-description-${order.id}`} className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4">
-                    <h3 id={`review-title-${order.id}`} className="text-sm font-bold text-slate-900">Final review attestation</h3>
-                    <p id={`review-description-${order.id}`} className="mt-1 text-xs text-slate-700">This action is irreversible. It records your identity and freezes the reviewed report evidence.</p>
-                    <label className="mt-3 flex items-start gap-2 text-xs font-semibold text-slate-800">
-                      <input ref={firstDialogControlRef} type="checkbox" checked={sourceAttested} onChange={event => setSourceAttested(event.target.checked)} className="mt-0.5" />
-                      <span>I attest that I opened and reviewed the source document and understand this review record becomes final.</span>
-                    </label>
-                    <div className="mt-3 flex gap-2">
-                      <button type="button" disabled={!sourceAttested || busyId === order.id} onClick={() => void markReviewed(order.id, order.resultSummary)} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40">
-                        {busyId === order.id ? 'Saving attestation…' : 'Confirm final review'}
-                      </button>
-                      <button type="button" disabled={busyId === order.id} onClick={closeDialog} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40">Cancel</button>
-                    </div>
-                  </div>
-                )}
-                {reconcilingId === order.id && (
-                  <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={`reconcile-title-${order.id}`} aria-describedby={`reconcile-description-${order.id}`} className="rounded-2xl border-2 border-red-300 bg-red-50 p-4">
-                    <h3 id={`reconcile-title-${order.id}`} className="text-sm font-bold text-slate-900">Reconcile quarantined legacy evidence</h3>
-                    <p id={`reconcile-description-${order.id}`} className="mt-1 text-xs text-slate-700">Use the original source record. This administrative action is audited and must not infer missing clinical meaning.</p>
-                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                      <label className="text-xs font-semibold text-slate-800">Verified urgency
-                        <select value={reconciliationUrgency} onChange={event => setReconciliationUrgency(event.target.value as typeof reconciliationUrgency)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
-                          <option value="routine">Routine</option><option value="urgent">Urgent</option><option value="stat">Stat</option>
-                        </select>
-                      </label>
-                      <label className="text-xs font-semibold text-slate-800">Evidence reason
-                        <select value={reconciliationReason} onChange={event => setReconciliationReason(event.target.value as typeof reconciliationReason)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
-                          <option value="source_record_verified">Source record verified</option><option value="partner_confirmed">Partner confirmed</option><option value="administrative_correction">Administrative correction</option>
-                        </select>
-                      </label>
-                    </div>
-                    <label className="mt-3 flex items-start gap-2 text-xs font-semibold text-slate-800">
-                      <input ref={firstDialogControlRef} type="checkbox" checked={reconciliationAttested} onChange={event => setReconciliationAttested(event.target.checked)} className="mt-0.5" />
-                      <span>I checked the original source record and confirm the selected workflow metadata is supported by that evidence.</span>
-                    </label>
-                    <div className="mt-3 flex gap-2">
-                      <button type="button" disabled={!reconciliationAttested || busyId === order.id} onClick={() => void reconcileLegacy(order.id)} className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40">
-                        {busyId === order.id ? 'Saving reconciliation…' : 'Confirm audited reconciliation'}
-                      </button>
-                      <button type="button" disabled={busyId === order.id} onClick={closeDialog} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40">Cancel</button>
-                    </div>
-                  </div>
-                )}
                 </div>
               );
             })}
@@ -315,5 +277,78 @@ export default function Labs() {
         </div>
       </div>
     </div>
+    {confirmingId && activeReport && (
+      <div
+        data-testid="clinical-dialog-backdrop"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+        onMouseDown={() => { if (busyId === null) closeDialog(); }}
+      >
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={`review-title-${activeReport.id}`}
+          aria-describedby={`review-description-${activeReport.id}`}
+          onMouseDown={event => event.stopPropagation()}
+          className="w-full max-w-lg rounded-2xl border-2 border-amber-300 bg-amber-50 p-5 shadow-2xl"
+        >
+          <h3 id={`review-title-${activeReport.id}`} className="text-sm font-bold text-slate-900">Final review attestation</h3>
+          <p id={`review-description-${activeReport.id}`} className="mt-1 text-xs text-slate-700">This action is irreversible. It records your identity and freezes the reviewed report evidence.</p>
+          <label className="mt-3 flex items-start gap-2 text-xs font-semibold text-slate-800">
+            <input ref={firstDialogControlRef} type="checkbox" checked={sourceAttested} onChange={event => setSourceAttested(event.target.checked)} className="mt-0.5" />
+            <span>I attest that I opened and reviewed the source document and understand this review record becomes final.</span>
+          </label>
+          <div className="mt-3 flex gap-2">
+            <button type="button" disabled={!sourceAttested || busyId === activeReport.id} onClick={() => void markReviewed(activeReport.id, activeReport.resultSummary)} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40">
+              {busyId === activeReport.id ? 'Saving attestation…' : 'Confirm final review'}
+            </button>
+            <button type="button" disabled={busyId === activeReport.id} onClick={closeDialog} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40">Cancel</button>
+          </div>
+        </div>
+      </div>
+    )}
+    {reconcilingId && activeReport && (
+      <div
+        data-testid="clinical-dialog-backdrop"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+        onMouseDown={() => { if (busyId === null) closeDialog(); }}
+      >
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={`reconcile-title-${activeReport.id}`}
+          aria-describedby={`reconcile-description-${activeReport.id}`}
+          onMouseDown={event => event.stopPropagation()}
+          className="w-full max-w-lg rounded-2xl border-2 border-red-300 bg-red-50 p-5 shadow-2xl"
+        >
+          <h3 id={`reconcile-title-${activeReport.id}`} className="text-sm font-bold text-slate-900">Reconcile quarantined legacy evidence</h3>
+          <p id={`reconcile-description-${activeReport.id}`} className="mt-1 text-xs text-slate-700">Use the original source record. This administrative action is audited and must not infer missing clinical meaning.</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="text-xs font-semibold text-slate-800">Verified urgency
+              <select value={reconciliationUrgency} onChange={event => setReconciliationUrgency(event.target.value as typeof reconciliationUrgency)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                <option value="routine">Routine</option><option value="urgent">Urgent</option><option value="stat">Stat</option>
+              </select>
+            </label>
+            <label className="text-xs font-semibold text-slate-800">Evidence reason
+              <select value={reconciliationReason} onChange={event => setReconciliationReason(event.target.value as typeof reconciliationReason)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                <option value="source_record_verified">Source record verified</option><option value="partner_confirmed">Partner confirmed</option><option value="administrative_correction">Administrative correction</option>
+              </select>
+            </label>
+          </div>
+          <label className="mt-3 flex items-start gap-2 text-xs font-semibold text-slate-800">
+            <input ref={firstDialogControlRef} type="checkbox" checked={reconciliationAttested} onChange={event => setReconciliationAttested(event.target.checked)} className="mt-0.5" />
+            <span>I checked the original source record and confirm the selected workflow metadata is supported by that evidence.</span>
+          </label>
+          <div className="mt-3 flex gap-2">
+            <button type="button" disabled={!reconciliationAttested || busyId === activeReport.id} onClick={() => void reconcileLegacy(activeReport.id)} className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40">
+              {busyId === activeReport.id ? 'Saving reconciliation…' : 'Confirm audited reconciliation'}
+            </button>
+            <button type="button" disabled={busyId === activeReport.id} onClick={closeDialog} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40">Cancel</button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }
