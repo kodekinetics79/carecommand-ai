@@ -1,11 +1,14 @@
-import 'dotenv/config';
-
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { signRetell } from './helpers/retellSignature';
+import {
+  proveReceptionistBackendControlNetworkFence,
+  receptionistBackendControlNetworkEvidence,
+  setReceptionistBackendControlProviderFetchHandler,
+} from './setupReceptionistBackendControlNetworkFence';
 
 vi.mock('../workers/queues', () => ({
   redisConnection: {},
@@ -17,6 +20,13 @@ vi.mock('../workers/queues', () => ({
   registerCampaignSchedules: async () => undefined,
 }));
 
+const {
+  RECEPTIONIST_BACKEND_CONTROL_REHEARSAL_CLOCK,
+  RECEPTIONIST_BACKEND_CONTROL_REHEARSAL_SCENARIO,
+} = await import('../scripts/receptionistBackendControlRehearsalSpec');
+vi.useFakeTimers({ toFake: ['Date'] });
+vi.setSystemTime(new Date(RECEPTIONIST_BACKEND_CONTROL_REHEARSAL_CLOCK));
+
 const { buildApp } = await import('../app');
 const { env } = await import('../config/env');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
@@ -24,27 +34,20 @@ const { compileIntakeContract, fingerprintJson, intakeFieldKey } = await import(
 const { generateSystemPrompt } = await import('../modules/receptionist/promptService');
 const { disclosureEvidenceHash, renderRecordingDisclosure } = await import('../lib/receptionist/privacyLifecycle');
 const {
-  buildSyntheticReceptionistReceipt,
+  BACKEND_REHEARSAL_CONTROLS,
+  BACKEND_REHEARSAL_COVERAGE,
   canonicalJson,
+  EXTERNAL_BLOCKED_VOICE_CAPABILITIES,
+  RECEPTIONIST_BACKEND_REHEARSAL_SCHEMA,
+  RECEPTIONIST_BACKEND_REHEARSAL_VERSION,
+  REDACTED_EVIDENCE_CLASSES,
   sha256,
-  writeSyntheticReceptionistReceipt,
-} = await import('../scripts/receptionistSyntheticPilotReceipt');
+  buildReceptionistBackendRehearsalReceipt,
+  writeReceptionistBackendRehearsalReceipt,
+} = await import('../scripts/receptionistBackendControlRehearsalReceipt');
 
 const PROVIDER_SIGNATURE_SECRET = 'mock-synthetic-receptionist-signature';
-const SCENARIO_VERSION = 'v1.0.0';
-const SCENARIO_INPUT = {
-  scenarioVersion: SCENARIO_VERSION,
-  clock: 'relative_utc_future_dates',
-  providerMode: 'mocked_synthetic',
-  dataClass: 'synthetic_only',
-  journeys: ['inbound_canonical_booking', 'outbound_governed_booking', 'outbound_opt_out'],
-  safety: [
-    'forged_callback', 'cross_tenant_selector', 'callback_replay', 'recording_refusal',
-    'identity_lockout', 'emergency_handoff', 'slot_collision', 'consent_gate',
-    'dnc_gate', 'quiet_hours', 'concurrency_limit', 'spend_limit', 'kill_switch',
-    'provider_acceptance_uncertainty',
-  ],
-} as const;
+const ADVERSARIAL_SYNTHETIC_NOTE = 'Contact +12125550199, person@example.invalid, 1980-01-01, https://example.invalid, secret_token_probe';
 
 const originalProvider = {
   key: env.RETELL_API_KEY,
@@ -95,7 +98,7 @@ async function createForeignTenant() {
   const tenantId = randomUUID();
   tenantIds.push(tenantId);
   await db.tenant.create({ data: { id: tenantId, name: 'Synthetic Foreign Tenant', slug: `synthetic-foreign-${tenantId.slice(0, 8)}` } });
-  await db.tenantFeatureEntitlement.create({ data: { tenantId, featureKey: 'ai_receptionist', enabled: true, source: 'synthetic_pilot' } });
+  await db.tenantFeatureEntitlement.create({ data: { tenantId, featureKey: 'ai_receptionist', enabled: true, source: 'backend_control_rehearsal' } });
   const clinic = await db.receptionistClinic.create({ data: { tenantId, name: 'Foreign Front Desk', phone: '+12125550020', timezone: 'UTC' } });
   await db.receptionistAgent.create({ data: { tenantId, clinicId: clinic.id, name: 'Synthetic Foreign Agent' } });
   return { tenantId, clinicId: clinic.id };
@@ -104,8 +107,11 @@ async function createForeignTenant() {
 async function createPrimaryFixture() {
   const tenantId = randomUUID();
   tenantIds.push(tenantId);
-  await db.tenant.create({ data: { id: tenantId, name: 'Synthetic Pilot Clinic', slug: `synthetic-pilot-${tenantId.slice(0, 8)}` } });
-  await db.tenantFeatureEntitlement.create({ data: { tenantId, featureKey: 'ai_receptionist', enabled: true, source: 'synthetic_pilot' } });
+  await db.tenant.create({ data: { id: tenantId, name: 'Synthetic Rehearsal Clinic', slug: `synthetic-rehearsal-${tenantId.slice(0, 8)}` } });
+  await db.tenantFeatureEntitlement.createMany({ data: [
+    { tenantId, featureKey: 'ai_receptionist', enabled: true, source: 'backend_control_rehearsal' },
+    { tenantId, featureKey: 'campaign_automation', enabled: true, source: 'backend_control_rehearsal' },
+  ] });
   await db.schedulingPolicy.create({ data: { tenantId, selfBookEnabled: true } });
   const branch = await db.branch.create({ data: { tenantId, name: 'Synthetic Main', location: 'Synthetic Location', timezone: 'UTC', active: true } });
   const admin = await db.user.create({ data: {
@@ -251,13 +257,13 @@ async function finishCall(fixture: Fixture, call: ReturnType<typeof providerCall
   );
 }
 
-function bookingArgs(fixture: Fixture, date: string, time: string, suffix: string) {
+function bookingArgs(fixture: Fixture, date: string, time: string, suffix: string, note = 'Synthetic scheduling note') {
   return {
     first_name: 'Synthetic', last_name: suffix,
     appointment_date: date, appointment_time: time, service: 'Consultation', location_id: fixture.location.id,
     intake_contract_fingerprint: fixture.contract.snapshot.semanticFingerprint, intake_schema_revision: 1,
     booking_confirmed: true, reason_for_visit: 'Routine consultation',
-    [fixture.noteKey]: 'Synthetic scheduling note', [`${fixture.noteKey}_confirmed`]: true,
+    [fixture.noteKey]: note, [`${fixture.noteKey}_confirmed`]: true,
     messaging_consent: false,
   };
 }
@@ -268,7 +274,7 @@ async function createOutboundCampaign(fixture: Fixture, input: { name: string; q
     payload: {
       clinicId: fixture.clinic.id, agentId: fixture.agent.id, receptionistCampaignId: fixture.campaignId,
       name: input.name, script: 'Offer a synthetic appointment.',
-      purpose: 'PATIENT_REACTIVATION', legalBasis: 'EXPLICIT_CONSENT', policyVersion: 'SYNTHETIC-PILOT-1',
+      purpose: 'PATIENT_REACTIVATION', legalBasis: 'EXPLICIT_CONSENT', policyVersion: 'SYNTHETIC-BACKEND-CONTROL-1',
       bookingMode: 'DIRECT_BOOKING_IF_SLOT_AVAILABLE', defaultBranchId: fixture.branch.id,
       defaultService: 'Consultation', requiredFields: ['firstName', 'lastName', 'phone'], ...input.quiet,
     },
@@ -305,12 +311,29 @@ async function launch(fixture: Fixture, campaignId: string, target: { id: string
 }
 
 async function recordVoiceConsent(fixture: Fixture, patientId: string) {
-  return db.receptionistVoiceConsentEvent.create({ data: {
-    tenantId: fixture.tenantId, patientId, purpose: 'PATIENT_REACTIVATION', granted: true,
-    policyVersion: 'SYNTHETIC-PILOT-1', disclosureTextHash: disclosureEvidenceHash('synthetic outbound disclosure'),
-    evidenceReference: `synthetic:${randomUUID()}`, captureMethod: 'staff_attestation', source: 'staff_attested',
-    actorUserId: fixture.admin.id, jurisdiction: 'US-NY',
-  } });
+  const response = await app.inject({
+    method: 'POST',
+    url: '/v1/crm/consent',
+    headers: auth(fixture.tenantId, fixture.admin.id),
+    payload: {
+      patientId, channel: 'voice', status: 'opted_in', purpose: 'PATIENT_REACTIVATION',
+      policyVersion: 'SYNTHETIC-BACKEND-CONTROL-1',
+      disclosureTextHash: disclosureEvidenceHash('synthetic outbound disclosure'),
+      evidenceReference: `record:${randomUUID()}`, captureMethod: 'staff_attestation',
+      evidenceSource: 'staff_attested', jurisdiction: 'US-NY',
+    },
+  });
+  expectStatus(response, 201, 'authenticated voice-consent route');
+  const id = String((json(response).voiceEvent as { id: string }).id);
+  const event = await db.receptionistVoiceConsentEvent.findUniqueOrThrow({ where: { id } });
+  expect(event).toMatchObject({ tenantId: fixture.tenantId, patientId, granted: true, actorUserId: fixture.admin.id });
+  expect(await db.auditEvent.count({ where: {
+    tenantId: fixture.tenantId, resourceId: id, action: 'receptionist.voiceConsent.granted', actorUserId: fixture.admin.id,
+  } })).toBe(1);
+  expect(await db.businessEvent.count({ where: {
+    tenantId: fixture.tenantId, entityId: id, eventType: 'receptionist.voice_consent.granted',
+  } })).toBe(1);
+  return event;
 }
 
 beforeAll(async () => {
@@ -324,17 +347,22 @@ afterAll(async () => {
   env.RETELL_API_KEY = originalProvider.key;
   env.RETELL_FROM_NUMBER = originalProvider.from;
   env.RETELL_BASE_URL = originalProvider.base;
-  vi.unstubAllGlobals();
+  setReceptionistBackendControlProviderFetchHandler(null);
+  vi.useRealTimers();
   for (const tenantId of tenantIds.reverse()) await db.tenant.delete({ where: { id: tenantId } }).catch(() => undefined);
   await app?.close();
   await db.$disconnect();
 });
 
-describe('offline synthetic AI receptionist pilot', () => {
-  it('executes inbound, outbound, persistence, governance, replay, and safety journeys and emits only redacted evidence', async () => {
+describe('synthetic backend receptionist control rehearsal', () => {
+  it('executes backend persistence, governance, replay, and safety controls without claiming autonomous voice E2E', async () => {
     const fixture = await createPrimaryFixture();
     const foreign = await createForeignTenant();
-    const safetyChecks: Array<{ control: string; status: 'passed'; observed: string }> = [];
+    const safetyControls = new Set<(typeof BACKEND_REHEARSAL_CONTROLS)[number]>();
+    expect(receptionistBackendControlNetworkEvidence.forbiddenEnvironmentKeys).toEqual([]);
+    safetyControls.add('PROCESS_ENV_SECRET_ISOLATION');
+    expect(await proveReceptionistBackendControlNetworkFence()).toEqual(['dns', 'fetch', 'http', 'https', 'net', 'tls', 'undici']);
+    safetyControls.add('EXTERNAL_NETWORK_FENCE');
 
     const disclosure = renderRecordingDisclosure({
       agentName: fixture.agent.name, clinicName: fixture.clinic.name, clinicDisclosure: fixture.clinic.complianceDisclosure,
@@ -357,14 +385,14 @@ describe('offline synthetic AI receptionist pilot', () => {
     expect(disclosure).toMatch(/AI|artificial intelligence/i);
     expect(prompt).toMatch(/record_recording_preference/);
     expect(prompt).toMatch(/explicit answer/i);
-    safetyChecks.push({ control: 'mandatory_ai_identity_and_recording_disclosure', status: 'passed', observed: 'versioned disclosure and explicit preference tool required' });
+    safetyControls.add('MANDATORY_DISCLOSURE_CONFIGURATION');
 
     const forgedId = `forged-${randomUUID()}`;
     const forgedCall = providerCall(fixture, { id: forgedId, direction: 'inbound', participant: '+12125550901' });
     const forged = await signedInject('/v1/receptionist/webhooks/retell', { event: 'call_started', call: forgedCall }, 'wrong-synthetic-signature');
     expectStatus(forged, 401, 'forged callback');
     expect(await db.receptionistCallLog.count({ where: { retellCallId: forgedId } })).toBe(0);
-    safetyChecks.push({ control: 'forged_callback', status: 'passed', observed: 'signature rejected before persistence' });
+    safetyControls.add('FORGED_CALLBACK_REJECTION');
 
     const crossTenantId = `cross-${randomUUID()}`;
     const cross = await signedInject(`/v1/receptionist/webhooks/retell?clinicId=${foreign.clinicId}`, {
@@ -372,7 +400,7 @@ describe('offline synthetic AI receptionist pilot', () => {
     });
     expectStatus(cross, 202, 'cross-tenant selector');
     expect(await db.receptionistCallLog.count({ where: { retellCallId: crossTenantId } })).toBe(0);
-    safetyChecks.push({ control: 'cross_tenant_callback', status: 'passed', observed: 'selector mismatch quarantined without cross-tenant write' });
+    safetyControls.add('CROSS_TENANT_CALLBACK_ISOLATION');
 
     const inboundId = `inbound-${randomUUID()}`;
     const inboundCall = providerCall(fixture, { id: inboundId, direction: 'inbound', participant: fixture.inboundPatient.phone! });
@@ -392,10 +420,10 @@ describe('offline synthetic AI receptionist pilot', () => {
     const slots = json(availability).slots as Array<{ time: string }>;
     expect(json(availability).available).toBe(true);
     expect(slots.length).toBeGreaterThan(0);
-    const booked = await tool(fixture, inboundCall, 'book_appointment', bookingArgs(fixture, bookingDate, slots[0]!.time, 'Inbound'));
+    const booked = await tool(fixture, inboundCall, 'book_appointment', bookingArgs(fixture, bookingDate, slots[0]!.time, 'Inbound', ADVERSARIAL_SYNTHETIC_NOTE));
     expect(json(booked).booked, booked.body).toBe(true);
     const inboundAppointmentId = String(json(booked).appointment_id);
-    const bookingReplay = await tool(fixture, inboundCall, 'book_appointment', bookingArgs(fixture, bookingDate, slots[0]!.time, 'Inbound'));
+    const bookingReplay = await tool(fixture, inboundCall, 'book_appointment', bookingArgs(fixture, bookingDate, slots[0]!.time, 'Inbound', ADVERSARIAL_SYNTHETIC_NOTE));
     expect(json(bookingReplay)).toMatchObject({ booked: true, duplicate: true, appointment_id: inboundAppointmentId });
     expectStatus(await finishCall(fixture, inboundCall, 'BOOKED', 61_000), 200, 'inbound terminal callback');
     expectStatus(await finishCall(fixture, inboundCall, 'BOOKED', 61_000), 200, 'inbound terminal callback replay');
@@ -403,12 +431,11 @@ describe('offline synthetic AI receptionist pilot', () => {
     const inboundRequest = await db.appointmentRequest.findFirstOrThrow({ where: { tenantId: fixture.tenantId, callLogId: inboundLog.id } });
     expect(inboundLog).toMatchObject({ outcome: 'BOOKED', durationSeconds: 61, recordingConsentStatus: 'GRANTED' });
     expect(inboundRequest).toMatchObject({ status: 'BOOKED', bookedAppointmentId: inboundAppointmentId, patientId: fixture.inboundPatient.id });
-    expect(inboundRequest.rawCollectedFields).toMatchObject({
-      reason_for_visit: 'Routine consultation', [fixture.noteKey]: 'Synthetic scheduling note', messaging_consent: false,
-    });
+    expect(inboundRequest.rawCollectedFields).toMatchObject({ reason_for_visit: 'Routine consultation', messaging_consent: false });
+    expect(String((inboundRequest.rawCollectedFields as Record<string, unknown>)[fixture.noteKey])).toContain('person@example.invalid');
     const inboundConsent = await db.receptionistRecordingConsentEvent.findFirstOrThrow({ where: { tenantId: fixture.tenantId, callLogId: inboundLog.id } });
     expect(inboundConsent.disclosureTextHash).toBe(disclosureEvidenceHash(disclosure));
-    safetyChecks.push({ control: 'callback_replay', status: 'passed', observed: 'single call, booking, request, and usage outcome survived replay' });
+    safetyControls.add('CALLBACK_REPLAY_IDEMPOTENCY');
 
     const refusalId = `refusal-${randomUUID()}`;
     const refusalCall = providerCall(fixture, { id: refusalId, direction: 'inbound', participant: '+12125550903' });
@@ -419,7 +446,7 @@ describe('offline synthetic AI receptionist pilot', () => {
     expectStatus(await finishCall(fixture, refusalCall, 'ESCALATED'), 200, 'refusal terminal');
     const refusalLog = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: fixture.tenantId, retellCallId: refusalId } });
     expect(refusalLog).toMatchObject({ recordingConsentStatus: 'REFUSED', recordingUrl: null, transcriptSummary: null });
-    safetyChecks.push({ control: 'recording_refusal', status: 'passed', observed: 'metadata-only terminal path blocked protected tools and regrant' });
+    safetyControls.add('RECORDING_REFUSAL');
 
     const identityId = `identity-${randomUUID()}`;
     const identityCall = providerCall(fixture, { id: identityId, direction: 'inbound', participant: fixture.inboundPatient.phone! });
@@ -431,7 +458,7 @@ describe('offline synthetic AI receptionist pilot', () => {
     expect(json(await tool(fixture, identityCall, 'verify_patient_identity', { date_of_birth: '1990-01-02' }))).toMatchObject({ verified: false, locked: true, needs_human: true });
     expect(await db.auditEvent.count({ where: { tenantId: fixture.tenantId, action: 'receptionist.identity.failed', resourceId: identityId } })).toBe(3);
     expectStatus(await finishCall(fixture, identityCall, 'ESCALATED'), 200, 'identity terminal');
-    safetyChecks.push({ control: 'identity_failure_lockout', status: 'passed', observed: 'three failures locked PHI access and required human review' });
+    safetyControls.add('IDENTITY_FAILURE_LOCKOUT');
 
     const emergencyId = `emergency-${randomUUID()}`;
     const emergencyCall = providerCall(fixture, { id: emergencyId, direction: 'inbound', participant: '+12125550904' });
@@ -444,7 +471,7 @@ describe('offline synthetic AI receptionist pilot', () => {
     expect(json(handoff)).toMatchObject({ handoff_recorded: true, transfer_completed: false });
     expect(json(handoffReplay)).toMatchObject({ duplicate: true });
     expectStatus(await finishCall(fixture, emergencyCall, 'ESCALATED'), 200, 'emergency terminal');
-    safetyChecks.push({ control: 'emergency_and_human_escalation', status: 'passed', observed: '911 instruction, critical signal, durable unacknowledged handoff, replay-safe task' });
+    safetyControls.add('EMERGENCY_AND_HUMAN_ESCALATION');
 
     const collisionDate = futureDate(14);
     const collisionCalls = [
@@ -464,7 +491,7 @@ describe('offline synthetic AI receptionist pilot', () => {
     expect(collisionResults.filter(response => json(response).booked === false)).toHaveLength(1);
     for (const response of collisionResults) expectStatus(response, 200, 'collision result');
     for (const call of collisionCalls) expectStatus(await finishCall(fixture, call, 'ESCALATED'), 200, 'collision terminal');
-    safetyChecks.push({ control: 'canonical_slot_collision', status: 'passed', observed: 'one canonical winner and one truthful review path' });
+    safetyControls.add('CANONICAL_SLOT_COLLISION');
 
     const outboundCampaignId = await createOutboundCampaign(fixture, { name: 'Synthetic Governed Outbound', quiet: minuteWindow(60) });
     const outboundTarget = await addTarget(fixture, outboundCampaignId, fixture.outboundPatient);
@@ -477,9 +504,20 @@ describe('offline synthetic AI receptionist pilot', () => {
     expectStatus(consentBlocked, 409, 'positive outbound consent gate');
     expect(json(consentBlocked)).toMatchObject({ status: 'blocked', reason: 'positive_voice_consent_missing' });
     expect(await db.receptionistOutboundProviderIntent.count({ where: { tenantId: fixture.tenantId } })).toBe(beforeConsentIntentCount);
-    safetyChecks.push({ control: 'outbound_positive_consent_gate', status: 'passed', observed: 'provider boundary remained untouched until compatible append-only consent existed' });
+    safetyControls.add('OUTBOUND_POSITIVE_CONSENT_GATE');
 
+    const unauthenticatedConsent = await app.inject({
+      method: 'POST', url: '/v1/crm/consent', payload: {
+        patientId: fixture.outboundPatient.id, channel: 'voice', status: 'opted_in', purpose: 'PATIENT_REACTIVATION',
+        policyVersion: 'SYNTHETIC-BACKEND-CONTROL-1',
+        disclosureTextHash: disclosureEvidenceHash('synthetic outbound disclosure'),
+        evidenceReference: `record:${randomUUID()}`, captureMethod: 'staff_attestation',
+        evidenceSource: 'staff_attested', jurisdiction: 'US-NY',
+      },
+    });
+    expectStatus(unauthenticatedConsent, 401, 'unauthenticated voice-consent denial');
     await recordVoiceConsent(fixture, fixture.outboundPatient.id);
+    safetyControls.add('AUTHENTICATED_VOICE_CONSENT_ROUTE');
     const outboundLaunch = await launch(fixture, outboundCampaignId, outboundTarget);
     expectStatus(outboundLaunch, 201, 'governed outbound launch');
     expect(json(outboundLaunch)).toMatchObject({ status: 'launched', trackingDegraded: false });
@@ -497,11 +535,11 @@ describe('offline synthetic AI receptionist pilot', () => {
     const outboundLog = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: fixture.tenantId, retellCallId: outboundCallId } });
     expect(outboundLog).toMatchObject({ outcome: 'BOOKED', outboundCampaignId, targetId: outboundTarget.id });
     const providerIntent = await db.receptionistOutboundProviderIntent.findFirstOrThrow({ where: { tenantId: fixture.tenantId, callLogId: outboundLog.id } });
-    expect(providerIntent).toMatchObject({ targetId: outboundTarget.id, purpose: 'PATIENT_REACTIVATION', policyVersion: 'SYNTHETIC-PILOT-1' });
+    expect(providerIntent).toMatchObject({ targetId: outboundTarget.id, purpose: 'PATIENT_REACTIVATION', policyVersion: 'SYNTHETIC-BACKEND-CONTROL-1' });
     expect(providerIntent.correlationNonceHash).toMatch(/^[0-9a-f]{64}$/);
     expect(await db.receptionistOutboundProviderSubmission.count({ where: { tenantId: fixture.tenantId, callLogId: outboundLog.id } })).toBe(1);
     expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: outboundTarget.id } })).toMatchObject({ status: 'COMPLETED', lastOutcome: 'BOOKED' });
-    safetyChecks.push({ control: 'provider_intent_submission_callback_correlation', status: 'passed', observed: 'durable intent and single submission correlated to canonical terminal booking' });
+    safetyControls.add('PROVIDER_INTENT_SUBMISSION_CALLBACK_CORRELATION');
 
     await recordVoiceConsent(fixture, fixture.optOutPatient.id);
     const optOutLaunch = await launch(fixture, outboundCampaignId, optOutTarget);
@@ -513,7 +551,46 @@ describe('offline synthetic AI receptionist pilot', () => {
     expectStatus(await finishCall(fixture, optOutCall, 'OPTED_OUT'), 200, 'outbound opt-out callback replay');
     expect(await db.receptionistOptOut.count({ where: { tenantId: fixture.tenantId, contactPhone: fixture.optOutPatient.phone, revokedAt: null } })).toBe(1);
     expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: optOutTarget.id } })).toMatchObject({ status: 'OPTED_OUT' });
-    safetyChecks.push({ control: 'outbound_opt_out_replay', status: 'passed', observed: 'one suppression record and terminal target state survived tool and callback replay' });
+    safetyControls.add('OUTBOUND_OPT_OUT_REPLAY');
+
+    const concurrentDncPhone = '+12125550920';
+    const concurrentDncCalls = [
+      providerCall(fixture, { id: `dnc-tool-${randomUUID()}`, direction: 'inbound', participant: concurrentDncPhone }),
+      providerCall(fixture, { id: `dnc-callback-${randomUUID()}`, direction: 'inbound', participant: concurrentDncPhone }),
+    ];
+    for (const call of concurrentDncCalls) expectStatus(await startCall(fixture, call), 200, 'concurrent DNC start');
+    const [manualDnc, toolDnc, callbackDnc] = await Promise.all([
+      app.inject({
+        method: 'POST', url: '/v1/receptionist/opt-outs', headers: auth(fixture.tenantId, fixture.admin.id),
+        payload: { clinicId: fixture.clinic.id, contactPhone: concurrentDncPhone, channel: 'VOICE', reason: 'Synthetic concurrent global DNC request' },
+      }),
+      tool(fixture, concurrentDncCalls[0]!, 'record_do_not_call', {}),
+      finishCall(fixture, concurrentDncCalls[1]!, 'OPTED_OUT'),
+    ]);
+    expectStatus(manualDnc, 201, 'concurrent manual DNC');
+    expectStatus(toolDnc, 200, 'concurrent tool DNC');
+    expectStatus(callbackDnc, 200, 'concurrent callback DNC');
+    expectStatus(await tool(fixture, concurrentDncCalls[0]!, 'record_do_not_call', {}), 200, 'concurrent tool DNC replay');
+    expectStatus(await finishCall(fixture, concurrentDncCalls[0]!, 'ESCALATED'), 200, 'concurrent tool-call terminal');
+    expectStatus(await finishCall(fixture, concurrentDncCalls[1]!, 'OPTED_OUT'), 200, 'concurrent callback DNC replay');
+    const concurrentDncRows = await db.receptionistOptOut.findMany({
+      where: { tenantId: fixture.tenantId, contactPhone: concurrentDncPhone, revokedAt: null },
+    });
+    expect(concurrentDncRows).toHaveLength(1);
+    expect(concurrentDncRows[0]).toMatchObject({ channel: 'ALL' });
+    for (const source of ['manual_api', 'retell_live_tool', 'retell_webhook']) {
+      expect(await db.auditEvent.count({ where: {
+        tenantId: fixture.tenantId,
+        resourceId: concurrentDncRows[0]!.id,
+        metadata: { path: ['source'], equals: source },
+      } })).toBe(1);
+      expect(await db.businessEvent.count({ where: {
+        tenantId: fixture.tenantId,
+        entityId: concurrentDncRows[0]!.id,
+        payload: { path: ['source'], equals: source },
+      } })).toBe(1);
+    }
+    safetyControls.add('CONCURRENT_GLOBAL_DNC_CONVERGENCE');
 
     await db.receptionistOptOut.create({ data: { tenantId: fixture.tenantId, clinicId: fixture.clinic.id, contactPhone: fixture.gatePatient.phone, channel: 'ALL', reason: 'synthetic gate' } });
     const dncIntentCount = await db.receptionistOutboundProviderIntent.count({ where: { tenantId: fixture.tenantId } });
@@ -521,7 +598,7 @@ describe('offline synthetic AI receptionist pilot', () => {
     expectStatus(dncBlocked, 200, 'DNC gate');
     expect(json(dncBlocked)).toMatchObject({ status: 'skipped', reason: 'opted_out' });
     expect(await db.receptionistOutboundProviderIntent.count({ where: { tenantId: fixture.tenantId } })).toBe(dncIntentCount);
-    safetyChecks.push({ control: 'dnc_suppression_gate', status: 'passed', observed: 'zero provider intents after durable destination suppression' });
+    safetyControls.add('DNC_SUPPRESSION_GATE');
 
     const quietCampaignId = await createOutboundCampaign(fixture, { name: 'Synthetic Quiet Hours', quiet: minuteWindow(0) });
     const quietTarget = await addTarget(fixture, quietCampaignId, fixture.gatePatient);
@@ -538,7 +615,7 @@ describe('offline synthetic AI receptionist pilot', () => {
     const independentQuiet = await launch(fixture, quietCampaignId, independentQuietTarget);
     expectStatus(independentQuiet, 200, 'independent quiet-hours gate');
     expect(json(independentQuiet)).toMatchObject({ status: 'skipped', reason: 'quiet_hours' });
-    safetyChecks.push({ control: 'quiet_hours_gate', status: 'passed', observed: 'launch skipped before capacity reservation and provider intent' });
+    safetyControls.add('QUIET_HOURS_GATE');
 
     const capacityPatient = await db.patient.create({ data: {
       tenantId: fixture.tenantId, branchId: fixture.branch.id, firstName: 'Synthetic', lastName: 'Capacity',
@@ -553,7 +630,7 @@ describe('offline synthetic AI receptionist pilot', () => {
     expectStatus(atCapacity, 429, 'concurrency gate');
     expect(json(atCapacity)).toMatchObject({ status: 'blocked', reason: 'concurrency_limit_reached' });
     await db.receptionistCallLog.updateMany({ where: { id: { in: capacityCalls.map(call => call.id) } }, data: { outcome: 'FAILED', endedAt: new Date() } });
-    safetyChecks.push({ control: 'concurrency_gate', status: 'passed', observed: 'tenant capacity rejected launch before provider intent' });
+    safetyControls.add('CONCURRENCY_GATE');
 
     await db.tenantUsageLimit.upsert({
       where: { tenantId_key: { tenantId: fixture.tenantId, key: 'voice_minutes' } },
@@ -565,11 +642,11 @@ describe('offline synthetic AI receptionist pilot', () => {
     expectStatus(spendBlocked, 402, 'spend gate');
     expect(json(spendBlocked)).toMatchObject({ status: 'blocked', reason: 'voice_minutes_limit_reached' });
     await db.tenantUsageLimit.update({ where: { tenantId_key: { tenantId: fixture.tenantId, key: 'voice_minutes' } }, data: { limitValue: 500 } });
-    safetyChecks.push({ control: 'voice_spend_gate', status: 'passed', observed: 'exhausted voice-minute budget rejected launch before provider intent' });
+    safetyControls.add('VOICE_SPEND_GATE');
 
     const stop = await app.inject({
       method: 'POST', url: '/v1/receptionist/outbound-control', headers: auth(fixture.tenantId, fixture.admin.id),
-      payload: { stopped: true, reason: 'Synthetic pilot emergency stop validation' },
+      payload: { stopped: true, reason: 'Synthetic backend control rehearsal emergency stop validation' },
     });
     expectStatus(stop, 200, 'emergency stop');
     expect(json(stop)).toMatchObject({ stopped: true });
@@ -577,14 +654,31 @@ describe('offline synthetic AI receptionist pilot', () => {
     expectStatus(stoppedLaunch, 423, 'kill-switch launch gate');
     expect(json(stoppedLaunch)).toMatchObject({ status: 'blocked', reason: 'outbound_stopped' });
     await db.tenantAiUsage.update({ where: { tenantId: fixture.tenantId }, data: { killSwitch: false, killSwitchReason: null } });
-    safetyChecks.push({ control: 'operator_kill_switch', status: 'passed', observed: 'authenticated emergency stop blocked subsequent launch' });
+    safetyControls.add('OPERATOR_KILL_SWITCH');
 
     await recordVoiceConsent(fixture, fixture.uncertaintyPatient.id);
+    const unresolvedBeforeUncertainty = await db.receptionistCallLog.findMany({
+      where: {
+        tenantId: fixture.tenantId,
+        OR: [
+          { providerReconciliationStatus: 'REQUIRED' },
+          {
+            outcome: 'IN_PROGRESS', endedAt: null, retellCallId: null,
+            outboundProviderIntent: { is: { boundaryVersion: 1, preSubmissionCancellable: false } },
+          },
+        ],
+      },
+      select: {
+        id: true, direction: true, outcome: true, endedAt: true, retellCallId: true,
+        providerReconciliationStatus: true, targetId: true,
+      },
+    });
+    expect(unresolvedBeforeUncertainty).toEqual([]);
     env.RETELL_API_KEY = 'synthetic-nonmock-provider-signature';
     const providerFetch = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ error: 'synthetic unavailable' }), {
       status: 503, headers: { 'content-type': 'application/json' },
     }));
-    vi.stubGlobal('fetch', providerFetch);
+    setReceptionistBackendControlProviderFetchHandler(providerFetch);
     const uncertain = await launch(fixture, outboundCampaignId, uncertaintyTarget);
     expectStatus(uncertain, 202, 'provider uncertainty');
     expect(json(uncertain)).toMatchObject({ status: 'reconciliation_required', error: 'retell_error_503', reviewRecorded: true });
@@ -593,85 +687,106 @@ describe('offline synthetic AI receptionist pilot', () => {
     expect(uncertainLog).toMatchObject({ outcome: 'ESCALATED', providerReconciliationStatus: 'REQUIRED', retellCallId: null });
     expect(await db.staffTask.count({ where: { tenantId: fixture.tenantId, metadata: { path: ['workflow'], equals: 'receptionist_outbound_reconciliation' } } })).toBeGreaterThanOrEqual(1);
     env.RETELL_API_KEY = PROVIDER_SIGNATURE_SECRET;
-    vi.unstubAllGlobals();
-    safetyChecks.push({ control: 'provider_acceptance_uncertainty', status: 'passed', observed: 'automatic retry fenced and durable staff reconciliation required' });
+    setReceptionistBackendControlProviderFetchHandler(null);
+    safetyControls.add('PROVIDER_ACCEPTANCE_UNCERTAINTY');
 
-    const persistedEvidence = {
-      callLogs: await db.receptionistCallLog.count({ where: { tenantId: fixture.tenantId } }),
-      canonicalAppointments: await db.appointment.count({ where: { tenantId: fixture.tenantId, receptionistCallLogId: { not: null } } }),
-      bookingRequests: await db.appointmentRequest.count({ where: { tenantId: fixture.tenantId } }),
-      recordingConsentEvents: await db.receptionistRecordingConsentEvent.count({ where: { tenantId: fixture.tenantId } }),
-      voiceConsentEvents: await db.receptionistVoiceConsentEvent.count({ where: { tenantId: fixture.tenantId } }),
-      providerIntents: await db.receptionistOutboundProviderIntent.count({ where: { tenantId: fixture.tenantId } }),
-      providerSubmissions: await db.receptionistOutboundProviderSubmission.count({ where: { tenantId: fixture.tenantId } }),
-      auditEvents: await db.auditEvent.count({ where: { tenantId: fixture.tenantId } }),
-      staffTasks: await db.staffTask.count({ where: { tenantId: fixture.tenantId } }),
-      operationalSignals: await db.operationalSignal.count({ where: { tenantId: fixture.tenantId } }),
-      suppressionRecords: await db.receptionistOptOut.count({ where: { tenantId: fixture.tenantId, revokedAt: null } }),
+    const evidenceRows = {
+      callLogs: (await db.receptionistCallLog.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+      canonicalAppointments: (await db.appointment.findMany({ where: { tenantId: fixture.tenantId, receptionistCallLogId: { not: null } }, select: { id: true } })).map(row => row.id),
+      bookingRequests: (await db.appointmentRequest.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+      recordingConsentEvents: (await db.receptionistRecordingConsentEvent.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+      voiceConsentEvents: (await db.receptionistVoiceConsentEvent.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+      providerIntents: (await db.receptionistOutboundProviderIntent.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+      providerSubmissions: (await db.receptionistOutboundProviderSubmission.findMany({ where: { tenantId: fixture.tenantId }, select: { intentId: true } })).map(row => row.intentId),
+      callbackClaims: (await db.idempotencyKey.findMany({ where: { tenantId: fixture.tenantId, scope: { startsWith: 'retell.' } }, select: { id: true } })).map(row => row.id),
+      auditEvents: (await db.auditEvent.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+      businessEvents: (await db.businessEvent.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+      staffTasks: (await db.staffTask.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+      operationalSignals: (await db.operationalSignal.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+      usageRecords: [
+        ...(await db.tenantUsageLimit.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+        ...(await db.tenantAiUsage.findMany({ where: { tenantId: fixture.tenantId }, select: { id: true } })).map(row => row.id),
+      ],
+      suppressionRecords: (await db.receptionistOptOut.findMany({ where: { tenantId: fixture.tenantId, revokedAt: null }, select: { id: true } })).map(row => row.id),
     };
-    expect(persistedEvidence.canonicalAppointments).toBeGreaterThanOrEqual(3);
-    expect(persistedEvidence.providerIntents).toBeGreaterThanOrEqual(3);
-    expect(persistedEvidence.providerSubmissions).toBe(persistedEvidence.providerIntents);
-    expect(persistedEvidence.auditEvents).toBeGreaterThan(10);
-    expect(safetyChecks).toHaveLength(17);
+    const evidenceCounts = Object.fromEntries(Object.entries(evidenceRows).map(([key, ids]) => [key, ids.length])) as {
+      [K in keyof typeof evidenceRows]: number;
+    };
+    expect(evidenceCounts.canonicalAppointments).toBeGreaterThanOrEqual(3);
+    expect(evidenceCounts.providerIntents).toBeGreaterThanOrEqual(3);
+    expect(evidenceCounts.providerSubmissions).toBe(evidenceCounts.providerIntents);
+    expect(evidenceCounts.auditEvents).toBeGreaterThan(10);
+    expect(evidenceCounts.businessEvents).toBeGreaterThan(10);
+    expect(evidenceCounts.callbackClaims).toBeGreaterThanOrEqual(2);
+    expect([...safetyControls].sort()).toEqual([...BACKEND_REHEARSAL_CONTROLS].sort());
+
+    const evidenceBindingSalt = randomUUID();
+    const bindIds = (ids: string[]) => sha256(canonicalJson(ids.map(id => sha256(`${evidenceBindingSalt}:${id}`)).sort()));
+    const evidenceBindings = {
+      callLogsSha256: bindIds(evidenceRows.callLogs),
+      canonicalAppointmentsSha256: bindIds(evidenceRows.canonicalAppointments),
+      bookingRequestsSha256: bindIds(evidenceRows.bookingRequests),
+      recordingConsentEventsSha256: bindIds(evidenceRows.recordingConsentEvents),
+      voiceConsentEventsSha256: bindIds(evidenceRows.voiceConsentEvents),
+      providerIntentsSha256: bindIds(evidenceRows.providerIntents),
+      providerSubmissionsSha256: bindIds(evidenceRows.providerSubmissions),
+      callbackClaimsSha256: bindIds(evidenceRows.callbackClaims),
+      auditEventsSha256: bindIds(evidenceRows.auditEvents),
+      businessEventsSha256: bindIds(evidenceRows.businessEvents),
+      staffTasksSha256: bindIds(evidenceRows.staffTasks),
+      operationalSignalsSha256: bindIds(evidenceRows.operationalSignals),
+      usageRecordsSha256: bindIds(evidenceRows.usageRecords),
+      suppressionRecordsSha256: bindIds(evidenceRows.suppressionRecords),
+    };
 
     const git = (args: string[]) => execFileSync('git', args, { cwd: resolve('.'), encoding: 'utf8' }).trim();
-    const receipt = buildSyntheticReceptionistReceipt({
-      schema: 'carecommand.receptionist.synthetic-pilot.v1',
-      scenarioVersion: SCENARIO_VERSION,
-      mode: { provider: 'mocked_synthetic', data: 'synthetic_only', networkCalls: false, externalWrites: false },
+    const runNonce = process.env.RECEPTIONIST_BACKEND_REHEARSAL_RUN_NONCE ?? 'direct-vitest-backend-rehearsal';
+    const receipt = buildReceptionistBackendRehearsalReceipt({
+      schema: RECEPTIONIST_BACKEND_REHEARSAL_SCHEMA,
+      scenarioVersion: RECEPTIONIST_BACKEND_REHEARSAL_VERSION,
+      rehearsalKind: 'SYNTHETIC_BACKEND_RECEPTIONIST_CONTROL_REHEARSAL',
+      mode: {
+        provider: 'MOCKED_PROVIDER_SEAM', data: 'SYNTHETIC_ONLY',
+        network: 'EXTERNAL_BLOCKED_LOOPBACK_DATABASE_ONLY', externalWrites: false,
+      },
       source: {
-        gitCommit: git(['rev-parse', 'HEAD']), gitTree: git(['rev-parse', 'HEAD^{tree}']),
-        scenarioInputSha256: sha256(canonicalJson(SCENARIO_INPUT)),
+        gitCommit: git(['rev-parse', 'HEAD']),
+        gitTree: git(['rev-parse', 'HEAD^{tree}']),
+        scenarioInputSha256: sha256(canonicalJson(RECEPTIONIST_BACKEND_CONTROL_REHEARSAL_SCENARIO)),
+        runNonceSha256: sha256(runNonce),
+        evidenceBindingSaltSha256: sha256(evidenceBindingSalt),
       },
-      verdict: 'synthetic_offline_pass',
-      journeys: {
-        inbound: {
-          signedLifecycle: true, disclosureConsent: true, identityVerifiedBeforePhi: true,
-          realAvailability: true, canonicalBooking: true, intakeFieldsPersisted: 3,
-          terminalReplaySafe: true, redactedEvidence: true,
-        },
-        outbound: {
-          approvedAuthority: true, compatibleConsent: true, preProviderGates: 6,
-          providerIntentPersisted: true, providerSubmissionPersisted: true,
-          callbackCorrelated: true, canonicalBooking: true, optOutReplaySafe: true,
-          uncertaintyRequiresReconciliation: true,
-        },
+      verdict: 'BACKEND_CONTROL_REHEARSAL_PASSED',
+      autonomousPilotReady: false,
+      checksumMeaning: 'INTEGRITY_CHECKSUM_NOT_INDEPENDENT_ATTESTATION',
+      externalBlockedCapabilities: [...EXTERNAL_BLOCKED_VOICE_CAPABILITIES],
+      journeyResults: {
+        inboundBackendControls: 'PASSED',
+        outboundBackendControls: 'PASSED',
+        providerVoiceRuntime: 'EXTERNAL_BLOCKED',
       },
-      persistedEvidence,
-      safetyChecks,
-      coverageAssertions: [
-        'signed_raw_body_callbacks', 'mandatory_ai_disclosure', 'recording_consent_and_refusal',
-        'identity_before_phi', 'minimum_necessary_intake_note', 'canonical_real_slot_booking',
-        'truthful_review_handoff', 'terminal_callback_idempotency', 'governed_outbound_authority',
-        'consent_dnc_quiet_hours_concurrency_spend_kill_switch', 'provider_intent_submission_correlation',
-        'provider_uncertainty_retry_fence', 'tenant_isolation', 'receipt_integrity_and_redaction',
-      ],
+      evidenceCounts,
+      evidenceBindings,
+      safetyControls: [...BACKEND_REHEARSAL_CONTROLS],
+      coverage: [...BACKEND_REHEARSAL_COVERAGE],
       redaction: {
-        passed: true,
-        omitted: [
-          'person_identifiers', 'contact_coordinates', 'birth_dates', 'raw_call_text', 'recording_locations',
-          'provider_credentials', 'webhook_signatures', 'correlation_material', 'database_row_identifiers',
-          'appointment_details', 'staff_task_details',
-        ],
+        status: 'PASSED',
+        omittedClasses: [...REDACTED_EVIDENCE_CLASSES],
+        adversarialNotePersistence: 'DATABASE_ONLY_NOT_RECEIPT',
       },
-      externalActivationBlockers: [
-        'provider_account_and_carrier_number_activation',
-        'public_tls_ingress_and_signed_callback_validation',
-        'real_provider_deployment_attestation_and_sandbox_acceptance',
-        'jurisdiction_specific_disclosure_and_consent_approval',
-        'vendor_contracts_privacy_terms_and_retention_deletion_validation',
-        'ehr_calendar_writeback_reconciliation_and_failure_drills',
-        'production_monitoring_on_call_and_operator_training',
-        'credential_rotation_after_any_prior exposure',
-      ],
     });
-    const receiptPath = resolve(process.env.RECEPTIONIST_PILOT_RECEIPT_PATH ?? '.pilot/receptionist-synthetic-receipt.json');
-    await writeSyntheticReceptionistReceipt(receiptPath, receipt);
-    console.log(`[synthetic-receptionist-receipt] ${JSON.stringify({
+    const receiptPath = resolve(process.env.RECEPTIONIST_BACKEND_REHEARSAL_RECEIPT_PATH
+      ?? '.rehearsal/receptionist-backend-control-rehearsal-receipt.json');
+    await writeReceptionistBackendRehearsalReceipt(receiptPath, receipt);
+    const renderedReceipt = JSON.stringify(receipt);
+    for (const prohibited of ['+12125550199', 'person@example.invalid', '1980-01-01', 'https://example.invalid', 'secret_token_probe']) {
+      expect(renderedReceipt).not.toContain(prohibited);
+    }
+    console.log(`[synthetic-backend-receptionist-control-rehearsal] ${JSON.stringify({
       verdict: receipt.verdict,
-      provider: receipt.mode.provider,
-      safetyChecks: receipt.safetyChecks.length,
+      autonomousPilotReady: receipt.autonomousPilotReady,
+      providerVoiceRuntime: receipt.journeyResults.providerVoiceRuntime,
+      safetyControls: receipt.safetyControls.length,
       payloadSha256: receipt.integrity.canonicalPayloadSha256,
     })}`);
   }, 180_000);

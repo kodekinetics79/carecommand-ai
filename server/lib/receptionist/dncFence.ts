@@ -1,4 +1,4 @@
-import type { Prisma, ReceptionistOptOutChannel } from '../../generated/prisma/client';
+import type { Prisma, ReceptionistOptOut, ReceptionistOptOutChannel } from '../../generated/prisma/client';
 
 type DncChannel = 'voice' | 'sms' | 'email' | 'whatsapp';
 
@@ -47,6 +47,127 @@ export async function lockDncDestinationFence(
   for (const key of keys) {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
   }
+}
+
+type DncRequestSource = 'manual_api' | 'retell_live_tool' | 'retell_webhook';
+
+type RecordActiveDncInput = {
+  tenantId: string;
+  clinicId?: string | null;
+  contactPhone?: string | null;
+  contactEmail?: string | null;
+  channel: ReceptionistOptOutChannel;
+  reason: string;
+  source: DncRequestSource;
+  actorUserId?: string | null;
+  requestId?: string | null;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+  idempotency?: { scope: string; key: string };
+};
+
+type RecordActiveDncResult = {
+  row: ReceptionistOptOut;
+  activated: boolean;
+  duplicate: boolean;
+  replay: boolean;
+};
+
+/**
+ * The single application path for manual, signed live-tool, and signed
+ * terminal-callback DNC requests. The destination advisory lock serializes
+ * distinct concurrent requests; every new request records audit/business
+ * evidence even when it reuses an already-active global suppression row.
+ * Exact signed redelivery is fenced by the caller-provided idempotency key.
+ */
+export async function recordActiveDncRequestTx(
+  tx: Prisma.TransactionClient,
+  input: RecordActiveDncInput,
+): Promise<RecordActiveDncResult> {
+  const phone = input.contactPhone ? canonicalDncDestination(input.contactPhone) : '';
+  const email = input.contactEmail ? canonicalDncDestination(input.contactEmail) : '';
+  if (!phone && !email) throw new Error('dnc_destination_required');
+  await lockDncDestinationFence(tx, input.tenantId, [phone, email]);
+
+  if (input.idempotency) {
+    const prior = await tx.idempotencyKey.findUnique({
+      where: { scope_key: input.idempotency },
+      select: { resultId: true },
+    });
+    if (prior?.resultId) {
+      const row = await tx.receptionistOptOut.findFirstOrThrow({ where: { id: prior.resultId, tenantId: input.tenantId } });
+      return { row, activated: false, duplicate: true, replay: true };
+    }
+  }
+
+  const activeRows = await tx.receptionistOptOut.findMany({
+    where: {
+      tenantId: input.tenantId,
+      revokedAt: null,
+      OR: [
+        ...(phone ? [{
+          contactPhone: { not: null },
+          channel: {
+            in: (input.channel === 'SMS' ? ['ALL', 'SMS'] : ['ALL', 'VOICE']) as ReceptionistOptOutChannel[],
+          },
+        }] : []),
+        ...(email ? [{ contactEmail: { not: null }, channel: { in: ['ALL', 'EMAIL'] as ReceptionistOptOutChannel[] } }] : []),
+      ],
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+  let row = activeRows.find(candidate => (
+    (phone && canonicalDncDestination(candidate.contactPhone ?? '') === phone)
+    || (email && canonicalDncDestination(candidate.contactEmail ?? '') === email)
+  ));
+  const activated = !row;
+  if (!row) {
+    row = await tx.receptionistOptOut.create({ data: {
+      tenantId: input.tenantId,
+      clinicId: input.clinicId,
+      contactPhone: phone || null,
+      contactEmail: email || null,
+      // A phone DNC captured by any voice path is global for the destination;
+      // narrower historical VOICE rows are still reused to avoid two active
+      // rows while retaining their immutable original evidence.
+      channel: phone && ['ALL', 'VOICE'].includes(input.channel) ? 'ALL' : input.channel,
+      reason: input.reason,
+    } });
+  }
+  if (input.idempotency) {
+    await tx.idempotencyKey.create({ data: {
+      tenantId: input.tenantId,
+      scope: input.idempotency.scope,
+      key: input.idempotency.key,
+      resultId: row.id,
+    } });
+  }
+
+  const occurredAt = new Date();
+  const activation = activated ? 'created' : 'reused';
+  const activatedAction = input.source === 'manual_api' ? 'receptionistOptOut.created' : 'receptionist.optout.recorded';
+  await tx.auditEvent.create({ data: {
+    tenantId: input.tenantId,
+    actorUserId: input.actorUserId,
+    action: activated ? activatedAction : 'receptionist.optout.requested',
+    resource: 'receptionistOptOut',
+    resourceId: row.id,
+    requestId: input.requestId,
+    ipAddress: input.ipAddress,
+    userAgent: input.userAgent,
+    occurredAt,
+    metadata: { channel: row.channel, source: input.source, activation },
+  } });
+  await tx.businessEvent.create({ data: {
+    tenantId: input.tenantId,
+    eventType: activated ? 'receptionist.dnc.activated' : 'receptionist.dnc.requested',
+    entityType: 'receptionistOptOut',
+    entityId: row.id,
+    sourceModule: 'receptionist',
+    occurredAt,
+    payload: { channel: row.channel, source: input.source, activation },
+  } });
+  return { row, activated, duplicate: !activated, replay: false };
 }
 
 export async function lockSuppressionFences(

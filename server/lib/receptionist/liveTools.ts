@@ -19,7 +19,7 @@ import {
 } from './privacyLifecycle';
 import { restrictCallToBasicAttributes } from '../retell';
 import { CONFIRMATION_OUTBOX_SOURCE, processAppointmentConfirmations } from './confirmationOutbox';
-import { lockDncDestinationFence } from './dncFence';
+import { recordActiveDncRequestTx } from './dncFence';
 import { acquireReceptionistCallLifecycleLock } from './callLifecycleLock';
 import { lockActivePatient } from '../patientLifecycle';
 import { findPatientIdentityCollision, lockPatientIdentities } from '../patientIdentity';
@@ -691,29 +691,15 @@ export async function recordDoNotCall(ctx: ToolContext, args: Record<string, unk
   const key = `${ctx.tenantId}:${callId}`;
   const result = await db.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-dnc:${key}`})::bigint)`;
-    await lockDncDestinationFence(tx, ctx.tenantId, [phone]);
-    const prior = await tx.idempotencyKey.findUnique({ where: { scope_key: { scope: 'receptionist.voice-optout', key } }, select: { resultId: true } });
-    if (prior?.resultId) return { id: prior.resultId, duplicate: true };
-    const active = await tx.receptionistOptOut.findFirst({
-      where: { tenantId: ctx.tenantId, contactPhone: phone, channel: { in: ['ALL', 'VOICE'] }, revokedAt: null },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true },
+    const recorded = await recordActiveDncRequestTx(tx, {
+      tenantId: ctx.tenantId,
+      contactPhone: phone,
+      channel: 'ALL',
+      reason: 'Requested during AI call',
+      source: 'retell_live_tool',
+      idempotency: { scope: 'receptionist.voice-optout', key },
     });
-    if (active) {
-      await tx.idempotencyKey.create({ data: { tenantId: ctx.tenantId, scope: 'receptionist.voice-optout', key, resultId: active.id } });
-      return { id: active.id, duplicate: true };
-    }
-    const row = await tx.receptionistOptOut.create({
-      data: { tenantId: ctx.tenantId, contactPhone: phone, channel: 'ALL', reason: 'Requested during AI call' },
-      select: { id: true },
-    });
-    await tx.idempotencyKey.create({ data: { tenantId: ctx.tenantId, scope: 'receptionist.voice-optout', key, resultId: row.id } });
-    await tx.auditEvent.create({ data: { tenantId: ctx.tenantId, action: 'receptionist.optout.recorded', resource: 'receptionistOptOut', resourceId: row.id, metadata: { channel: 'ALL', source: 'retell_live_call' } } });
-    await tx.businessEvent.create({ data: {
-      tenantId: ctx.tenantId, eventType: 'receptionist.dnc.activated', entityType: 'receptionistOptOut',
-      entityId: row.id, sourceModule: 'receptionist', payload: { channel: 'ALL', source: 'retell_live_call' },
-    } });
-    return { id: row.id, duplicate: false };
+    return { id: recorded.row.id, duplicate: recorded.duplicate };
   });
   return { recorded: true, duplicate: result.duplicate, opt_out_id: result.id, message: 'I recorded your request. We will not make further outreach calls to this number.' };
 }
