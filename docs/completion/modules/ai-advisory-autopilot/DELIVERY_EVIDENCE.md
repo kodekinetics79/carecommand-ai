@@ -1,6 +1,6 @@
 # M15 AI Governance Delivery Evidence
 
-Status: repository candidate ready for independent model-risk/security review. This document is delivery evidence, not independent acceptance, production approval, HIPAA/SOC 2/GDPR certification, or permission to activate a live AI provider.
+Status: exact repository candidate `b5978f44448e4ffba497949f9780d871da514571` / tree `ce99e3dc6941cbd96eac84d2821d0c06121e1b8f` independently accepted with P0=0, P1=0, P2=0. This is not production approval, HIPAA/SOC 2/GDPR certification, or permission to activate a live AI provider.
 
 ## Closed repository risks
 
@@ -24,6 +24,7 @@ Status: repository candidate ready for independent model-risk/security review. T
 - Behavioral RLS: 1,052/1,052 passed on a fresh disposable database.
 - Prisma drift guard: freshly re-passed after the second remediation on a disposable database with exactly 122 migration-owned composite foreign keys and 136 migration-owned indexes.
 - API typecheck, full lint and production build: passed.
+- Independent exact-candidate release gate: ACCEPT, P0=0/P1=0/P2=0. The reviewer revalidated current-session branch identity, supported-playbook binding, cross-branch/unscoped/malformed/inactive/unauthorized fail-closed paths, tenant-wide intentional behavior, atomic decision/audit behavior, 17/17 exact Autopilot routes, 59/59 deterministic M15 tests, 31/31 production/environment tests, drift, typecheck, lint and build.
 
 The fresh RLS catalog verifier has an inherited release-control failure involving partner-report migration-owned preflight/capture tables and restricted runtime privileges on `PartnerReport`, `User`, and `UserClinicAccess`. It does not identify an M15 behavioral isolation failure, but it remains a repository release blocker assigned to the portal/data-control remediation pod. No overall release acceptance is claimed while that gate is red.
 
