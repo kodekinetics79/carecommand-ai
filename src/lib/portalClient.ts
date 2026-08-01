@@ -77,7 +77,15 @@ export interface PortalIntakePacket {
   appointment: { service: string; startsAt: string } | null;
   objectStorageEnabled: boolean; editable: boolean; finalMessage: string | null; sections: PortalIntakeSection[];
 }
-export interface PortalInsurance { id: string; planName: string; memberId: string; groupNumber: string | null; subscriberName: string | null; status: string }
+export interface PortalInsurance {
+  id: string; planName: string; memberId: string; groupNumber: string | null; subscriberName: string | null; status: string;
+  coverageOrder: number; effectiveFrom: string; effectiveTo: string | null; updatedAt: string;
+}
+export interface PortalInsuranceMutation {
+  planName: string; memberId: string; groupNumber?: string; subscriberName?: string;
+  operation: 'add_primary' | 'add_secondary' | 'replace'; coverageOrder: number;
+  effectiveFrom?: string; effectiveTo?: string | null; replacePolicyId?: string; expectedUpdatedAt?: string;
+}
 export interface PortalPayment { id: string; amount: number; currency: string; status: string; reason: string; payLink: string | null; payLinkUnavailable: boolean; dueAt: string | null }
 export interface PortalEstimate { id: string; estimatedPatientResponsibility: number; recommendedCollectAmount: number; acknowledged: boolean; createdAt: string; disclaimer: string }
 export interface PortalPreferences { sms: boolean; email: boolean; whatsapp: boolean; voice: boolean; marketing: boolean }
@@ -120,7 +128,7 @@ export const portalClient = {
   results: () => pf<PortalResultsResponse>('/v1/portal/results'),
   notifications: () => pf<PortalNotification[]>('/v1/portal/notifications'),
   insurance: () => pf<PortalInsurance[]>('/v1/portal/insurance'),
-  saveInsurance: (body: { planName: string; memberId: string; groupNumber?: string; subscriberName?: string }) => pf<{ id: string; status: string }>('/v1/portal/insurance', { method: 'POST', body: JSON.stringify(body) }),
+  saveInsurance: (body: PortalInsuranceMutation) => pf<{ id: string; status: string }>('/v1/portal/insurance', { method: 'POST', body: JSON.stringify(body) }),
   payments: () => pf<PortalPayment[]>('/v1/portal/payments'),
   estimates: () => pf<PortalEstimate[]>('/v1/portal/estimates'),
   acknowledgeEstimate: (id: string) => pf<{ acknowledged: boolean }>(`/v1/portal/estimates/${id}/acknowledge`, { method: 'POST' }),

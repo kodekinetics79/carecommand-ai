@@ -1,15 +1,15 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import type { Prisma } from '../../generated/prisma/client';
+import { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
 import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
 import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore, SECTION_TYPES, IntakeSectionValidationError } from '../../lib/intake';
 import { computeProviderSlots, findSlotConflict, formatClinicInstant, getLockedSchedulingPolicy, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
-import { cancelAppointmentWithFinancialFence, evaluateDepositForAppointment } from '../../lib/deposits';
+import { cancelAppointmentWithFinancialFence, evaluateDepositForAppointment, synchronizeDepositForAppointmentTx, toAmount } from '../../lib/deposits';
 import { canonicalDncDestination, recordActiveDncRequestTx } from '../../lib/receptionist/dncFence';
 import { lockActivePatient, acquirePatientLifecycleLock, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
-import { lockActivePortalAccountById } from '../../lib/portalIdentityFence';
+import { lockActivePortalAccountById, lockPortalContactFence, portalContactsAreUnique } from '../../lib/portalIdentityFence';
 
 // Appointment states a patient can still act on from the portal. COMPLETED /
 // ARRIVED / NO_SHOW are terminal-for-the-patient (staff-only from here on).
@@ -19,13 +19,29 @@ const n = (v: unknown): number => typeof v === 'object' && v !== null && 'toStri
 
 async function reconcilePortalAccountIdentity(
   tx: Prisma.TransactionClient,
-  input: { tenantId: string; patientId: string; accountId: string; currentSessionHash: string; email?: string; phone?: string },
+  input: {
+    tenantId: string;
+    patientId: string;
+    accountId: string;
+    currentSessionHash: string;
+    expectedAccountEmail: string | null;
+    expectedAccountPhone: string | null;
+    email?: string;
+    phone?: string;
+  },
 ): Promise<boolean> {
   const account = await lockActivePortalAccountById(tx, input, 'profile_reconciliation');
   if (!account) return false;
+  if (account.email !== input.expectedAccountEmail || account.phone !== input.expectedAccountPhone) return false;
   const resultingEmail = input.email !== undefined ? input.email : account.email;
   const resultingPhone = input.phone !== undefined ? input.phone : account.phone;
   if (!resultingEmail && !resultingPhone) return false;
+  if (!await portalContactsAreUnique(tx, {
+    tenantId: input.tenantId,
+    accountId: input.accountId,
+    email: resultingEmail,
+    phone: resultingPhone,
+  })) return false;
   const contactChanged = (input.email !== undefined && account.email !== input.email)
     || (input.phone !== undefined && account.phone !== input.phone);
   const changed = await tx.patientPortalAccount.updateMany({
@@ -75,6 +91,12 @@ function intakeLabel(status: string): string {
   if (s === 'in_progress') return 'action_required';
   if (s === 'draft') return 'action_required';
   return 'pending_review';
+}
+
+function isPortalPolicyConflict(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2004' || error.code === 'P2034')) return true;
+  const message = error instanceof Error ? error.message : '';
+  return message.includes('23P01') || message.includes('PatientInsurancePolicy_active_order_range_excl');
 }
 
 export const portalRoutes: FastifyPluginAsync = async app => {
@@ -293,7 +315,9 @@ export const portalRoutes: FastifyPluginAsync = async app => {
 
     // DB exclusion constraint is the final guard if a concurrent booking races
     // past the in-transaction conflict check.
-    let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> | 'patient_inactive' } | { appointment: Awaited<ReturnType<typeof db.appointment.create>> };
+    let result:
+      | { conflict: Awaited<ReturnType<typeof findSlotConflict>> | 'patient_inactive' }
+      | { appointment: Awaited<ReturnType<typeof db.appointment.create>>; deposit: Awaited<ReturnType<typeof synchronizeDepositForAppointmentTx>> };
     try {
       result = await db.$transaction(async tx => {
         const patient = await lockActivePatient(tx, { tenantId, patientId, branchId: provider.branchId });
@@ -326,7 +350,9 @@ export const portalRoutes: FastifyPluginAsync = async app => {
           data: { tenantId, branchId: provider.branchId, patientId, providerProfileId: providerId, providerRef: providerId, service: service.name, serviceCatalogItemId: service.id, startsAt, endsAt, status: 'CONFIRMED', channel: body.channel },
         });
         await portalAudit(tenantId, 'portal.appointment.booked', appointment.id, request, { providerId }, { critical: true, tx });
-        return { appointment } as const;
+        const deposit = await synchronizeDepositForAppointmentTx(tx, tenantId, appointment.id, { actorUserId: null });
+        if (deposit.manualReviewRequired) throw new Error('new_appointment_deposit_manual_review_invariant');
+        return { appointment, deposit } as const;
       });
     } catch (error) {
       if (isDoubleBookConflictError(error)) return reply.code(409).send({ error: 'slot_unavailable', reason: 'already_booked' });
@@ -336,7 +362,10 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     }
     if ('conflict' in result) return reply.code(409).send({ error: 'slot_unavailable', reason: result.conflict });
 
-    return reply.code(201).send(safeAppt({ ...result.appointment, branch: { id: provider.branchId, name: provider.branch.name, timezone: provider.branch.timezone } }));
+    return reply.code(201).send({
+      ...safeAppt({ ...result.appointment, branch: { id: provider.branchId, name: provider.branch.name, timezone: provider.branch.timezone } }),
+      deposit: result.deposit,
+    });
   });
 
   // ===== Self cancel / reschedule =========================================
@@ -431,7 +460,8 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     // constraint is the final guard against a concurrent booking racing in.
     let result:
       | { conflict: Awaited<ReturnType<typeof findSlotConflict>> }
-      | { appointment: Awaited<ReturnType<typeof db.appointment.update>>; branch: { id: string; name: string; timezone: string } }
+      | { appointment: Awaited<ReturnType<typeof db.appointment.update>>; branch: { id: string; name: string; timezone: string }; deposit: Awaited<ReturnType<typeof synchronizeDepositForAppointmentTx>> }
+      | { depositManualReview: true }
       | { reviewRequest: { id: string; status: string; deduped: boolean } };
     try {
       result = await db.$transaction(async tx => {
@@ -489,6 +519,23 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         if (conflict) return { conflict } as const;
         const exactSlots = await computeProviderSlots({ tenantId, providerProfileId: current.providerProfileId, dateISO: body.localDate, durationMin: service.durationMin, excludeAppointmentId: current.id }, tx);
         if (!exactSlots.some(slot => slot.startsAt.getTime() === startsAt.getTime())) return { conflict: 'outside_availability' as const };
+        const collectedRequirement = await tx.depositRequirement.findFirst({
+          where: { tenantId, appointmentId: id, status: { notIn: ['cancelled', 'waived'] } },
+          select: { status: true, collectedAmount: true },
+        });
+        const succeededPayment = await tx.paymentTransaction.findFirst({
+          where: { tenantId, appointmentId: id, status: 'succeeded' }, select: { id: true },
+        });
+        const settledPaymentRequest = await tx.paymentRequest.findFirst({
+          where: { tenantId, appointmentId: id, status: { in: ['collected', 'paid'] } }, select: { id: true },
+        });
+        if (succeededPayment || settledPaymentRequest || (collectedRequirement && (collectedRequirement.status === 'collected' || toAmount(collectedRequirement.collectedAmount) > 0))) {
+          await portalAudit(tenantId, 'portal.appointment.reschedule_deposit_review_required', id, request, {
+            requestedStartsAt: startsAt.toISOString(),
+            reason: succeededPayment ? 'succeeded_payment' : settledPaymentRequest ? 'settled_payment_request' : 'collected_deposit',
+          }, { critical: true, tx });
+          return { depositManualReview: true } as const;
+        }
         const endsAt = new Date(startsAt.getTime() + service.durationMin * 60_000);
         const changed = await tx.appointment.updateMany({
           where: { id, tenantId, patientId, status: current.status, deletedAt: null },
@@ -496,8 +543,10 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         });
         if (changed.count !== 1) return { conflict: 'already_booked' as const };
         const appointment = await tx.appointment.findUniqueOrThrow({ where: { id } });
+        const deposit = await synchronizeDepositForAppointmentTx(tx, tenantId, id, { actorUserId: null });
+        if (deposit.manualReviewRequired) throw new Error('reschedule_deposit_manual_review_race');
         await portalAudit(tenantId, 'portal.appointment.rescheduled', id, request, { startsAt: startsAt.toISOString(), branchTimezone }, { critical: true, tx });
-        return { appointment, branch: { id: current.branch.id, name: current.branch.name, timezone: branchTimezone } } as const;
+        return { appointment, branch: { id: current.branch.id, name: current.branch.name, timezone: branchTimezone }, deposit } as const;
       });
     } catch (error) {
       if (isDoubleBookConflictError(error)) return reply.code(409).send({ error: 'slot_unavailable', reason: 'already_booked', message: 'That time is no longer available. Please pick another.' });
@@ -514,11 +563,13 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     if ('reviewRequest' in result) {
       return reply.code(202).send({ status: 'PENDING_REVIEW', reviewRequest: result.reviewRequest, message: 'Your preferred time was sent to clinic staff for review. The existing appointment was not changed.' });
     }
-
-    // Idempotently re-evaluate the deposit (never duplicated) — best-effort.
-    try { await evaluateDepositForAppointment(tenantId, id, { actorUserId: null }); }
-    catch (err) { request.log.error({ err }, 'portal reschedule deposit re-eval failed'); }
-    return safeAppt({ ...result.appointment, branch: result.branch });
+    if ('depositManualReview' in result) {
+      return reply.code(409).send({
+        error: 'deposit_manual_review_required',
+        message: 'This appointment has a collected deposit. The clinic must review deposit handling before the appointment can be moved; the appointment was not changed.',
+      });
+    }
+    return { ...safeAppt({ ...result.appointment, branch: result.branch }), deposit: result.deposit };
   });
 
   // ===== Intake (reuse the Patient Intake engine) ========================
@@ -634,53 +685,134 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   // ===== Insurance (patient-safe) =========================================
   app.get('/insurance', async request => {
     const { tenantId, patientId } = request.portal!;
-    const policies = await db.patientInsurancePolicy.findMany({ where: { tenantId, patientId, active: true }, orderBy: { createdAt: 'desc' }, select: { id: true, planName: true, memberId: true, groupNumber: true, subscriberName: true, verificationStatus: true, verifiedAt: true } });
-    return policies.map(p => ({ id: p.id, planName: p.planName, memberId: maskMember(p.memberId), groupNumber: p.groupNumber, subscriberName: p.subscriberName, status: safeInsuranceStatus(p) }));
+    const policies = await db.patientInsurancePolicy.findMany({
+      where: { tenantId, patientId, active: true },
+      orderBy: [{ coverageOrder: 'asc' }, { effectiveFrom: 'desc' }],
+      select: { id: true, planName: true, memberId: true, groupNumber: true, subscriberName: true, verificationStatus: true, verifiedAt: true, coverageOrder: true, effectiveFrom: true, effectiveTo: true, updatedAt: true },
+    });
+    return policies.map(p => ({
+      id: p.id, planName: p.planName, memberId: maskMember(p.memberId), groupNumber: p.groupNumber,
+      subscriberName: p.subscriberName, status: safeInsuranceStatus(p), coverageOrder: p.coverageOrder,
+      effectiveFrom: p.effectiveFrom.toISOString(), effectiveTo: p.effectiveTo?.toISOString() ?? null,
+      updatedAt: p.updatedAt.toISOString(),
+    }));
   });
   app.post('/insurance', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
-    const body = insuranceSchema.parse(request.body);
+    const body = insuranceMutationSchema.parse(request.body);
+    const submittedEffectiveFrom = body.effectiveFrom ?? new Date();
+    if (body.effectiveTo && body.effectiveTo <= submittedEffectiveFrom) {
+      return reply.code(400).send({ error: 'invalid_effective_range', message: 'Coverage end must be later than coverage start.' });
+    }
+    if (body.operation === 'add_secondary' && body.coverageOrder < 2) {
+      return reply.code(400).send({ error: 'secondary_order_required', message: 'Secondary coverage must use order 2 or greater.' });
+    }
+    if (body.operation === 'replace' && (!body.replacePolicyId || !body.expectedUpdatedAt)) {
+      return reply.code(400).send({ error: 'replacement_evidence_required', message: 'Select the policy version being replaced and refresh before retrying.' });
+    }
     let result;
     try {
       result = await db.$transaction(async tx => {
         const patient = await lockActivePatient(tx, { tenantId, patientId });
         if (!patient) return { inactive: true } as const;
-        // The patient lifecycle fence serializes same-patient submissions, so a
-        // replay cannot create duplicate policy rows before the idempotency read.
-        const existing = await tx.patientInsurancePolicy.findFirst({ where: { tenantId, patientId, memberId: body.memberId } });
-        if (existing) {
-          await tx.patientInsurancePolicy.update({ where: { id: existing.id }, data: { planName: body.planName, groupNumber: body.groupNumber, subscriberName: body.subscriberName, verificationStatus: 'pending', verifiedAt: null, active: true } });
-          await portalAudit(tenantId, 'portal.insurance.updated', existing.id, request, { deduped: true }, { critical: true, tx });
-          return { id: existing.id, deduped: true } as const;
+        const activePolicies = await tx.patientInsurancePolicy.findMany({
+          where: { tenantId, patientId, active: true }, orderBy: [{ coverageOrder: 'asc' }, { effectiveFrom: 'desc' }],
+        });
+        const exactRetry = activePolicies.find(policy => policy.memberId === body.memberId
+          && policy.planName === body.planName
+          && (policy.groupNumber ?? null) === (body.groupNumber ?? null)
+          && (policy.subscriberName ?? null) === (body.subscriberName ?? null)
+          && policy.coverageOrder === body.coverageOrder
+          && (body.effectiveFrom === undefined || policy.effectiveFrom.getTime() === body.effectiveFrom.getTime())
+          && (body.effectiveTo === undefined || (policy.effectiveTo?.getTime() ?? null) === (body.effectiveTo?.getTime() ?? null)));
+        if (exactRetry && body.operation === undefined) {
+          return { id: exactRetry.id, deduped: true, operation: 'retry' as const };
         }
-        const created = await tx.patientInsurancePolicy.create({ data: { tenantId, branchId: patient.branchId, patientId, planName: body.planName, memberId: body.memberId, groupNumber: body.groupNumber, subscriberName: body.subscriberName, verificationStatus: 'pending', active: true } });
-        await portalAudit(tenantId, 'portal.insurance.updated', created.id, request, { deduped: false }, { critical: true, tx });
-        return { id: created.id, deduped: false } as const;
-      });
+
+        const operation = body.operation ?? (activePolicies.length === 0 ? 'add_primary' : null);
+        if (!operation) return { explicitIntentRequired: true } as const;
+        if (operation === 'add_primary' && body.coverageOrder !== 1) return { invalidPrimaryOrder: true } as const;
+        if (operation === 'add_primary' && activePolicies.some(policy => policy.coverageOrder === 1)) return { primaryExists: true } as const;
+
+        if (operation === 'replace') {
+          const current = activePolicies.find(policy => policy.id === body.replacePolicyId);
+          if (!current) return { missing: true } as const;
+          if (current.updatedAt.getTime() !== body.expectedUpdatedAt!.getTime()) return { stale: true } as const;
+          const updated = await tx.patientInsurancePolicy.updateMany({
+            where: { id: current.id, tenantId, patientId, active: true, updatedAt: current.updatedAt },
+            data: {
+              planName: body.planName, memberId: body.memberId, groupNumber: body.groupNumber,
+              subscriberName: body.subscriberName, payerReference: null,
+              coverageOrder: body.coverageOrder, effectiveFrom: submittedEffectiveFrom, effectiveTo: body.effectiveTo,
+              verificationStatus: 'pending', verifiedAt: null,
+            },
+          });
+          if (updated.count !== 1) return { stale: true } as const;
+          await portalAudit(tenantId, 'portal.insurance.replaced', current.id, request, {
+            coverageOrder: body.coverageOrder, memberChanged: current.memberId !== body.memberId,
+          }, { critical: true, tx });
+          return { id: current.id, deduped: false, operation } as const;
+        }
+
+        const created = await tx.patientInsurancePolicy.create({ data: {
+          tenantId, branchId: patient.branchId, patientId, planName: body.planName, memberId: body.memberId,
+          groupNumber: body.groupNumber, subscriberName: body.subscriberName, payerReference: null,
+          coverageOrder: body.coverageOrder, effectiveFrom: submittedEffectiveFrom, effectiveTo: body.effectiveTo,
+          verificationStatus: 'pending', active: true,
+        } });
+        await portalAudit(tenantId, 'portal.insurance.added', created.id, request, { operation, coverageOrder: body.coverageOrder }, { critical: true, tx });
+        return { id: created.id, deduped: false, operation } as const;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
       const busy = patientMutationBusyPayload(error);
       if (busy) return reply.code(409).send(busy);
+      if (isPortalPolicyConflict(error)) return reply.code(409).send({ error: 'coverage_conflict', message: 'Coverage at this order overlaps another active policy. Refresh and review the effective dates.' });
       throw error;
     }
     if ('inactive' in result) return reply.code(401).send({ error: 'portal_unauthorized' });
-    return reply.code(result.deduped ? 200 : 201).send({ id: result.id, status: 'pending_review', deduped: result.deduped });
+    if ('explicitIntentRequired' in result) return reply.code(409).send({ error: 'insurance_intent_required', message: 'Choose whether this is secondary coverage or a replacement for an existing policy.' });
+    if ('invalidPrimaryOrder' in result) return reply.code(400).send({ error: 'primary_order_required', message: 'Primary coverage must use order 1.' });
+    if ('primaryExists' in result) return reply.code(409).send({ error: 'primary_exists', message: 'Primary coverage already exists. Choose replacement or add secondary coverage.' });
+    if ('missing' in result) return reply.code(404).send({ error: 'not_found' });
+    if ('stale' in result) return reply.code(409).send({ error: 'insurance_conflict', message: 'This policy changed. Refresh before replacing it.' });
+    return reply.code(result.deduped || result.operation === 'replace' ? 200 : 201).send({ id: result.id, status: 'pending_review', deduped: result.deduped });
   });
   app.patch('/insurance/:policyId', async (request, reply) => {
     const { policyId } = z.object({ policyId: z.string().uuid() }).parse(request.params);
     const { tenantId, patientId } = request.portal!;
-    const body = insuranceSchema.partial().refine(v => Object.keys(v).length > 0, { message: 'Provide at least one policy field.' }).parse(request.body);
+    const body = insurancePatchSchema.parse(request.body);
     try {
       const changed = await db.$transaction(async tx => {
-        if (!await lockActivePatient(tx, { tenantId, patientId })) return false;
-        const updated = await tx.patientInsurancePolicy.updateMany({ where: { id: policyId, tenantId, patientId }, data: { planName: body.planName, memberId: body.memberId, payerReference: body.memberId, groupNumber: body.groupNumber, subscriberName: body.subscriberName, verificationStatus: 'pending', verifiedAt: null } });
-        if (updated.count !== 1) return false;
-        await portalAudit(tenantId, 'portal.insurance.updated', policyId, request, undefined, { critical: true, tx });
-        return true;
-      });
-      if (!changed) return reply.code(404).send({ error: 'not_found' });
+        if (!await lockActivePatient(tx, { tenantId, patientId })) return { inactive: true } as const;
+        const current = await tx.patientInsurancePolicy.findFirst({ where: { id: policyId, tenantId, patientId, active: true } });
+        if (!current) return { missing: true } as const;
+        if (current.updatedAt.getTime() !== body.expectedUpdatedAt.getTime()) return { stale: true } as const;
+        const effectiveFrom = body.effectiveFrom ?? current.effectiveFrom;
+        const effectiveTo = body.effectiveTo === undefined ? current.effectiveTo : body.effectiveTo;
+        if (effectiveTo && effectiveTo <= effectiveFrom) return { invalidRange: true } as const;
+        const memberChanged = body.memberId !== undefined && body.memberId !== current.memberId;
+        const updated = await tx.patientInsurancePolicy.updateMany({
+          where: { id: policyId, tenantId, patientId, active: true, updatedAt: current.updatedAt },
+          data: {
+            planName: body.planName, memberId: body.memberId,
+            ...(memberChanged ? { payerReference: null } : {}),
+            groupNumber: body.groupNumber, subscriberName: body.subscriberName,
+            coverageOrder: body.coverageOrder, effectiveFrom, effectiveTo,
+            verificationStatus: 'pending', verifiedAt: null,
+          },
+        });
+        if (updated.count !== 1) return { stale: true } as const;
+        await portalAudit(tenantId, 'portal.insurance.updated', policyId, request, { memberChanged, coverageOrder: body.coverageOrder ?? current.coverageOrder }, { critical: true, tx });
+        return { updated: true } as const;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      if ('inactive' in changed) return reply.code(401).send({ error: 'portal_unauthorized' });
+      if ('missing' in changed) return reply.code(404).send({ error: 'not_found' });
+      if ('stale' in changed) return reply.code(409).send({ error: 'insurance_conflict', message: 'This policy changed. Refresh before saving.' });
+      if ('invalidRange' in changed) return reply.code(400).send({ error: 'invalid_effective_range', message: 'Coverage end must be later than coverage start.' });
     } catch (error) {
       const busy = patientMutationBusyPayload(error);
       if (busy) return reply.code(409).send(busy);
+      if (isPortalPolicyConflict(error)) return reply.code(409).send({ error: 'coverage_conflict', message: 'Coverage at this order overlaps another active policy. Refresh and review the effective dates.' });
       throw error;
     }
     return { id: policyId, status: 'pending_review' };
@@ -770,9 +902,19 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const { tenantId, patientId, accountId, sessionIdHash } = request.portal!;
     const body = z.object({ email: z.string().email().trim().toLowerCase().optional(), phone: z.string().trim().min(7).max(40).optional(), expectedUpdatedAt: z.coerce.date() }).refine(value => value.email !== undefined || value.phone !== undefined, { message: 'Provide an email or phone update.' }).parse(request.body);
     const normalized = { email: body.email, phone: body.phone?.trim() };
+    const accountSnapshot = await db.patientPortalAccount.findFirst({
+      where: { id: accountId, tenantId, patientId, status: 'active' },
+      select: { email: true, phone: true },
+    });
+    if (!accountSnapshot) return reply.code(401).send({ error: 'portal_unauthorized' });
     let outcome: boolean;
     try {
       outcome = await db.$transaction(async tx => {
+        await lockPortalContactFence(tx, {
+          tenantId,
+          emails: [accountSnapshot.email, normalized.email],
+          phones: [accountSnapshot.phone, normalized.phone],
+        });
         await acquirePatientLifecycleLock(tx, { tenantId, patientId });
         const rows = await tx.$queryRaw<Array<PatientIdentity & { id: string; updatedAt: Date; deletedAt: Date | null }>>`
           SELECT id, "externalRef", "firstName", "lastName", "dateOfBirth", email, phone, "updatedAt", "deletedAt"
@@ -784,7 +926,11 @@ export const portalRoutes: FastifyPluginAsync = async app => {
           const alreadyApplied = (normalized.email === undefined || current.email === normalized.email)
             && (normalized.phone === undefined || current.phone === normalized.phone);
           if (!alreadyApplied) return false;
-          const reconciled = await reconcilePortalAccountIdentity(tx, { tenantId, patientId, accountId, currentSessionHash: sessionIdHash, ...normalized });
+          const reconciled = await reconcilePortalAccountIdentity(tx, {
+            tenantId, patientId, accountId, currentSessionHash: sessionIdHash,
+            expectedAccountEmail: accountSnapshot.email, expectedAccountPhone: accountSnapshot.phone,
+            ...normalized,
+          });
           if (!reconciled) return false;
           await portalAudit(tenantId, 'portal.profile.reconciled', patientId, request, { fields: Object.keys(normalized).filter(field => normalized[field as keyof typeof normalized] !== undefined) }, { critical: true, tx });
           return true;
@@ -794,7 +940,11 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         if (await findPatientIdentityCollision(tx, tenantId, identity, patientId)) return false;
         const changed = await tx.patient.updateMany({ where: { id: patientId, tenantId, deletedAt: null, updatedAt: body.expectedUpdatedAt }, data: normalized });
         if (changed.count !== 1) return false;
-        if (!await reconcilePortalAccountIdentity(tx, { tenantId, patientId, accountId, currentSessionHash: sessionIdHash, ...normalized })) {
+        if (!await reconcilePortalAccountIdentity(tx, {
+          tenantId, patientId, accountId, currentSessionHash: sessionIdHash,
+          expectedAccountEmail: accountSnapshot.email, expectedAccountPhone: accountSnapshot.phone,
+          ...normalized,
+        })) {
           throw new Error('portal_profile_account_reconciliation_failed');
         }
         await portalAudit(tenantId, 'portal.profile.updated', patientId, request, { fields: Object.keys(normalized).filter(field => normalized[field as keyof typeof normalized] !== undefined) }, { critical: true, tx });
@@ -929,7 +1079,32 @@ function safePaymentUrl(value: string | null): string | null {
   }
 }
 function maskMember(m: string): string { return m.length <= 4 ? '••••' : `••••${m.slice(-4)}`; }
-const insuranceSchema = z.object({ planName: z.string().trim().min(1).max(120), memberId: z.string().trim().min(2).max(80), groupNumber: z.string().trim().max(80).optional(), subscriberName: z.string().trim().max(120).optional() });
+const portalInsuranceFields = {
+  planName: z.string().trim().min(1).max(120),
+  memberId: z.string().trim().min(2).max(80),
+  groupNumber: z.string().trim().max(80).optional(),
+  subscriberName: z.string().trim().max(120).optional(),
+  coverageOrder: z.number().int().min(1).max(9),
+  effectiveFrom: z.coerce.date().optional(),
+  effectiveTo: z.coerce.date().nullable().optional(),
+};
+const insuranceMutationSchema = z.object({
+  ...portalInsuranceFields,
+  coverageOrder: portalInsuranceFields.coverageOrder.default(1),
+  operation: z.enum(['add_primary', 'add_secondary', 'replace']).optional(),
+  replacePolicyId: z.string().uuid().optional(),
+  expectedUpdatedAt: z.coerce.date().optional(),
+}).strict();
+const insurancePatchSchema = z.object({
+  planName: portalInsuranceFields.planName.optional(),
+  memberId: portalInsuranceFields.memberId.optional(),
+  groupNumber: portalInsuranceFields.groupNumber.nullable(),
+  subscriberName: portalInsuranceFields.subscriberName.nullable(),
+  coverageOrder: portalInsuranceFields.coverageOrder.optional(),
+  effectiveFrom: portalInsuranceFields.effectiveFrom,
+  effectiveTo: portalInsuranceFields.effectiveTo,
+  expectedUpdatedAt: z.coerce.date(),
+}).strict().refine(value => Object.keys(value).some(key => key !== 'expectedUpdatedAt'), { message: 'Provide at least one policy field.' });
 async function recordPortalVoiceOptOut(
   tx: Prisma.TransactionClient,
   tenantId: string,

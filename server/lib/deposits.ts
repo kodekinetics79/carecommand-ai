@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { env } from '../config/env';
 import { runWithTenantContext } from './tenantContext';
 import { isFeatureEnabled } from './entitlements';
-import { recordWorkflowEvent } from './intelligence';
 import type { Prisma } from '../generated/prisma/client';
 import type { AppointmentStatus } from '../generated/prisma/enums';
 
@@ -99,91 +98,154 @@ function depositDueAt(rule: RuleRow, startsAt: Date): Date | null {
 export interface DepositEvalResult {
   applied: boolean; created: boolean; requirementId?: string; ruleId?: string;
   requiredAmount?: number; dueAt?: string | null; reason: string;
+  cancelled?: boolean;
+  updated?: boolean;
+  manualReviewRequired?: boolean;
 }
 
-// Determine whether an appointment needs a deposit and create (once) the
-// DepositRequirement. Idempotent: never duplicates on reschedule/repeat calls.
-export async function evaluateDepositForAppointment(
+/**
+ * Synchronize a deposit inside the caller's appointment transaction. This is
+ * the canonical booking/reschedule primitive: appointment state, requirement,
+ * stale checkout invalidation, workflow evidence, and audit commit together.
+ */
+export async function synchronizeDepositForAppointmentTx(
+  tx: Prisma.TransactionClient,
   tenantId: string,
   appointmentId: string,
   opts: { actorUserId?: string | null } = {},
 ): Promise<DepositEvalResult> {
-  if (!(await isFeatureEnabled(tenantId, PAYMENTS_FEATURE))) {
+  if (!(await isFeatureEnabled(tenantId, PAYMENTS_FEATURE, tx))) {
     return { applied: false, created: false, reason: 'feature_not_enabled' };
   }
-  const appointment = await runWithTenantContext(tenantId, tx => tx.appointment.findFirst({
+  const appointment = await tx.appointment.findFirst({
     where: { id: appointmentId, tenantId, deletedAt: null },
     include: { patient: { select: { id: true, lifecycleStage: true } } },
-  }));
+  });
   if (!appointment) return { applied: false, created: false, reason: 'appointment_not_found' };
 
-  // Idempotency: an active (non-cancelled, non-waived) requirement already exists.
-  const existing = await runWithTenantContext(tenantId, tx => tx.depositRequirement.findFirst({
-    where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'waived'] } },
-    select: { id: true, depositRuleId: true, paymentRequestId: true, status: true, requiredAmount: true, dueAt: true },
-  }));
-  if (existing) {
-    // Explicit/manual requirements do not have a rule to recalculate. Preserve
-    // the authorized obligation and its linkage exactly.
-    if (!existing.depositRuleId) {
-      return { applied: true, created: false, requirementId: existing.id, requiredAmount: toAmount(existing.requiredAmount), dueAt: existing.dueAt?.toISOString() ?? null, reason: 'already_linked' };
-    }
-    const ctx: ApptCtx = { branchId: appointment.branchId, startsAt: appointment.startsAt, value: toAmount(appointment.value), noShowRisk: appointment.noShowRisk, lifecycleStage: appointment.patient?.lifecycleStage ?? null };
-    const existingRule = existing.depositRuleId
-      ? await runWithTenantContext(tenantId, tx => tx.depositRule.findFirst({ where: { id: existing.depositRuleId!, tenantId } })) as unknown as RuleRow | null
-      : null;
-    const ruleStillApplies = Boolean(existingRule?.depositRequired && existingRule.amountType !== 'none' && ruleApplies(existingRule, ctx));
-    const hasIssuedPayment = Boolean(existing.paymentRequestId) || ['link_sent', 'collected', 'partially_collected'].includes(existing.status);
-    if (!ruleStillApplies) {
-      if (hasIssuedPayment) {
-        return { applied: true, created: false, requirementId: existing.id, ruleId: existing.depositRuleId ?? undefined, requiredAmount: toAmount(existing.requiredAmount), dueAt: existing.dueAt?.toISOString() ?? null, reason: 'linked_payment_requires_reconciliation' };
-      }
-      await runWithTenantContext(tenantId, tx => tx.depositRequirement.update({ where: { id: existing.id }, data: { status: 'cancelled' } }));
-      await writeAudit(tenantId, opts.actorUserId ?? null, 'deposit.cancelled', 'depositRequirement', existing.id, { appointmentId, reason: 'rule_no_longer_applies' });
-      return { applied: false, created: false, requirementId: existing.id, ruleId: existing.depositRuleId ?? undefined, reason: 'rule_no_longer_applies' };
-    }
-    const recalculatedAmount = computeRequiredAmount(existingRule!, ctx.value);
-    const recalculatedDueAt = depositDueAt(existingRule!, appointment.startsAt);
-    const changed = recalculatedAmount !== toAmount(existing.requiredAmount)
-      || (recalculatedDueAt?.getTime() ?? null) !== (existing.dueAt?.getTime() ?? null);
-    if (changed && hasIssuedPayment) {
-      return { applied: true, created: false, requirementId: existing.id, ruleId: existing.depositRuleId ?? undefined, requiredAmount: toAmount(existing.requiredAmount), dueAt: existing.dueAt?.toISOString() ?? null, reason: 'linked_payment_requires_reconciliation' };
-    }
-    if (changed) {
-      const updated = await runWithTenantContext(tenantId, tx => tx.depositRequirement.update({ where: { id: existing.id }, data: { requiredAmount: recalculatedAmount, dueAt: recalculatedDueAt } }));
-      await writeAudit(tenantId, opts.actorUserId ?? null, 'deposit.recalculated', 'depositRequirement', existing.id, { appointmentId, requiredAmount: recalculatedAmount, dueAt: recalculatedDueAt?.toISOString() ?? null });
-      return { applied: true, created: false, requirementId: existing.id, ruleId: existing.depositRuleId ?? undefined, requiredAmount: toAmount(updated.requiredAmount), dueAt: updated.dueAt?.toISOString() ?? null, reason: 'recalculated' };
-    }
-    return { applied: true, created: false, requirementId: existing.id, ruleId: existing.depositRuleId ?? undefined, requiredAmount: toAmount(existing.requiredAmount), dueAt: existing.dueAt?.toISOString() ?? null, reason: 'already_linked' };
+  const existing = await tx.depositRequirement.findFirst({
+    where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'waived', 'refunded'] } },
+    select: {
+      id: true, depositRuleId: true, requiredAmount: true, collectedAmount: true,
+      dueAt: true, status: true, paymentRequestId: true,
+      paymentRequest: { select: { status: true } },
+    },
+  });
+
+  const succeededPayment = await tx.paymentTransaction.findFirst({
+    where: { tenantId, appointmentId, status: 'succeeded' },
+    select: { id: true },
+  });
+  const linkedRequestSettled = existing?.paymentRequest?.status === 'collected' || existing?.paymentRequest?.status === 'paid';
+  if (succeededPayment || linkedRequestSettled || (existing && (existing.status === 'collected' || toAmount(existing.collectedAmount) > 0))) {
+    return {
+      applied: Boolean(existing),
+      created: false,
+      requirementId: existing?.id,
+      ruleId: existing?.depositRuleId ?? undefined,
+      requiredAmount: existing ? toAmount(existing.requiredAmount) : undefined,
+      dueAt: existing?.dueAt?.toISOString() ?? null,
+      reason: 'collected_deposit_requires_manual_review',
+      manualReviewRequired: true,
+    };
+  }
+
+  // A requirement without a rule is a deliberate staff/manual requirement,
+  // not a stale projection of the automated rule catalog. Preserve that
+  // authority across evaluation and rescheduling; only rule-derived rows may
+  // be recomputed or cancelled when the matching rule changes.
+  if (existing && !existing.depositRuleId) {
+    return {
+      applied: true,
+      created: false,
+      requirementId: existing.id,
+      requiredAmount: toAmount(existing.requiredAmount),
+      dueAt: existing.dueAt?.toISOString() ?? null,
+      reason: 'manual_requirement_preserved',
+    };
   }
 
   // DepositRule is RLS-forced — read under tenant context.
-  const rules = await runWithTenantContext(tenantId, tx => tx.depositRule.findMany({
+  const rules = await tx.depositRule.findMany({
     where: { tenantId, active: true, OR: [{ branchId: appointment.branchId }, { branchId: null }] },
     orderBy: { sortOrder: 'asc' },
-  })) as unknown as RuleRow[];
+  }) as unknown as RuleRow[];
   // Branch-specific rules take priority over tenant-default (null branch).
   rules.sort((a, b) => (a.branchId === appointment.branchId ? 0 : 1) - (b.branchId === appointment.branchId ? 0 : 1) || a.sortOrder - b.sortOrder);
 
   const ctx: ApptCtx = { branchId: appointment.branchId, startsAt: appointment.startsAt, value: toAmount(appointment.value), noShowRisk: appointment.noShowRisk, lifecycleStage: appointment.patient?.lifecycleStage ?? null };
   const rule = rules.find(r => ruleApplies(r, ctx));
   if (!rule || !rule.depositRequired || rule.amountType === 'none') {
-    return { applied: false, created: false, reason: 'no_matching_rule' };
+    if (!existing) return { applied: false, created: false, reason: 'no_matching_rule' };
+    if (existing.paymentRequestId) {
+      await tx.paymentRequest.updateMany({
+        where: { id: existing.paymentRequestId, tenantId, status: { notIn: ['collected', 'paid'] } },
+        data: { status: 'cancelled', paymentUrl: null, publicToken: null },
+      });
+    }
+    await tx.depositRequirement.update({ where: { id: existing.id }, data: { status: 'cancelled', paymentRequestId: null } });
+    await tx.auditEvent.create({ data: {
+      tenantId, actorUserId: opts.actorUserId ?? undefined,
+      action: 'deposit.cancelled', resource: 'depositRequirement', resourceId: existing.id,
+      metadata: { appointmentId, reason: 'policy_no_longer_applies' },
+    } });
+    return { applied: false, created: false, requirementId: existing.id, reason: 'policy_no_longer_applies', cancelled: true };
   }
   const requiredAmount = computeRequiredAmount(rule, ctx.value);
-  if (requiredAmount <= 0) return { applied: false, created: false, reason: 'zero_amount' };
+  if (requiredAmount <= 0) {
+    if (!existing) return { applied: false, created: false, reason: 'zero_amount' };
+    if (existing.paymentRequestId) {
+      await tx.paymentRequest.updateMany({ where: { id: existing.paymentRequestId, tenantId, status: { notIn: ['collected', 'paid'] } }, data: { status: 'cancelled', paymentUrl: null, publicToken: null } });
+    }
+    await tx.depositRequirement.update({ where: { id: existing.id }, data: { status: 'cancelled', paymentRequestId: null } });
+    await tx.auditEvent.create({ data: { tenantId, actorUserId: opts.actorUserId ?? undefined, action: 'deposit.cancelled', resource: 'depositRequirement', resourceId: existing.id, metadata: { appointmentId, reason: 'policy_zero_amount' } } });
+    return { applied: false, created: false, requirementId: existing.id, reason: 'policy_zero_amount', cancelled: true };
+  }
 
   const dueAt = depositDueAt(rule, appointment.startsAt);
-  const requirement = await runWithTenantContext(tenantId, tx => tx.depositRequirement.create({
+  if (existing) {
+    const changed = existing.depositRuleId !== rule.id
+      || toAmount(existing.requiredAmount) !== requiredAmount
+      || (existing.dueAt?.getTime() ?? null) !== (dueAt?.getTime() ?? null);
+    if (!changed) {
+      return { applied: true, created: false, requirementId: existing.id, ruleId: rule.id, requiredAmount, dueAt: dueAt?.toISOString() ?? null, reason: 'already_linked' };
+    }
+    if (existing.paymentRequestId) {
+      await tx.paymentRequest.updateMany({ where: { id: existing.paymentRequestId, tenantId, status: { notIn: ['collected', 'paid'] } }, data: { status: 'cancelled', paymentUrl: null, publicToken: null } });
+    }
+    await tx.depositRequirement.update({ where: { id: existing.id }, data: {
+      depositRuleId: rule.id, status: 'required', requiredAmount, dueAt, paymentRequestId: null,
+      reason: rule.name, mode: paymentProviderStatus().mode,
+    } });
+    await tx.auditEvent.create({ data: {
+      tenantId, actorUserId: opts.actorUserId ?? undefined,
+      action: 'deposit.requirement_updated', resource: 'depositRequirement', resourceId: existing.id,
+      metadata: { appointmentId, ruleId: rule.id, requiredAmount, priorPaymentRequestInvalidated: Boolean(existing.paymentRequestId) },
+    } });
+    return { applied: true, created: false, updated: true, requirementId: existing.id, ruleId: rule.id, requiredAmount, dueAt: dueAt?.toISOString() ?? null, reason: 'policy_recomputed' };
+  }
+
+  const requirement = await tx.depositRequirement.create({
     data: {
       tenantId, branchId: appointment.branchId, patientId: appointment.patientId, appointmentId,
       depositRuleId: rule.id, status: 'required', requiredAmount, collectedAmount: 0,
       reason: rule.name, mode: paymentProviderStatus().mode, dueAt,
     },
-  }));
-  await writeAudit(tenantId, opts.actorUserId ?? null, 'deposit.required', 'depositRequirement', requirement.id, { appointmentId, ruleId: rule.id, requiredAmount });
-  await recordWorkflowEvent(tenantId, { eventType: 'deposit.required', entityType: 'depositRequirement', entityId: requirement.id, sourceModule: 'deposits', payload: { appointmentId, requiredAmount } });
+  });
+  await tx.auditEvent.create({ data: { tenantId, actorUserId: opts.actorUserId ?? undefined, action: 'deposit.required', resource: 'depositRequirement', resourceId: requirement.id, metadata: { appointmentId, ruleId: rule.id, requiredAmount } } });
+  await tx.businessEvent.create({ data: { tenantId, eventType: 'deposit.required', entityType: 'depositRequirement', entityId: requirement.id, sourceModule: 'deposits', payload: { appointmentId, requiredAmount } } });
   return { applied: true, created: true, requirementId: requirement.id, ruleId: rule.id, requiredAmount, dueAt: dueAt?.toISOString() ?? null, reason: 'created' };
+}
+
+// Determine whether an appointment needs a deposit and synchronize it in one
+// transaction. Callers that mutate an appointment should call the Tx primitive
+// above before committing their own transaction.
+export async function evaluateDepositForAppointment(
+  tenantId: string,
+  appointmentId: string,
+  opts: { actorUserId?: string | null } = {},
+): Promise<DepositEvalResult> {
+  return runWithTenantContext(tenantId, tx => synchronizeDepositForAppointmentTx(tx, tenantId, appointmentId, opts));
 }
 
 // On cancellation: void an unpaid requirement. Never fakes a refund — a paid

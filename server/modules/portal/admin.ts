@@ -5,7 +5,11 @@ import { env } from '../../config/env';
 import { requireRoles } from '../../plugins/roles';
 import { createMagicToken, portalConfig } from '../../lib/portalAuth';
 import { deliverPortalToken } from '../../lib/portalDelivery';
-import { lockPortalAccountForRequestLinkPromotion } from '../../lib/portalIdentityFence';
+import {
+  lockPortalAccountForRequestLinkPromotion,
+  lockPortalContactFence,
+  portalContactsAreUnique,
+} from '../../lib/portalIdentityFence';
 import { lockActivePatient, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 
 const uuid = z.string().uuid();
@@ -70,6 +74,11 @@ export const portalAdminRoutes: FastifyPluginAsync = async app => {
     let account;
     try {
       account = await db.$transaction(async tx => {
+      await lockPortalContactFence(tx, {
+        tenantId,
+        emails: [req.email, patient.email],
+        phones: [req.phone, patient.phone],
+      });
       const activePatient = await lockActivePatient(tx, { tenantId, patientId });
       if (!activePatient) throw app.httpErrors.conflict('The patient record is no longer active');
       const currentPatient = await tx.patient.findFirst({
@@ -81,6 +90,9 @@ export const portalAdminRoutes: FastifyPluginAsync = async app => {
       if (!currentPatient?.dateOfBirth || currentPatient.dateOfBirth > currentCutoff) {
         throw app.httpErrors.conflict('Patient self-access requires a currently verified adult patient record');
       }
+      if (currentPatient.email !== patient.email || currentPatient.phone !== patient.phone) {
+        throw app.httpErrors.conflict('Patient contact changed during review; refresh and verify the destination again');
+      }
       // Compare-and-set ensures concurrent reviewers cannot both approve and
       // mint credentials. Account, token, request state, and audit are atomic.
       const claimed = await tx.portalAccessRequest.updateMany({
@@ -88,10 +100,16 @@ export const portalAdminRoutes: FastifyPluginAsync = async app => {
         data: { status: deliveryRequired ? 'delivery_pending' : 'approved', resolvedByUserId: request.auth.userId, resolvedAt: deliveryRequired ? null : new Date() },
       });
       if (claimed.count !== 1) throw app.httpErrors.conflict('Request was already resolved by another reviewer');
+      const existingAccount = await tx.patientPortalAccount.findUnique({ where: { tenantId_patientId: { tenantId, patientId } } });
+      const resultingEmail = currentPatient.email ?? req.email;
+      const resultingPhone = currentPatient.phone ?? req.phone;
+      if (!await portalContactsAreUnique(tx, { tenantId, accountId: existingAccount?.id, email: resultingEmail, phone: resultingPhone })) {
+        throw app.httpErrors.conflict('The delivery destination is associated with another portal identity and requires separate verification');
+      }
       const portalAccount = await tx.patientPortalAccount.upsert({
         where: { tenantId_patientId: { tenantId, patientId } },
-        create: { tenantId, patientId, email: currentPatient.email ?? req.email, phone: currentPatient.phone ?? req.phone, status: 'invited' },
-        update: { email: currentPatient.email ?? req.email, phone: currentPatient.phone ?? req.phone },
+        create: { tenantId, patientId, email: resultingEmail, phone: resultingPhone, status: 'invited' },
+        update: { email: resultingEmail, phone: resultingPhone },
       });
       if (portalAccount.status === 'disabled') throw app.httpErrors.conflict('The patient portal account is disabled and requires separate review');
       if (!portalAccount.email && !portalAccount.phone) throw app.httpErrors.unprocessableEntity('A verified delivery destination is required before portal access can be granted');
@@ -120,12 +138,16 @@ export const portalAdminRoutes: FastifyPluginAsync = async app => {
       }
       try {
         const finalized = await db.$transaction(async tx => {
+          await lockPortalContactFence(tx, { tenantId, emails: [account.email], phones: [account.phone] });
           const activePatient = await lockActivePatient(tx, { tenantId, patientId });
           const currentAccount = activePatient ? await lockPortalAccountForRequestLinkPromotion(tx, {
             tenantId, patientId, accountId: account.id,
             email: account.email ?? undefined, phone: account.phone ?? undefined,
           }) : null;
-          if (!currentAccount) {
+          const destinationUnique = currentAccount ? await portalContactsAreUnique(tx, {
+            tenantId, accountId: currentAccount.id, email: currentAccount.email, phone: currentAccount.phone,
+          }) : false;
+          if (!currentAccount || !destinationUnique) {
             await tx.patientPortalToken.deleteMany({ where: { accountId: account.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null } });
             await tx.portalAccessRequest.updateMany({ where: { id, tenantId, status: 'delivery_pending' }, data: { status: 'pending', resolvedByUserId: null, resolvedAt: null, note: 'Patient identity changed during delivery; repeat review.' } });
             await tx.auditEvent.create({ data: { tenantId, actorUserId: request.auth.userId, action: 'portal.access_request.identity_changed', resource: 'portalAccessRequest', resourceId: id, requestId: request.id, metadata: { patientId, credentialActivated: false } } });

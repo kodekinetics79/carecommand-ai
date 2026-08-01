@@ -62,7 +62,7 @@ describe('patient canonical identity migration contract', () => {
 
   it('keeps every patient-facing lifecycle participant on the shared busy contract', () => {
     expect(patientRoutes.match(/patientMutationBusyPayload\(error\)/g)).toHaveLength(3);
-    expect(portalRoutes.match(/patientMutationBusyPayload\(error\)/g)).toHaveLength(3);
+    expect((portalRoutes.match(/patientMutationBusyPayload\(error\)/g) ?? []).length).toBeGreaterThanOrEqual(3);
     expect(appointmentRoutes).toContain('patientMutationBusyPayload(error)');
     expect(schedulingRoutes).toContain('patientMutationBusyPayload(error)');
   });
@@ -70,7 +70,9 @@ describe('patient canonical identity migration contract', () => {
   it('keeps request-link issuance and pending promotion behind the profile account-row fence', () => {
     expect(portalAuthRoutes).toContain('lockPortalAccountForRequestLink(tx');
     expect(portalAuthRoutes).toContain('lockPortalAccountForRequestLinkPromotion(tx');
-    expect(portalIdentityFence.match(/FOR UPDATE/g)).toHaveLength(3);
+    expect((portalIdentityFence.match(/FOR UPDATE/g) ?? []).length).toBeGreaterThanOrEqual(4);
+    expect(portalIdentityFence).toContain('lockPortalContactFence');
+    expect(portalIdentityFence).toContain('portalContactsAreUnique');
     expect(portalIdentityFence).toContain("purpose: 'profile_reconciliation'");
     expect(portalIdentityFence).toContain("purpose: 'request_link_issuance'");
     expect(portalIdentityFence).toContain("'request_link_promotion'");

@@ -46,12 +46,65 @@ afterAll(async () => {
 describe('patient portal completion boundaries', () => {
   it('does not issue a request-link credential when a contact ambiguously maps to multiple portal accounts', async () => {
     const f = await fixture();
-    await db.patientPortalAccount.create({ data: { tenantId: f.tenantId, patientId: f.other.id, email: f.account.email, status: 'active' } });
+    await db.patientPortalAccount.create({ data: { tenantId: f.tenantId, patientId: f.other.id, email: `  ${f.account.email!.toUpperCase()}  `, status: 'active' } });
     const before = await db.patientPortalToken.count({ where: { tenantId: f.tenantId, type: 'magic_login' } });
     const response = await app.inject({ method: 'POST', url: '/v1/portal/auth/request-link', payload: { clinicSlug: `portal-${f.tenantId.slice(0, 8)}`, email: f.account.email } });
     expect(response.statusCode).toBe(200);
     expect(response.json().devToken).toBeUndefined();
     expect(await db.patientPortalToken.count({ where: { tenantId: f.tenantId, type: 'magic_login' } })).toBe(before);
+  });
+
+  it('requires explicit secondary/replacement intent, enforces range CAS, maps overlap to 409, and clears stale payer references', async () => {
+    const f = await fixture();
+    const first = await app.inject({ method: 'POST', url: '/v1/portal/insurance', headers: f.headers, payload: {
+      planName: 'Primary Plan', memberId: 'PRIMARY-100', coverageOrder: 1,
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+    } });
+    expect(first.statusCode).toBe(201);
+
+    const implicitSecond = await app.inject({ method: 'POST', url: '/v1/portal/insurance', headers: f.headers, payload: {
+      planName: 'Implicit Other', memberId: 'OTHER-100', coverageOrder: 2,
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+    } });
+    expect(implicitSecond.statusCode).toBe(409);
+    expect(implicitSecond.json().error).toBe('insurance_intent_required');
+
+    const secondary = await app.inject({ method: 'POST', url: '/v1/portal/insurance', headers: f.headers, payload: {
+      operation: 'add_secondary', planName: 'Secondary Plan', memberId: 'SECONDARY-100', coverageOrder: 2,
+      effectiveFrom: '2026-01-01T00:00:00.000Z', effectiveTo: '2027-01-01T00:00:00.000Z',
+    } });
+    expect(secondary.statusCode).toBe(201);
+
+    const overlap = await app.inject({ method: 'POST', url: '/v1/portal/insurance', headers: f.headers, payload: {
+      operation: 'add_secondary', planName: 'Overlap Plan', memberId: 'OVERLAP-100', coverageOrder: 2,
+      effectiveFrom: '2026-06-01T00:00:00.000Z', effectiveTo: '2027-06-01T00:00:00.000Z',
+    } });
+    expect(overlap.statusCode).toBe(409);
+    expect(overlap.json().error).toBe('coverage_conflict');
+
+    const primaryId = first.json().id as string;
+    await db.patientInsurancePolicy.update({ where: { id: primaryId }, data: { payerReference: 'stale-provider-member-reference' } });
+    const before = await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: primaryId } });
+    const replacementPayload = {
+      operation: 'replace', replacePolicyId: primaryId, expectedUpdatedAt: before.updatedAt.toISOString(),
+      planName: 'Replacement Primary', memberId: 'PRIMARY-200', coverageOrder: 1,
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+    } as const;
+    const replaced = await app.inject({ method: 'POST', url: '/v1/portal/insurance', headers: f.headers, payload: replacementPayload });
+    expect(replaced.statusCode).toBe(200);
+    expect(await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: primaryId } })).toMatchObject({ memberId: 'PRIMARY-200', payerReference: null, verificationStatus: 'pending' });
+
+    const stale = await app.inject({ method: 'POST', url: '/v1/portal/insurance', headers: f.headers, payload: replacementPayload });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error).toBe('insurance_conflict');
+
+    const current = await db.patientInsurancePolicy.findUniqueOrThrow({ where: { id: primaryId } });
+    const conflictingPatch = await app.inject({ method: 'PATCH', url: `/v1/portal/insurance/${primaryId}`, headers: f.headers, payload: {
+      expectedUpdatedAt: current.updatedAt.toISOString(), coverageOrder: 2,
+      effectiveFrom: '2026-06-01T00:00:00.000Z', effectiveTo: '2026-12-01T00:00:00.000Z',
+    } });
+    expect(conflictingPatch.statusCode).toBe(409);
+    expect(conflictingPatch.json().error).toBe('coverage_conflict');
   });
 
   it('queues review instead of sending signup credentials to a stale portal-account contact', async () => {

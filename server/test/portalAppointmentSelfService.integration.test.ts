@@ -77,6 +77,74 @@ afterAll(async () => {
 });
 
 describe('portal self-service — patient cancels/reschedules only their own appointment', () => {
+  async function depositRule(t: { id: string; branchId: string }) {
+    return db.depositRule.create({ data: {
+      tenantId: t.id, branchId: t.branchId, name: 'Portal booking deposit', ruleType: 'general', description: 'Synthetic fixed deposit',
+      active: true, depositRequired: true, amountType: 'fixed', amountValue: 45, dueTiming: 'before_visit', cancellationWindowHours: 24,
+    } });
+  }
+
+  it('creates the direct-booking deposit in the same committed booking transaction', async () => {
+    const t = await makeTenant();
+    const rule = await depositRule(t);
+    const response = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: phdr(t), payload: {
+      localDate: MONDAY, localTime: '10:30', timezone: 'UTC', durationMin: 30, reason: 'Checkup', channel: 'EMAIL',
+    } });
+    expect(response.statusCode).toBe(201);
+    expect(response.json().deposit).toMatchObject({ applied: true, created: true, ruleId: rule.id, requiredAmount: 45 });
+    const appointmentId = response.json().id as string;
+    expect(await db.depositRequirement.findFirst({ where: { tenantId: t.id, appointmentId, depositRuleId: rule.id, status: 'required' } })).not.toBeNull();
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, resourceId: appointmentId, action: 'portal.appointment.booked' } })).toBe(1);
+  });
+
+  it('recomputes an unpaid requirement during reschedule and invalidates stale checkout linkage', async () => {
+    const t = await makeTenant();
+    const rule = await depositRule(t);
+    const appt = await makeAppt(t, t.patientId, at('09:00'));
+    const payment = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, patientId: t.patientId, appointmentId: appt.id, amount: 10, status: 'link_sent', reason: 'Old deposit', mode: 'mock', paymentUrl: 'https://checkout.example.test/stale', publicToken: randomUUID() } });
+    const requirement = await db.depositRequirement.create({ data: { tenantId: t.id, branchId: t.branchId, patientId: t.patientId, appointmentId: appt.id, depositRuleId: rule.id, paymentRequestId: payment.id, status: 'required', requiredAmount: 10, collectedAmount: 0, reason: 'Old deposit', mode: 'mock', dueAt: at('09:00') } });
+
+    const response = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/reschedule`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '11:00', timezone: 'UTC', durationMin: 30 } });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().deposit).toMatchObject({ updated: true, ruleId: rule.id, requiredAmount: 45, reason: 'policy_recomputed' });
+    const refreshed = await db.depositRequirement.findUniqueOrThrow({ where: { id: requirement.id } });
+    expect(refreshed).toMatchObject({ depositRuleId: rule.id, paymentRequestId: null, status: 'required' });
+    expect(Number(refreshed.requiredAmount)).toBe(45);
+    expect(refreshed.dueAt?.toISOString()).toBe(new Date(at('11:00').getTime() - 24 * 3_600_000).toISOString());
+    expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: payment.id } })).toMatchObject({ status: 'cancelled', paymentUrl: null, publicToken: null });
+  });
+
+  it('fails closed without moving an appointment when a collected deposit needs manual review', async () => {
+    const t = await makeTenant();
+    const rule = await depositRule(t);
+    const original = at('09:00');
+    const appt = await makeAppt(t, t.patientId, original);
+    await db.depositRequirement.create({ data: { tenantId: t.id, branchId: t.branchId, patientId: t.patientId, appointmentId: appt.id, depositRuleId: rule.id, status: 'collected', requiredAmount: 45, collectedAmount: 45, reason: rule.name, mode: 'mock', collectedAt: new Date() } });
+
+    const response = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/reschedule`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '11:00', timezone: 'UTC', durationMin: 30 } });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toBe('deposit_manual_review_required');
+    expect((await db.appointment.findUniqueOrThrow({ where: { id: appt.id } })).startsAt.toISOString()).toBe(original.toISOString());
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'portal.appointment.reschedule_deposit_review_required', resourceId: appt.id } })).toBe(1);
+  });
+
+  it('fails closed when a succeeded appointment payment exists without an active deposit row', async () => {
+    const t = await makeTenant();
+    const original = at('09:00');
+    const appt = await makeAppt(t, t.patientId, original);
+    await db.paymentTransaction.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId, appointmentId: appt.id,
+      amount: 45, currency: 'USD', status: 'succeeded', mode: 'mock', providerReference: `synthetic-${appt.id}`,
+    } });
+
+    const response = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/reschedule`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '11:00', timezone: 'UTC', durationMin: 30 } });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ error: 'deposit_manual_review_required' });
+    expect((await db.appointment.findUniqueOrThrow({ where: { id: appt.id } })).startsAt.toISOString()).toBe(original.toISOString());
+    const audit = await db.auditEvent.findFirst({ where: { tenantId: t.id, resourceId: appt.id, action: 'portal.appointment.reschedule_deposit_review_required' } });
+    expect(audit?.metadata).toMatchObject({ reason: 'succeeded_payment' });
+  });
+
   it('returns canonical branch-local appointment fields on dashboard, list, and detail', async () => {
     const t = await makeTenant();
     const appt = await makeAppt(t, t.patientId, at('09:00'));

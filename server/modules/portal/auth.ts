@@ -6,7 +6,12 @@ import { issuePortalSession, createMagicToken, hashPortalToken, requirePortalAcc
 import { enterTenantContext } from '../../lib/tenantContext';
 import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 import { deliverPortalToken } from '../../lib/portalDelivery';
-import { lockPortalAccountForRequestLinkPromotion } from '../../lib/portalIdentityFence';
+import {
+  lockPortalAccountForRequestLink,
+  lockPortalAccountForRequestLinkPromotion,
+  lockPortalContactFence,
+  portalContactsAreUnique,
+} from '../../lib/portalIdentityFence';
 import { lockActivePatient, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 
 // Generic response used for every request-link outcome to prevent account
@@ -44,19 +49,21 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       // cooldown, credential creation, and audit all share the same account
       // row fence as profile reconciliation. A stale destination can therefore
       // never mint after a committed contact correction.
-      const candidates = await tx.patientPortalAccount.findMany({
-        where: {
-          tenantId: tenant.tenantId, status: { in: ['invited', 'active'] },
-          ...(body.email ? { email: body.email } : {}), ...(body.phone ? { phone: body.phone } : {}),
-        },
-        select: { id: true, patientId: true }, orderBy: { id: 'asc' }, take: 2,
-      });
+      await lockPortalContactFence(tx, { tenantId: tenant.tenantId, emails: [body.email], phones: [body.phone] });
+      const submittedPhone = body.phone?.replace(/\D/g, '') ?? null;
+      const candidates = await tx.$queryRaw<Array<{ id: string; patientId: string }>>`
+        SELECT id, "patientId"
+        FROM "PatientPortalAccount"
+        WHERE "tenantId" = ${tenant.tenantId}::uuid AND status IN ('invited', 'active')
+          AND (${body.email ?? null}::text IS NULL OR lower(btrim(email)) = ${body.email ?? null})
+          AND (${submittedPhone}::text IS NULL OR regexp_replace(phone, '[^0-9]', '', 'g') = ${submittedPhone})
+        ORDER BY id LIMIT 2
+      `;
       const candidate = candidates.length === 1 ? candidates[0] : null;
       if (!candidate || !await lockActivePatient(tx, { tenantId: tenant.tenantId, patientId: candidate.patientId })) return null;
-      const account = await lockPortalAccountForRequestLinkPromotion(tx, {
-        tenantId: tenant.tenantId, patientId: candidate.patientId, accountId: candidate.id,
-        email: body.email, phone: body.phone,
-      });
+      const account = await lockPortalAccountForRequestLink(tx, {
+        tenantId: tenant.tenantId, email: body.email, phone: body.phone,
+      }, 'request_link_issuance');
       if (!account) return null;
       // Pending provider deliveries participate in the cooldown too; otherwise
       // a second request could mint while the first delivery is in flight.
@@ -109,12 +116,16 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       }
       try {
         await db.$transaction(async tx => {
+          await lockPortalContactFence(tx, { tenantId: tenant.tenantId, emails: [body.email], phones: [body.phone] });
           const activePatient = await lockActivePatient(tx, { tenantId: tenant.tenantId, patientId: account.patientId });
           const currentAccount = activePatient ? await lockPortalAccountForRequestLinkPromotion(tx, {
             tenantId: tenant.tenantId, patientId: account.patientId, accountId: account.id,
             email: body.email, phone: body.phone,
           }) : null;
-          if (!currentAccount || !activePatient) {
+          const destinationUnique = currentAccount ? await portalContactsAreUnique(tx, {
+            tenantId: tenant.tenantId, accountId: currentAccount.id, email: body.email, phone: body.phone,
+          }) : false;
+          if (!currentAccount || !activePatient || !destinationUnique) {
             await tx.patientPortalToken.deleteMany({ where: { accountId: account.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null } });
             await portalAudit(tenant.tenantId, 'portal.login.identity_changed', account.id, request, { credentialActivated: false }, { critical: true, tx });
             return false;
@@ -155,8 +166,7 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
     enterTenantContext({ tenantId: tenant.tenantId, actorId: 'portal:signup', actorRole: 'PUBLIC_PORTAL', source: 'portal', requestId: request.id });
     const queueReview = async (matchCount: number, reason: string) => {
       await db.$transaction(async tx => {
-        const identityKey = body.email ?? body.phone!;
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenant.tenantId}), hashtext(${identityKey}))`;
+        await lockPortalContactFence(tx, { tenantId: tenant.tenantId, emails: [body.email], phones: [body.phone] });
         let pending = await tx.portalAccessRequest.findFirst({
           where: { tenantId: tenant.tenantId, email: body.email ?? null, phone: body.phone ?? null, status: 'pending' },
           select: { id: true },
@@ -189,6 +199,7 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       let issued;
       try {
         issued = await db.$transaction(async tx => {
+        await lockPortalContactFence(tx, { tenantId: tenant.tenantId, emails: [body.email], phones: [body.phone] });
         const activePatient = await lockActivePatient(tx, { tenantId: tenant.tenantId, patientId: matches[0].id });
         if (!activePatient) return { account: null, created: false, disabled: true } as const;
         const currentMatch = await tx.patient.findFirst({
@@ -206,6 +217,9 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
         const existingAccount = await tx.patientPortalAccount.findUnique({ where: { tenantId_patientId: { tenantId: tenant.tenantId, patientId: matches[0].id } } });
         const contactMismatch = existingAccount && ((body.email !== undefined && existingAccount.email !== body.email) || (body.phone !== undefined && existingAccount.phone !== body.phone));
         if (contactMismatch) return { account: null, created: false, disabled: false, reviewRequired: true } as const;
+        if (!await portalContactsAreUnique(tx, { tenantId: tenant.tenantId, accountId: existingAccount?.id, email: body.email, phone: body.phone })) {
+          return { account: null, created: false, disabled: false, reviewRequired: true } as const;
+        }
         const account = await tx.patientPortalAccount.upsert({
           where: { tenantId_patientId: { tenantId: tenant.tenantId, patientId: matches[0].id } },
           create: { tenantId: tenant.tenantId, patientId: matches[0].id, email: body.email ?? null, phone: body.phone ?? null, status: 'invited' },
@@ -242,12 +256,16 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
         }
         try {
           await db.$transaction(async tx => {
+            await lockPortalContactFence(tx, { tenantId: tenant.tenantId, emails: [body.email], phones: [body.phone] });
             const activePatient = await lockActivePatient(tx, { tenantId: tenant.tenantId, patientId: issued.account!.patientId });
             const currentAccount = activePatient ? await lockPortalAccountForRequestLinkPromotion(tx, {
               tenantId: tenant.tenantId, patientId: issued.account!.patientId, accountId: issued.account!.id,
               email: body.email, phone: body.phone,
             }) : null;
-            if (!currentAccount) {
+            const destinationUnique = currentAccount ? await portalContactsAreUnique(tx, {
+              tenantId: tenant.tenantId, accountId: currentAccount.id, email: body.email, phone: body.phone,
+            }) : false;
+            if (!currentAccount || !destinationUnique) {
               await tx.patientPortalToken.deleteMany({ where: { accountId: issued.account!.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null } });
               await portalAudit(tenant.tenantId, 'portal.signup.identity_changed', issued.account!.id, request, { credentialActivated: false }, { critical: true, tx });
               return;

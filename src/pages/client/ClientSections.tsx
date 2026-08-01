@@ -16,7 +16,7 @@ import {
   type PortalDocumentsResponse, type PortalNotification, type PortalResultsResponse,
 } from '../../lib/portalClient';
 
-function Skel({ n = 3 }: { n?: number }) { return <div className="space-y-2">{Array.from({ length: n }).map((_, i) => <div key={i} className="skeleton-line h-16 rounded-xl" />)}</div>; }
+function Skel({ n = 3 }: { n?: number }) { return <div role="status" aria-live="polite" className="space-y-2"><span className="sr-only">Loading…</span>{Array.from({ length: n }).map((_, i) => <div aria-hidden="true" key={i} className="skeleton-line h-16 rounded-xl" />)}</div>; }
 function H({ icon: Icon, title, sub }: { icon: React.ElementType; title: string; sub?: string }) {
   return <div className="mb-4"><h1 className="text-lg font-bold text-t1 flex items-center gap-2"><Icon className="w-5 h-5 text-indigo" /> {title}</h1>{sub && <p className="text-[13px] text-t3 mt-0.5">{sub}</p>}</div>;
 }
@@ -36,7 +36,7 @@ function StatPill({ label, value }: { label: string; value: string }) {
 
 function LoadError({ title, message }: { title: string; message: string }) {
   return (
-    <div className="rounded-2xl border border-[rgba(220,38,38,0.18)] bg-red-soft px-4 py-4">
+    <div role="alert" aria-live="assertive" className="rounded-2xl border border-[rgba(220,38,38,0.18)] bg-red-soft px-4 py-4">
       <p className="text-sm font-bold text-red-v">{title}</p>
       <p className="mt-1 text-[12px] leading-6 text-t2">{message}</p>
     </div>
@@ -220,7 +220,7 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
         <div className="mt-3 rounded-lg border border-[rgba(220,38,38,0.18)] bg-red-soft px-3 py-2.5">
           <p className="text-[12px] text-t2">Cancel this appointment? You can request or book a new time afterward.</p>
           <div className="mt-2 flex gap-2">
-            <button type="button" disabled={busy} onClick={doCancel} className="rounded-lg bg-red-v px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Yes, cancel'}</button>
+            <button type="button" disabled={busy} onClick={doCancel} className="rounded-lg bg-red-v px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <><Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /><span className="sr-only">Canceling appointment</span></> : 'Yes, cancel'}</button>
             <button type="button" disabled={busy} onClick={() => setMode('idle')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[12px] font-semibold text-t2">Keep it</button>
           </div>
         </div>
@@ -240,13 +240,13 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
             <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">New date & time</span><input className={inp} type="datetime-local" value={dt} onChange={e => setDt(e.target.value)} aria-label="New date and time" /></label>
           )}
           <div className="flex gap-2">
-            <button type="button" disabled={busy || (providerId ? !selectedSlot : !dt)} onClick={doReschedule} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Confirm new time'}</button>
+            <button type="button" disabled={busy || (providerId ? !selectedSlot : !dt)} onClick={doReschedule} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <><Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /><span className="sr-only">Rescheduling appointment</span></> : 'Confirm new time'}</button>
             <button type="button" disabled={busy} onClick={() => setMode('idle')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[12px] font-semibold text-t2">Back</button>
           </div>
         </div>
       )}
-      {err && <p className="text-[12px] text-red-v mt-2">{err}</p>}
-      {msg && <p className="text-[12px] text-emerald-v mt-2">{msg}</p>}
+      {err && <p role="alert" aria-live="assertive" className="text-[12px] text-red-v mt-2">{err}</p>}
+      {msg && <p role="status" aria-live="polite" className="text-[12px] text-emerald-v mt-2">{msg}</p>}
     </div>
   );
 }
@@ -302,8 +302,10 @@ export function ClientRequests() {
   const [bookingReason, setBookingReason] = useState('');
   const [service, setService] = useState(''); const [when, setWhen] = useState(''); const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<string | null>(null);
+  const [msgFailed, setMsgFailed] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [bookingMsg, setBookingMsg] = useState<string | null>(null);
+  const [bookingFailed, setBookingFailed] = useState(false);
   const [bookingBusy, setBookingBusy] = useState(false);
   async function load() { setRows(await portalClient.requests()); }
   async function loadSlots(nextProviderId = providerId, nextDate = bookingDate) {
@@ -342,18 +344,18 @@ export function ClientRequests() {
           setBookingTimezone(data.timezone);
         }
       } catch (e) {
-        if (a) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); setBookingMsg(e instanceof Error ? e.message : 'Could not load slots'); }
+        if (a) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); setBookingFailed(true); setBookingMsg(e instanceof Error ? e.message : 'Could not load slots'); }
       }
     })();
     return () => { a = false; };
   }, [providerId, bookingDate]);
   async function submit() {
-    setBusy(true); setMsg(null);
+    setBusy(true); setMsg(null); setMsgFailed(false);
     try { const r = await portalClient.createRequest({ service: service.trim(), requestedDateTime: when || undefined, notes: notes.trim() || undefined }); setMsg(r.deduped ? 'You already have a matching request pending review.' : 'Request submitted — the clinic will be in touch.'); setService(''); setWhen(''); setNotes(''); await load(); }
-    catch (e) { setMsg(e instanceof Error ? e.message : 'Could not submit'); } finally { setBusy(false); }
+    catch (e) { setMsgFailed(true); setMsg(e instanceof Error ? e.message : 'Could not submit'); } finally { setBusy(false); }
   }
   async function book() {
-    setBookingBusy(true); setBookingMsg(null);
+    setBookingBusy(true); setBookingMsg(null); setBookingFailed(false);
     try {
       const selected = slots.find(slot => slot.startsAt === selectedSlot);
       if (!selected || !bookingTimezone) throw new Error('Refresh available times before booking.');
@@ -362,6 +364,7 @@ export function ClientRequests() {
       setBookingReason('');
       await loadSlots(providerId, bookingDate);
     } catch (e) {
+      setBookingFailed(true);
       setBookingMsg(e instanceof Error ? e.message : 'Could not book this slot');
     } finally {
       setBookingBusy(false);
@@ -419,9 +422,9 @@ export function ClientRequests() {
               onClick={book}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
             >
-              {bookingBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CalendarDays className="w-4 h-4" />} Book appointment
+              {bookingBusy ? <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin" /> : <CalendarDays aria-hidden="true" className="w-4 h-4" />} {bookingBusy ? 'Booking…' : 'Book appointment'}
             </button>
-            {bookingMsg && <p className="text-[12px] text-emerald-v">{bookingMsg}</p>}
+            {bookingMsg && <p role={bookingFailed ? 'alert' : 'status'} aria-live={bookingFailed ? 'assertive' : 'polite'} className={`text-[12px] ${bookingFailed ? 'text-red-v' : 'text-emerald-v'}`}>{bookingMsg}</p>}
           </>
         )}
       </div>
@@ -433,7 +436,7 @@ export function ClientRequests() {
           <input className={inp} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Notes (optional)" />
         </div>
         <button type="button" disabled={busy || service.trim().length < 2} onClick={submit} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"><Plus className="w-4 h-4" /> Submit request</button>
-        {msg && <p className="text-[12px] text-emerald-v">{msg}</p>}
+        {msg && <p role={msgFailed ? 'alert' : 'status'} aria-live={msgFailed ? 'assertive' : 'polite'} className={`text-[12px] ${msgFailed ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</p>}
       </div>
       {loadError ? <LoadError title="Appointment requests unavailable" message={loadError} /> : !rows ? <Skel /> : rows.length === 0 ? <EmptyStatePremium icon={<ClipboardList className="w-5 h-5" />} title="No requests yet" description="Submit a request above and track its status here." /> :
         <div className="space-y-2">{rows.map(r => (
@@ -664,8 +667,11 @@ export function ClientIntake() {
 export function ClientInsurance() {
   const [rows, setRows] = useState<PortalInsurance[] | null>(null);
   const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ planName: '', memberId: '', groupNumber: '', subscriberName: '' });
+  const [form, setForm] = useState({ planName: '', memberId: '', groupNumber: '', subscriberName: '', coverageOrder: 1, effectiveFrom: new Date().toISOString().slice(0, 10), effectiveTo: '' });
+  const [operation, setOperation] = useState<'add_primary' | 'add_secondary' | 'replace'>('add_primary');
+  const [replacePolicy, setReplacePolicy] = useState<PortalInsurance | null>(null);
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   async function load() { setRows(await portalClient.insurance()); }
   useEffect(() => {
@@ -681,7 +687,33 @@ export function ClientInsurance() {
     })();
     return () => { a = false; };
   }, []);
-  async function save() { setBusy(true); setMsg(null); try { await portalClient.saveInsurance(form); setMsg('Saved — the clinic will verify your coverage.'); setAdding(false); setForm({ planName: '', memberId: '', groupNumber: '', subscriberName: '' }); await load(); } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); } }
+  function beginAdd() {
+    const nextOrder = rows && rows.length > 0 ? Math.max(...rows.map(row => row.coverageOrder)) + 1 : 1;
+    setOperation(rows && rows.length > 0 ? 'add_secondary' : 'add_primary');
+    setReplacePolicy(null);
+    setForm({ planName: '', memberId: '', groupNumber: '', subscriberName: '', coverageOrder: nextOrder, effectiveFrom: new Date().toISOString().slice(0, 10), effectiveTo: '' });
+    setMsg(null); setSaveFailed(false); setAdding(true);
+  }
+  function beginReplace(policy: PortalInsurance) {
+    setOperation('replace'); setReplacePolicy(policy);
+    setForm({ planName: policy.planName, memberId: '', groupNumber: policy.groupNumber ?? '', subscriberName: policy.subscriberName ?? '', coverageOrder: policy.coverageOrder, effectiveFrom: policy.effectiveFrom.slice(0, 10), effectiveTo: policy.effectiveTo?.slice(0, 10) ?? '' });
+    setMsg(null); setSaveFailed(false); setAdding(true);
+  }
+  async function save() {
+    setBusy(true); setMsg(null); setSaveFailed(false);
+    try {
+      await portalClient.saveInsurance({
+        planName: form.planName, memberId: form.memberId,
+        groupNumber: form.groupNumber || undefined, subscriberName: form.subscriberName || undefined,
+        operation, coverageOrder: form.coverageOrder,
+        effectiveFrom: new Date(`${form.effectiveFrom}T00:00:00.000Z`).toISOString(),
+        effectiveTo: form.effectiveTo ? new Date(`${form.effectiveTo}T00:00:00.000Z`).toISOString() : null,
+        ...(replacePolicy ? { replacePolicyId: replacePolicy.id, expectedUpdatedAt: replacePolicy.updatedAt } : {}),
+      });
+      setMsg('Saved — the clinic will verify your coverage.'); setAdding(false); await load();
+    } catch (e) { setSaveFailed(true); setMsg(e instanceof Error ? e.message : 'Could not save'); }
+    finally { setBusy(false); }
+  }
   const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
   if (loadError) return <LoadError title="Insurance unavailable" message={loadError} />;
   if (!rows) return <Skel />;
@@ -689,27 +721,34 @@ export function ClientInsurance() {
     <div>
       <H icon={ShieldCheck} title="Insurance" sub="Your coverage on file (the clinic verifies eligibility)" />
       <div className="space-y-2 mb-4">
-        {rows.length === 0 ? <EmptyStatePremium icon={<ShieldCheck className="w-5 h-5" />} title="No insurance on file" description="Add your plan so the clinic can verify your coverage." cta={{ label: 'Add insurance', onClick: () => setAdding(true) }} /> :
+        {rows.length === 0 ? <EmptyStatePremium icon={<ShieldCheck aria-hidden="true" className="w-5 h-5" />} title="No insurance on file" description="Add your plan so the clinic can verify your coverage." cta={{ label: 'Add insurance', onClick: beginAdd }} /> :
           rows.map(p => (
             <div key={p.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5 flex items-center justify-between gap-3">
-              <div><p className="text-[13px] font-bold text-t1">{p.planName}</p><p className="text-[12px] text-t3">Member {p.memberId}{p.groupNumber ? ` · Group ${p.groupNumber}` : ''}</p></div>
+              <div><p className="text-[13px] font-bold text-t1">{p.coverageOrder === 1 ? 'Primary' : `Coverage order ${p.coverageOrder}`} · {p.planName}</p><p className="text-[12px] text-t3">Member {p.memberId}{p.groupNumber ? ` · Group ${p.groupNumber}` : ''}</p><button type="button" onClick={() => beginReplace(p)} className="mt-1 text-[11px] font-semibold text-indigo hover:underline">Replace this policy</button></div>
               <StateBadge state={p.status} />
             </div>
           ))}
       </div>
-      {!adding && rows.length > 0 && <button type="button" onClick={() => setAdding(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s2)]"><Plus className="w-4 h-4" /> Add / update insurance</button>}
+      {!adding && rows.length > 0 && <button type="button" onClick={beginAdd} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s2)]"><Plus aria-hidden="true" className="w-4 h-4" /> Add secondary insurance</button>}
       {adding && (
         <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4 space-y-2.5">
+          <p className="text-[12px] font-semibold text-t1">{operation === 'replace' ? `Replace ${replacePolicy?.planName ?? 'policy'}` : operation === 'add_secondary' ? 'Add secondary coverage' : 'Add primary coverage'}</p>
+          <p className="text-[11px] text-t3">Replacing changes the selected record. Adding secondary coverage preserves existing policies and uses a separate coverage order.</p>
           <input aria-label="Plan name" className={inp} value={form.planName} onChange={e => setForm(f => ({ ...f, planName: e.target.value }))} placeholder="Plan name (e.g. Aetna Core)" />
           <input aria-label="Member ID" className={inp} value={form.memberId} onChange={e => setForm(f => ({ ...f, memberId: e.target.value }))} placeholder="Member ID" />
           <div className="grid grid-cols-2 gap-2.5">
             <input aria-label="Group number" className={inp} value={form.groupNumber} onChange={e => setForm(f => ({ ...f, groupNumber: e.target.value }))} placeholder="Group # (optional)" />
             <input aria-label="Subscriber name" className={inp} value={form.subscriberName} onChange={e => setForm(f => ({ ...f, subscriberName: e.target.value }))} placeholder="Subscriber name (optional)" />
           </div>
-          <div className="flex gap-2"><button type="button" disabled={busy || form.planName.trim().length < 1 || form.memberId.trim().length < 2} onClick={save} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save</button><button type="button" onClick={() => setAdding(false)} className="rounded-lg border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2">Cancel</button></div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <label className="space-y-1"><span className="text-[11px] font-semibold text-t3">Coverage order</span><input aria-label="Coverage order" className={inp} type="number" min={operation === 'add_secondary' ? 2 : 1} max={9} value={form.coverageOrder} onChange={e => setForm(f => ({ ...f, coverageOrder: Number(e.target.value) }))} /></label>
+            <label className="space-y-1"><span className="text-[11px] font-semibold text-t3">Starts</span><input aria-label="Coverage start" className={inp} type="date" value={form.effectiveFrom} onChange={e => setForm(f => ({ ...f, effectiveFrom: e.target.value }))} /></label>
+            <label className="space-y-1"><span className="text-[11px] font-semibold text-t3">Ends (optional)</span><input aria-label="Coverage end" className={inp} type="date" value={form.effectiveTo} onChange={e => setForm(f => ({ ...f, effectiveTo: e.target.value }))} /></label>
+          </div>
+          <div className="flex gap-2"><button type="button" disabled={busy || form.planName.trim().length < 1 || form.memberId.trim().length < 2 || !form.effectiveFrom} onClick={save} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <span className="inline-flex items-center gap-1"><Loader2 aria-hidden="true" className="w-4 h-4 animate-spin" /> Saving…</span> : 'Save coverage'}</button><button type="button" disabled={busy} onClick={() => setAdding(false)} className="rounded-lg border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2">Cancel</button></div>
         </div>
       )}
-      {msg && <p className="text-[12px] text-emerald-v mt-2">{msg}</p>}
+      {msg && <p role={saveFailed ? 'alert' : 'status'} aria-live={saveFailed ? 'assertive' : 'polite'} className={`text-[12px] mt-2 ${saveFailed ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</p>}
     </div>
   );
 }
@@ -721,6 +760,7 @@ export function ClientPayments() {
   const [dashboard, setDashboard] = useState<PortalDashboard | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<{ text: string; failed: boolean } | null>(null);
   async function load() { const [p, e, d] = await Promise.all([portalClient.payments(), portalClient.estimates(), portalClient.dashboard()]); setPayments(p); setEstimates(e); setDashboard(d); }
   useEffect(() => {
     let a = true;
@@ -735,8 +775,8 @@ export function ClientPayments() {
     })();
     return () => { a = false; };
   }, []);
-  async function ackEstimate(id: string) { setBusy(id); try { await portalClient.acknowledgeEstimate(id); await load(); } finally { setBusy(null); } }
-  async function ackPolicy() { setBusy('policy'); try { await portalClient.acknowledgePaymentPolicy(); await load(); } finally { setBusy(null); } }
+  async function ackEstimate(id: string) { setBusy(id); setActionMessage(null); try { await portalClient.acknowledgeEstimate(id); await load(); setActionMessage({ text: 'Estimate acknowledgment saved.', failed: false }); } catch (error) { setActionMessage({ text: error instanceof Error ? error.message : 'The acknowledgment was not saved.', failed: true }); } finally { setBusy(null); } }
+  async function ackPolicy() { setBusy('policy'); setActionMessage(null); try { await portalClient.acknowledgePaymentPolicy(); await load(); setActionMessage({ text: 'Payment policy acknowledgment saved.', failed: false }); } catch (error) { setActionMessage({ text: error instanceof Error ? error.message : 'The acknowledgment was not saved.', failed: true }); } finally { setBusy(null); } }
   if (loadError) return <LoadError title="Payments unavailable" message={loadError} />;
   if (!payments) return <Skel />;
   return (
@@ -749,7 +789,7 @@ export function ClientPayments() {
             <p className="text-[12px] text-t3 mt-0.5">This pilot records acknowledgment before payment scenarios are tested. It does not settle or confirm a payment.</p>
           </div>
           <button type="button" disabled={busy === 'policy'} onClick={ackPolicy} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-2 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
-            {busy === 'policy' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldAlert className="w-3.5 h-3.5" />} Acknowledge
+            {busy === 'policy' ? <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /> : <ShieldAlert aria-hidden="true" className="w-3.5 h-3.5" />} {busy === 'policy' ? 'Saving…' : 'Acknowledge'}
           </button>
         </div>
       )}
@@ -773,11 +813,12 @@ export function ClientPayments() {
           <div key={e.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5">
             <div className="flex items-center justify-between gap-2">
               <p className="text-[13px] font-bold text-t1">Your estimated portion: {formatCurrency(e.estimatedPatientResponsibility)}</p>
-              {e.acknowledged ? <span className="badge badge-emerald">Acknowledged</span> : <button type="button" disabled={busy === e.id} onClick={() => ackEstimate(e.id)} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[12px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50">{busy === e.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Acknowledge'}</button>}
+              {e.acknowledged ? <span className="badge badge-emerald">Acknowledged</span> : <button type="button" disabled={busy === e.id} onClick={() => ackEstimate(e.id)} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[12px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50">{busy === e.id ? <><Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /><span className="sr-only">Saving acknowledgment</span></> : 'Acknowledge'}</button>}
             </div>
             <p className="text-[11px] text-t3 mt-1">{e.disclaimer}</p>
           </div>
         ))}</div>}
+      {actionMessage && <p role={actionMessage.failed ? 'alert' : 'status'} aria-live={actionMessage.failed ? 'assertive' : 'polite'} className={`mt-3 text-[12px] ${actionMessage.failed ? 'text-red-v' : 'text-emerald-v'}`}>{actionMessage.text}</p>}
     </div>
   );
 }
@@ -887,7 +928,7 @@ export function ClientProfile() {
         <div><p className="text-[11px] uppercase tracking-wide text-t3">Name</p><p className="text-sm font-semibold text-t1">{p.firstName} {p.lastName}</p></div>
         <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Email</span><input className={inp} type="email" value={email} onChange={e => setEmail(e.target.value)} /></label>
         <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Phone</span><input className={inp} value={phone} onChange={e => setPhone(e.target.value)} /></label>
-        <div className="flex items-center gap-3"><button type="button" disabled={busy} onClick={save} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save changes</button>{msg && <span role={saveFailed ? 'alert' : 'status'} className={`text-[12px] ${saveFailed ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</span>}</div>
+        <div className="flex items-center gap-3"><button type="button" disabled={busy} onClick={save} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? 'Saving…' : 'Save changes'}</button>{msg && <span role={saveFailed ? 'alert' : 'status'} aria-live={saveFailed ? 'assertive' : 'polite'} className={`text-[12px] ${saveFailed ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</span>}</div>
       </div>
     </div>
   );
@@ -899,6 +940,7 @@ export function ClientPreferences() {
   const [history, setHistory] = useState<Array<{ purpose: string; granted: boolean; at: string }>>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useState<{ text: string; failed: boolean } | null>(null);
   async function load() { const [p, h] = await Promise.all([portalClient.preferences(), portalClient.consents()]); setPrefs(p); setHistory(h); }
   useEffect(() => {
     let a = true;
@@ -913,7 +955,18 @@ export function ClientPreferences() {
     })();
     return () => { a = false; };
   }, []);
-  async function toggle(key: keyof PortalPreferences) { if (!prefs) return; setBusy(key); try { await portalClient.savePreferences({ [key]: !prefs[key], expected: { [key]: prefs[key] } }); await load(); } finally { setBusy(null); } }
+  async function toggle(key: keyof PortalPreferences) {
+    if (!prefs) return;
+    const intended = !prefs[key];
+    setBusy(key); setSaveMessage(null);
+    try {
+      await portalClient.savePreferences({ [key]: intended, expected: { [key]: prefs[key] } });
+      await load();
+      setSaveMessage({ text: `${key === 'voice' && !intended ? 'Voice opt-out' : `${key} preference`} saved.`, failed: false });
+    } catch (error) {
+      setSaveMessage({ text: error instanceof Error ? error.message : 'The preference was not saved. Refresh and try again.', failed: true });
+    } finally { setBusy(null); }
+  }
   if (loadError) return <LoadError title="Preferences unavailable" message={loadError} />;
   if (!prefs) return <Skel n={2} />;
   const ROWS: Array<{ key: keyof PortalPreferences; label: string; desc: string }> = [
@@ -930,13 +983,15 @@ export function ClientPreferences() {
         {ROWS.map(r => (
           <div key={r.key} className="flex items-center justify-between gap-3 px-4 py-3">
             <div><p className="text-[13px] font-semibold text-t1">{r.label}</p><p className="text-[11px] text-t3">{r.desc}</p></div>
-            <button type="button" role="switch" aria-checked={prefs[r.key] ? 'true' : 'false'} aria-label={`${prefs[r.key] ? 'Disable' : 'Enable'} ${r.label}`} disabled={busy === r.key} onClick={() => toggle(r.key)}
+            <button type="button" role="switch" aria-checked={prefs[r.key] ? 'true' : 'false'} aria-label={`${prefs[r.key] ? 'Disable' : 'Enable'} ${r.label}`} aria-describedby={busy === r.key ? 'portal-preference-progress' : undefined} disabled={busy !== null} onClick={() => toggle(r.key)}
               className={`relative w-10 h-6 rounded-full shrink-0 transition-colors ${prefs[r.key] ? 'bg-[var(--indigo)]' : 'bg-[var(--b2)]'}`}>
               <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${prefs[r.key] ? 'left-[18px]' : 'left-0.5'}`} />
             </button>
           </div>
         ))}
       </div>
+      {busy && <p id="portal-preference-progress" role="status" aria-live="polite" className="mb-3 text-[12px] text-t3">Saving {busy} preference…</p>}
+      {saveMessage && <p role={saveMessage.failed ? 'alert' : 'status'} aria-live={saveMessage.failed ? 'assertive' : 'polite'} className={`mb-3 text-[12px] ${saveMessage.failed ? 'text-red-v' : 'text-emerald-v'}`}>{saveMessage.text}</p>}
       <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Consent history</p>
       {history.length === 0 ? <p className="text-[12px] text-t3">No consent changes recorded yet.</p> :
         <div className="space-y-1">{history.slice(0, 12).map((h, i) => (
