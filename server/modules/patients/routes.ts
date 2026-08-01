@@ -358,13 +358,36 @@ export const patientRoutes: FastifyPluginAsync = async app => {
         const futureAppointments = await tx.appointment.count({ where: { tenantId: request.auth.tenantId, patientId: id, deletedAt: null, startsAt: { gte: now }, status: { notIn: ['CANCELED', 'NO_SHOW', 'COMPLETED'] } } });
         const activeRequests = await tx.appointmentRequest.count({ where: { tenantId: request.auth.tenantId, patientId: id, status: { in: ['PENDING_REVIEW', 'MISSING_INFO'] }, OR: [{ requestedDateTime: null }, { requestedDateTime: { gte: now } }] } });
         if (futureAppointments > 0 || activeRequests > 0) throw app.httpErrors.conflict('Resolve future appointments and active appointment requests before archiving this patient.');
+        const endedEnrollments = await tx.patientDeviceEnrollment.updateMany({
+          where: { tenantId: request.auth.tenantId, patientId: id, status: { not: 'ended' } },
+          data: { status: 'ended', endedAt: now },
+        });
+        const currentRpmPeriodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+        const quarantinedReadiness = await tx.rPMBillingReadiness.updateMany({
+          // Preserve closed historical provider attestations as retained audit
+          // evidence; only current/future operational readiness is deactivated.
+          where: { tenantId: request.auth.tenantId, patientId: id, periodStart: { gte: currentRpmPeriodStart } },
+          data: {
+            providerSignoffUserId: null,
+            providerSignoffAt: null,
+            providerSignoffEvidenceVersion: null,
+            providerSignoffEvidenceHash: null,
+            status: 'MISSING_REQUIREMENTS',
+            missingRequirements: ['Patient archived'],
+          },
+        });
         await tx.patient.update({ where: { id }, data: { deletedAt: now } });
         await tx.patientPortalAccount.updateMany({ where: { tenantId: request.auth.tenantId, patientId: id }, data: { status: 'disabled' } });
         await tx.auditEvent.create({ data: {
           tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
           action: 'patient.deleted', resource: 'patient', resourceId: id,
           requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
-          metadata: { portalAccessDisabled: true },
+          metadata: {
+            portalAccessDisabled: true,
+            patientDeviceEnrollmentsEnded: endedEnrollments.count,
+            rpmReadinessRowsQuarantined: quarantinedReadiness.count,
+            archivedAt: now.toISOString(),
+          },
         } });
       });
     } catch (error) {

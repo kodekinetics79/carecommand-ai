@@ -101,6 +101,36 @@ export function readingDedupeKey(parts: {
   ])).digest('hex');
 }
 
+/**
+ * Pre-2026-08 reading identity. Retained only as a lookup alias so a keyless
+ * provider redelivery received after the identity migration can find and
+ * equivalence-check its original row instead of creating a second reading.
+ */
+export function legacyReadingDedupeKey(parts: {
+  providerKey?: string | null;
+  externalId?: string | null;
+  patientId?: string | null;
+  patientExternalRef?: string | null;
+  readingType: string;
+  capturedAt: Date;
+  value: string;
+  numericValue?: number | null;
+  valueSecondary?: number | null;
+}): string {
+  const identity = parts.externalId
+    ? ['ext', parts.providerKey ?? '', parts.externalId]
+    : [
+        parts.providerKey ?? '',
+        parts.patientId ?? parts.patientExternalRef ?? '',
+        parts.readingType,
+        parts.capturedAt.toISOString(),
+        parts.value,
+        parts.numericValue ?? '',
+        parts.valueSecondary ?? '',
+      ];
+  return createHash('sha256').update(identity.join('|')).digest('hex');
+}
+
 /** Stable identity claim used to detect reuse of a provider/client event ID. */
 export function readingIngestIdentityKey(parts: {
   providerKey: string;

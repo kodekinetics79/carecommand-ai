@@ -63,16 +63,50 @@ export async function countProviderReviewedRpmEvidencePatients(
   patientIds?: string[] | null,
 ): Promise<number> {
   if (patientIds && patientIds.length === 0) return 0;
+  const uniquePatientIds = await activeRpmEnrollmentPatientIds(tenantId, { patientIds });
+  const readiness = await Promise.all(uniquePatientIds.map(async patientId => {
+    try {
+      return await computeAndStoreRpmReadiness(tenantId, patientId, referenceTime);
+    } catch (error) {
+      if (isRpmAggregateQuarantineError(error)) return null;
+      throw error;
+    }
+  }));
+  return readiness.filter(item => item?.result.status === 'READY').length;
+}
+
+/** Active RPM enrollments whose patient still exists in the same branch. */
+export async function activeRpmEnrollmentPatientIds(
+  tenantId: string,
+  input: { patientIds?: string[] | null; branchId?: string | null } = {},
+): Promise<string[]> {
   const enrollments = await db.patientDeviceEnrollment.findMany({
     where: {
       tenantId,
       status: 'active',
       programType: 'rpm',
-      ...(patientIds ? { patientId: { in: patientIds } } : {}),
+      ...(input.patientIds ? { patientId: { in: input.patientIds } } : {}),
+      ...(input.branchId ? { branchId: input.branchId } : {}),
     },
-    select: { patientId: true },
+    select: { patientId: true, branchId: true },
   });
-  const uniquePatientIds = [...new Set(enrollments.map(enrollment => enrollment.patientId))];
-  const readiness = await Promise.all(uniquePatientIds.map(patientId => computeAndStoreRpmReadiness(tenantId, patientId, referenceTime)));
-  return readiness.filter(item => item.result.status === 'READY').length;
+  const candidateIds = [...new Set(enrollments.map(enrollment => enrollment.patientId))];
+  if (!candidateIds.length) return [];
+  const patients = await db.patient.findMany({
+    where: { tenantId, id: { in: candidateIds }, deletedAt: null },
+    select: { id: true, branchId: true },
+  });
+  const activeBranchByPatient = new Map(patients.map(patient => [patient.id, patient.branchId]));
+  return [...new Set(enrollments
+    .filter(enrollment => enrollment.branchId !== null && activeBranchByPatient.get(enrollment.patientId) === enrollment.branchId)
+    .map(enrollment => enrollment.patientId))]
+    .sort();
+}
+
+export function isRpmAggregateQuarantineError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; statusCode?: unknown; cause?: unknown };
+  return candidate.code === 'patient_lifecycle_changed'
+    || candidate.code === 'patient_mutation_busy'
+    || isRpmAggregateQuarantineError(candidate.cause);
 }

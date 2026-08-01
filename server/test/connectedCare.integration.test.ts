@@ -19,6 +19,7 @@ const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
 const { encryptSecret } = await import('../lib/security');
+const { legacyReadingDedupeKey } = await import('../lib/connectedCare/deviceAdapters');
 const { detectOfflineDevices } = await import('../lib/connectedCare/safetyDetection');
 const { buildRpmEvidenceSnapshot, lockRpmEvidence, rpmPeriodBounds } = await import('../lib/connectedCare/rpmEvidence');
 const { RPM_CONSENT_TEMPLATE } = await import('../lib/connectedCare/rpmConsent');
@@ -378,6 +379,86 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(1);
   });
 
+  it('replays a pre-migration keyless webhook row through its legacy identity alias after upgrade', async () => {
+    const t = await makeTenant('enterprise');
+    const secret = `whsec-${randomUUID()}`;
+    const externalRef = `legacy-keyless-${randomUUID()}`;
+    await configureDeviceProviderSecret(t.id, 'withings', secret);
+    await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(tok(t.id, t.adminUserId)), payload: { patientId: t.patientId, providerKey: 'withings', externalRef } });
+
+    const capturedAt = new Date('2026-07-18T10:30:00.000Z');
+    const legacyKey = legacyReadingDedupeKey({
+      providerKey: 'withings', patientId: t.patientId, readingType: 'glucose',
+      capturedAt, value: '330', numericValue: 330, valueSecondary: null,
+    });
+    // This is the row shape produced by applying the identity migration to a
+    // keyless reading written by the previous algorithm.
+    const legacy = await db.deviceReading.create({
+      data: {
+        tenantId: t.id, patientId: t.patientId, branchId: t.branchId,
+        readingType: 'glucose', value: '330', numericValue: 330,
+        unit: 'mg/dL', capturedAt, source: 'webhook', validationStatus: 'valid',
+        dedupeKey: legacyKey, ingestIdentityKey: legacyKey, payloadFingerprint: null,
+      },
+    });
+    await db.readingAlert.create({ data: { tenantId: t.id, patientId: t.patientId, branchId: t.branchId, readingId: legacy.id, severity: 'critical', alertType: 'abnormal_reading', status: 'open', generatedReason: 'legacy fixture' } });
+
+    const payload = { readings: [{ patientExternalRef: externalRef, readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL', capturedAt: capturedAt.toISOString() }] };
+    const signed = signWebhook(secret, payload);
+    const response = await app.inject({ method: 'POST', url: `/v1/connected-care/${t.id}/providers/withings/webhook`, headers: { 'content-type': 'application/json', 'x-cc-signature': signed.sig }, payload: signed.raw });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ ingested: 0, duplicates: 1, alertsCreated: 0, invalid: 0 });
+    expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(1);
+    expect(await db.readingAlert.count({ where: { tenantId: t.id } })).toBe(1);
+  });
+
+  it('rolls back a whole multi-reading batch on a later identity collision and records a PHI-safe terminal receipt', async () => {
+    const t = await makeTenant('enterprise');
+    const secret = `whsec-${randomUUID()}`;
+    const externalRef = `atomic-batch-${randomUUID()}`;
+    const collisionId = randomUUID();
+    const newId = randomUUID();
+    const url = `/v1/connected-care/${t.id}/providers/withings/webhook`;
+    await configureDeviceProviderSecret(t.id, 'withings', secret);
+    await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(tok(t.id, t.adminUserId)), payload: { patientId: t.patientId, providerKey: 'withings', externalRef } });
+
+    const original = { readings: [{ externalId: collisionId, patientExternalRef: externalRef, readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL', capturedAt: '2026-07-12T10:00:00.000Z' }] };
+    const originalSigned = signWebhook(secret, original);
+    expect((await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': originalSigned.sig }, payload: originalSigned.raw })).statusCode).toBe(200);
+
+    const collisionBatch = { readings: [
+      { externalId: newId, patientExternalRef: externalRef, readingType: 'glucose', value: '340', numericValue: 340, unit: 'mg/dL', capturedAt: '2026-07-13T10:00:00.000Z' },
+      { externalId: collisionId, patientExternalRef: externalRef, readingType: 'glucose', value: '331', numericValue: 331, unit: 'mg/dL', capturedAt: '2026-07-12T10:00:00.000Z' },
+    ] };
+    const collisionSigned = signWebhook(secret, collisionBatch);
+    const failed = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': collisionSigned.sig }, payload: collisionSigned.raw });
+    expect(failed.statusCode).toBe(409);
+    expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(1);
+    expect(await db.readingAlert.count({ where: { tenantId: t.id } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'connected_care.reading.ingested' } })).toBe(1);
+    const failureReceipt = await db.deviceProviderSyncLog.findFirstOrThrow({ where: { tenantId: t.id, status: 'error' }, orderBy: { createdAt: 'desc' } });
+    expect(failureReceipt).toMatchObject({ httpStatus: 409, readingsIngested: 0, alertsCreated: 0, signatureValid: true });
+    expect(failureReceipt.payload).toMatchObject({ receivedCount: 2, invalidCount: 0, errorCode: 'reading_identity_or_authority_conflict', reconciliationRequired: true });
+    expect(JSON.stringify(failureReceipt.payload)).not.toContain(externalRef);
+    expect(JSON.stringify(failureReceipt.payload)).not.toContain('331');
+
+    const correctedBatch = { readings: [collisionBatch.readings[0], original.readings[0]] };
+    const correctedSigned = signWebhook(secret, correctedBatch);
+    const corrected = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': correctedSigned.sig }, payload: correctedSigned.raw });
+    expect(corrected.statusCode).toBe(200);
+    expect(corrected.json()).toMatchObject({ ingested: 1, duplicates: 1, alertsCreated: 1, invalid: 0 });
+    expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(2);
+    expect(await db.readingAlert.count({ where: { tenantId: t.id } })).toBe(2);
+
+    const replay = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': correctedSigned.sig }, payload: correctedSigned.raw });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ ingested: 0, duplicates: 2, alertsCreated: 0, invalid: 0 });
+    expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(2);
+    expect(await db.readingAlert.count({ where: { tenantId: t.id } })).toBe(2);
+    const processed = await db.deviceProviderSyncLog.findFirstOrThrow({ where: { tenantId: t.id, status: 'processed' }, orderBy: { createdAt: 'desc' } });
+    expect(processed).toMatchObject({ readingsIngested: 0, alertsCreated: 0, httpStatus: 200 });
+  });
+
   it('excludes staff manual/import readings from device-day evidence and deduplicates retries', async () => {
     const t = await makeTenant('enterprise');
     const admin = auth(tok(t.id, t.adminUserId));
@@ -712,6 +793,73 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(await db.patientDeviceEnrollment.count({ where: { tenantId: t.id, patientId: t.patientId } })).toBe(0);
   });
 
+  it('atomically ends RPM state on patient archive and quarantines dirty archived enrollments from aggregates', async () => {
+    const t = await makeTenant('enterprise');
+    const admin = auth(tok(t.id, t.adminUserId));
+    const enrollment = await db.patientDeviceEnrollment.create({ data: { tenantId: t.id, patientId: t.patientId, branchId: t.branchId, providerKey: 'withings', programType: 'rpm', status: 'active' } });
+    const period = rpmPeriodBounds(new Date());
+    await db.rPMBillingReadiness.create({ data: {
+      tenantId: t.id, patientId: t.patientId, periodStart: period.start, periodEnd: period.end,
+      status: 'READY', providerSignoffUserId: t.providerUserId, providerSignoffAt: new Date(),
+      providerSignoffEvidenceVersion: 'rpm-evidence-completeness-v3', providerSignoffEvidenceHash: 'a'.repeat(64),
+    } });
+    const historicalPeriod = rpmPeriodBounds(new Date('2026-06-15T12:00:00.000Z'));
+    const historical = await db.rPMBillingReadiness.create({ data: {
+      tenantId: t.id, patientId: t.patientId, periodStart: historicalPeriod.start, periodEnd: historicalPeriod.end,
+      status: 'READY', providerSignoffUserId: t.providerUserId, providerSignoffAt: historicalPeriod.asOf,
+      providerSignoffEvidenceVersion: 'rpm-evidence-completeness-v3', providerSignoffEvidenceHash: 'b'.repeat(64),
+    } });
+
+    const archived = await app.inject({ method: 'DELETE', url: `/v1/patients/${t.patientId}`, headers: admin });
+    expect(archived.statusCode).toBe(200);
+    expect(await db.patientDeviceEnrollment.findUniqueOrThrow({ where: { id: enrollment.id } })).toMatchObject({ status: 'ended' });
+    const quarantined = await db.rPMBillingReadiness.findFirstOrThrow({ where: { tenantId: t.id, patientId: t.patientId, periodStart: period.start } });
+    expect(quarantined).toMatchObject({ status: 'MISSING_REQUIREMENTS', providerSignoffAt: null, providerSignoffEvidenceHash: null, missingRequirements: ['Patient archived'] });
+    expect(await db.rPMBillingReadiness.findUniqueOrThrow({ where: { id: historical.id } })).toMatchObject({ status: 'READY', providerSignoffAt: historicalPeriod.asOf, providerSignoffEvidenceHash: 'b'.repeat(64) });
+    const archiveAudit = await db.auditEvent.findFirstOrThrow({ where: { tenantId: t.id, action: 'patient.deleted', resourceId: t.patientId } });
+    expect(archiveAudit.metadata).toMatchObject({ patientDeviceEnrollmentsEnded: 1, rpmReadinessRowsQuarantined: 1, portalAccessDisabled: true });
+    expect((await app.inject({ method: 'GET', url: '/v1/connected-care/enrollments', headers: admin })).json()).toEqual([]);
+    expect((await app.inject({ method: 'GET', url: '/v1/connected-care/rpm-readiness', headers: admin })).json()).toEqual([]);
+    await expect(countProviderReviewedRpmEvidencePatients(t.id, new Date())).resolves.toBe(0);
+
+    // Re-introduce a pre-fix dirty row to prove aggregate isolation does not
+    // depend solely on the new archive cleanup having run.
+    await db.patientDeviceEnrollment.update({ where: { id: enrollment.id }, data: { status: 'active', endedAt: null } });
+    expect((await app.inject({ method: 'GET', url: '/v1/connected-care/enrollments', headers: admin })).json()).toEqual([]);
+    expect((await app.inject({ method: 'GET', url: '/v1/connected-care/rpm-readiness', headers: admin })).json()).toEqual([]);
+    await expect(countProviderReviewedRpmEvidencePatients(t.id, new Date())).resolves.toBe(0);
+  });
+
+  it('keeps readiness and count aggregates available while an archived-patient race leaves a dirty active enrollment', async () => {
+    const t = await makeTenant('enterprise');
+    const admin = auth(tok(t.id, t.adminUserId));
+    await db.patientDeviceEnrollment.create({ data: { tenantId: t.id, patientId: t.patientId, branchId: t.branchId, providerKey: 'withings', programType: 'rpm', status: 'active' } });
+
+    let releaseArchive!: () => void;
+    let archiveLocked!: () => void;
+    const release = new Promise<void>(resolve => { releaseArchive = resolve; });
+    const locked = new Promise<void>(resolve => { archiveLocked = resolve; });
+    const archive = inTenant(t, () => db.$transaction(async tx => {
+      const patient = await lockActivePatient(tx, { tenantId: t.id, patientId: t.patientId, branchId: t.branchId });
+      if (!patient) throw new Error('aggregate archive race fixture is inactive');
+      archiveLocked();
+      await release;
+      await tx.patient.update({ where: { id: t.patientId }, data: { deletedAt: new Date() } });
+    }));
+    await locked;
+    const readiness = app.inject({ method: 'GET', url: '/v1/connected-care/rpm-readiness', headers: admin });
+    const count = countProviderReviewedRpmEvidencePatients(t.id, new Date());
+    await new Promise(resolve => setTimeout(resolve, 40));
+    releaseArchive();
+    await archive;
+
+    const readinessResponse = await readiness;
+    expect(readinessResponse.statusCode).toBe(200);
+    expect(readinessResponse.json()).toEqual([]);
+    await expect(count).resolves.toBe(0);
+    expect(await db.patientDeviceEnrollment.count({ where: { tenantId: t.id, patientId: t.patientId, status: 'active' } })).toBe(1);
+  });
+
   it('validates enrolled devices and prevents ambiguous provider patient references', async () => {
     const t = await makeTenant('enterprise');
     const admin = auth(tok(t.id, t.adminUserId));
@@ -922,13 +1070,18 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     await configureDeviceProviderSecret(t.id, 'withings', secret);
     await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(tok(t.id, t.adminUserId)), payload: { patientId: t.patientId, providerKey: 'withings' } });
     const payload = { readings: [
+      { patientId: t.patientId, readingType: 'glucose', value: '120', numericValue: 120, unit: 'mg/dL' },
       { patientId: t.patientId, readingType: 'glucose', value: '5000', numericValue: 5000, unit: 'mg/dL' },
       { patientId: foreign.patientId, readingType: 'glucose', value: '120', numericValue: 120, unit: 'mg/dL' },
     ] };
     const { raw, sig } = signWebhook(secret, payload);
     const response = await app.inject({ method: 'POST', url: `/v1/connected-care/${t.id}/providers/withings/webhook`, headers: { 'content-type': 'application/json', 'x-cc-signature': sig }, payload: raw });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ received: 2, ingested: 0, invalid: 2 });
+    expect(response.json()).toMatchObject({ received: 3, ingested: 0, invalid: 2, rejected: true });
     expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(0);
+    const rejected = await db.deviceProviderSyncLog.findFirstOrThrow({ where: { tenantId: t.id, status: 'rejected' }, orderBy: { createdAt: 'desc' } });
+    expect(rejected).toMatchObject({ httpStatus: 200, readingsIngested: 0, alertsCreated: 0, signatureValid: true });
+    expect(rejected.payload).toMatchObject({ receivedCount: 3, invalidCount: 2, errorCode: 'reading_validation_failed', reconciliationRequired: false });
+    expect(JSON.stringify(rejected.payload)).not.toContain(foreign.patientId);
   });
 });
