@@ -23,11 +23,18 @@ export const telehealthRoutes: FastifyPluginAsync = async app => {
     const branches = await db.branch.findMany({
       where: {
         tenantId: request.auth.tenantId,
+        active: true,
         ...(requestedBranchId ? { id: requestedBranchId } : {}),
       },
       select: { id: true, timezone: true },
     });
-    if (branches.length === 0) return { data: [], nextCursor: undefined, meta: { totalCount: 0 } };
+    const capabilities = {
+      videoSession: false,
+      waitingRoom: false,
+      sessionNotes: false,
+      reason: 'No video-session provider is configured in this application.',
+    } as const;
+    if (branches.length === 0) return { data: [], nextCursor: undefined, meta: { totalCount: 0, capabilities } };
 
     const now = new Date();
     const branchDays = branches.map(branch => {
@@ -91,14 +98,9 @@ export const telehealthRoutes: FastifyPluginAsync = async app => {
         noShowRisk: row.noShowRisk,
         intakeStatus,
         intakeComplete: intakeStatus === 'approved',
-        capabilities: {
-          videoSession: false,
-          waitingRoom: false,
-          sessionNotes: false,
-          reason: 'No video-session provider is configured in this application.',
-        },
+        capabilities,
       };
     });
-    return { data, nextCursor: page.nextCursor, meta: { totalCount } };
+    return { data, nextCursor: page.nextCursor, meta: { totalCount, capabilities } };
   });
 };

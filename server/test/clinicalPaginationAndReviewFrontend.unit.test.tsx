@@ -21,6 +21,46 @@ afterEach(() => {
 });
 
 describe('clinical cursor and review controls', () => {
+  it('announces loading without rendering false empty or zero states', () => {
+    useApiResource.mockReturnValue({
+      data: [], source: 'offline', loading: true, error: null, metadata: null,
+      hasMore: false, loadingMore: false, loadMore, reload,
+    });
+    const labs = render(<Labs />);
+    expect(screen.getByRole('status').textContent).toContain('Loading document and partner-report records');
+    expect(screen.queryByText('No live partner reports returned for this clinic.')).toBeNull();
+    labs.unmount();
+
+    const telehealth = render(<MemoryRouter><Telehealth /></MemoryRouter>);
+    expect(screen.getByRole('status').textContent).toContain('Loading virtual appointment records');
+    expect(screen.queryByText(/No virtual appointments are scheduled/)).toBeNull();
+    telehealth.unmount();
+
+    render(<DoctorWorkspace />);
+    expect(screen.getByRole('status').textContent).toContain('Loading provider appointment records');
+    expect(screen.queryByText('No live provider profiles returned.')).toBeNull();
+  });
+
+  it('exposes live API failures as accessible alerts on every clinical view', () => {
+    useApiResource.mockReturnValue({
+      data: [], source: 'offline', loading: false, error: 'Unable to load live data', metadata: null,
+      hasMore: false, loadingMore: false, loadMore, reload,
+    });
+    const labs = render(<Labs />);
+    expect(screen.getByRole('alert').textContent).toContain('Partner report data could not be loaded');
+    expect(screen.queryByText('No live partner reports returned for this clinic.')).toBeNull();
+    labs.unmount();
+
+    const telehealth = render(<MemoryRouter><Telehealth /></MemoryRouter>);
+    expect(screen.getByRole('alert').textContent).toContain('Virtual appointment records could not be loaded');
+    expect(screen.queryByText(/No virtual appointments are scheduled/)).toBeNull();
+    telehealth.unmount();
+
+    render(<DoctorWorkspace />);
+    expect(screen.getByRole('alert').textContent).toContain('Provider data could not be loaded');
+    expect(screen.queryByText('No live provider profiles returned.')).toBeNull();
+  });
+
   it('offers accessible cursor continuation on every bounded clinical view', () => {
     useApiResource.mockReturnValue({
       data: [], source: 'live', error: null, metadata: { nextCursor: 'next', meta: { totalCount: 125 }, totals: { all: 125 } },

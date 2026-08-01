@@ -94,11 +94,12 @@ Run tests in this order:
 7. Campaigner
 8. AI receptionist
 9. Staff workflow
-10. Labs
-11. Doctor workspace
-12. Inventory
-13. Advisory room
-14. Clinic radar
+10. Documents and partner reports
+11. Provider appointment summary
+12. Virtual appointment schedule
+13. Inventory
+14. Advisory room
+15. Clinic radar
 
 For each module:
 
@@ -190,8 +191,9 @@ Use this table during the live session. The tester should perform the action wit
 | Campaigner | Launch or edit a campaign for an inactive cohort. | Campaign state saves and the UI reflects the change on reload. |
 | AI Receptionist | Open the inbox, answer a message, and create a follow-up action. | The reply or task is stored and linked to the correct clinic. |
 | Staff Workflow | Open the staff queue and complete one task. | Task status updates and the board refreshes correctly. |
-| Labs | Open a lab record and mark one action complete if available. | The record updates and the change persists after refresh. |
-| Doctor Workspace | Load the provider view and inspect the assigned clinic data. | The page shows the correct clinic context and live provider records. |
+| Documents & Reports | Open a partner-report record. If the source document was actually reviewed and your role permits it, complete the explicit review attestation. | The attestation is audited, persists after refresh, and the page never presents report metadata as a lab result or diagnosis. |
+| Provider Appointment Summary | Load the provider view and inspect assigned-clinic appointment data. | Appointment-derived counts load; unavailable productivity, rating, and clinical-quality fields remain explicitly unavailable. |
+| Virtual Appointment Schedule | Inspect today's virtual appointment records and intake status. | Active-branch appointments load in clinic-local time and the page states that hosted video, waiting room, and session notes are unavailable. |
 | Inventory | Review low-stock items and restock one item. | Stock level updates and remains tied to the correct branch. |
 | Advisory Room | Ask a real operational question from the clinic owner. | The response uses live data and links to a real action path. |
 | Clinic Radar | Open the radar board and inspect signals and competitors. | Live clinic signals load, competitor data loads, and filters work. |

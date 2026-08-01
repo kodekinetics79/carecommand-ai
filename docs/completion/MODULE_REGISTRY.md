@@ -52,7 +52,7 @@ Wave ordering constrains shared contracts, not all work: discovery and isolated 
 | M05 | Workforce, Providers, Staff, Roles and Permissions — team master, access and productivity | Workforce Pod: workforce lead, IAM engineer, backend, frontend, QA, UX | Medical-practice workforce and RBAC consultant | Independent least-privilege/workflow reviewer | 1 | IN DISCOVERY |
 | M06 | Patient Master, Consent and Intake — patient identity, intake packets, documents and subject access | Patient Data Pod: patient-identity lead, backend, frontend, privacy, QA | HIM/patient-registration/consent consultant | Independent patient-identity and privacy reviewer | 1 | IN DISCOVERY; intake authorization/acknowledgement controls accepted |
 | M07 | Scheduling and Appointments — policies, availability, booking, changes and deposits contract | Scheduling Pod: scheduling lead, backend, frontend, concurrency, QA | Medical front-desk and scheduling-operations consultant | Independent scheduling/concurrency reviewer | 2 | IN DISCOVERY; collision and canonical booking controls accepted |
-| M08 | Clinical Workspace, Labs and Telehealth — provider workspace and explicitly limited clinical surfaces | Clinical Pod: clinical informatics lead, physician/nurse SME, backend, frontend, QA, safety | Practicing physician and clinical-informatics consultant | Independent clinical-safety reviewer | 2 | IN DISCOVERY |
+| M08 | Clinical Documents and Virtual Appointments — provider appointment summary and explicitly limited operational surfaces | Clinical Pod: clinical informatics lead, physician/nurse SME, backend, frontend, QA, safety | Practicing physician and clinical-informatics consultant | Independent clinical-safety reviewer | 2 | IN CONSULTANT REVIEW; repository candidate evidence complete, independent gate pending |
 | M09 | AI Receptionist and Telephony — inbound/outbound voice, consent, identity, tools and handoff | Receptionist Pod: telephony lead, receptionist SME, backend, frontend, QA, safety | Medical receptionist/call-center/Retell consultant | Independent telephony privacy and clinical-safety reviewer | 2 | IN DISCOVERY; protected autonomous core accepted, live provider activation external |
 | M10 | Patient Portal — separate identity, self-service scheduling, intake, insurance and payments | Portal Pod: patient-experience lead, backend, frontend, accessibility, privacy, QA | Patient-experience and digital-accessibility consultant | Independent portal privacy/accessibility reviewer | 2 | IN DISCOVERY |
 | M11 | CRM, Campaigns, Messaging and Patient Acquisition — pipeline, consent, outreach and delivery | Growth Pod: CRM lead, comms engineer, backend, frontend, QA, privacy | Healthcare CRM/outreach/comms compliance consultant | Independent consent/delivery reviewer | 2 | IN DISCOVERY; live communications external |
@@ -83,7 +83,7 @@ Aliases and child routes inherit the owner shown. The wildcard redirect and auth
 | M05 | `/staff`, `/doctor-workspace`, `/control-plane`, `/admin` |
 | M06 | `/patients`, `/patients/:id`, `/patient-intake`, `/intake/:token` |
 | M07 | `/scheduling` |
-| M08 | `/labs`, `/telehealth` |
+| M08 | `/doctor-workspace`, `/labs`, `/telehealth` |
 | M09 | `/ai-receptionist`, `/receptionist-studio` |
 | M10 | `/client/login`, `/client`, `/client/appointments`, `/client/requests`, `/client/intake`, `/client/insurance`, `/client/payments`, `/client/profile`, `/client/preferences` |
 | M11 | `/crm`, `/campaigner`, `/reactivation` |
@@ -114,7 +114,7 @@ The sidebar exposes 32 unique staff destinations. Additional protected aliases, 
 | M05 | `/v1/providers/**`; `/v1/staff/**`; `/v1/admin/**`; `/v1/control-plane/**` | None |
 | M06 | `/v1/patients/**`; staff/public `/v1/intake/**` | Intake delivery is synchronous/provider-seam based |
 | M07 | `/v1/appointments/**`; `/v1/scheduling/**`; `/v1/services/**` | None |
-| M08 | `/v1/telehealth/sessions`; no Labs API exists | None |
+| M08 | `/v1/providers/overview`; `/v1/partner-reports/**`; `/v1/telehealth/sessions` | None |
 | M09 | authenticated and public-webhook `/v1/receptionist/**` | Retell event/function webhooks and request-driven outbound calls |
 | M10 | `/v1/portal/auth/**`; `/v1/portal/**`; `/v1/portal-admin/**` | Portal token delivery seam; no queue |
 | M11 | authenticated/public-webhook `/v1/crm/**` | `campaign-scheduler`; `dispatch-scheduled` every five minutes; tenant-envelope jobs; delivery webhook |
@@ -147,7 +147,7 @@ Every `model` in `prisma/schema.prisma` appears exactly once here.
 | M05 | `RoleDefinition`, `UserClinicAccess`, `ProviderProfile`, `StaffProfile`, `StaffTask` |
 | M06 | `Patient`, `ConsentEvent`, `PatientIntakePacket`, `PatientIntakeSection`, `PatientIntakeDocument`, `PatientConsentRecord` |
 | M07 | `Appointment`, `ProviderAvailability`, `SchedulingPolicy`, `ProviderTimeOff`, `AppointmentRequest` |
-| M08 | None; the current limited clinical/telehealth surfaces read shared patient/appointment/provider contracts and have no dedicated encounter/order/lab models |
+| M08 | `PartnerReport`; the provider and virtual-appointment views read shared provider/appointment/intake contracts; no encounter, note, diagnosis, medication, order, referral, lab-result, or telehealth-session models exist |
 | M09 | `ReceptionistClinic`, `ReceptionistLocation`, `ReceptionistAgent`, `ReceptionistCampaign`, `ReceptionistIntakeField`, `ReceptionistAppointmentRequest`, `ReceptionistCallLog`, `ReceptionistRecordingConsentEvent`, `ReceptionistArtifactLifecycleEvent`, `ReceptionistCallLegalHold`, `ReceptionistOptOut`, `ReceptionistOutboundCampaign`, `ReceptionistCallTarget` |
 | M10 | `PatientPortalAccount`, `PatientPortalToken`, `PortalAccessRequest` |
 | M11 | `Lead`, `Campaign`, `AutomationRule`, `CommunicationConsent`, `CampaignSuppression`, `CampaignDelivery`, `NotificationTemplate`, `NotificationEvent`, `Conversation` |
@@ -201,7 +201,7 @@ Data classes used in feature inventories:
 
 ## Architecture risks discovered by inventory
 
-1. M08 has user-facing Labs and Telehealth routes but no dedicated encounter, lab-result, medication, diagnosis, order, referral, or telehealth-session persistence. These must remain truthfully limited until feature contracts are implemented or explicitly scoped out; route presence is not clinical completion.
+1. M08 has truthful operational provider-summary, partner-report, and virtual-appointment surfaces but no dedicated encounter, lab-result, medication, diagnosis, order, referral, or telehealth-session persistence. Hosted video is explicitly unavailable and EHR/laboratory-result workflows are scope-retired for the current product; route presence is not clinical capability.
 2. M16/M17/M18 use endpoint groups in the large shared `operations/routes.ts`; contract changes require central serialization to avoid domain ownership drift.
 3. M05/M15/M22 share exports in `settings/routes.ts`; endpoint-level ownership is defined above, but file edits need a single integrator.
 4. Several production-dependent features have truthful adapters but lack live/sandbox evidence: telephony, payer, payments, communications, devices, managed alerts, backup/restore and deployed accessibility/performance.

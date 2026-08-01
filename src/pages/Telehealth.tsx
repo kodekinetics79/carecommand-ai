@@ -1,4 +1,4 @@
-import { Video, CheckCircle2, Clock, CalendarDays, Users } from 'lucide-react';
+import { Video, CheckCircle2, Clock, CalendarDays, Users, LoaderCircle } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
 import BentoCard from '../components/ui/BentoCard';
@@ -19,12 +19,13 @@ const statusConfig: Record<ApiTelehealthSession['status'], { label: string; dot:
 
 export default function Telehealth() {
   const navigate = useNavigate();
-  const { data: sessions, error: loadError, metadata, hasMore, loadingMore, loadMore } = useApiResource<ApiTelehealthSession, TelehealthSession>(
+  const { data: sessions, source, loading, error: loadError, metadata, hasMore, loadingMore, loadMore } = useApiResource<ApiTelehealthSession, TelehealthSession>(
     '/v1/telehealth/sessions?limit=100',
     [],
     mapTelehealthSession,
   );
   const totalCount = ((metadata?.meta as { totalCount?: number } | undefined)?.totalCount) ?? sessions.length;
+  const canRenderData = !loading && (!loadError || source === 'live');
 
   const intakeComplete = sessions.filter(s => s.intakeComplete).length;
   const confirmedCount = sessions.filter(s => s.status === 'CONFIRMED').length;
@@ -37,7 +38,7 @@ export default function Telehealth() {
       <PageHeader
         title="Virtual Visit Booking"
         subtitle="Today's clinic-local virtual appointment schedule and linked intake status. Video sessions are not hosted by this application."
-        badge={loadError ? 'Live Data Error' : `Showing ${sessions.length} of ${totalCount} today`}
+        badge={loadError ? 'Live Data Error' : loading ? 'Loading live records' : `Showing ${sessions.length} of ${totalCount} today`}
         badgeColor="blue"
         actions={
           <button type="button" onClick={() => navigate('/scheduling')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--indigo-mid)] transition">
@@ -46,26 +47,32 @@ export default function Telehealth() {
         }
       />
 
-      <div className={`grid gap-3 grid-cols-2 ${hasFinancialValues ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
+      {loadError && (
+        <div role="alert" className="rounded-2xl border border-[rgba(220,38,38,0.18)] bg-red-soft px-4 py-3 text-xs font-semibold text-red-v">
+          Virtual appointment records could not be loaded from the live API: {loadError}
+        </div>
+      )}
+
+      {loading && !loadError && (
+        <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-2xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-sm text-t2">
+          <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading virtual appointment records…
+        </div>
+      )}
+
+      {canRenderData && <div className={`grid gap-3 grid-cols-2 ${hasFinancialValues ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
         <StatCard title="Virtual Appointments" value={totalCount} subtitle="All matching clinic-day records" icon={<Video className="w-4 h-4" />} accent="blue" />
         <StatCard title="Confirmed" value={confirmedCount} subtitle="Loaded page only" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
         <StatCard title="Approved Intake" value={`${intakePercent}%`} subtitle="Loaded page · dedicated packets" icon={<Users className="w-4 h-4" />} accent="violet" />
         {hasFinancialValues && <StatCard title="Scheduled Value" value={formatCurrency(totalValue)} subtitle="Loaded page · not collected revenue" icon={<CalendarDays className="w-4 h-4" />} accent="amber" />}
-      </div>
+      </div>}
 
-      {loadError && (
-        <div className="rounded-2xl border border-[rgba(220,38,38,0.18)] bg-red-soft px-4 py-3 text-xs font-semibold text-red-v">
-          Telehealth sessions could not be loaded from the live API: {loadError}
-        </div>
-      )}
-
-      <div className="grid gap-4 xl:grid-cols-[1fr_360px]">
+      {canRenderData && <div className="grid gap-4 xl:grid-cols-[1fr_360px]">
         {/* Session queue */}
           <BentoCard title="Virtual Appointment Queue" subtitle={`Showing ${sessions.length} of ${totalCount} · today in each branch's clinic timezone`}>
             <div className="space-y-3">
             {sessions.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[var(--b1)] bg-[var(--s2)] px-4 py-6 text-center text-sm text-t3">
-                No live telehealth sessions are loaded for this clinic.
+                No virtual appointments are scheduled for today in the selected clinic scope.
               </div>
             ) : sessions.map((session) => {
               const sc = statusConfig[session.status];
@@ -137,7 +144,7 @@ export default function Telehealth() {
           </BentoCard>
 
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

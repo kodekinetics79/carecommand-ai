@@ -1,4 +1,4 @@
-import { Star, Users, CalendarDays, Printer, Award } from 'lucide-react';
+import { Star, Users, CalendarDays, Printer, Award, LoaderCircle } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
 import BentoCard from '../components/ui/BentoCard';
@@ -8,8 +8,9 @@ import { mapProviderProfile, type ApiProviderProfile } from '../lib/apiAdapters'
 import { formatCurrency } from '../utils/formatters';
 
 export default function DoctorWorkspace() {
-  const { data: providerRecords, source, error, metadata, hasMore, loadingMore, loadMore } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
+  const { data: providerRecords, source, loading, error, metadata, hasMore, loadingMore, loadMore } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
   const loadError = error;
+  const canRenderData = !loading && (!loadError || source === 'live');
   const values = providerRecords.map(provider => provider.scheduledValueThisMonth).filter((value): value is number => value !== null);
   const totalScheduledValue = values.reduce((sum, value) => sum + value, 0);
   const providersWithScheduledValue = providerRecords.filter((provider): provider is typeof provider & { scheduledValueThisMonth: number } => provider.scheduledValueThisMonth !== null);
@@ -19,7 +20,7 @@ export default function DoctorWorkspace() {
   return (
     <div className="space-y-6 pb-8">
       <PageHeader
-        title="Provider Productivity"
+        title="Provider Appointment Summary"
         subtitle="Appointment-record summary by provider. Capacity, rating, repeat-visit, and follow-up metrics remain unavailable until governed sources are connected."
         badge={loadError ? 'Live Data Error' : `${source === 'live' ? 'Live DB' : 'Loading'} · showing ${providerRecords.length} of ${totalProviders}`}
         badgeColor={loadError ? 'red' : 'emerald'}
@@ -31,20 +32,26 @@ export default function DoctorWorkspace() {
       />
 
       {loadError && (
-        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+        <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           Provider data could not be loaded from the live API: {loadError}
         </div>
       )}
 
-      <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
+      {loading && !loadError && (
+        <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-2xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-sm text-t2">
+          <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading provider appointment records…
+        </div>
+      )}
+
+      {canRenderData && <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <StatCard title="Total Providers" value={totalProviders} subtitle="All matching provider profiles" icon={<Users className="w-4 h-4" />} accent="blue" />
         <StatCard title="Appointments Today" value={providerRecords.reduce((sum, provider) => sum + provider.appointmentsToday, 0)} subtitle="Loaded providers · non-canceled" icon={<CalendarDays className="w-4 h-4" />} accent="emerald" />
         <StatCard title="Scheduled Value" value={values.length ? formatCurrency(totalScheduledValue) : 'Unavailable'} subtitle="Loaded providers · not revenue" icon={<CalendarDays className="w-4 h-4" />} accent="violet" />
         <StatCard title="Metric freshness" value={asOf ? `${asOf.slice(11, 16)} UTC` : 'Unavailable'} subtitle="Generated from appointment records" icon={<Star className="w-4 h-4" />} accent="amber" />
-      </div>
+      </div>}
 
       {/* Provider table */}
-      <BentoCard title="Provider Appointment Summary" subtitle="Clinic-local day/month · generated from appointment records">
+      {canRenderData && <BentoCard title="Provider Appointment Summary" subtitle="Clinic-local day/month · generated from appointment records">
         <div className="overflow-x-auto">
           <table className="w-full">
             <thead>
@@ -112,10 +119,10 @@ export default function DoctorWorkspace() {
             {loadingMore ? 'Loading more providers…' : 'Load more providers'}
           </button>
         )}
-      </BentoCard>
+      </BentoCard>}
 
       {/* Top performers */}
-      <div className="grid gap-4 lg:grid-cols-2">
+      {canRenderData && <div className="grid gap-4 lg:grid-cols-2">
         <BentoCard title="Scheduled Appointment Value" subtitle="Ordering is not a clinical or productivity ranking" headerRight={<Award className="w-4 h-4 text-amber-500" />}>
           <div className="space-y-3">
             {[...providersWithScheduledValue].sort((a, b) => b.scheduledValueThisMonth - a.scheduledValueThisMonth).slice(0, 5).map((doc, i) => (
@@ -140,7 +147,7 @@ export default function DoctorWorkspace() {
         <BentoCard title="Follow-Up Metrics" subtitle="No governed provider attribution source is connected">
           <p className="text-sm text-t3 py-4">Follow-up, repeat-visit, and provider-rating comparisons are unavailable. No campaign has been created or launched from this view.</p>
         </BentoCard>
-      </div>
+      </div>}
     </div>
   );
 }

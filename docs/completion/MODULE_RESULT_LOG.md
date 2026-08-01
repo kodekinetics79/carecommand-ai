@@ -17,7 +17,7 @@ unreconciled feature remains `IN DISCOVERY` or `IN CONSULTANT REVIEW`.
 | M05 Workforce/providers/RBAC | IN CONSULTANT REVIEW | clinician-owner and front-desk permission remediation active |
 | M06 Patient/consent/intake | IN CONSULTANT REVIEW | truthfulness and identity/lifecycle remediation active |
 | M07 Scheduling/appointments | IN DISCOVERY | canonical collision/booking core accepted |
-| M08 Clinical/labs/telehealth | IN DISCOVERY | full feature reconciliation pending |
+| M08 Clinical documents/virtual appointments | IN CONSULTANT REVIEW | Truthful operational surfaces and executable author evidence complete; independent clinical-safety gate pending |
 | M09 AI receptionist/telephony | IN DISCOVERY | protected autonomous core accepted; configuration/intake features pending; live provider external |
 | M10 Patient portal | IN DISCOVERY | real booking/insurance journey passes; full privacy/accessibility review pending |
 | M11 CRM/campaigns/messaging | IN DISCOVERY | live communication provider external; internal reconciliation pending |

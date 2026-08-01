@@ -59,6 +59,9 @@ describe('clinical workflow truth and integrity', () => {
   it('returns only each branch clinical day, canonical local time/provider, and dedicated intake status', async () => {
     const t = await fixture();
     const now = new Date();
+    const inactivePatient = await db.patient.create({ data: {
+      tenantId: t.tenantId, branchId: t.otherBranch.id, firstName: 'Inactive', lastName: 'Branch',
+    } });
     const today = await db.appointment.create({ data: {
       tenantId: t.tenantId, branchId: t.branch.id, patientId: t.patient.id, providerProfileId: t.provider.id,
       providerRef: 'Untrusted fallback', service: 'Synthetic virtual visit', startsAt: now,
@@ -76,7 +79,12 @@ describe('clinical workflow truth and integrity', () => {
         tenantId: t.tenantId, branchId: t.branch.id, patientId: t.patient.id, service: 'Not video',
         startsAt: now, endsAt: new Date(now.getTime() + 1_800_000), channel: 'CALL',
       } }),
+      db.appointment.create({ data: {
+        tenantId: t.tenantId, branchId: t.otherBranch.id, patientId: inactivePatient.id, service: 'Inactive branch virtual visit',
+        startsAt: now, endsAt: new Date(now.getTime() + 1_800_000), channel: 'VIDEO',
+      } }),
     ]);
+    await db.branch.update({ where: { id: t.otherBranch.id }, data: { active: false } });
 
     const response = await app.inject({ method: 'GET', url: '/v1/telehealth/sessions', headers: t.headers });
     expect(response.statusCode).toBe(200);
@@ -88,7 +96,10 @@ describe('clinical workflow truth and integrity', () => {
       intakeComplete: true,
       startsAtLocal: expect.objectContaining({ timezone: 'UTC' }),
       capabilities: expect.objectContaining({ videoSession: false, waitingRoom: false, sessionNotes: false }),
-    })], meta: { totalCount: 1 } });
+    })], meta: {
+      totalCount: 1,
+      capabilities: expect.objectContaining({ videoSession: false, waitingRoom: false, sessionNotes: false }),
+    } });
   });
 
   it('derives provider appointment metrics at request time and quarantines unproven stored aggregates', async () => {

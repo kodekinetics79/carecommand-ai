@@ -49,8 +49,9 @@ Print this for the live handoff session. Check each item as the clinic team runs
 | Campaigner | [ ] | ______________________________ |
 | AI Receptionist | [ ] | ______________________________ |
 | Staff Workflow | [ ] | ______________________________ |
-| Labs | [ ] | ______________________________ |
-| Doctor Workspace | [ ] | ______________________________ |
+| Documents & Reports | [ ] | ______________________________ |
+| Provider Appointment Summary | [ ] | ______________________________ |
+| Virtual Appointment Schedule | [ ] | ______________________________ |
 | Inventory | [ ] | ______________________________ |
 | Advisory Room | [ ] | ______________________________ |
 | Clinic Radar | [ ] | ______________________________ |
@@ -79,4 +80,3 @@ Print this for the live handoff session. Check each item as the clinic team runs
 - Blockers: ________________________________________________
 - Follow-up owner: ________________________________________
 - Notes: _________________________________________________
-

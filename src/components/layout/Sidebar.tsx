@@ -3,7 +3,7 @@ import { useLocation, Link, useNavigate } from 'react-router';
 import {
   LayoutDashboard, Radar, Users2, Megaphone, TrendingUp,
   CalendarDays, ClipboardList, Puzzle, Settings,
-  Star, Orbit, Target, UserCircle2, ShieldCheck, Sparkles, BadgeCheck, Bot, FileText, CreditCard, Lock, Cpu, Activity, Plug,
+  Star, Orbit, Target, UserCircle2, ShieldCheck, Sparkles, BadgeCheck, Bot, FileText, CreditCard, Lock, Cpu, Activity, Plug, Video,
   ChevronsLeft, ChevronsRight, ChevronDown, Search, X,
 } from 'lucide-react';
 import { useSession } from '../../hooks/useSession';
@@ -66,6 +66,9 @@ const nav: NavSection[] = [
       { label: 'AI Receptionist', path: '/ai-receptionist', icon: Bot },
       { label: 'Receptionist Studio', path: '/receptionist-studio', icon: Bot },
       { label: 'Staff', path: '/staff', icon: ClipboardList },
+      { label: 'Provider Appointment Summary', path: '/doctor-workspace', icon: ClipboardList },
+      { label: 'Documents & Reports', path: '/labs', icon: FileText },
+      { label: 'Virtual Appointment Schedule', path: '/telehealth', icon: Video },
     ],
   },
   {
@@ -86,7 +89,6 @@ const nav: NavSection[] = [
       { label: 'Revenue Protection', path: '/revenue-protection', icon: ShieldCheck },
       { label: 'Insurance', path: '/insurance', icon: BadgeCheck },
       { label: 'Insurance Eligibility', path: '/insurance-eligibility', icon: BadgeCheck },
-      { label: 'Provider Performance', path: '/doctor-workspace', icon: ClipboardList },
       { label: 'Benchmarking', path: '/benchmarking', icon: Radar },
     ],
   },

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { FileText, Clock, CheckCircle2, Archive, AlertCircle } from 'lucide-react';
+import { FileText, Clock, CheckCircle2, Archive, AlertCircle, LoaderCircle } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
 import BentoCard from '../components/ui/BentoCard';
@@ -29,8 +29,9 @@ export default function Labs() {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstDialogControlRef = useRef<HTMLInputElement | null>(null);
   const returnFocusRef = useRef<HTMLButtonElement | null>(null);
-  const { data: reportRecords, source, error, reload, metadata, hasMore, loadingMore, loadMore } = useApiResource<ApiPartnerReport, ReturnType<typeof mapPartnerReport>>('/v1/partner-reports?limit=100', [], mapPartnerReport);
+  const { data: reportRecords, source, loading, error, reload, metadata, hasMore, loadingMore, loadMore } = useApiResource<ApiPartnerReport, ReturnType<typeof mapPartnerReport>>('/v1/partner-reports?limit=100', [], mapPartnerReport);
   const loadError = error;
+  const canRenderData = !loading && (!loadError || source === 'live');
   const totals = metadata?.totals as { all?: number; open?: number; urgent?: number; received?: number; reviewed?: number } | undefined;
   const capabilities = metadata?.capabilities as { canReview?: boolean; canReconcileLegacy?: boolean; reviewIsFinal?: boolean; reviewRequiresSourceDocumentAttestation?: boolean } | undefined;
   const totalCount = totals?.all ?? reportRecords.length;
@@ -145,8 +146,13 @@ export default function Labs() {
       />
 
       {loadError && (
-        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+        <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           Partner report data could not be loaded from the live API: {loadError}
+        </div>
+      )}
+      {loading && !loadError && (
+        <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-2xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-sm text-t2">
+          <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> Loading document and partner-report records…
         </div>
       )}
       {mutationError && (
@@ -156,14 +162,14 @@ export default function Labs() {
       )}
       {successMessage && <div role="status" aria-live="polite" className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{successMessage}</div>}
 
-      <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
+      {canRenderData && <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <StatCard title="Open Reports" value={openCount} subtitle="Not in final reviewed state" icon={<FileText className="w-4 h-4" />} accent="blue" />
         <StatCard title="Priority Routing" value={urgentCount} subtitle="Staff-recorded priority" icon={<AlertCircle className="w-4 h-4" />} accent="red" />
         <StatCard title="Documents Received" value={receivedCount} subtitle="Awaiting review attestation" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
         <StatCard title="Reviewed Records" value={reviewedCount} subtitle="All matching records" icon={<Archive className="w-4 h-4" />} accent="amber" />
-      </div>
+      </div>}
 
-      <div className="grid gap-4 xl:grid-cols-[1fr_340px]">
+      {canRenderData && <div className="grid gap-4 xl:grid-cols-[1fr_340px]">
         {/* Document tracker */}
         <BentoCard title="Partner Report Tracker" subtitle={`Showing ${reportRecords.length} of ${totalCount} records · stable cursor feed`}>
           <div className="space-y-2.5">
@@ -275,7 +281,7 @@ export default function Labs() {
             <p className="text-[11px] text-t3">No object-storage upload workflow is configured on this page. Register only truthful report metadata through an approved intake or integration workflow.</p>
           </div>
         </div>
-      </div>
+      </div>}
     </div>
     {confirmingId && activeReport && (
       <div
