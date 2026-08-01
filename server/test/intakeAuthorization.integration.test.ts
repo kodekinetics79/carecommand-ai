@@ -487,6 +487,34 @@ describe('intake lifecycle, concurrency, and immutable revisions', () => {
     expect((await app.inject({ method: 'GET', url: `/v1/intake/public/${rawToken}` })).statusCode).toBe(404);
   });
 
+  it('recovers a migration-invalidated correction only through governed token rotation', async () => {
+    const t = await makeTenant();
+    const packet = await db.patientIntakePacket.create({
+      data: {
+        tenantId: t.id, patientId: t.patientA.id, appointmentId: t.appointmentA.id,
+        status: 'draft', source: 'migration_repair', metadata: {
+          repairedByRevisionHistoryMigration: true,
+          secureLinkReissueRequired: true,
+          pre0820Status: 'sent',
+        },
+      },
+    });
+
+    const before = await app.inject({ method: 'GET', url: `/v1/intake/packets/${packet.id}`, headers: headers(t, t.users.frontA) });
+    expect(before.statusCode).toBe(200);
+    expect(before.json()).toMatchObject({ status: 'draft', secureLinkReissueRequired: true });
+
+    const rotated = await app.inject({ method: 'POST', url: `/v1/intake/packets/${packet.id}/resend`, headers: headers(t, t.users.frontA) });
+    expect(rotated.statusCode).toBe(200);
+    expect(rotated.json().publicToken).toEqual(expect.any(String));
+    const persisted = await db.patientIntakePacket.findUniqueOrThrow({ where: { id: packet.id } });
+    expect(persisted.status).toBe('sent');
+    expect(persisted.publicTokenHash).toBe(hashIntakeToken(rotated.json().publicToken));
+    expect((persisted.metadata as Record<string, unknown>).secureLinkReissueRequired).toBe(false);
+    const audit = await db.auditEvent.findFirstOrThrow({ where: { tenantId: t.id, resourceId: packet.id, action: 'intake.public_token.generated' }, orderBy: { occurredAt: 'desc' } });
+    expect(audit.metadata).toMatchObject({ migrationRecovery: true });
+  });
+
   it('enforces revision uniqueness and final-state guards for inserted or mutated child evidence', async () => {
     const t = await makeTenant();
     const packet = await db.patientIntakePacket.create({ data: {

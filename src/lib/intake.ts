@@ -21,6 +21,8 @@ export interface IntakePacket {
   sections: Array<{ sectionType: string; status: string }>;
   unresolvedRequiredSections: string[];
   approvalRequiresOverride: boolean;
+  secureLinkReissueRequired: boolean;
+  publicStatusLinkLost: boolean;
   allowedActions: string[];
   deepLinkTarget: string;
   setupRequired: boolean;

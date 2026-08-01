@@ -128,6 +128,7 @@ const packet = {
   sections: [{ sectionType: 'demographics', status: 'completed' }, { sectionType: 'insurance', status: 'pending' }],
   unresolvedRequiredSections: ['insurance'], approvalRequiresOverride: true,
   allowedActions: ['approve', 'mark_needs_review', 'reject', 'reopen'], deepLinkTarget: 'patient/patient-1',
+  secureLinkReissueRequired: false, publicStatusLinkLost: false,
   documents: [], consentRecords: [],
 };
 

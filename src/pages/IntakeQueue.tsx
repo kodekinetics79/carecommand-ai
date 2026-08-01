@@ -210,6 +210,8 @@ function PacketDetail({ id, onChanged, onSecureLink }: { id: string; onChanged: 
         </div>
         {notice && <p role="status" aria-live="polite" className="text-[11px] text-emerald-v">{notice}</p>}
         {error && <p role="alert" aria-live="assertive" className="text-[11px] text-red-v">{error}</p>}
+        {packet.secureLinkReissueRequired && <p role="alert" className="rounded-lg border border-amber-300/40 bg-amber-50/10 px-3 py-2 text-[11px] text-amber-v">A prior migration invalidated this correction link. Generate a replacement link before telling the patient it was sent.</p>}
+        {packet.publicStatusLinkLost && <p role="status" className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-[11px] text-t2">The historical public status link could not be recovered. The revision history is preserved; reopen it only if the patient needs a new secure link.</p>}
         <div className="flex flex-wrap gap-2">
           {packet.allowedActions.includes('approve') && (
             <button type="button" disabled={busy} onClick={() => setReviewAction('approve')} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3.5 h-3.5" /> Review for approval</button>
@@ -221,7 +223,7 @@ function PacketDetail({ id, onChanged, onSecureLink }: { id: string; onChanged: 
             <button type="button" disabled={busy} onClick={() => setReviewAction('reject')} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-red-v hover:bg-[var(--s2)] disabled:opacity-50"><XCircle className="w-3.5 h-3.5" /> Deny revision</button>
           )}
           {packet.allowedActions.includes('resend') && (
-            <button type="button" disabled={busy} onClick={() => run(async () => { const r = await intakeApi.resend(id); onSecureLink({ link: r.publicUrl || `/intake/${r.publicToken}`, revision: packet.revision, purpose: 'resend' }); setNotice('Replacement link generated for secure handoff.'); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><RefreshCw className="w-3.5 h-3.5" /> Replace link</button>
+            <button type="button" disabled={busy} onClick={() => run(async () => { const r = await intakeApi.resend(id); onSecureLink({ link: r.publicUrl || `/intake/${r.publicToken}`, revision: packet.revision, purpose: 'resend' }); setNotice('Replacement link generated for secure handoff.'); await load(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><RefreshCw className="w-3.5 h-3.5" /> Replace link</button>
           )}
           {packet.allowedActions.includes('reopen') && (
             <button type="button" disabled={busy} onClick={() => setReopenOpen(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><RefreshCw className="w-3.5 h-3.5" /> Reopen for correction</button>

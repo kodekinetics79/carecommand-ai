@@ -270,13 +270,28 @@ export async function issueIntakeToken(tenantId: string, packetId: string, actor
   const { token, hash } = newIntakeToken();
   const expires = new Date(Date.now() + TOKEN_TTL_DAYS * 86400000);
   await db.$transaction(async tx => {
-    const packet = await tx.patientIntakePacket.findFirst({ where: { id: packetId, tenantId }, select: { status: true } });
+    const packet = await tx.patientIntakePacket.findFirst({ where: { id: packetId, tenantId }, select: { status: true, metadata: true } });
     if (!packet) throw new Error('packet_not_found');
     if (!MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number])) throw new Error('packet_read_only');
     const status = packet.status === 'draft' ? 'sent' : packet.status;
-    const changed = await tx.patientIntakePacket.updateMany({ where: { id: packetId, tenantId, status: packet.status }, data: { publicTokenHash: hash, tokenExpiresAt: expires, status } });
+    const priorMetadata = packet.metadata && typeof packet.metadata === 'object' && !Array.isArray(packet.metadata)
+      ? packet.metadata as Prisma.JsonObject : {};
+    const recoveringMigrationLoss = priorMetadata.secureLinkReissueRequired === true;
+    const changed = await tx.patientIntakePacket.updateMany({
+      where: { id: packetId, tenantId, status: packet.status },
+      data: {
+        publicTokenHash: hash, tokenExpiresAt: expires, status,
+        ...(recoveringMigrationLoss ? { metadata: {
+          ...priorMetadata,
+          secureLinkReissueRequired: false,
+          secureLinkReissuedAt: new Date().toISOString(),
+        } as Prisma.InputJsonObject } : {}),
+      },
+    });
     if (changed.count !== 1) throw new Error('packet_conflict');
-    await writeAudit(tenantId, actorUserId ?? null, 'intake.public_token.generated', packetId, { expiresAt: expires.toISOString() }, { tx, critical: true });
+    await writeAudit(tenantId, actorUserId ?? null, 'intake.public_token.generated', packetId, {
+      expiresAt: expires.toISOString(), migrationRecovery: recoveringMigrationLoss,
+    }, { tx, critical: true });
   });
   await emitBusinessEvent(tenantId, { eventType: 'intake.packet.sent', entityType: 'intakePacket', entityId: packetId, sourceModule: 'intake', payload: {} }).catch(() => {});
   return token;
@@ -800,13 +815,15 @@ export async function reopenPacket(tenantId: string, packetId: string, actorUser
 }
 
 // --- Mobile-ready staff view -----------------------------------------------
-export function packetView(packet: { id: string; status: string; source: string; appointmentId: string | null; appointmentRequestId: string | null; patientId: string | null; leadId: string | null; readinessScore: number; revision: number; reopenedFromPacketId: string | null; submittedAt: Date | null; reviewedAt: Date | null; tokenExpiresAt: Date | null; createdAt: Date; updatedAt: Date; sections?: Array<{ sectionType: string; status: string; data?: unknown; required?: boolean; waiverReason?: string | null; gapDisposition?: string | null }> }) {
+export function packetView(packet: { id: string; status: string; source: string; appointmentId: string | null; appointmentRequestId: string | null; patientId: string | null; leadId: string | null; readinessScore: number; revision: number; reopenedFromPacketId: string | null; metadata?: unknown; submittedAt: Date | null; reviewedAt: Date | null; tokenExpiresAt: Date | null; createdAt: Date; updatedAt: Date; sections?: Array<{ sectionType: string; status: string; data?: unknown; required?: boolean; waiverReason?: string | null; gapDisposition?: string | null }> }) {
   const allowed: string[] = [];
   if (['submitted', 'needs_review'].includes(packet.status)) allowed.push('approve', 'reject');
   if (packet.status === 'submitted') allowed.push('mark_needs_review');
   if (MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number])) allowed.push('resend');
   if (['submitted', 'needs_review', 'approved', 'rejected'].includes(packet.status)) allowed.push('reopen');
   const gaps = unresolvedRequiredSections(packet.sections ?? []);
+  const metadata = packet.metadata && typeof packet.metadata === 'object' && !Array.isArray(packet.metadata)
+    ? packet.metadata as Record<string, unknown> : {};
   return {
     intakePacketId: packet.id,
     appointmentId: packet.appointmentId,
@@ -825,6 +842,8 @@ export function packetView(packet: { id: string; status: string; source: string;
     createdAt: packet.createdAt.toISOString(),
     unresolvedRequiredSections: gaps,
     approvalRequiresOverride: ['submitted', 'needs_review'].includes(packet.status) && (packet.readinessScore !== 100 || gaps.length > 0),
+    secureLinkReissueRequired: metadata.secureLinkReissueRequired === true,
+    publicStatusLinkLost: metadata.publicStatusLinkLost === true,
     sections: packet.sections?.map(s => ({
       sectionType: s.sectionType, status: s.status, required: s.required !== false,
       gapDisposition: s.gapDisposition ?? null,
