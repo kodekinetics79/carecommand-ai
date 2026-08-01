@@ -23,9 +23,9 @@ import { db } from './db';
 export const PERMISSIONS = [
   'patient:read',
   'patient:write',
-  // Full PHI export for a patient (HIPAA right-of-access / data-subject request)
-  // — more sensitive than read, so least-privilege by default (owner/admin/
-  // compliance only).
+  // Technical patient access export — more sensitive than read, so
+  // least-privilege by default (owner/admin/compliance only). External legal
+  // scope, exception review, storage, and recipient delivery remain separate.
   'patient:export',
   // Intake PHI and consent records have a dedicated grant so users do not gain
   // access merely because they can view a patient directory or billing totals.

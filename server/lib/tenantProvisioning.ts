@@ -64,7 +64,7 @@ export async function provisionTenant(input: ProvisionInput, client: PrismaClien
         tenantId: tenant.id, branchId: branch.id, email, displayName: input.ownerName.trim(), role: 'OWNER',
         passwordHash, passwordChangedAt: new Date(), active: true,
       } });
-      await seedComplianceBaseline(tx, tenant.id);
+      await seedComplianceBaseline({ transaction: tx, atomicBoundary: 'active_prisma_transaction' }, tenant.id);
       const now = new Date();
       const trialEndsAt = new Date(now.getTime() + trialDays * 86400000);
       const subscription = await tx.tenantSubscription.create({ data: {

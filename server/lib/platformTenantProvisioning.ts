@@ -78,7 +78,7 @@ export async function platformProvisionTenant(
 
     // These are non-PHI governance/control tables exposed to app_platform by
     // explicit RLS policies; patient and clinical tables remain inaccessible.
-    await seedComplianceBaseline(tx, row.tenant_id);
+    await seedComplianceBaseline({ transaction: tx, atomicBoundary: 'active_prisma_transaction' }, row.tenant_id);
     await recomputeEntitlements(row.tenant_id, tx);
 
     return {

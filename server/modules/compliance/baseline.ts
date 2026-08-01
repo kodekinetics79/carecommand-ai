@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from '../../generated/prisma/client';
+import type { Prisma } from '../../generated/prisma/client';
 
 // ===========================================================================
 // Compliance Readiness Center baseline seeding — reusable by the seed script
@@ -23,7 +23,7 @@ const COMPLIANCE_CATEGORIES = [
   { key: 'vendor_management', title: 'Vendor management', status: 'NOT_IMPLEMENTED', notes: 'No vendor risk register or BAA tracking yet.' },
   { key: 'change_management', title: 'Change management', status: 'IN_PROGRESS', notes: 'CI pipeline and versioned migrations exist; no formal change-approval workflow.' },
   { key: 'risk_management', title: 'Risk management', status: 'NOT_IMPLEMENTED', notes: 'Risk register not yet populated.' },
-  { key: 'data_retention', title: 'Data retention', status: 'IN_PROGRESS', notes: 'Retention policy settings introduced; automated enforcement pending.' },
+  { key: 'data_retention', title: 'Data retention', status: 'IN_PROGRESS', notes: 'Policy settings and a model coverage inventory exist. Only receptionist recording/transcript field expiry is implemented; broader enforcement, legal approval, vendor deletion, and backup expiry remain pending.' },
   { key: 'monitoring_alerting', title: 'Monitoring and alerting', status: 'IN_PROGRESS', notes: 'Health/readiness checks and security posture available; alerting pipeline pending.' },
 ] as const;
 
@@ -35,17 +35,45 @@ const COMPLIANCE_BASELINE_EXTRA = [
 ] as const;
 
 const COMPLIANCE_RETENTION = [
-  { dataClass: 'patient', retentionDays: 2555, legalBasis: 'HIPAA-aligned minimum retention (configurable per jurisdiction).' },
-  { dataClass: 'appointment', retentionDays: 2555, legalBasis: 'Clinical record retention.' },
-  { dataClass: 'payment', retentionDays: 2555, legalBasis: 'Financial records retention.' },
-  { dataClass: 'audit', retentionDays: 2555, legalBasis: 'Audit-trail retention for accountability.' },
-  { dataClass: 'evidence', retentionDays: 3650, legalBasis: 'Compliance evidence retention.' },
-  { dataClass: 'security', retentionDays: 1095, legalBasis: 'Security telemetry retention.' },
+  { dataClass: 'patient', retentionDays: 2555, legalBasis: 'Provisional configuration default; controller-approved jurisdiction and record-class policy required before enforcement.' },
+  { dataClass: 'appointment', retentionDays: 2555, legalBasis: 'Provisional clinical-record default; controller legal/HIM approval required before enforcement.' },
+  { dataClass: 'payment', retentionDays: 2555, legalBasis: 'Provisional financial-record default; tax, payer, contract, dispute, and jurisdiction review required.' },
+  { dataClass: 'audit', retentionDays: 2555, legalBasis: 'Provisional accountability-evidence default; approved security/privacy policy required.' },
+  { dataClass: 'evidence', retentionDays: 3650, legalBasis: 'Provisional compliance-evidence default; approved control and litigation-hold policy required.' },
+  { dataClass: 'security', retentionDays: 1095, legalBasis: 'Provisional security-telemetry default; approved security and privacy policy required.' },
   { dataClass: 'receptionist_recording', retentionDays: 30, legalBasis: 'Configurable call-recording schedule; legal/privacy approval required.' },
   { dataClass: 'receptionist_transcript', retentionDays: 90, legalBasis: 'Configurable call-transcript schedule; legal/privacy approval required.' },
 ] as const;
 
-export async function seedComplianceBaseline(db: PrismaClient | Prisma.TransactionClient, tenantId: string) {
+// Exact historical seed fingerprints. These values were written by earlier
+// application versions and overclaimed legal approval. Exact matching gives us
+// a safe provenance substitute for legacy rows without overwriting tenant edits.
+const LEGACY_COMPLIANCE_RETENTION = new Map<string, { retentionDays: number; legalBasis: string }>([
+  ['patient', { retentionDays: 2555, legalBasis: 'HIPAA-aligned minimum retention (configurable per jurisdiction).' }],
+  ['appointment', { retentionDays: 2555, legalBasis: 'Clinical record retention.' }],
+  ['payment', { retentionDays: 2555, legalBasis: 'Financial records retention.' }],
+  ['audit', { retentionDays: 2555, legalBasis: 'Audit-trail retention for accountability.' }],
+  ['evidence', { retentionDays: 3650, legalBasis: 'Compliance evidence retention.' }],
+  ['security', { retentionDays: 1095, legalBasis: 'Security telemetry retention.' }],
+]);
+
+export interface ComplianceBaselineTransactionContext {
+  transaction: Prisma.TransactionClient;
+  atomicBoundary: 'active_prisma_transaction';
+}
+
+export async function seedComplianceBaseline(context: ComplianceBaselineTransactionContext, tenantId: string) {
+  // The explicit context is both a type-level and runtime boundary. Passing a
+  // PrismaClient (or an unwrapped transaction) fails before the first write.
+  if (context?.atomicBoundary !== 'active_prisma_transaction' || !context.transaction) {
+    throw new Error('seedComplianceBaseline requires an active Prisma transaction client');
+  }
+  const db = context.transaction;
+  const firstBoundary = await db.$queryRaw<Array<{ transactionId: string }>>`SELECT txid_current()::text AS "transactionId"`;
+  const secondBoundary = await db.$queryRaw<Array<{ transactionId: string }>>`SELECT txid_current()::text AS "transactionId"`;
+  if (!firstBoundary[0] || firstBoundary[0].transactionId !== secondBoundary[0]?.transactionId) {
+    throw new Error('seedComplianceBaseline requires an active Prisma transaction client');
+  }
   for (const framework of COMPLIANCE_FRAMEWORKS) {
     const fw = await db.complianceFramework.upsert({
       where: { tenantId_key: { tenantId, key: framework.key } },
@@ -81,9 +109,44 @@ export async function seedComplianceBaseline(db: PrismaClient | Prisma.Transacti
   });
 
   for (const retention of COMPLIANCE_RETENTION) {
+    const legacy = LEGACY_COMPLIANCE_RETENTION.get(retention.dataClass);
+    if (legacy) {
+      const repaired = await db.dataRetentionPolicy.updateMany({
+        where: {
+          tenantId,
+          dataClass: retention.dataClass,
+          retentionDays: legacy.retentionDays,
+          legalBasis: legacy.legalBasis,
+        },
+        data: { retentionDays: retention.retentionDays, legalBasis: retention.legalBasis },
+      });
+      if (repaired.count > 0) {
+        await db.auditEvent.create({
+          data: {
+            tenantId,
+            action: 'compliance.retention.legacy_baseline_repaired',
+            resource: 'dataRetentionPolicy',
+            resourceId: retention.dataClass,
+            metadata: {
+              source: 'exact_legacy_seed_fingerprint',
+              changedRows: repaired.count,
+              dataClass: retention.dataClass,
+              previousRetentionDays: legacy.retentionDays,
+              newRetentionDays: retention.retentionDays,
+              previousLegalBasis: legacy.legalBasis,
+              newLegalBasis: retention.legalBasis,
+              controllerPolicyOverwritten: false,
+            },
+          },
+        });
+      }
+    }
     await db.dataRetentionPolicy.upsert({
       where: { tenantId_dataClass: { tenantId, dataClass: retention.dataClass } },
-      update: { retentionDays: retention.retentionDays, legalBasis: retention.legalBasis },
+      // Baseline provisioning must never overwrite a controller-approved value
+      // on a retry. Defaults are placeholders until the tenant documents its
+      // jurisdiction and record-class analysis.
+      update: {},
       create: { tenantId, dataClass: retention.dataClass, retentionDays: retention.retentionDays, legalBasis: retention.legalBasis },
     });
   }

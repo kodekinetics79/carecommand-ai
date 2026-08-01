@@ -20,9 +20,10 @@ export {
 async function runInTenantTransaction<T>(
   context: TenantContext,
   fn: (tx: TenantTxClient) => Promise<T>,
+  options?: { isolationLevel?: Prisma.TransactionIsolationLevel },
 ): Promise<T> {
   return runInTenantContext(context, () =>
-    db.$transaction(tx => fn(tx)),
+    db.$transaction(tx => fn(tx), options),
   );
 }
 
@@ -37,13 +38,14 @@ export function runWithTenantContext<T>(
   tenantId: string,
   fn: (tx: TenantTxClient) => Promise<T>,
   actor?: { id: string; role: string; requestId?: string },
+  options?: { isolationLevel?: Prisma.TransactionIsolationLevel },
 ): Promise<T> {
   const existing = getStoredTenantContext();
   if (existing) {
     if (existing.tenantId !== tenantId) {
       throw new Error('TenantContext: nested calls cannot change tenant scope (fail-closed)');
     }
-    return runInTenantTransaction(existing, fn);
+    return runInTenantTransaction(existing, fn, options);
   }
   if (!actor?.id.trim() || !actor.role.trim()) {
     throw new Error('TenantContext: an explicit trusted actor is required when no request context exists (fail-closed)');
@@ -54,7 +56,7 @@ export function runWithTenantContext<T>(
     actorRole: actor.role,
     source: 'request',
     requestId: actor.requestId,
-  }, fn);
+  }, fn, options);
 }
 
 export function runWithJobTenantContext<T>(

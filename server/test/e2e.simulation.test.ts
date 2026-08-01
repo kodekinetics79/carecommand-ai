@@ -196,7 +196,7 @@ describe('e2e simulation — many modules, many tenants, concurrently', () => {
       expect(appts[0].providerRef).toBe(c.providerId);
 
       const actions = new Set((await db.auditEvent.findMany({ where: { tenantId: c.id }, select: { action: true } })).map(a => a.action));
-      for (const expected of ['schedule.availability.updated', 'portal.appointment.booked', 'portal.intake.updated', 'payment.succeeded', 'patient.data_exported']) {
+      for (const expected of ['schedule.availability.updated', 'portal.appointment.booked', 'portal.intake.updated', 'payment.succeeded', 'patient.data_export.response_prepared']) {
         expect(actions.has(expected), `missing audit action ${expected}`).toBe(true);
       }
 

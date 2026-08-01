@@ -11,6 +11,7 @@ import { eligibilityDecisionMetadata, isConfirmedActiveCoverage } from '../../li
 import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
 import { acquirePatientLifecycleLock, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 import { invalidateRpmProviderSignoff, rpmPeriodBounds } from '../../lib/connectedCare/rpmEvidence';
+import { buildPatientDataExport } from '../../lib/patientDataExport';
 
 // Patient mutations now gate on the action permission `patient:write` (default
 // matrix: OWNER/ADMIN/MANAGER/FRONT_DESK — preserving prior role membership)
@@ -481,72 +482,29 @@ export const patientRoutes: FastifyPluginAsync = async app => {
     return reply.code(201).send(consent);
   });
 
-  // ----- HIPAA right-of-access / data-subject export (read-only, audited) -----
-  // Compiles a patient's record across PHI domains into a single export. Gated by
-  // patient:export (owner/admin/compliance by default), tenant- + branch-scoped,
-  // and logged as a disclosure (accounting-of-disclosures evidence). Returns 404
-  // for another tenant's patient (no cross-tenant existence leak).
-  app.get('/:id/data-export', { preHandler: canExportPatients }, async request => {
+  // ----- Patient right-of-access / data-subject export (read-only, audited) ---
+  // The versioned allowlist is deliberately separate from the patient profile
+  // serializer. It uses one REPEATABLE READ snapshot, deterministic chunking,
+  // explicit unavailable-domain reporting, and fails closed instead of returning
+  // a partial archive. This is a technical access export, not a representation
+  // that legal review, external storage, or recipient delivery has occurred.
+  app.get('/:id/data-export', { preHandler: canExportPatients }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const CAP = 1000; // bound each category to keep an export finite
-    const patient = await runWithTenantContext(request.auth.tenantId, tx => tx.patient.findFirst({
-      where: { id, tenantId: request.auth.tenantId, deletedAt: null, ...branchScope(request) },
-      include: {
-        appointments: { where: { deletedAt: null }, take: CAP },
-        appointmentRequests: { take: CAP },
-        consentEvents: { take: CAP },
-        communicationConsents: { take: CAP },
-        patientConsentRecords: { take: CAP },
-        patientInsurancePolicies: { take: CAP },
-        eligibilityVerifications: { take: CAP },
-        priorAuthorizations: { take: CAP },
-        patientResponsibilityEstimates: { take: CAP },
-        paymentRequests: { take: CAP },
-        paymentTransactions: { take: CAP },
-        intakePackets: { include: { sections: true }, take: CAP },
-      },
-    }));
-    if (!patient) throw app.httpErrors.notFound('Patient not found');
-
-    const { appointments, appointmentRequests, consentEvents, communicationConsents, patientConsentRecords,
-      patientInsurancePolicies, eligibilityVerifications, priorAuthorizations, patientResponsibilityEstimates,
-      paymentRequests, paymentTransactions, intakePackets, ...demographics } = patient;
-
-    const records = {
-      appointments,
-      appointmentRequests,
-      consents: { events: consentEvents, communications: communicationConsents, records: patientConsentRecords },
-      insurance: { policies: patientInsurancePolicies, eligibility: eligibilityVerifications, priorAuthorizations, responsibilityEstimates: patientResponsibilityEstimates },
-      payments: { requests: paymentRequests, transactions: paymentTransactions },
-      intake: intakePackets,
-    };
-    const counts = {
-      appointments: appointments.length,
-      appointmentRequests: appointmentRequests.length,
-      consentEvents: consentEvents.length,
-      communicationConsents: communicationConsents.length,
-      patientConsentRecords: patientConsentRecords.length,
-      insurancePolicies: patientInsurancePolicies.length,
-      eligibilityVerifications: eligibilityVerifications.length,
-      priorAuthorizations: priorAuthorizations.length,
-      responsibilityEstimates: patientResponsibilityEstimates.length,
-      paymentRequests: paymentRequests.length,
-      paymentTransactions: paymentTransactions.length,
-      intakePackets: intakePackets.length,
-    };
-
-    // Disclosure accounting: who exported which patient, when (no PHI in the log).
-    await audit(request, { action: 'patient.data_exported', resource: 'patient', resourceId: id, metadata: { counts } });
-
-    return {
-      exportType: 'patient_data_access',
-      standard: 'HIPAA right-of-access (45 CFR 164.524)',
-      generatedAt: new Date().toISOString(),
-      generatedByUserId: request.auth.userId,
-      patient: demographics,
-      records,
-      counts,
-    };
+    reply.header('Cache-Control', 'private, no-store, max-age=0');
+    reply.header('Pragma', 'no-cache');
+    reply.header('Content-Disposition', 'attachment; filename="patient-data-export.json"');
+    const result = await runWithTenantContext(request.auth.tenantId, tx => buildPatientDataExport(tx, {
+      tenantId: request.auth.tenantId,
+      branchId: request.auth.branchId,
+      patientId: id,
+      actorUserId: request.auth.userId,
+      requestId: request.id,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'],
+    }), undefined, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    if (!result) throw app.httpErrors.notFound('Patient not found');
+    if (result.kind === 'blocked') return reply.code(409).send(result);
+    return reply.send(result);
   });
 
   app.post('/:id/follow-up-task', { preHandler: canWritePatients }, async (request, reply) => {

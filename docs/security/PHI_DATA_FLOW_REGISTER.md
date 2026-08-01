@@ -14,7 +14,7 @@ record, not a legal data inventory or HIPAA/GDPR certification.
 | Insurance/revenue | Staff insurance, eligibility, claims-readiness and billing APIs | Policies, eligibility, revenue signals and audit | Authorized billing/clinical staff | Stedi/payers where configured | Provider-mode gates, RLS, RBAC, truthful unavailable state, audit |
 | Payments | Staff payment request and signed provider webhook | Payment request, transaction, reconciliation and audit | Authorized billing staff and tokenized public payer | Stripe where configured | Signed webhook, advisory locks, terminal guards, tokenized checkout |
 | Documents/AI | Intake/document APIs and approved AI gateway | Document metadata/content and derived results | Authorized staff and patient where exposed | Approved AI/translation provider | AI PHI disabled by default, approval gates, no body logging, RLS |
-| Audit/DSR | Privileged/PHI actions and data-export request | Append-oriented audit evidence and export result | Auditors/admins and authorized subject | Approved secure export channel | Separate permissions, tenant scoping, minimized metadata, durable transaction |
+| Audit/DSR | Privileged/PHI actions and staff data-export request | Append-oriented audit evidence; inline versioned export | Authorized owner/admin/compliance staff | Authenticated inline response only; approved patient delivery is not implemented | Separate permission, tenant/branch scope, repeatable-read manifest, security redaction, no-store, truthful unavailable domains |
 
 ## Prohibited telemetry content
 
@@ -26,7 +26,8 @@ portion; deployed vendor configuration requires separate validation.
 
 ## Retention and deletion
 
-Repository workflows expose lifecycle and DSR controls, but final retention
-periods, legal holds, deletion approvals, recording retention, backup expiry,
-and processor-side deletion require the external policy decisions recorded in
-the activation packet.
+The repository has an executable all-model lifecycle coverage inventory and
+field-level receptionist artifact expiry. All other deletion/erasure execution,
+universal holds, approved periods, patient delivery, backup expiry, and
+processor-side deletion remain external or unimplemented; see
+`PATIENT_DSR_AND_RETENTION.md`.
