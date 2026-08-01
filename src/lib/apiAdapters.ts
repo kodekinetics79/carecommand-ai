@@ -17,7 +17,7 @@ export interface ApiPatient {
   nextVisitAt?: string | null;
   updatedAt: string;
   appointments?: ApiAppointment[];
-  consentEvents?: Array<{ purpose: 'SMS' | 'WHATSAPP' | 'EMAIL' | 'MARKETING'; granted: boolean }>;
+  consentEvents?: Array<{ purpose: 'SMS' | 'WHATSAPP' | 'EMAIL' | 'MARKETING'; granted: boolean; occurredAt?: string; source?: string }>;
   _count?: { appointments?: number };
   patientInsurancePolicies?: Array<{
     id: string;
@@ -276,10 +276,16 @@ const lifecycleMap = {
 } as const;
 
 export function mapPatient(row: ApiPatient): Patient {
-  const latestConsent = new Map<string, boolean>();
+  const latestConsent = new Map<string, { granted: boolean; occurredAt: string | null; source: string | null }>();
   row.consentEvents?.forEach(event => {
-    if (!latestConsent.has(event.purpose)) latestConsent.set(event.purpose, event.granted);
+    if (!latestConsent.has(event.purpose)) latestConsent.set(event.purpose, {
+      granted: event.granted,
+      occurredAt: event.occurredAt ?? null,
+      source: event.source ?? null,
+    });
   });
+  const fact = (purpose: 'SMS' | 'WHATSAPP' | 'EMAIL' | 'MARKETING') => latestConsent.get(purpose)
+    ?? { granted: null, occurredAt: null, source: null };
   return {
     id: row.id,
     name: `${row.firstName} ${row.lastName}`,
@@ -292,13 +298,13 @@ export function mapPatient(row: ApiPatient): Patient {
     lifecycleStage: lifecycleMap[row.lifecycleStage],
     churnRisk: row.churnRisk,
     lifetimeValue: Number(row.lifetimeValue),
-    preferredChannel: latestConsent.get('WHATSAPP') ? 'whatsapp' : latestConsent.get('SMS') ? 'sms' : latestConsent.get('EMAIL') ? 'email' : null,
     consentStatus: {
-      sms: latestConsent.get('SMS') ?? false,
-      whatsapp: latestConsent.get('WHATSAPP') ?? false,
-      email: latestConsent.get('EMAIL') ?? false,
-      marketing: latestConsent.get('MARKETING') ?? false,
+      sms: fact('SMS').granted ?? false,
+      whatsapp: fact('WHATSAPP').granted ?? false,
+      email: fact('EMAIL').granted ?? false,
+      marketing: fact('MARKETING').granted ?? false,
     },
+    consentFacts: { sms: fact('SMS'), whatsapp: fact('WHATSAPP'), email: fact('EMAIL'), marketing: fact('MARKETING') },
     tags: row.tags,
     phone: row.phone ?? '',
     email: row.email ?? '',

@@ -12,7 +12,8 @@ export type ReceptionistCallLifecycleLockParticipant =
   | 'webhook_bootstrap'
   | 'privacy_consent'
   | 'privacy_artifacts'
-  | 'provider_intent_recovery';
+  | 'provider_intent_recovery'
+  | 'analysis_handoff';
 
 export function receptionistCallLifecycleLockKey(tenantId: string, providerCallId: string): string {
   if (!tenantId.trim() || !providerCallId.trim()) throw new Error('invalid_receptionist_call_lifecycle_lock_identity');

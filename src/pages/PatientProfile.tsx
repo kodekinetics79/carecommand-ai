@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { ArrowLeft, ShieldCheck, CalendarDays, TrendingUp, AlertCircle, Zap, CheckCircle2, Clock, Pencil, ClipboardList } from 'lucide-react';
 import BentoCard from '../components/ui/BentoCard';
@@ -52,6 +52,9 @@ export default function PatientProfile() {
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [editForm, setEditForm] = useState({ firstName: '', lastName: '', email: '', phone: '', dateOfBirth: '' });
+  const editDialogRef = useRef<HTMLDivElement>(null);
+  const editFirstNameRef = useRef<HTMLInputElement>(null);
+  const editReturnFocusRef = useRef<HTMLElement | null>(null);
   // Originate an intake link for this patient.
   const [intakeState, setIntakeState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [intakeNotice, setIntakeNotice] = useState<string | null>(null);
@@ -121,6 +124,38 @@ export default function PatientProfile() {
       .catch(() => undefined);
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!showEdit) return;
+    const dialog = editDialogRef.current;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setShowEdit(false);
+        return;
+      }
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ));
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    editFirstNameRef.current?.focus();
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      editReturnFocusRef.current?.focus();
+    };
+  }, [showEdit]);
 
   async function savePolicy() {
     if (!patient) return;
@@ -351,11 +386,11 @@ export default function PatientProfile() {
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-          <button type="button" onClick={() => { setEditError(null); setShowEdit(true); }} className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition">
+          <button type="button" onClick={event => { editReturnFocusRef.current = event.currentTarget; setEditError(null); setShowEdit(true); }} className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition">
             <Pencil className="w-3.5 h-3.5" /> Edit record
           </button>
           <button type="button" onClick={() => void sendIntake()} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--violet-soft)] border border-[var(--b2)] px-3 py-2 text-xs font-semibold text-violet-v hover:bg-[var(--s3)] transition">
-            <ClipboardList className="w-3.5 h-3.5" /> {intakeState === 'saving' ? 'Sending…' : intakeState === 'saved' ? 'Intake sent' : 'Send intake'}
+            <ClipboardList className="w-3.5 h-3.5" /> {intakeState === 'saving' ? 'Creating link…' : intakeState === 'saved' ? 'Link ready' : 'Create & copy intake link'}
           </button>
           <button type="button" onClick={() => void createFollowUpTask()} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo-soft)] border border-[var(--b2)] px-3 py-2 text-xs font-semibold text-indigo hover:bg-[var(--s3)] transition">
             <Zap className="w-3.5 h-3.5" /> {taskState === 'saving' ? 'Creating task…' : taskState === 'saved' ? 'Task created' : 'Create follow-up task'}
@@ -370,11 +405,11 @@ export default function PatientProfile() {
 
       {showEdit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setShowEdit(false)}>
-          <div role="dialog" aria-modal="true" aria-labelledby="patient-edit-title" className="w-full max-w-md rounded-2xl bg-[var(--s1)] border border-[var(--b2)] p-5 shadow-xl" onClick={e => e.stopPropagation()}>
+          <div ref={editDialogRef} role="dialog" aria-modal="true" aria-labelledby="patient-edit-title" className="w-full max-w-md rounded-2xl bg-[var(--s1)] border border-[var(--b2)] p-5 shadow-xl" onClick={e => e.stopPropagation()}>
             <p id="patient-edit-title" className="text-sm font-bold text-t1 mb-3">Edit patient record</p>
             {editError && <p role="alert" className="text-[11px] text-red-v mb-2">{editError}</p>}
             <div className="grid grid-cols-2 gap-2.5">
-              <input aria-label="First name" value={editForm.firstName} onChange={e => setEditForm(f => ({ ...f, firstName: e.target.value }))} placeholder="First name" className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
+              <input ref={editFirstNameRef} aria-label="First name" value={editForm.firstName} onChange={e => setEditForm(f => ({ ...f, firstName: e.target.value }))} placeholder="First name" className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
               <input aria-label="Last name" value={editForm.lastName} onChange={e => setEditForm(f => ({ ...f, lastName: e.target.value }))} placeholder="Last name" className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
               <input aria-label="Email" type="email" value={editForm.email} onChange={e => setEditForm(f => ({ ...f, email: e.target.value }))} placeholder="Email" className="col-span-2 px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
               <input aria-label="Phone" type="tel" value={editForm.phone} onChange={e => setEditForm(f => ({ ...f, phone: e.target.value }))} placeholder="Phone" className="col-span-2 px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
@@ -394,9 +429,9 @@ export default function PatientProfile() {
       {/* KPI strip */}
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <div className="p-4 rounded-2xl border border-[var(--b1)] bg-[var(--s2)]">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-1">Lifetime Value</p>
-          <p className="text-xl font-bold text-t1">{formatCurrency(patient.lifetimeValue)}</p>
-          <p className="text-[10px] text-t3">{patient.visitCount} visits total</p>
+          <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-1">Account value</p>
+          <p className="text-xl font-bold text-t1">Unavailable</p>
+          <p className="text-[10px] text-t3">No source-backed value is available</p>
         </div>
         <div className={`p-4 rounded-2xl border ${patient.churnRisk >= 60 ? 'border-[var(--red-soft)] bg-[var(--red-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'}`}>
           <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-1">Churn Risk</p>
@@ -457,7 +492,7 @@ export default function PatientProfile() {
               {[
                 { label: 'Branch', value: branch?.name ?? '—' },
                 { label: 'Provider assignment', value: 'Not available from this record' },
-                { label: 'Latest channel grant', value: patient.preferredChannel?.toUpperCase() ?? 'None recorded' },
+                { label: 'Channel authorization', value: 'See per-channel evidence' },
                 { label: 'Total Visits', value: `${patient.visitCount} visits` },
               ].map((item) => (
                 <div key={item.label} className="flex items-center justify-between gap-3 py-2 border-b border-[var(--b1)] last:border-0">
@@ -561,16 +596,18 @@ export default function PatientProfile() {
           <BentoCard title="Consent & Channels" subtitle="Communication permissions" headerRight={<ShieldCheck className="w-4 h-4 text-emerald-v" />}>
             <div className="space-y-2">
               {[
-                { label: 'SMS', granted: patient.consentStatus.sms },
-                { label: 'WhatsApp', granted: patient.consentStatus.whatsapp },
-                { label: 'Email', granted: patient.consentStatus.email },
-                { label: 'Marketing', granted: patient.consentStatus.marketing },
+                { label: 'SMS', fact: patient.consentFacts.sms },
+                { label: 'WhatsApp', fact: patient.consentFacts.whatsapp },
+                { label: 'Email', fact: patient.consentFacts.email },
+                { label: 'Marketing', fact: patient.consentFacts.marketing },
               ].map((ch) => (
                 <div key={ch.label} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[var(--b1)]">
                   <p className="text-xs font-semibold text-t2">{ch.label}</p>
-                  {ch.granted
-                    ? <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-v"><CheckCircle2 className="w-3 h-3" /> Opted in</span>
-                    : <span className="flex items-center gap-1 text-[10px] font-bold text-t3"><Clock className="w-3 h-3" /> No current grant recorded</span>
+                  {ch.fact.granted === true
+                    ? <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-v"><CheckCircle2 className="w-3 h-3" /> Granted{ch.fact.occurredAt ? ` · ${formatDate(ch.fact.occurredAt)}` : ' · time unavailable'}{ch.fact.source ? ` · ${ch.fact.source}` : ''}</span>
+                    : ch.fact.granted === false
+                      ? <span className="flex items-center gap-1 text-[10px] font-bold text-red-v"><Clock className="w-3 h-3" /> Revoked{ch.fact.occurredAt ? ` · ${formatDate(ch.fact.occurredAt)}` : ' · time unavailable'}{ch.fact.source ? ` · ${ch.fact.source}` : ''}</span>
+                      : <span className="flex items-center gap-1 text-[10px] font-bold text-t3"><Clock className="w-3 h-3" /> No consent event recorded</span>
                   }
                 </div>
               ))}

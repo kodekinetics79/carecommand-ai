@@ -98,6 +98,46 @@ describe('portal identity and insurance truthfulness', () => {
     expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'portal.access_request.approved', resourceId: accessRequest.id } })).toBe(1);
   });
 
+  it('rolls back patient and portal-account identity when critical profile audit persistence fails, then retries once', async () => {
+    const t = await fixture();
+    const token = await issuePortalSession(app, t.account, db);
+    const headers = { authorization: `Bearer ${token}` };
+    const beforePatient = await db.patient.findUniqueOrThrow({ where: { id: t.patientA.id } });
+    const beforeAccount = await db.patientPortalAccount.findUniqueOrThrow({ where: { id: t.account.id } });
+    const email = `corrected-${t.tenantId}@test.invalid`;
+    const triggerName = `reject_portal_profile_audit_${t.tenantId.replace(/-/g, '')}`;
+    await db.$executeRawUnsafe(`
+      CREATE OR REPLACE FUNCTION ${triggerName}() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW."tenantId" = '${t.tenantId}'::uuid AND NEW.action = 'portal.profile.updated' THEN
+          RAISE EXCEPTION 'synthetic portal profile audit failure';
+        END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER ${triggerName} BEFORE INSERT ON "AuditEvent"
+      FOR EACH ROW EXECUTE FUNCTION ${triggerName}();
+    `);
+    try {
+      const failed = await app.inject({ method: 'PATCH', url: '/v1/portal/profile', headers, payload: {
+        email, expectedUpdatedAt: beforePatient.updatedAt.toISOString(),
+      } });
+      expect(failed.statusCode).toBe(500);
+      expect((await db.patient.findUniqueOrThrow({ where: { id: t.patientA.id } })).email).toBe(beforePatient.email);
+      expect((await db.patientPortalAccount.findUniqueOrThrow({ where: { id: t.account.id } })).email).toBe(beforeAccount.email);
+      expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'portal.profile.updated', resourceId: t.patientA.id } })).toBe(0);
+    } finally {
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS ${triggerName} ON "AuditEvent"; DROP FUNCTION IF EXISTS ${triggerName}();`);
+    }
+
+    const retry = await app.inject({ method: 'PATCH', url: '/v1/portal/profile', headers, payload: {
+      email, expectedUpdatedAt: beforePatient.updatedAt.toISOString(),
+    } });
+    expect(retry.statusCode).toBe(200);
+    expect((await db.patient.findUniqueOrThrow({ where: { id: t.patientA.id } })).email).toBe(email);
+    expect((await db.patientPortalAccount.findUniqueOrThrow({ where: { id: t.account.id } })).email).toBe(email);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'portal.profile.updated', resourceId: t.patientA.id } })).toBe(1);
+  });
+
   it('never labels pending, unknown, failed, or expired insurance as complete', () => {
     expect(insuranceCardState('verified_recently')).toBe('completed');
     expect(insuranceCardState('pending_review')).toBe('pending_review');

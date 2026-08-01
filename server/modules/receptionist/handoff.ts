@@ -1,13 +1,14 @@
-import { db } from '../../lib/db';
-import { recordWorkflowEvent } from '../../lib/intelligence';
+import { runWithWebhookTenantContext } from '../../lib/tenantContext';
+import { acquireReceptionistCallLifecycleLock } from '../../lib/receptionist/callLifecycleLock';
+import { lockActivePatient } from '../../lib/patientLifecycle';
+import { resolveReceptionistProviderCallOwner } from '../../lib/tenantIngressResolvers';
 import type { Prisma } from '../../generated/prisma/client';
 
-// ===========================================================================
-// AI Receptionist booking handoff. Converts an outbound call's collected fields
-// into an AppointmentRequest, links/creates patient or lead, and — only when
-// safe — books an appointment directly. Idempotent on the Retell call id.
-// The AI never makes clinical/medical decisions; this is scheduling intake only.
-// ===========================================================================
+// AI Receptionist analysis handoff. The legacy analysis path is request-only:
+// it records scheduling intake for staff and never makes clinical decisions or
+// books from unattested transcript fields.
+
+const HANDOFF_SCOPE = 'receptionist.booking';
 
 const REQUIRED_FIELD_LABEL: Record<string, string> = {
   firstName: 'first_name', lastName: 'last_name', phone: 'phone', email: 'email',
@@ -32,140 +33,172 @@ function collectFields(custom: Record<string, unknown>, fallbackPhone?: string |
   };
 }
 
-async function auditHandoff(tenantId: string, action: string, resourceId: string | null, metadata: Prisma.InputJsonObject) {
-  await db.auditEvent.create({ data: { tenantId, actorUserId: null, action, resource: 'receptionistBooking', resourceId: resourceId ?? undefined, userAgent: 'retell-webhook', metadata } });
-}
-
-async function claimOnce(tenantId: string, retellCallId: string): Promise<boolean> {
-  try {
-    await db.idempotencyKey.create({ data: { scope: 'receptionist.booking', key: retellCallId, tenantId } });
-    return true;
-  } catch (error) {
-    if ((error as { code?: string }).code === 'P2002') return false;
-    throw error;
-  }
-}
-
 export interface HandoffResult { handled: boolean; status?: string; appointmentRequestId?: string; reason?: string }
 
-export async function runBookingHandoff(retellCallId: string, custom: Record<string, unknown>): Promise<HandoffResult> {
-  const callLog = await db.receptionistCallLog.findFirst({ where: { retellCallId }, select: { id: true, tenantId: true, outboundCampaignId: true, targetId: true, callerPhone: true } });
-  if (!callLog || !callLog.outboundCampaignId) return { handled: false };
-  const tenantId = callLog.tenantId;
-
-  // Idempotent on the call id — webhook redelivery never duplicates a request.
-  if (!(await claimOnce(tenantId, retellCallId))) {
-    const existing = await db.appointmentRequest.findFirst({ where: { tenantId, callLogId: callLog.id }, select: { id: true, status: true } });
-    return { handled: true, status: existing?.status, appointmentRequestId: existing?.id, reason: 'duplicate_webhook' };
-  }
-
-  const campaign = await db.receptionistOutboundCampaign.findFirst({ where: { id: callLog.outboundCampaignId, tenantId } });
-  if (!campaign) return { handled: false };
-
-  const collected = collectFields(custom, callLog.callerPhone);
-  const required = campaign.requiredFields.length ? campaign.requiredFields : ['firstName', 'lastName', 'phone'];
-  const missingFields = required.filter(key => !(collected as Record<string, string | undefined>)[key]);
-
-  // Best-effort patient/lead linking by phone/email (minimum-necessary lookup).
-  const matchOr: Prisma.PatientWhereInput[] = [];
-  if (collected.phone) matchOr.push({ phone: collected.phone });
-  if (collected.email) matchOr.push({ email: collected.email });
-  const patientMatches = matchOr.length ? await db.patient.findMany({
-    where: {
-      tenantId,
-      deletedAt: null,
-      ...(campaign.defaultBranchId ? { branchId: campaign.defaultBranchId } : {}),
-      OR: matchOr,
-    },
-    select: { id: true, branchId: true },
-    take: 2,
-  }) : [];
-  // Contact similarity is not patient authority. Bind only one unambiguous
-  // match, and let the campaign default establish branch context independently.
-  const patient = patientMatches.length === 1 ? patientMatches[0] : null;
-  const branchId = campaign.defaultBranchId ?? patient?.branchId ?? null;
-
-  const baseData = {
-    tenantId,
-    campaignId: campaign.id,
-    callLogId: callLog.id,
-    requestedService: collected.preferredService ?? campaign.defaultService ?? null,
-    collectedName: [collected.firstName, collected.lastName].filter(Boolean).join(' ') || null,
-    collectedPhone: collected.phone ?? null,
-    collectedEmail: collected.email ?? null,
-    rawCollectedFields: custom as Prisma.InputJsonValue,
-    source: 'ai_receptionist',
+async function completeRecoveredHandoff(
+  tx: Prisma.TransactionClient,
+  input: { tenantId: string; retellCallId: string; request: { id: string; status: string } },
+): Promise<HandoffResult> {
+  const auditWhere = {
+    tenantId: input.tenantId,
+    action: 'receptionist.appointmentRequest.created',
+    resource: 'receptionistBooking',
+    resourceId: input.request.id,
   };
-
-  // Missing required fields → flag for staff, do not book.
-  if (missingFields.length > 0) {
-    const reason = `Missing required fields: ${missingFields.join(', ')}`;
-    const request = await db.appointmentRequest.create({
-      data: { ...baseData, branchId, patientId: patient?.id, status: 'MISSING_INFO', missingFields, outcomeReason: reason },
-    });
-    await auditHandoff(tenantId, 'receptionist.appointmentRequest.created', request.id, { status: 'MISSING_INFO', missingFields });
-    await recordWorkflowEvent(tenantId, { eventType: 'receptionist.appointmentRequest.created', entityType: 'appointmentRequest', entityId: request.id, sourceModule: 'receptionist', payload: { status: 'MISSING_INFO' } });
-    return { handled: true, status: 'MISSING_INFO', appointmentRequestId: request.id, reason };
+  if (!await tx.auditEvent.findFirst({ where: auditWhere, select: { id: true } })) {
+    await tx.auditEvent.create({ data: {
+      ...auditWhere, actorUserId: null, userAgent: 'retell-webhook',
+      metadata: { status: input.request.status, recovered: true },
+    } });
   }
+  if (!await tx.businessEvent.findFirst({
+    where: { tenantId: input.tenantId, eventType: 'receptionist.appointmentRequest.created', entityType: 'appointmentRequest', entityId: input.request.id },
+    select: { id: true },
+  })) {
+    await tx.businessEvent.create({ data: {
+      tenantId: input.tenantId, eventType: 'receptionist.appointmentRequest.created', entityType: 'appointmentRequest',
+      entityId: input.request.id, sourceModule: 'receptionist', payload: { status: input.request.status, recovered: true },
+    } });
+  }
+  await tx.idempotencyKey.upsert({
+    where: { scope_key: { scope: HANDOFF_SCOPE, key: input.retellCallId } },
+    update: { tenantId: input.tenantId, resultId: input.request.id },
+    create: { tenantId: input.tenantId, scope: HANDOFF_SCOPE, key: input.retellCallId, resultId: input.request.id },
+  });
+  return { handled: true, status: input.request.status, appointmentRequestId: input.request.id, reason: 'duplicate_webhook' };
+}
 
-  // Parse requested time; resolve a branch for booking.
-  const requestedDateTime = collected.preferredDateTime ? new Date(collected.preferredDateTime) : null;
-  const validDateTime = requestedDateTime && !Number.isNaN(requestedDateTime.getTime()) ? requestedDateTime : null;
-  const requestedLegacyDirect = campaign.bookingMode === 'DIRECT_BOOKING_IF_SLOT_AVAILABLE';
-  // This legacy analysis handoff has no signed/version-attested inbound booking
-  // campaign. It is therefore request-only even for pre-existing rows that
-  // still carry the retired direct-booking enum value.
-  const wantsDirect = false;
+export async function runBookingHandoff(retellCallId: string, custom: Record<string, unknown>): Promise<HandoffResult> {
+  // The minimal SECURITY DEFINER resolver returns an owner only for one unique
+  // provider call. Every PHI read and mutation then occurs in tenant context.
+  const discovered = await resolveReceptionistProviderCallOwner(retellCallId);
+  if (!discovered) return { handled: false };
 
-  // Decide whether a safe direct booking is possible. No service/availability
-  // model exists, so we validate: branch exists, a parseable time, an existing
-  // or creatable patient, and no conflicting appointment.
-  if (wantsDirect && branchId && validDateTime) {
-    const branch = await db.branch.findFirst({ where: { id: branchId, tenantId }, select: { id: true } });
-    if (branch) {
-      let bookPatientId = patient?.id ?? null;
-      if (!bookPatientId && collected.firstName && collected.lastName) {
-        const created = await db.patient.create({
-          data: { tenantId, branchId, firstName: collected.firstName, lastName: collected.lastName, phone: collected.phone, email: collected.email, lifecycleStage: 'NEW' },
-        });
-        bookPatientId = created.id;
-      }
-      if (bookPatientId) {
-        const endsAt = new Date(validDateTime.getTime() + 30 * 60000);
-        const conflict = await db.appointment.findFirst({ where: { tenantId, branchId, deletedAt: null, startsAt: { lt: endsAt }, endsAt: { gt: validDateTime } }, select: { id: true } });
-        if (!conflict) {
-          const appointment = await db.appointment.create({
-            data: { tenantId, branchId, patientId: bookPatientId, service: baseData.requestedService ?? 'Consultation', startsAt: validDateTime, endsAt, status: 'CONFIRMED', channel: 'CALL' },
-          });
-          const request = await db.appointmentRequest.create({
-            data: { ...baseData, branchId, patientId: bookPatientId, requestedDateTime: validDateTime, status: 'BOOKED', missingFields: [], bookedAppointmentId: appointment.id, outcomeReason: 'Booked directly from AI receptionist call' },
-          });
-          await auditHandoff(tenantId, 'receptionist.appointmentRequest.created', request.id, { status: 'BOOKED' });
-          await auditHandoff(tenantId, 'receptionist.appointment.booked', appointment.id, { appointmentRequestId: request.id, branchId });
-          return { handled: true, status: 'BOOKED', appointmentRequestId: request.id };
-        }
+  return runWithWebhookTenantContext(discovered.tenantId, async tx => {
+    await acquireReceptionistCallLifecycleLock(tx, {
+      tenantId: discovered.tenantId,
+      providerCallId: retellCallId,
+      participant: 'analysis_handoff',
+      // Stay below Prisma's 5s interactive-transaction budget so a contended
+      // lock fails as a retryable PostgreSQL lock timeout, not an expired tx.
+      timeoutMs: 4_000,
+    });
+
+    const callLog = await tx.receptionistCallLog.findFirst({
+      where: { id: discovered.resourceId, tenantId: discovered.tenantId, retellCallId, outboundCampaignId: { not: null } },
+      select: { id: true, tenantId: true, outboundCampaignId: true, callerPhone: true },
+    });
+    if (!callLog?.outboundCampaignId) return { handled: false };
+
+    const claim = await tx.idempotencyKey.findUnique({
+      where: { scope_key: { scope: HANDOFF_SCOPE, key: retellCallId } },
+      select: { tenantId: true, resultId: true },
+    });
+    if (claim?.tenantId && claim.tenantId !== callLog.tenantId) throw new Error('receptionist_handoff_idempotency_scope_mismatch');
+    if (claim?.resultId) {
+      const result = await tx.appointmentRequest.findFirst({
+        where: { id: claim.resultId, tenantId: callLog.tenantId, callLogId: callLog.id },
+        select: { id: true, status: true },
+      });
+      if (!result) throw new Error('receptionist_handoff_idempotency_result_missing');
+      return { handled: true, status: result.status, appointmentRequestId: result.id, reason: 'duplicate_webhook' };
+    }
+
+    // Recover legacy partial executions that committed a request before binding
+    // a result. Missing evidence is repaired exactly once in this transaction.
+    const existing = await tx.appointmentRequest.findUnique({
+      where: { tenantId_callLogId: { tenantId: callLog.tenantId, callLogId: callLog.id } },
+      select: { id: true, status: true },
+    });
+    if (existing) return completeRecoveredHandoff(tx, { tenantId: callLog.tenantId, retellCallId, request: existing });
+
+    const campaign = await tx.receptionistOutboundCampaign.findFirst({
+      where: { id: callLog.outboundCampaignId, tenantId: callLog.tenantId },
+    });
+    if (!campaign) return { handled: false };
+
+    const collected = collectFields(custom, callLog.callerPhone);
+    const required = campaign.requiredFields.length ? campaign.requiredFields : ['firstName', 'lastName', 'phone'];
+    const missingFields = required.filter(key => !(collected as Record<string, string | undefined>)[key]);
+
+    const matchOr: Prisma.PatientWhereInput[] = [];
+    if (collected.phone) matchOr.push({ phone: collected.phone });
+    if (collected.email) matchOr.push({ email: collected.email });
+    const patientMatches = matchOr.length ? await tx.patient.findMany({
+      where: {
+        tenantId: callLog.tenantId,
+        deletedAt: null,
+        ...(campaign.defaultBranchId ? { branchId: campaign.defaultBranchId } : {}),
+        OR: matchOr,
+      },
+      select: { id: true, branchId: true },
+      take: 2,
+    }) : [];
+    const matchedPatient = patientMatches.length === 1 ? patientMatches[0] : null;
+    // Lock order is call -> slot (not used by request-only handoff) -> patient.
+    const patient = matchedPatient
+      ? await lockActivePatient(tx, { tenantId: callLog.tenantId, patientId: matchedPatient.id, branchId: matchedPatient.branchId })
+      : null;
+    const branchId = campaign.defaultBranchId ?? patient?.branchId ?? null;
+
+    const requestedDateTime = collected.preferredDateTime ? new Date(collected.preferredDateTime) : null;
+    const validDateTime = requestedDateTime && !Number.isNaN(requestedDateTime.getTime()) ? requestedDateTime : null;
+    const requestedLegacyDirect = campaign.bookingMode === 'DIRECT_BOOKING_IF_SLOT_AVAILABLE';
+    const baseData = {
+      tenantId: callLog.tenantId,
+      campaignId: campaign.id,
+      callLogId: callLog.id,
+      branchId,
+      patientId: patient?.id,
+      requestedService: collected.preferredService ?? campaign.defaultService ?? null,
+      collectedName: [collected.firstName, collected.lastName].filter(Boolean).join(' ') || null,
+      collectedPhone: collected.phone ?? null,
+      collectedEmail: collected.email ?? null,
+      rawCollectedFields: custom as Prisma.InputJsonValue,
+      source: 'ai_receptionist',
+    };
+
+    let leadId: string | null = null;
+    let status: 'MISSING_INFO' | 'PENDING_REVIEW';
+    let reason: string;
+    if (missingFields.length > 0) {
+      status = 'MISSING_INFO';
+      reason = `Missing required fields: ${missingFields.join(', ')}`;
+    } else {
+      status = 'PENDING_REVIEW';
+      reason = requestedLegacyDirect
+        ? 'Unattested direct booking mode was downgraded to staff review.'
+        : 'Appointment request only — routed to staff review.';
+      if (!patient?.id && collected.phone) {
+        const lead = await tx.lead.create({ data: {
+          tenantId: callLog.tenantId, name: baseData.collectedName ?? 'AI receptionist lead', phone: collected.phone,
+          email: collected.email, channel: 'CALL', service: baseData.requestedService ?? 'Consultation',
+          stage: 'new', source: 'ai_receptionist',
+        } });
+        leadId = lead.id;
       }
     }
-  }
 
-  // Fallback: pending review (request-only mode, or direct booking not safely possible).
-  const reason = requestedLegacyDirect
-    ? 'Unattested direct booking mode was downgraded to staff review.'
-    : 'Appointment request only — routed to staff review.';
-  // Create a lead for tracking if no patient matched.
-  let leadId: string | null = null;
-  if (!patient?.id && collected.phone) {
-    const lead = await db.lead.create({
-      data: { tenantId, name: baseData.collectedName ?? 'AI receptionist lead', phone: collected.phone, email: collected.email, channel: 'CALL', service: baseData.requestedService ?? 'Consultation', stage: 'new', source: 'ai_receptionist' },
+    const request = await tx.appointmentRequest.create({ data: {
+      ...baseData, leadId, requestedDateTime: validDateTime, status, missingFields, outcomeReason: reason,
+    } });
+    await tx.auditEvent.create({ data: {
+      tenantId: callLog.tenantId, actorUserId: null, action: 'receptionist.appointmentRequest.created',
+      resource: 'receptionistBooking', resourceId: request.id, userAgent: 'retell-webhook', metadata: { status, missingFields },
+    } });
+    await tx.businessEvent.create({ data: {
+      tenantId: callLog.tenantId, eventType: 'receptionist.appointmentRequest.created', entityType: 'appointmentRequest',
+      entityId: request.id, sourceModule: 'receptionist', payload: { status },
+    } });
+    // The claim is written last, but still inside the same transaction. A
+    // trigger/audit/timeout failure therefore commits neither claim nor result.
+    await tx.idempotencyKey.upsert({
+      where: { scope_key: { scope: HANDOFF_SCOPE, key: retellCallId } },
+      update: { tenantId: callLog.tenantId, resultId: request.id },
+      create: { tenantId: callLog.tenantId, scope: HANDOFF_SCOPE, key: retellCallId, resultId: request.id },
     });
-    leadId = lead.id;
-  }
-  const request = await db.appointmentRequest.create({
-    data: { ...baseData, branchId, patientId: patient?.id, leadId, requestedDateTime: validDateTime, status: 'PENDING_REVIEW', missingFields: [], outcomeReason: reason },
+    return { handled: true, status, appointmentRequestId: request.id, reason };
   });
-  await auditHandoff(tenantId, 'receptionist.appointmentRequest.created', request.id, { status: 'PENDING_REVIEW' });
-  await recordWorkflowEvent(tenantId, { eventType: 'receptionist.appointmentRequest.created', entityType: 'appointmentRequest', entityId: request.id, sourceModule: 'receptionist', payload: { status: 'PENDING_REVIEW' } });
-  return { handled: true, status: 'PENDING_REVIEW', appointmentRequestId: request.id, reason };
 }
 
 export { REQUIRED_FIELD_LABEL };

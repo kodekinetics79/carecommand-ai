@@ -11,7 +11,12 @@ describe('patient profile truthfulness and accessibility content', () => {
     expect(source).toContain('Provider assignment');
     expect(source).toContain('Not available from this record');
     expect(source).toContain('Delivery authorization is not available on this profile');
-    expect(source).toContain('No current grant recorded');
+    expect(source).toContain('No consent event recorded');
+    expect(source).toContain('Create & copy intake link');
+    expect(source).toContain('Link ready');
+    expect(source).toContain('No source-backed value is available');
+    expect(source).not.toContain('Latest channel grant');
+    expect(source).not.toContain('Lifetime Value');
   });
 
   it('uses a CAS token for edits and labels the date input', () => {
@@ -20,5 +25,8 @@ describe('patient profile truthfulness and accessibility content', () => {
     expect(source).toContain('role="dialog"');
     expect(source).toContain('aria-modal="true"');
     expect(source).toContain('role="alert"');
+    expect(source).toContain("event.key === 'Escape'");
+    expect(source).toContain("event.key !== 'Tab'");
+    expect(source).toContain('editReturnFocusRef.current?.focus()');
   });
 });

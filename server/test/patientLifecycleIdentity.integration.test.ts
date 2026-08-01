@@ -12,6 +12,7 @@ vi.mock('../workers/queues', () => ({
 
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
+const { canonicalPatientPhone, canonicalPatientText } = await import('../lib/patientIdentity');
 
 let app: FastifyInstance;
 const tenantIds: string[] = [];
@@ -73,6 +74,45 @@ describe('patient lifecycle serialization', () => {
 });
 
 describe('patient identity CAS and privacy', () => {
+  it('keeps JavaScript and PostgreSQL canonical identity values identical for compatibility, whitespace, case, and phone variants', async () => {
+    const textVariants = [
+      '  ARI   PATIENT  ',
+      'ＡＲＩ\u00a0ＰＡＴＩＥＮＴ',
+      'Ari\u2003Patient',
+      '\tAri\nPatient\ufeff',
+    ];
+    for (const value of textVariants) {
+      const rows = await db.$queryRaw<Array<{ canonical: string }>>`
+        SELECT carecommand_canonical_patient_text(${value}) AS canonical
+      `;
+      expect(rows[0]?.canonical).toBe(canonicalPatientText(value));
+    }
+    const phone = '＋１ （６４６） ５５５－０１００';
+    const rows = await db.$queryRaw<Array<{ canonical: string | null }>>`
+      SELECT carecommand_canonical_patient_phone(${phone}) AS canonical
+    `;
+    expect(rows[0]?.canonical).toBe(canonicalPatientPhone(phone));
+    expect(rows[0]?.canonical).toBe('16465550100');
+  });
+
+  it('enforces exact active same-name email/phone rules while allowing null identities and archived reuse', async () => {
+    const t = await fixture();
+    await expect(db.patient.create({ data: {
+      tenantId: t.tenantId, branchId: t.branchA.id,
+      firstName: 'ＡＲＩ\u2003', lastName: 'PATIENT', email: `  ARI-${t.tenantId}@TEST.INVALID  `,
+    } })).rejects.toMatchObject({ code: 'P2002' });
+
+    const nullIdentityA = await db.patient.create({ data: { tenantId: t.tenantId, branchId: t.branchA.id, firstName: 'No', lastName: 'Identity' } });
+    const nullIdentityB = await db.patient.create({ data: { tenantId: t.tenantId, branchId: t.branchA.id, firstName: ' no ', lastName: 'IDENTITY' } });
+    expect(nullIdentityA.id).not.toBe(nullIdentityB.id);
+
+    await db.patient.update({ where: { id: t.patient.id }, data: { deletedAt: new Date() } });
+    await expect(db.patient.create({ data: {
+      tenantId: t.tenantId, branchId: t.branchA.id,
+      firstName: 'ＡＲＩ', lastName: ' PATIENT ', email: `ARI-${t.tenantId}@TEST.INVALID`, phone: '＋１ ５５５ １００ ０００１',
+    } })).resolves.toMatchObject({ deletedAt: null });
+  });
+
   it('accepts one concurrent correction, rejects the stale correction, and audits once without PHI', async () => {
     const t = await fixture();
     const expectedUpdatedAt = t.patient.updatedAt.toISOString();

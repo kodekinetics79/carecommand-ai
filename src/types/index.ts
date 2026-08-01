@@ -49,13 +49,17 @@ export interface Patient {
   lifecycleStage: LifecycleStage;
   churnRisk: number; // 0-100
   lifetimeValue: number;
-  preferredChannel: Channel | null;
   consentStatus: {
     sms: boolean;
     whatsapp: boolean;
     email: boolean;
     marketing: boolean;
   };
+  consentFacts: Record<'sms' | 'whatsapp' | 'email' | 'marketing', {
+    granted: boolean | null;
+    occurredAt: string | null;
+    source: string | null;
+  }>;
   familyAccountId?: string;
   tags: string[];
   phone: string;
