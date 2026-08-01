@@ -208,7 +208,7 @@ describe('clinical workflow truth and integrity', () => {
     expect(stored.reviewedAt).not.toBeNull();
     const reviewAudit = await db.auditEvent.findMany({ where: { tenantId: t.tenantId, resourceId: created.id, action: 'partnerReport.reviewed' } });
     expect(reviewAudit).toHaveLength(1);
-    expect(reviewAudit[0]?.metadata).toMatchObject({ attestationVersion: 'partner-report-review-v1', sourceDocumentReviewed: true, finalityAcknowledged: true });
+    expect(reviewAudit[0]?.metadata).toMatchObject({ attestationVersion: 'partner-report-review-v2', sourceDocumentReviewed: true, finalityAcknowledged: true });
     await expect(db.partnerReport.update({ where: { id: created.id }, data: { status: 'ordered' } })).rejects.toThrow(/immutable/i);
   });
 
@@ -238,7 +238,11 @@ describe('clinical workflow truth and integrity', () => {
       tenantId: t.tenantId, branchId: t.branch.id, reportType: 'Legacy record', partner: 'Legacy source',
       urgency: 'legacy-unclassified', status: 'legacy-quarantined',
     } });
-    await expect(db.partnerReport.update({ where: { id: quarantined.id }, data: { status: 'ordered', urgency: 'routine' } })).rejects.toThrow(/audited reconciliation path/i);
+    const runtimeGrants = await db.$queryRaw<Array<{ privilege_type: string }>>`
+      SELECT privilege_type FROM information_schema.role_table_grants
+      WHERE grantee='app_rls' AND table_name='PartnerReport'
+    `;
+    expect(runtimeGrants.map(grant => grant.privilege_type)).not.toContain('UPDATE');
     const denied = await app.inject({
       method: 'POST', url: `/v1/partner-reports/${quarantined.id}/reconcile-legacy`, headers: t.providerHeaders,
       payload: { expectedUpdatedAt: quarantined.updatedAt.toISOString(), status: 'ordered', urgency: 'routine', evidence: { sourceRecordChecked: true, reasonCode: 'source_record_verified' } },

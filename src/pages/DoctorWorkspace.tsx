@@ -8,7 +8,7 @@ import { mapProviderProfile, type ApiProviderProfile } from '../lib/apiAdapters'
 import { formatCurrency } from '../utils/formatters';
 
 export default function DoctorWorkspace() {
-  const { data: providerRecords, source, error, metadata } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
+  const { data: providerRecords, source, error, metadata, hasMore, loadingMore, loadMore } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
   const loadError = error;
   const values = providerRecords.map(provider => provider.scheduledValueThisMonth).filter((value): value is number => value !== null);
   const totalScheduledValue = values.reduce((sum, value) => sum + value, 0);
@@ -107,6 +107,11 @@ export default function DoctorWorkspace() {
             </tbody>
           </table>
         </div>
+        {hasMore && (
+          <button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="mt-4 w-full rounded-xl border border-[var(--b1)] px-4 py-2 text-xs font-bold text-indigo hover:bg-[var(--s3)] disabled:opacity-50">
+            {loadingMore ? 'Loading more providers…' : 'Load more providers'}
+          </button>
+        )}
       </BentoCard>
 
       {/* Top performers */}
