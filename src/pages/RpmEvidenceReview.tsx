@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, Loader2, Check, X, PenLine, DollarSign } from 'lucide-react';
+import { RefreshCw, Loader2, Check, X, PenLine, ClipboardCheck } from 'lucide-react';
 import BentoCard from '../components/ui/BentoCard';
 import EmptyStatePremium from '../components/ui/EmptyStatePremium';
 import { apiRequest } from '../lib/api';
@@ -8,14 +8,19 @@ interface Requirement { key: string; label: string; met: boolean }
 interface ReadinessRow {
   patientId: string; patientName: string; status: string; missing: string[]; requirements: Requirement[];
   readingDays: number; reviewMinutes: number; communicationFlag: boolean; providerSignoffAt: string | null; minReadingDays: number;
-  evidenceVersion: 'rpm-readiness-evidence-v2'; evidenceHash: string;
+  evidenceVersion: 'rpm-evidence-completeness-v3'; evidenceHash: string;
+  qualifyingReadingCount: number; excludedReadingCount: number;
   referencePeriod: { key: string; timeZone: 'UTC'; start: string; endExclusive: string; asOf: string };
 }
 
 const STATUS_BADGE: Record<string, string> = { READY: 'badge-emerald', NEEDS_REVIEW: 'badge-amber', MISSING_REQUIREMENTS: 'badge-red' };
-const STATUS_LABEL: Record<string, string> = { READY: 'Ready', NEEDS_REVIEW: 'Needs review', MISSING_REQUIREMENTS: 'Missing requirements' };
+const STATUS_LABEL: Record<string, string> = { READY: 'Provider reviewed', NEEDS_REVIEW: 'Awaiting provider review', MISSING_REQUIREMENTS: 'Incomplete evidence' };
+const UTC_DATE_TIME = new Intl.DateTimeFormat(undefined, {
+  timeZone: 'UTC', year: 'numeric', month: 'short', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+});
 
-export default function RpmBillingReadiness() {
+export default function RpmEvidenceReview() {
   const [rows, setRows] = useState<ReadinessRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -23,7 +28,7 @@ export default function RpmBillingReadiness() {
 
   const load = useCallback(async () => {
     try { setRows(await apiRequest<ReadinessRow[]>('/v1/connected-care/rpm-readiness')); setError(null); }
-    catch (e) { setError(e instanceof Error ? e.message : 'Failed to load RPM readiness'); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Failed to load RPM evidence'); }
     finally { setLoading(false); }
   }, []);
   // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -39,19 +44,19 @@ export default function RpmBillingReadiness() {
     finally { setBusy(null); }
   }
 
-  const readyCount = rows.filter(r => r.status === 'READY').length;
+  const reviewedCount = rows.filter(r => r.status === 'READY').length;
 
   return (
     <div className="space-y-4 pb-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="badge badge-emerald inline-flex items-center gap-1"><DollarSign className="w-3 h-3" />{readyCount} provider-reviewed evidence set{readyCount === 1 ? '' : 's'}</span>
+        <span className="badge badge-emerald inline-flex items-center gap-1"><ClipboardCheck className="w-3 h-3" />{reviewedCount} provider-reviewed evidence set{reviewedCount === 1 ? '' : 's'}</span>
         <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] bg-white px-3 py-1.5 text-[13px] font-semibold text-t1 hover:bg-[var(--s2)] transition"><RefreshCw className="w-3.5 h-3.5 text-t3" /> Refresh</button>
       </div>
       {error && <div className="rounded-xl border border-[var(--b1)] bg-[var(--amber-soft)] p-3 text-[13px] text-amber-v">{error}</div>}
 
       <BentoCard title="RPM Evidence Readiness" subtitle="Operational evidence checklist only — not coding advice, coverage determination, or a submitted claim. Provider review is required.">
         {loading ? <div className="space-y-2">{Array.from({ length: 3 }).map((_, i) => <div key={i} className="skeleton-line h-28 rounded-xl" />)}</div>
-          : rows.length === 0 ? <EmptyStatePremium icon={<DollarSign className="w-5 h-5" />} title="No RPM enrollments" description="Enroll patients in an RPM program to track billing readiness here." />
+          : rows.length === 0 ? <EmptyStatePremium icon={<ClipboardCheck className="w-5 h-5" />} title="No RPM enrollments" description="Enroll patients in an RPM program to review evidence completeness here." />
           : (
             <div className="space-y-3">
               {rows.map(r => (
@@ -62,8 +67,9 @@ export default function RpmBillingReadiness() {
                         <p className="text-[14px] font-bold text-t1">{r.patientName}</p>
                         <span className={`badge ${STATUS_BADGE[r.status] ?? 'badge'}`}>{STATUS_LABEL[r.status] ?? r.status}</span>
                       </div>
-                      <p className="text-[11px] text-t3 mt-0.5">{r.readingDays}/{r.minReadingDays} device-days · {r.reviewMinutes} review min · {r.communicationFlag ? 'communicated' : 'no comms'} · {r.providerSignoffAt ? 'signed off' : 'awaiting signoff'}</p>
-                      <p className="text-[11px] text-t3 mt-0.5">Reference period {r.referencePeriod.key} ({r.referencePeriod.timeZone}) · evidence through {new Date(r.referencePeriod.asOf).toLocaleString()}</p>
+                      <p className="text-[11px] text-t3 mt-0.5">{r.readingDays}/{r.minReadingDays} automated device-transmission days · {r.reviewMinutes} review min · {r.communicationFlag ? 'communicated' : 'no comms'} · {r.providerSignoffAt ? 'provider reviewed' : 'awaiting provider review'}</p>
+                      <p className="text-[11px] text-t3 mt-0.5">{r.qualifyingReadingCount} qualifying transmission{r.qualifyingReadingCount === 1 ? '' : 's'} · {r.excludedReadingCount} manual/import or otherwise unverified reading{r.excludedReadingCount === 1 ? '' : 's'} excluded</p>
+                      <p className="text-[11px] text-t3 mt-0.5">Reference period {r.referencePeriod.key} (UTC) · evidence through {UTC_DATE_TIME.format(new Date(r.referencePeriod.asOf))} UTC</p>
                     </div>
                   </div>
                   <div className="grid gap-1.5 sm:grid-cols-2 mb-3">

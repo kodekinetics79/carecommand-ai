@@ -17,9 +17,12 @@ import {
   buildRpmEvidenceSnapshot,
   invalidateRpmProviderSignoff,
   lockRpmEvidence,
+  RPM_EVIDENCE_VERSION,
+  rpmPeriodAuditMetadata,
   rpmPeriodBounds,
 } from '../../lib/connectedCare/rpmEvidence';
 import { computeAndStoreRpmReadiness } from '../../lib/connectedCare/rpmReadinessService';
+import { isVerifiedRpmConsentMetadata, RPM_CONSENT_TEMPLATE, rpmConsentDisclosureSha256 } from '../../lib/connectedCare/rpmConsent';
 
 const uuid = z.string().uuid();
 const manageRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER');
@@ -60,6 +63,11 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
   app.addHook('preHandler', clinicalRoles);
 
   // Enrollments
+  app.get('/consent-template/rpm', async request => {
+    await audit(request, { action: 'connectedcare.consent_template.read', resource: 'rpmConsentTemplate', resourceId: RPM_CONSENT_TEMPLATE.id, metadata: { templateVersion: RPM_CONSENT_TEMPLATE.version } });
+    return { ...RPM_CONSENT_TEMPLATE, disclosureSha256: rpmConsentDisclosureSha256() };
+  });
+
   app.get('/enrollments', async request => {
     const rows = await db.patientDeviceEnrollment.findMany({ where: { tenantId: request.auth.tenantId, ...branchScope(request) }, orderBy: { enrolledAt: 'desc' }, take: 200 });
     const names = await patientNames(request.auth.tenantId, rows.map(r => r.patientId));
@@ -67,6 +75,17 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       where: { tenantId: request.auth.tenantId, patientId: { in: [...new Set(rows.map(row => row.patientId))] }, consentType: 'rpm' },
       select: { patientId: true, granted: true, method: true, grantedAt: true, revokedAt: true, updatedAt: true },
     });
+    const consentEvidence = await db.auditEvent.findMany({
+      where: { tenantId: request.auth.tenantId, resource: 'patientConsent', action: 'connectedcare.consent.version_created', resourceId: { in: [...new Set(rows.map(row => row.patientId))] } },
+      orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+      select: { resourceId: true, metadata: true },
+    });
+    const verifiedByPatient = new Map<string, boolean>();
+    for (const event of consentEvidence) {
+      if (!event.resourceId || verifiedByPatient.has(event.resourceId)) continue;
+      const metadata = event.metadata && typeof event.metadata === 'object' && !Array.isArray(event.metadata) ? event.metadata as Record<string, unknown> : null;
+      verifiedByPatient.set(event.resourceId, isVerifiedRpmConsentMetadata(metadata));
+    }
     const consentByPatient = new Map(consentRows.map(consent => [consent.patientId, consent]));
     await audit(request, { action: 'connectedcare.enrollment.list_read', resource: 'patientDeviceEnrollment', metadata: { count: rows.length } });
     return rows.map(r => {
@@ -78,6 +97,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
         rpmConsent: consent ? {
           granted: consent.granted, method: consent.method, grantedAt: consent.grantedAt,
           revokedAt: consent.revokedAt, updatedAt: consent.updatedAt,
+          verifiedEvidence: verifiedByPatient.get(r.patientId) === true,
         } : null,
       };
     });
@@ -174,8 +194,16 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       consentType: z.enum(['rpm', 'communication', 'data_sharing']).default('rpm'),
       granted: z.boolean(),
       method: z.enum(['verbal', 'written', 'portal', 'esign']).optional(),
+      templateId: z.literal(RPM_CONSENT_TEMPLATE.id).optional(),
+      templateVersion: z.literal(RPM_CONSENT_TEMPLATE.version).optional(),
+      attestationAccepted: z.literal(true).optional(),
     }).superRefine((value, context) => {
       if (value.granted && !value.method) context.addIssue({ code: 'custom', path: ['method'], message: 'Consent capture method is required when consent is granted' });
+      if (value.consentType === 'rpm') {
+        if (!value.templateId) context.addIssue({ code: 'custom', path: ['templateId'], message: 'The canonical RPM consent template identifier is required' });
+        if (!value.templateVersion) context.addIssue({ code: 'custom', path: ['templateVersion'], message: 'The canonical RPM consent template version is required' });
+        if (value.attestationAccepted !== true) context.addIssue({ code: 'custom', path: ['attestationAccepted'], message: 'The canonical RPM disclosure attestation is required' });
+      }
     }).parse(request.body);
     const tenantId = request.auth.tenantId;
     await assertPatientEnrollmentAccess(request, input.patientId);
@@ -201,7 +229,17 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
           requestId: request.id,
           ipAddress: request.ip,
           userAgent: request.headers['user-agent'],
-          metadata: { evidenceVersion, evidenceCapturedAt: evidenceCapturedAt.toISOString(), consentType: input.consentType, granted: input.granted, method: input.method ?? null, source: 'authenticated_staff_attestation', snapshotId: current.id },
+          metadata: {
+            evidenceVersion, evidenceCapturedAt: evidenceCapturedAt.toISOString(), consentType: input.consentType,
+            granted: input.granted, method: input.method ?? null, source: 'authenticated_staff_attestation', snapshotId: current.id,
+            ...(input.consentType === 'rpm' ? {
+              templateId: RPM_CONSENT_TEMPLATE.id, templateVersion: RPM_CONSENT_TEMPLATE.version,
+              disclosureSnapshot: RPM_CONSENT_TEMPLATE.disclosure, disclosureSha256: rpmConsentDisclosureSha256(),
+              purpose: RPM_CONSENT_TEMPLATE.purpose, jurisdiction: RPM_CONSENT_TEMPLATE.jurisdiction,
+              attestationTerms: RPM_CONSENT_TEMPLATE.attestationTerms, attestationAccepted: input.attestationAccepted,
+              ...rpmPeriodAuditMetadata(period),
+            } : {}),
+          },
           occurredAt: evidenceCapturedAt,
         },
       });
@@ -236,7 +274,8 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     return row; // includes raw payload for the "view raw sync log" action
   });
 
-  // RPM billing readiness
+  // RPM evidence completeness and provider review workflow. This is never a
+  // reimbursement, coverage, coding, or claim-submission determination.
   app.get('/rpm-readiness', async request => {
     const tenantId = request.auth.tenantId;
     const referenceTime = new Date();
@@ -252,13 +291,15 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
         reviewMinutes: row.reviewMinutes, communicationFlag: row.communicationFlag,
         providerSignoffAt: row.providerSignoffAt, minReadingDays: RPM_MIN_READING_DAYS,
         evidenceVersion: evidence.version, evidenceHash: evidence.hash,
+        qualifyingReadingCount: evidence.qualifyingReadingCount,
+        excludedReadingCount: evidence.excludedReadingCount,
         referencePeriod: {
           key: referencePeriod.key, timeZone: referencePeriod.timeZone,
           start: referencePeriod.start, endExclusive: referencePeriod.end, asOf: referencePeriod.asOf,
         },
       };
     }));
-    await audit(request, { action: 'connectedcare.rpm_readiness.read', resource: 'rpmBillingReadiness', metadata: { patientCount: rows.length, referencePeriod: referencePeriod.key, periodTimeZone: referencePeriod.timeZone, evidenceAsOf: referencePeriod.asOf.toISOString() } });
+    await audit(request, { action: 'connectedcare.rpm_readiness.read', resource: 'rpmEvidenceCompleteness', metadata: { patientCount: rows.length, source: 'server_recomputed', provenance: 'canonical_versioned_snapshot', ...rpmPeriodAuditMetadata(referencePeriod) } });
     return rows.sort((a, b) => (a.status === 'READY' ? 1 : 0) - (b.status === 'READY' ? 1 : 0));
   });
 
@@ -297,7 +338,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
         const priorEnd = typeof metadata.endedAt === 'string' ? new Date(metadata.endedAt) : null;
         if (priorStart && priorEnd && input.startedAt < priorEnd && input.endedAt > priorStart) throw app.httpErrors.conflict('Review session overlaps evidence already recorded for this patient');
       }
-      await tx.auditEvent.create({ data: { tenantId, actorUserId: request.auth.userId, action: 'connectedcare.rpm.review_evidence_recorded', resource: 'rpmReviewSession', resourceId: input.reviewEventId, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], occurredAt: referenceTime, metadata: { patientId, sourceRef: input.sourceRef, provenance: input.provenance, startedAt: input.startedAt.toISOString(), endedAt: input.endedAt.toISOString(), reviewMinutes, communicationFlag: input.communicationFlag, referencePeriod: period.key, periodTimeZone: period.timeZone } } });
+      await tx.auditEvent.create({ data: { tenantId, actorUserId: request.auth.userId, action: 'connectedcare.rpm.review_evidence_recorded', resource: 'rpmReviewSession', resourceId: input.reviewEventId, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], occurredAt: referenceTime, metadata: { patientId, sourceRef: input.sourceRef, source: 'authenticated_clinical_session', provenance: input.provenance, startedAt: input.startedAt.toISOString(), endedAt: input.endedAt.toISOString(), reviewMinutes, communicationFlag: input.communicationFlag, ...rpmPeriodAuditMetadata(period) } } });
       await invalidateRpmProviderSignoff(tx, {
         tenantId, patientId, periodStart: period.start,
         reason: 'review_evidence_mutated', actorUserId: request.auth.userId,
@@ -324,7 +365,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     if (!clinician?.providerProfile) throw app.httpErrors.forbidden('An active provider profile in the patient branch is required for signoff');
     const providerProfileId = clinician.providerProfile.id;
     const expected = z.object({
-      expectedEvidenceVersion: z.literal('rpm-readiness-evidence-v2'),
+      expectedEvidenceVersion: z.literal(RPM_EVIDENCE_VERSION),
       expectedEvidenceHash: z.string().regex(/^[a-f0-9]{64}$/),
     }).strict().parse(request.body ?? {});
     return db.$transaction(async tx => {
@@ -365,7 +406,8 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
           status: result.status, missingRequirements: result.missing,
         },
         update: {
-          readingDays: evidence.readingDays, periodEnd: period.end,
+          readingDays: evidence.readingDays, reviewMinutes: evidence.reviewMinutes,
+          communicationFlag: evidence.communicationFlag, periodEnd: period.end,
           providerSignoffUserId: request.auth.userId, providerSignoffAt: signoffAt,
           providerSignoffEvidenceVersion: evidence.version,
           providerSignoffEvidenceHash: evidence.hash,
@@ -377,7 +419,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
           tenantId,
           actorUserId: request.auth.userId,
           action: 'connectedcare.rpm.signoff',
-          resource: 'rpmBillingReadiness',
+          resource: 'rpmEvidenceCompleteness',
           resourceId: patientId,
           requestId: request.id,
           ipAddress: request.ip,
@@ -386,7 +428,9 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
             providerProfileId, signedAt: signoffAt.toISOString(),
             evidenceModel: 'canonical_versioned_snapshot',
             evidenceVersion: evidence.version, evidenceHash: evidence.hash,
-            referencePeriod: period.key, periodTimeZone: period.timeZone,
+            source: 'authenticated_provider_review',
+            provenance: 'canonical_evidence_hash_acknowledgement',
+            ...rpmPeriodAuditMetadata(period),
           },
           occurredAt: signoffAt,
         },
@@ -399,6 +443,7 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
 // ── Public webhook receiver (signature-verified, no JWT) ────────────────────
 export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
   app.post('/:tenantId/providers/:key/webhook', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const referenceTime = new Date();
     const { tenantId: tenantSelector, key } = z.object({ tenantId: uuid, key: deviceKey }).parse(request.params);
     const verifier = await resolveDeviceWebhookVerifier(tenantSelector, key);
     const rawBody = typeof request.rawBody === 'string'
@@ -410,8 +455,8 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
     let secret: string | null = null;
     if (verifier?.encryptedConfig) {
       try {
-        const cfg = JSON.parse(decryptSecret(verifier.encryptedConfig) ?? '{}') as { webhookSecret?: string; apiKey?: string };
-        secret = cfg.webhookSecret ?? cfg.apiKey ?? null;
+        const cfg = JSON.parse(decryptSecret(verifier.encryptedConfig) ?? '{}') as { webhookSecret?: string };
+        secret = cfg.webhookSecret ?? null;
       } catch { secret = null; }
     }
     const signatureValid = verifyWebhookSignature(secret, rawBody, signature);
@@ -511,7 +556,7 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
             requestId: request.id, userAgent: 'connected-care-webhook',
             mutationResourceId: reading.id,
           });
-          await tx.auditEvent.create({ data: { tenantId, actorUserId: null, action: 'connected_care.reading.ingested', resource: 'deviceReading', resourceId: reading.id, requestId: request.id, userAgent: 'connected-care-webhook', metadata: { readingType: r.readingType, severity, alertId } } });
+          await tx.auditEvent.create({ data: { tenantId, actorUserId: null, action: 'connected_care.reading.ingested', resource: 'deviceReading', resourceId: reading.id, requestId: request.id, userAgent: 'connected-care-webhook', occurredAt: referenceTime, metadata: { readingType: r.readingType, severity, alertId, source: 'webhook', provenance: 'hmac_verified_provider_transmission', providerKey: key, ...rpmPeriodAuditMetadata(evidencePeriod) } } });
           return { duplicate: false, alert: Boolean(alertId) };
         });
       } catch (error) {
@@ -523,7 +568,7 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
       if (outcome.alert) alertsCreated++;
     }
 
-    await db.deviceProvider.update({ where: { id: verifier.resourceId }, data: { lastSyncAt: new Date() } }).catch(() => {});
+    await db.deviceProvider.update({ where: { id: verifier.resourceId }, data: { lastSyncAt: referenceTime } }).catch(() => {});
     await db.deviceProviderSyncLog.create({
       data: {
         tenantId,

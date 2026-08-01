@@ -7,12 +7,32 @@ import { requireFeature } from '../../lib/entitlements';
 import { assertBranchAccess } from '../../lib/scope';
 import { encryptSecret } from '../../lib/security';
 import { DEVICE_PROVIDERS } from '../../lib/connectedCare/catalog';
-import { invalidateRpmSignoffsForDevice, rpmPeriodBounds } from '../../lib/connectedCare/rpmEvidence';
+import { invalidateRpmSignoffsForDevice, lockRpmEvidenceForDevice, rpmPeriodBounds } from '../../lib/connectedCare/rpmEvidence';
 
 function devStatus(category: string, mode: string, hasRequired: boolean): string {
   if (category === 'MANUAL') return 'ACTIVE';
   if (!hasRequired) return 'NOT_CONFIGURED';
   return mode === 'sandbox' ? 'SANDBOX' : 'ACTIVE';
+}
+
+export function isStrongWebhookSecret(value: string): boolean {
+  // A dedicated high-entropy secret is required because this value establishes
+  // tenant authority for unauthenticated provider ingress. Repeated or common
+  // placeholder strings must not be accepted even when they are long.
+  const secret = value.trim();
+  const frequencies = new Map<string, number>();
+  for (const character of secret) frequencies.set(character, (frequencies.get(character) ?? 0) + 1);
+  const entropyPerCharacter = secret.length === 0 ? 0 : [...frequencies.values()].reduce((entropy, count) => {
+    const probability = count / secret.length;
+    return entropy - probability * Math.log2(probability);
+  }, 0);
+  return secret.length >= 32
+    && secret.length <= 512
+    && new Set(secret).size >= 12
+    && entropyPerCharacter >= 3.5
+    && /[A-Za-z]/.test(secret)
+    && /\d/.test(secret)
+    && !/(?:change.?me|example|placeholder|password|synthetic|webhook.?secret)/i.test(secret);
 }
 
 const uuid = z.string().uuid();
@@ -133,11 +153,13 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
 
     const statusChanged = input.status && input.status !== existing.status;
     const configKeys = Object.keys(input).filter(k => k !== 'status' && k !== 'active');
-    const period = rpmPeriodBounds(new Date());
+    const referenceTime = new Date();
+    const period = rpmPeriodBounds(referenceTime);
     const updated = await db.$transaction(async tx => {
+      await lockRpmEvidenceForDevice(tx, tenantId, id, period.start);
       const row = await tx.device.update({
         where: { id: existing.id },
-        data: { ...input, lastSeenAt: input.status === 'online' ? new Date() : existing.lastSeenAt },
+        data: { ...input, lastSeenAt: input.status === 'online' ? referenceTime : existing.lastSeenAt },
         select: { id: true, name: true, status: true, active: true },
       });
       if (statusChanged) {
@@ -174,6 +196,7 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
     const now = new Date();
     const period = rpmPeriodBounds(now);
     const updated = await db.$transaction(async tx => {
+      await lockRpmEvidenceForDevice(tx, tenantId, id, period.start);
       const row = await tx.device.update({
         where: { id: existing.id },
         data: { status: 'online', lastSeenAt: now, lastTestStatus: 'passed', lastTestedAt: now },
@@ -198,8 +221,10 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
     const existing = await db.device.findFirst({ where: { id, tenantId } });
     if (!existing) throw app.httpErrors.notFound('Device not found');
     if (existing.branchId) await assertBranchAccess(request, existing.branchId);
-    const period = rpmPeriodBounds(new Date());
+    const referenceTime = new Date();
+    const period = rpmPeriodBounds(referenceTime);
     await db.$transaction(async tx => {
+      await lockRpmEvidenceForDevice(tx, tenantId, id, period.start);
       await tx.device.update({ where: { id: existing.id }, data: { active: false, status: 'offline' } });
       await tx.deviceEvent.create({ data: { tenantId, deviceId: id, actorUserId: request.auth.userId, type: 'deactivated', fromStatus: existing.status, toStatus: 'offline', message: 'Device deactivated' } });
       await invalidateRpmSignoffsForDevice(tx, {
@@ -240,6 +265,9 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
     const required = def.configFields.filter(f => f.required).map(f => f.key);
     const hasRequired = required.every(k => (config[k] ?? '').trim().length > 0);
     if (def.category !== 'MANUAL' && !hasRequired) throw app.httpErrors.badRequest(`Missing required config: ${required.join(', ')}`);
+    if (def.supportsWebhook && !isStrongWebhookSecret(config.webhookSecret ?? '')) {
+      throw app.httpErrors.badRequest('Webhook signing secret must be a dedicated high-entropy value of at least 32 characters');
+    }
     const status = devStatus(def.category, mode, hasRequired);
     const encryptedConfig = Object.keys(config).length ? encryptSecret(JSON.stringify(config)) : null;
     const webhookConfigured = def.supportsWebhook && (config.webhookSecret ?? '').trim().length > 0;

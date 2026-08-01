@@ -1,6 +1,6 @@
 import { db } from '../db';
 import { env } from '../../config/env';
-import { countCurrentReadyRpmPatients } from '../connectedCare/rpmReadinessService';
+import { countProviderReviewedRpmEvidencePatients } from '../connectedCare/rpmReadinessService';
 
 // A single evidence reference grounding an AI output in real backend data.
 export interface EvidenceRef { source: string; metric: string; value: number; label: string }
@@ -20,14 +20,15 @@ const OPEN = ['open', 'acknowledged', 'assigned'];
  */
 export const aiContextBuilder = {
   async buildOperationalSnapshot(tenantId: string): Promise<OperationalSnapshot> {
-    const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+    const referenceTime = new Date();
+    const dayStart = new Date(referenceTime); dayStart.setHours(0, 0, 0, 0);
     const [criticalOpen, highOpen, missedReadings, offlineDevices, eligibilityFailedToday, rpmReady, openDeviceAlerts] = await Promise.all([
       db.readingAlert.count({ where: { tenantId, severity: 'critical', status: { in: OPEN } } }),
       db.readingAlert.count({ where: { tenantId, severity: 'high', status: { in: OPEN } } }),
       db.readingAlert.count({ where: { tenantId, alertType: 'missed_reading', status: { in: OPEN } } }),
       db.device.count({ where: { tenantId, active: true, status: { in: ['offline', 'error'] } } }),
       db.eligibilityVerification.count({ where: { tenantId, checkedAt: { gte: dayStart }, coverageStatus: { in: ['INACTIVE', 'ERROR'] } } }),
-      countCurrentReadyRpmPatients(tenantId, new Date()),
+      countProviderReviewedRpmEvidencePatients(tenantId, referenceTime),
       db.readingAlert.count({ where: { tenantId, status: { in: OPEN } } }),
     ]);
     const metrics: EvidenceRef[] = [
@@ -36,10 +37,10 @@ export const aiContextBuilder = {
       { source: 'readingAlert', metric: 'missed_readings', value: missedReadings, label: 'Open missed-reading alerts' },
       { source: 'device', metric: 'offline_devices', value: offlineDevices, label: 'Devices offline or in error' },
       { source: 'eligibilityVerification', metric: 'failed_eligibility_today', value: eligibilityFailedToday, label: 'Failed/inactive eligibility checks today' },
-      { source: 'rpmBillingReadiness', metric: 'rpm_billing_ready', value: rpmReady, label: 'RPM patients billing-ready' },
+      { source: 'rpmEvidenceCompleteness', metric: 'rpm_evidence_provider_reviewed', value: rpmReady, label: 'RPM evidence sets with provider review recorded' },
       { source: 'readingAlert', metric: 'open_device_alerts', value: openDeviceAlerts, label: 'Total unresolved device alerts' },
     ];
-    return { phiEnabled: env.AI_ENABLE_PHI, generatedAt: new Date().toISOString(), metrics };
+    return { phiEnabled: env.AI_ENABLE_PHI, generatedAt: referenceTime.toISOString(), metrics };
   },
 
   /** Build the messages for an operation. The snapshot is the only data sent. */

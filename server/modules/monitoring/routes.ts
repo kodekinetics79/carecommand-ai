@@ -7,8 +7,9 @@ import { requireFeature } from '../../lib/entitlements';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { resolveRule, evaluateSeverity, computeRiskScore, SEVERITY_RANK, DEFAULT_THRESHOLDS, weightBaselines } from '../../lib/monitoring';
 import { aiMorningBriefingService } from '../../lib/ai/services';
-import { invalidateRpmProviderSignoff, lockRpmEvidence, rpmPeriodBounds } from '../../lib/connectedCare/rpmEvidence';
-import { countCurrentReadyRpmPatients } from '../../lib/connectedCare/rpmReadinessService';
+import { invalidateRpmProviderSignoff, lockRpmEvidence, rpmPeriodAuditMetadata, rpmPeriodBounds } from '../../lib/connectedCare/rpmEvidence';
+import { countProviderReviewedRpmEvidencePatients } from '../../lib/connectedCare/rpmReadinessService';
+import { readingDedupeKey } from '../../lib/connectedCare/deviceAdapters';
 
 const uuid = z.string().uuid();
 const readRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER', 'PROVIDER');
@@ -318,7 +319,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     const referenceTime = new Date();
     const scope = branchScope(request);
     const dayStart = startOfToday();
-    const overnight = new Date(Date.now() - 12 * 36e5);
+    const overnight = new Date(referenceTime.getTime() - 12 * 36e5);
     const branchPatientIds = request.auth.branchId
       ? (await db.patient.findMany({ where: { tenantId, branchId: request.auth.branchId, deletedAt: null }, select: { id: true } })).map(p => p.id)
       : null;
@@ -331,7 +332,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
       db.readingAlert.count({ where: { tenantId, ...scope, status: { in: OPEN_STATUSES } } }),
       db.eligibilityVerification.count({ where: { tenantId, ...scope, checkedAt: { gte: dayStart } } }),
       db.eligibilityVerification.count({ where: { tenantId, ...scope, checkedAt: { gte: dayStart }, coverageStatus: { in: ['INACTIVE', 'ERROR'] } } }),
-      countCurrentReadyRpmPatients(tenantId, referenceTime, branchPatientIds),
+      countProviderReviewedRpmEvidencePatients(tenantId, referenceTime, branchPatientIds),
       db.readingAlert.findMany({ where: { tenantId, ...scope, status: { in: OPEN_STATUSES }, severity: { in: ['high', 'critical'] } }, select: { patientId: true }, distinct: ['patientId'] }),
     ]);
     const pNames = await patientNameMap(tenantId, signals.map(s => s.patientId));
@@ -343,12 +344,12 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     // HIPAA access accounting — briefing signals surface patient names. Id-only.
     await audit(request, { action: 'monitoring.read', resource: 'monitoring', metadata: { view: 'morning_briefing' } });
     return {
-      generatedAt: new Date(),
+      generatedAt: referenceTime,
       counts: {
         criticalOpen, missedHigh, offlineDevices: offline,
         abnormalOvernight, unresolvedDeviceAlerts,
         insuranceChecksToday: eligibilityToday, eligibilityFailedToday,
-        rpmBillingReady: rpmReady, patientsNeedingReview: reviewPatients.filter(r => r.patientId).length,
+        rpmEvidenceProviderReviewed: rpmReady, patientsNeedingReview: reviewPatients.filter(r => r.patientId).length,
       },
       ai: ai ? { summary: ai.summary, aiGenerated: ai.aiGenerated, provider: ai.provider, model: ai.model, evidence: ai.evidence } : null,
       signals: signals.map(s => ({ id: s.id, signalType: s.signalType, title: s.title, detail: s.detail, severity: s.severity, metricValue: s.metricValue, patientName: s.patientId ? pNames.get(s.patientId) ?? null : null })),
@@ -477,7 +478,9 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
 
   // ── Ingest a reading (rate-limited). Backend evaluates severity + alerts. ──
   app.post('/readings/ingest', { preHandler: ingestRoles, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (request, reply) => {
+    const referenceTime = new Date();
     const body = z.object({
+      clientEventId: uuid,
       patientId: uuid.optional(),
       deviceId: uuid.optional(),
       branchId: uuid.optional(),
@@ -493,7 +496,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     }).parse(request.body);
     const tenantId = request.auth.tenantId;
     if (body.branchId) assertBranchAccess(request, body.branchId);
-    if (body.capturedAt && body.capturedAt.getTime() > Date.now() + 5 * 60_000) throw app.httpErrors.badRequest('capturedAt cannot be in the future');
+    if (body.capturedAt && body.capturedAt.getTime() > referenceTime.getTime() + 5 * 60_000) throw app.httpErrors.badRequest('capturedAt cannot be in the future');
 
     const normalized = normalizeManualReading(body);
     if (!normalized) throw app.httpErrors.badRequest('Reading value and unit must be canonical and internally consistent');
@@ -517,8 +520,18 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     const rule = await resolveRule(tenantId, { readingType: body.readingType, patientId: body.patientId, deviceType: device?.deviceType, branchId });
     // Weight severity is a delta vs the patient's own recent baseline (CHF signal),
     // so it needs prior readings; BP needs the diastolic half; ECG needs the rhythm label.
-    const capturedAt = body.capturedAt ?? new Date();
+    const capturedAt = body.capturedAt ?? referenceTime;
     const evidencePeriod = rpmPeriodBounds(capturedAt);
+    const dedupeKey = readingDedupeKey({
+      providerKey: `staff-${body.source}`,
+      externalId: body.clientEventId,
+      patientId: body.patientId,
+      readingType: body.readingType,
+      capturedAt,
+      value: body.value,
+      numericValue: normalized.numericValue,
+      valueSecondary: normalized.valueSecondary,
+    });
     const weight = body.readingType === 'weight' && body.patientId
       ? await weightBaselines(tenantId, body.patientId, capturedAt)
       : null;
@@ -533,15 +546,37 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     // one unit. A failure can no longer leave an abnormal reading silently stored
     // without its operational alert.
     const persisted = await db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`reading-ingest:${tenantId}:${dedupeKey}`})::bigint)`;
       if (body.patientId) {
         await lockRpmEvidence(tx, tenantId, body.patientId, evidencePeriod.start);
+      }
+      const duplicate = await tx.deviceReading.findFirst({
+        where: { tenantId, dedupeKey },
+        select: { id: true },
+      });
+      if (duplicate) {
+        const duplicateAlert = await tx.readingAlert.findFirst({ where: { tenantId, readingId: duplicate.id }, select: { id: true } });
+        await tx.auditEvent.create({
+          data: {
+            tenantId, actorUserId: request.auth.userId,
+            action: 'monitoring.reading.duplicate_received', resource: 'deviceReading',
+            resourceId: duplicate.id, requestId: request.id, ipAddress: request.ip,
+            userAgent: request.headers['user-agent'], occurredAt: referenceTime,
+            metadata: {
+              readingType: body.readingType, clientEventId: body.clientEventId,
+              source: body.source, provenance: 'staff_entered_unverified_device_transmission',
+              deduplicated: true, ...rpmPeriodAuditMetadata(evidencePeriod),
+            },
+          },
+        });
+        return { readingId: duplicate.id, alertId: duplicateAlert?.id ?? null, deduplicated: true };
       }
       const reading = await tx.deviceReading.create({
         data: {
           tenantId, patientId: body.patientId ?? null, deviceId: body.deviceId ?? null, branchId,
           readingType: body.readingType, value: body.value, numericValue: normalized.numericValue,
           valueSecondary: normalized.valueSecondary, unit: normalized.unit,
-          capturedAt, source: body.source, validationStatus: 'valid',
+          capturedAt, source: body.source, validationStatus: 'valid', dedupeKey,
         },
         select: { id: true },
       });
@@ -572,11 +607,16 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
         data: {
           tenantId, actorUserId: request.auth.userId, action: 'monitoring.reading.ingested',
           resource: 'deviceReading', resourceId: reading.id, requestId: request.id,
-          ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { readingType: body.readingType, severity },
+          ipAddress: request.ip, userAgent: request.headers['user-agent'], occurredAt: referenceTime,
+          metadata: {
+            readingType: body.readingType, severity, clientEventId: body.clientEventId,
+            source: body.source, provenance: 'staff_entered_unverified_device_transmission',
+            deduplicated: false, ...rpmPeriodAuditMetadata(evidencePeriod),
+          },
         },
       });
-      return { readingId: reading.id, alertId };
+      return { readingId: reading.id, alertId, deduplicated: false };
     });
-    return reply.code(201).send({ readingId: persisted.readingId, severity, reason, alertId: persisted.alertId });
+    return reply.code(persisted.deduplicated ? 200 : 201).send({ readingId: persisted.readingId, severity, reason, alertId: persisted.alertId, deduplicated: persisted.deduplicated });
   });
 };

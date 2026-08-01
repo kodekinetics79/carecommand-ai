@@ -105,7 +105,7 @@ describe('abnormal reading → severity (backend-decided)', () => {
   });
 });
 
-describe('RPM billing readiness rules', () => {
+describe('RPM evidence-completeness rules', () => {
   const full = { consentGranted: true, enrollmentActive: true, readingDays: 18, reviewMinutes: 22, communicationFlag: true, providerSignoff: true };
   it('is READY when all requirements + signoff are met', () => {
     expect(computeRpmReadiness(full).status).toBe('READY');

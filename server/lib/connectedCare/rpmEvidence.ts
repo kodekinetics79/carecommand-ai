@@ -1,19 +1,20 @@
 import { createHash } from 'node:crypto';
 import type { Prisma } from '../../generated/prisma/client';
+import { isVerifiedRpmConsentMetadata } from './rpmConsent';
 
-export const RPM_EVIDENCE_VERSION = 'rpm-readiness-evidence-v2';
+export const RPM_EVIDENCE_VERSION = 'rpm-evidence-completeness-v3';
 export const RPM_PERIOD_TIMEZONE = 'UTC' as const;
 
 export interface RpmPeriod {
-  /** Inclusive immutable UTC calendar-month billing boundary. */
+  /** Inclusive immutable UTC calendar-month evidence boundary. */
   start: Date;
-  /** Exclusive immutable UTC calendar-month billing boundary. */
+  /** Exclusive immutable UTC calendar-month evidence boundary. */
   end: Date;
-  /** Current evidence cutoff within the fixed billing period. */
+  /** Current evidence cutoff within the fixed UTC evidence period. */
   asOf: Date;
   /** Stable YYYY-MM identifier for API, audit, and UI correlation. */
   key: string;
-  /** Billing boundaries are intentionally UTC and never server-local time. */
+  /** Evidence boundaries are intentionally UTC and never server-local time. */
   timeZone: typeof RPM_PERIOD_TIMEZONE;
 }
 
@@ -25,6 +26,8 @@ export interface RpmEvidenceSnapshot {
   readingDays: number;
   reviewMinutes: number;
   communicationFlag: boolean;
+  qualifyingReadingCount: number;
+  excludedReadingCount: number;
 }
 
 export function rpmPeriodBounds(referenceTime: Date): RpmPeriod {
@@ -43,7 +46,21 @@ export async function lockRpmEvidence(
   patientId: string,
   periodStart: Date,
 ): Promise<void> {
+  // Global patient evidence lock MUST precede the period lock. It serializes a
+  // mutation admitted immediately before UTC midnight with a signoff admitted
+  // immediately after it, even when each operation resolves a different month.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`rpm-evidence-global:${tenantId}:${patientId}`})::bigint)`;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`rpm-evidence:${tenantId}:${patientId}:${periodStart.toISOString()}`})::bigint)`;
+}
+
+export function rpmPeriodAuditMetadata(period: RpmPeriod) {
+  return {
+    referencePeriod: period.key,
+    periodTimeZone: period.timeZone,
+    periodStart: period.start.toISOString(),
+    periodEndExclusive: period.end.toISOString(),
+    evidenceAsOf: period.asOf.toISOString(),
+  } as const;
 }
 
 function canonicalize(value: unknown): unknown {
@@ -122,19 +139,33 @@ export async function buildRpmEvidenceSnapshot(
 
   const matchingConsentVersion = consentVersions.find(version => {
     const metadata = metadataObject(version.metadata);
+    const decisionAt = consent?.granted ? consent.grantedAt : consent?.revokedAt;
     return metadata?.consentType === 'rpm'
-      && metadata.evidenceCapturedAt === consent?.grantedAt?.toISOString();
+      && metadata.granted === consent?.granted
+      && metadata.evidenceCapturedAt === decisionAt?.toISOString();
   });
   const consentMetadata = metadataObject(matchingConsentVersion?.metadata ?? null);
   const consentGranted = Boolean(
     consent?.granted
       && consent.active
       && consentMetadata?.granted === true
-      && typeof consentMetadata.evidenceVersion === 'string',
+      && typeof consentMetadata.evidenceVersion === 'string'
+      && isVerifiedRpmConsentMetadata(consentMetadata),
   );
-  const readingDays = new Set(readings.map(reading => reading.capturedAt.toISOString().slice(0, 10))).size;
+  // Only automated provider transmissions with a durable provider dedupe key
+  // and one unambiguous non-manual RPM enrollment can satisfy transmission-day
+  // evidence. Staff-entered/imported observations remain clinically visible but
+  // are unverified provenance and never qualify by default.
+  const qualifyingReadings = readings.filter(reading => {
+    if (reading.source !== 'webhook' || !reading.dedupeKey) return false;
+    const covering = enrollments.filter(enrollment => enrollment.providerKey !== 'manual'
+      && enrollment.enrolledAt <= reading.capturedAt
+      && (!enrollment.endedAt || reading.capturedAt < enrollment.endedAt));
+    return covering.length === 1;
+  });
+  const readingDays = new Set(qualifyingReadings.map(reading => reading.capturedAt.toISOString().slice(0, 10))).size;
   // Review totals are derived exclusively from append-only audit evidence.
-  // Mutable RPMBillingReadiness totals are only a display cache and can never
+  // Mutable evidence-completeness totals are only a display cache and can never
   // satisfy the provider-signoff gate. Minutes are recalculated from the
   // attested timestamps so even forged/stale aggregate fields are irrelevant.
   const patientReviewEvents = reviewEvents.flatMap(event => {
@@ -186,7 +217,7 @@ export async function buildRpmEvidenceSnapshot(
     } : null,
     enrollments,
     devices,
-    readings,
+    readings: readings.map(reading => ({ ...reading, qualifiesAsDeviceTransmission: qualifyingReadings.some(candidate => candidate.id === reading.id) })),
     reviewEvidence: patientReviewEvents,
   });
   const hash = createHash('sha256').update(JSON.stringify(canonicalSnapshot)).digest('hex');
@@ -199,6 +230,8 @@ export async function buildRpmEvidenceSnapshot(
     readingDays,
     reviewMinutes,
     communicationFlag,
+    qualifyingReadingCount: qualifyingReadings.length,
+    excludedReadingCount: readings.length - qualifyingReadings.length,
   };
 }
 
@@ -240,7 +273,7 @@ export async function invalidateRpmProviderSignoff(
       tenantId: input.tenantId,
       actorUserId: input.actorUserId ?? null,
       action: 'connectedcare.rpm.signoff_invalidated',
-      resource: 'rpmBillingReadiness',
+      resource: 'rpmEvidenceCompleteness',
       resourceId: input.patientId,
       requestId: input.requestId ?? null,
       ipAddress: input.ipAddress ?? null,

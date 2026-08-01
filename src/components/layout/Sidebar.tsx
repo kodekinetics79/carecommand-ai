@@ -96,7 +96,7 @@ const nav: NavSection[] = [
       { label: 'Remote Monitoring', path: '/monitoring', icon: Activity },
       { label: 'Device Integration', path: '/devices', icon: Cpu },
       { label: 'Device Enrollments', path: '/enrollments', icon: UserCircle2 },
-      { label: 'RPM Billing Readiness', path: '/rpm-readiness', icon: CreditCard },
+      { label: 'RPM Evidence Review', path: '/rpm-readiness', icon: CreditCard },
       { label: 'Provider Sync Logs', path: '/sync-logs', icon: FileText },
       { label: 'Integration Setup', path: '/integration-setup', icon: Plug },
     ],

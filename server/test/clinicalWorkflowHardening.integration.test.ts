@@ -369,10 +369,10 @@ describe('clinical workflow integrity', () => {
       branchId: t.branchA.id, firstName: 'Future', lastName: 'Patient', dateOfBirth: '2999-01-01',
     } });
     const spoofed = await app.inject({ method: 'POST', url: '/v1/monitoring/readings/ingest', headers, payload: {
-      patientId: t.patientA.id, readingType: 'glucose', value: '120', source: 'webhook',
+      clientEventId: randomUUID(), patientId: t.patientA.id, readingType: 'glucose', value: '120', source: 'webhook',
     } });
     const inconsistent = await app.inject({ method: 'POST', url: '/v1/monitoring/readings/ingest', headers, payload: {
-      patientId: t.patientA.id, readingType: 'glucose', value: '120', numericValue: 330, unit: 'mg/dL', source: 'manual',
+      clientEventId: randomUUID(), patientId: t.patientA.id, readingType: 'glucose', value: '120', numericValue: 330, unit: 'mg/dL', source: 'manual',
     } });
 
     expect(appointment.statusCode).toBe(400);
@@ -394,7 +394,7 @@ describe('clinical workflow integrity', () => {
   it('atomically persists an abnormal reading with its alert, notification, and audit', async () => {
     const t = await fixture();
     const response = await app.inject({ method: 'POST', url: '/v1/monitoring/readings/ingest', headers: staff(t), payload: {
-      patientId: t.patientA.id, readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL', source: 'manual',
+      clientEventId: randomUUID(), patientId: t.patientA.id, readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL', source: 'manual',
     } });
     expect(response.statusCode).toBe(201);
     const result = response.json();
@@ -413,7 +413,7 @@ describe('clinical workflow integrity', () => {
     const t = await fixture();
     const headers = staff(t);
     const crossBranch = await app.inject({ method: 'POST', url: '/v1/monitoring/readings/ingest', headers, payload: {
-      patientId: t.patientB.id, readingType: 'glucose', value: '120', unit: 'mg/dL', source: 'manual',
+      clientEventId: randomUUID(), patientId: t.patientB.id, readingType: 'glucose', value: '120', unit: 'mg/dL', source: 'manual',
     } });
     expect(crossBranch.statusCode).toBe(403);
 

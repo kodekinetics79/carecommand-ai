@@ -54,10 +54,10 @@ export async function computeAndStoreRpmReadiness(tenantId: string, patientId: s
 
 /**
  * READY is never counted directly from cached/history rows. Every consumer
- * recomputes the current UTC billing period, which also invalidates a stale
+ * recomputes the current UTC evidence period, which also invalidates a stale
  * evidence-bound signoff before returning the aggregate.
  */
-export async function countCurrentReadyRpmPatients(
+export async function countProviderReviewedRpmEvidencePatients(
   tenantId: string,
   referenceTime: Date,
   patientIds?: string[] | null,

@@ -43,7 +43,7 @@ const IntegrationSetup = lazy(() => import('../pages/IntegrationSetup'));
 const InsuranceEligibility = lazy(() => import('../pages/InsuranceEligibility'));
 const PatientEnrollments = lazy(() => import('../pages/PatientEnrollments'));
 const DeviceSyncLogs = lazy(() => import('../pages/DeviceSyncLogs'));
-const RpmBillingReadiness = lazy(() => import('../pages/RpmBillingReadiness'));
+const RpmEvidenceReview = lazy(() => import('../pages/RpmEvidenceReview'));
 const Subscription = lazy(() => import('../pages/Subscription'));
 const Platform = lazy(() => import('../pages/Platform'));
 const PlatformLogin = lazy(() => import('../pages/PlatformLogin'));
@@ -217,7 +217,7 @@ export default function App() {
           <Route path="/insurance-eligibility" element={<InsuranceEligibility />} />
           <Route path="/enrollments" element={<PatientEnrollments />} />
           <Route path="/sync-logs" element={<DeviceSyncLogs />} />
-          <Route path="/rpm-readiness" element={<RpmBillingReadiness />} />
+          <Route path="/rpm-readiness" element={<RpmEvidenceReview />} />
           <Route path="/subscription" element={<Subscription />} />
           {/* Operator-only console — gated by a platform token, not a tenant role; not in the sidebar. */}
           <Route path="/platform-legacy" element={<Platform />} />

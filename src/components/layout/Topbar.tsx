@@ -25,7 +25,7 @@ const routeLabels: Record<string, string> = {
   '/integration-setup': 'Integration Setup',
   '/enrollments':      'Device Enrollments',
   '/sync-logs':        'Provider Sync Logs',
-  '/rpm-readiness':    'RPM Billing Readiness',
+  '/rpm-readiness':    'RPM Evidence Review',
   '/doctor-workspace': 'Provider Performance',
   '/patients':         'Patients',
   '/patient-intake':   'Patient Intake',

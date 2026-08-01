@@ -3360,9 +3360,9 @@ model DeviceReading {
   receivedAt       DateTime @default(now())
   source           String   @default("device") // device | webhook | manual | import
   validationStatus String   @default("valid") // valid | suspect | invalid
-  // Idempotency key for provider-sourced readings (webhook redeliveries collapse
-  // to one row). Null for manual/keyless readings — Postgres treats NULLs as
-  // distinct, so the unique index never blocks legitimate manual entries.
+  // Idempotency key for provider webhooks and staff manual/import events. The
+  // latter require a client event UUID so retried submissions cannot duplicate
+  // readings or alerts.
   dedupeKey        String?
   rawPayload       Json?
   createdAt        DateTime @default(now())
@@ -3572,7 +3572,8 @@ model DeviceProviderSyncLog {
   @@index([tenantId, providerKey, createdAt])
 }
 
-// Patient consent (RPM / communication). Required for RPM billing readiness.
+// Patient consent (RPM / communication). Canonical consent evidence is required
+// for the RPM evidence-completeness workflow.
 model PatientConsent {
   id          String    @id @default(uuid()) @db.Uuid
   tenantId    String    @db.Uuid
@@ -3591,7 +3592,8 @@ model PatientConsent {
   @@index([tenantId, consentType, granted])
 }
 
-// RPM billing readiness snapshot + provider signoff. Never auto-submits claims.
+// RPM evidence-completeness snapshot + provider review acknowledgment. Never
+// determines coverage, coding, reimbursement, or claim submission.
 model RPMBillingReadiness {
   id                    String    @id @default(uuid()) @db.Uuid
   tenantId              String    @db.Uuid
