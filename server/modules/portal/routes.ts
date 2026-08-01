@@ -9,6 +9,7 @@ import { evaluateDepositForAppointment } from '../../lib/deposits';
 import { canonicalDncDestination } from '../../lib/receptionist/dncFence';
 import { lockActivePatient, acquirePatientLifecycleLock, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
+import { lockActivePortalAccountById } from '../../lib/portalIdentityFence';
 
 // Appointment states a patient can still act on from the portal. COMPLETED /
 // ARRIVED / NO_SHOW are terminal-for-the-patient (staff-only from here on).
@@ -20,13 +21,7 @@ async function reconcilePortalAccountIdentity(
   tx: Prisma.TransactionClient,
   input: { tenantId: string; patientId: string; accountId: string; email?: string; phone?: string },
 ): Promise<boolean> {
-  const rows = await tx.$queryRaw<Array<{ id: string; email: string | null; phone: string | null }>>`
-    SELECT id, email, phone FROM "PatientPortalAccount"
-    WHERE id = ${input.accountId}::uuid AND "tenantId" = ${input.tenantId}::uuid
-      AND "patientId" = ${input.patientId}::uuid AND status = 'active'
-    FOR UPDATE
-  `;
-  const account = rows[0];
+  const account = await lockActivePortalAccountById(tx, input, 'profile_reconciliation');
   if (!account) return false;
   const contactChanged = (input.email !== undefined && account.email !== input.email)
     || (input.phone !== undefined && account.phone !== input.phone);

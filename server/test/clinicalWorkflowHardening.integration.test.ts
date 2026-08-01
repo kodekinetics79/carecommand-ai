@@ -1,6 +1,9 @@
 import 'dotenv/config';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 
 vi.mock('../workers/queues', () => ({
@@ -19,6 +22,8 @@ const { recomputeEntitlements } = await import('../lib/entitlements');
 const { readingTrendMap } = await import('../modules/monitoring/routes');
 const { insuranceCardState } = await import('../modules/portal/routes');
 const { issuePortalSession } = await import('../lib/portalAuth');
+const { setPortalIdentityFenceTestHookForTests } = await import('../lib/portalIdentityFence');
+const { env } = await import('../config/env');
 
 let app: FastifyInstance;
 const tenantIds: string[] = [];
@@ -56,10 +61,20 @@ const reviewStaff = (t: Awaited<ReturnType<typeof fixture>>) => ({
 
 beforeAll(async () => { app = await buildApp(); }, 60_000);
 afterAll(async () => {
+  setPortalIdentityFenceTestHookForTests(null);
   for (const tenantId of tenantIds) await db.tenant.delete({ where: { id: tenantId } }).catch(() => {});
   await app.close();
   await db.$disconnect();
 });
+
+async function waitForLockWaiter(): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const rows = await db.$queryRaw<Array<{ count: number }>>`SELECT count(*)::int AS count FROM pg_locks WHERE NOT granted`;
+    if ((rows[0]?.count ?? 0) > 0) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('portal_identity_fence_waiter_not_observed');
+}
 
 describe('portal identity and insurance truthfulness', () => {
   it('does not grant or deliver a token when valid victim phone is paired with attacker email', async () => {
@@ -170,6 +185,167 @@ describe('portal identity and insurance truthfulness', () => {
     expect(currentDestination.statusCode).toBe(200);
     expect(currentDestination.json()).toHaveProperty('devToken');
     expect(await db.patientPortalToken.count({ where: { tenantId: t.tenantId, accountId: t.account.id, type: 'magic_login' } })).toBe(beforeMagicTokens + 1);
+  });
+
+  it('revokes an old-destination credential when issuance wins the account fence', async () => {
+    const t = await fixture();
+    const session = await issuePortalSession(app, t.account, db);
+    const originalUpdatedAt = t.patientA.updatedAt.toISOString();
+    const correctedEmail = `issuance-wins-${t.tenantId}@test.invalid`;
+    expect((await app.inject({
+      method: 'PATCH', url: `/v1/patients/${t.patientA.id}`, headers: staff(t),
+      payload: { email: correctedEmail, expectedUpdatedAt: originalUpdatedAt },
+    })).statusCode).toBe(200);
+
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let reached!: () => void;
+    const issuanceLocked = new Promise<void>(resolve => { reached = resolve; });
+    setPortalIdentityFenceTestHookForTests(async input => {
+      if (input.accountId === t.account.id && input.purpose === 'request_link_issuance') {
+        reached();
+        await held;
+      }
+    });
+    const requestHeaders = { 'x-forwarded-for': `203.0.113.${Math.floor(Math.random() * 200) + 1}` };
+    const oldIssuance = app.inject({ method: 'POST', url: '/v1/portal/auth/request-link', headers: requestHeaders, payload: { clinicSlug: t.slug, email: t.patientA.email } });
+    let correction: typeof oldIssuance | undefined;
+    try {
+      await issuanceLocked;
+      const startedCorrection = app.inject({
+        method: 'PATCH', url: '/v1/portal/profile', headers: { authorization: `Bearer ${session}` },
+        payload: { email: correctedEmail, expectedUpdatedAt: originalUpdatedAt },
+      });
+      correction = startedCorrection;
+      await waitForLockWaiter();
+      release();
+      const [issued, corrected] = await Promise.all([oldIssuance, startedCorrection]);
+      expect(issued.statusCode).toBe(200);
+      expect(corrected.statusCode).toBe(200);
+      const staleToken = issued.json().devToken as string;
+      expect(staleToken).toBeTruthy();
+      expect((await app.inject({ method: 'POST', url: '/v1/portal/auth/verify', headers: requestHeaders, payload: { token: staleToken } })).statusCode).toBe(401);
+    } finally {
+      setPortalIdentityFenceTestHookForTests(null);
+      release();
+      await oldIssuance.catch(() => undefined);
+      await correction?.catch(() => undefined);
+    }
+    expect(await db.patientPortalAccount.findUniqueOrThrow({ where: { id: t.account.id } })).toMatchObject({ email: correctedEmail, status: 'active' });
+    expect((await app.inject({ method: 'GET', url: '/v1/portal/auth/me', headers: { authorization: `Bearer ${session}` } })).statusCode).toBe(200);
+    const current = await app.inject({ method: 'POST', url: '/v1/portal/auth/request-link', headers: requestHeaders, payload: { clinicSlug: t.slug, email: correctedEmail } });
+    expect(current.json().devToken).toBeTruthy();
+    expect((await app.inject({ method: 'POST', url: '/v1/portal/auth/verify', headers: requestHeaders, payload: { token: current.json().devToken } })).statusCode).toBe(200);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'portal.profile.reconciled', resourceId: t.patientA.id } })).toBe(1);
+  });
+
+  it('revokes an already-delivered old-destination credential when pending-token promotion wins the account fence', async () => {
+    const t = await fixture();
+    const session = await issuePortalSession(app, t.account, db);
+    const originalUpdatedAt = t.patientA.updatedAt.toISOString();
+    const correctedEmail = `promotion-wins-${t.tenantId}@test.invalid`;
+    expect((await app.inject({
+      method: 'PATCH', url: `/v1/patients/${t.patientA.id}`, headers: staff(t),
+      payload: { email: correctedEmail, expectedUpdatedAt: originalUpdatedAt },
+    })).statusCode).toBe(200);
+
+    const outboxDirectory = await mkdtemp(join(tmpdir(), 'portal-promotion-fence-'));
+    const outboxPath = join(outboxDirectory, 'outbox.jsonl');
+    const priorOutbox = env.PORTAL_TOKEN_OUTBOX_PATH;
+    Object.assign(env, { PORTAL_TOKEN_OUTBOX_PATH: outboxPath });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let reached!: () => void;
+    const promotionLocked = new Promise<void>(resolve => { reached = resolve; });
+    setPortalIdentityFenceTestHookForTests(async input => {
+      if (input.accountId === t.account.id && input.purpose === 'request_link_promotion') {
+        reached();
+        await held;
+      }
+    });
+    const requestHeaders = { 'x-forwarded-for': `203.0.113.${Math.floor(Math.random() * 200) + 1}` };
+    const oldIssuance = app.inject({ method: 'POST', url: '/v1/portal/auth/request-link', headers: requestHeaders, payload: { clinicSlug: t.slug, email: t.patientA.email } });
+    let correction: typeof oldIssuance | undefined;
+    try {
+      await promotionLocked;
+      const startedCorrection = app.inject({
+        method: 'PATCH', url: '/v1/portal/profile', headers: { authorization: `Bearer ${session}` },
+        payload: { email: correctedEmail, expectedUpdatedAt: originalUpdatedAt },
+      });
+      correction = startedCorrection;
+      await waitForLockWaiter();
+      release();
+      const [issued, corrected] = await Promise.all([oldIssuance, startedCorrection]);
+      expect(issued.statusCode).toBe(200);
+      expect(issued.json()).not.toHaveProperty('devToken');
+      expect(corrected.statusCode).toBe(200);
+      const deliveries = (await readFile(outboxPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { token: string; accountId: string });
+      expect(deliveries).toHaveLength(1);
+      expect(deliveries[0].accountId).toBe(t.account.id);
+      expect((await app.inject({ method: 'POST', url: '/v1/portal/auth/verify', headers: requestHeaders, payload: { token: deliveries[0].token } })).statusCode).toBe(401);
+    } finally {
+      setPortalIdentityFenceTestHookForTests(null);
+      release();
+      await oldIssuance.catch(() => undefined);
+      await correction?.catch(() => undefined);
+      Object.assign(env, { PORTAL_TOKEN_OUTBOX_PATH: priorOutbox });
+      await rm(outboxDirectory, { recursive: true, force: true });
+    }
+    expect(await db.patientPortalToken.count({ where: { tenantId: t.tenantId, accountId: t.account.id, type: { in: ['magic_login', 'pending_magic_login'] }, usedAt: null } })).toBe(0);
+    expect(await db.patientPortalAccount.findUniqueOrThrow({ where: { id: t.account.id } })).toMatchObject({ email: correctedEmail, status: 'active' });
+    expect((await app.inject({ method: 'GET', url: '/v1/portal/auth/me', headers: { authorization: `Bearer ${session}` } })).statusCode).toBe(200);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'portal.login.delivered', resourceId: t.account.id } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'portal.profile.reconciled', resourceId: t.patientA.id } })).toBe(1);
+  });
+
+  it('creates no credential for an old destination when correction wins the account fence', async () => {
+    const t = await fixture();
+    const session = await issuePortalSession(app, t.account, db);
+    const originalUpdatedAt = t.patientA.updatedAt.toISOString();
+    const correctedEmail = `correction-wins-${t.tenantId}@test.invalid`;
+    expect((await app.inject({
+      method: 'PATCH', url: `/v1/patients/${t.patientA.id}`, headers: staff(t),
+      payload: { email: correctedEmail, expectedUpdatedAt: originalUpdatedAt },
+    })).statusCode).toBe(200);
+
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let reached!: () => void;
+    const correctionLocked = new Promise<void>(resolve => { reached = resolve; });
+    setPortalIdentityFenceTestHookForTests(async input => {
+      if (input.accountId === t.account.id && input.purpose === 'profile_reconciliation') {
+        reached();
+        await held;
+      }
+    });
+    const correction = app.inject({
+      method: 'PATCH', url: '/v1/portal/profile', headers: { authorization: `Bearer ${session}` },
+      payload: { email: correctedEmail, expectedUpdatedAt: originalUpdatedAt },
+    });
+    const requestHeaders = { 'x-forwarded-for': `198.51.100.${Math.floor(Math.random() * 200) + 1}` };
+    let staleRequest: typeof correction | undefined;
+    try {
+      await correctionLocked;
+      const startedStaleRequest = app.inject({ method: 'POST', url: '/v1/portal/auth/request-link', headers: requestHeaders, payload: { clinicSlug: t.slug, email: t.patientA.email } });
+      staleRequest = startedStaleRequest;
+      await waitForLockWaiter();
+      release();
+      const [corrected, stale] = await Promise.all([correction, startedStaleRequest]);
+      expect(corrected.statusCode).toBe(200);
+      expect(stale.statusCode).toBe(200);
+      expect(stale.json()).not.toHaveProperty('devToken');
+    } finally {
+      setPortalIdentityFenceTestHookForTests(null);
+      release();
+      await correction.catch(() => undefined);
+      await staleRequest?.catch(() => undefined);
+    }
+    expect(await db.patientPortalToken.count({ where: { tenantId: t.tenantId, accountId: t.account.id, type: { in: ['magic_login', 'pending_magic_login'] }, usedAt: null } })).toBe(0);
+    expect((await app.inject({ method: 'GET', url: '/v1/portal/auth/me', headers: { authorization: `Bearer ${session}` } })).statusCode).toBe(200);
+    const current = await app.inject({ method: 'POST', url: '/v1/portal/auth/request-link', headers: requestHeaders, payload: { clinicSlug: t.slug, email: correctedEmail } });
+    expect(current.json().devToken).toBeTruthy();
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'portal.login.requested', resourceId: t.account.id } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'portal.profile.reconciled', resourceId: t.patientA.id } })).toBe(1);
   });
 
   it('never labels pending, unknown, failed, or expired insurance as complete', () => {

@@ -9,6 +9,8 @@ const patientRoutes = readFileSync(new URL('../modules/patients/routes.ts', impo
 const portalRoutes = readFileSync(new URL('../modules/portal/routes.ts', import.meta.url), 'utf8');
 const appointmentRoutes = readFileSync(new URL('../modules/appointments/routes.ts', import.meta.url), 'utf8');
 const schedulingRoutes = readFileSync(new URL('../modules/scheduling/routes.ts', import.meta.url), 'utf8');
+const portalAuthRoutes = readFileSync(new URL('../modules/portal/auth.ts', import.meta.url), 'utf8');
+const portalIdentityFence = readFileSync(new URL('../lib/portalIdentityFence.ts', import.meta.url), 'utf8');
 
 describe('patient canonical identity migration contract', () => {
   it('fails dirty duplicate upgrades for explicit manual resolution before replacing indexes', () => {
@@ -63,5 +65,14 @@ describe('patient canonical identity migration contract', () => {
     expect(portalRoutes.match(/patientMutationBusyPayload\(error\)/g)).toHaveLength(3);
     expect(appointmentRoutes).toContain('patientMutationBusyPayload(error)');
     expect(schedulingRoutes).toContain('patientMutationBusyPayload(error)');
+  });
+
+  it('keeps request-link issuance and pending promotion behind the profile account-row fence', () => {
+    expect(portalAuthRoutes).toContain('lockPortalAccountForRequestLink(tx');
+    expect(portalAuthRoutes).toContain('lockPortalAccountForRequestLinkPromotion(tx');
+    expect(portalIdentityFence.match(/FOR UPDATE/g)).toHaveLength(3);
+    expect(portalIdentityFence).toContain("purpose: 'profile_reconciliation'");
+    expect(portalIdentityFence).toContain("purpose: 'request_link_issuance'");
+    expect(portalIdentityFence).toContain("'request_link_promotion'");
   });
 });

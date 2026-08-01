@@ -6,6 +6,7 @@ import { issuePortalSession, createMagicToken, hashPortalToken, requirePortalAcc
 import { enterTenantContext } from '../../lib/tenantContext';
 import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 import { deliverPortalToken } from '../../lib/portalDelivery';
+import { lockPortalAccountForRequestLink, lockPortalAccountForRequestLinkPromotion } from '../../lib/portalIdentityFence';
 
 // Generic response used for every request-link outcome to prevent account
 // enumeration (we never reveal whether an email/phone matched an account).
@@ -33,33 +34,34 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
     if (!tenant) return GENERIC;
     enterTenantContext({ tenantId: tenant.tenantId, actorId: 'portal:request-link', actorRole: 'PUBLIC_PORTAL', source: 'portal', requestId: request.id });
 
-    // Every supplied contact must match the same account. Using OR here allows
-    // an attacker to pair a victim's phone with an attacker-controlled email,
-    // match by phone, then have delivery selected as email.
-    const account = await db.patientPortalAccount.findFirst({
-      where: {
-        tenantId: tenant.tenantId,
-        status: { in: ['invited', 'active'] },
-        ...(body.email ? { email: body.email } : {}),
-        ...(body.phone ? { phone: body.phone } : {}),
-      },
-    });
-    if (!account) return GENERIC;
-    const activePatient = await db.patient.findFirst({ where: { id: account.patientId, tenantId: tenant.tenantId, deletedAt: null }, select: { id: true } });
-    if (!activePatient) return GENERIC;
-
-    // Idempotency: do not mint another credential during the cooldown. Raw
-    // tokens are intentionally never persisted, so a recent token cannot be
-    // re-sent; the earlier confirmed delivery remains the authoritative send.
-    const recent = await db.patientPortalToken.findFirst({ where: { accountId: account.id, type: 'magic_login', usedAt: null, expiresAt: { gt: new Date() }, createdAt: { gt: new Date(Date.now() - portalConfig.RESEND_COOLDOWN_MS) } }, orderBy: { createdAt: 'desc' } });
-    if (recent) {
-      await portalAudit(tenant.tenantId, 'portal.login.requested', account.id, request, { channel: body.email ? 'email' : 'sms', reused: true });
-      return GENERIC;
-    }
-
     const t = createMagicToken();
     const deliveryRequired = tokenDeliveryRequired();
-    await db.$transaction(async tx => {
+    const issued = await db.$transaction(async tx => {
+      // The submitted contact match, account status, patient activity,
+      // cooldown, credential creation, and audit all share the same account
+      // row fence as profile reconciliation. A stale destination can therefore
+      // never mint after a committed contact correction.
+      const account = await lockPortalAccountForRequestLink(tx, {
+        tenantId: tenant.tenantId, email: body.email, phone: body.phone,
+      }, 'request_link_issuance');
+      if (!account) return null;
+      const activePatient = await tx.patient.findFirst({
+        where: { id: account.patientId, tenantId: tenant.tenantId, deletedAt: null }, select: { id: true },
+      });
+      if (!activePatient) return null;
+      // Pending provider deliveries participate in the cooldown too; otherwise
+      // a second request could mint while the first delivery is in flight.
+      const recent = await tx.patientPortalToken.findFirst({
+        where: {
+          tenantId: tenant.tenantId, accountId: account.id,
+          type: { in: ['magic_login', PENDING_MAGIC_LOGIN] }, usedAt: null,
+          expiresAt: { gt: new Date() }, createdAt: { gt: new Date(Date.now() - portalConfig.RESEND_COOLDOWN_MS) },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (recent) {
+        return { account, created: false } as const;
+      }
       await tx.patientPortalToken.create({
         data: {
           tenantId: tenant.tenantId,
@@ -70,7 +72,16 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
         },
       });
       await portalAudit(tenant.tenantId, 'portal.login.requested', account.id, request, { channel: body.email ? 'email' : 'sms', reused: false }, { critical: true, tx });
+      return { account, created: true } as const;
     });
+    if (!issued) return GENERIC;
+    if (!issued.created) {
+      // Preserve the existing cooldown outcome: an observability write cannot
+      // turn a generic, non-mutating response into an account-existence oracle.
+      await portalAudit(tenant.tenantId, 'portal.login.requested', issued.account.id, request, { channel: body.email ? 'email' : 'sms', reused: true });
+      return GENERIC;
+    }
+    const { account } = issued;
 
     if (deliveryRequired) {
       const delivery = await deliverPortalToken({ tenantId: tenant.tenantId, patientId: account.patientId, accountId: account.id, token: t.raw, email: account.email, phone: account.phone, purpose: 'request-link' });
@@ -83,9 +94,21 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       }
       try {
         await db.$transaction(async tx => {
+          const currentAccount = await lockPortalAccountForRequestLinkPromotion(tx, {
+            tenantId: tenant.tenantId, patientId: account.patientId, accountId: account.id,
+            email: body.email, phone: body.phone,
+          });
+          const activePatient = currentAccount ? await tx.patient.findFirst({
+            where: { id: currentAccount.patientId, tenantId: tenant.tenantId, deletedAt: null }, select: { id: true },
+          }) : null;
+          if (!currentAccount || !activePatient) {
+            await tx.patientPortalToken.deleteMany({ where: { accountId: account.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null } });
+            return false;
+          }
           const promoted = await tx.patientPortalToken.updateMany({ where: { accountId: account.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null }, data: { type: 'magic_login' } });
           if (promoted.count !== 1) throw new Error('portal pending credential promotion failed');
           await portalAudit(tenant.tenantId, 'portal.login.delivered', account.id, request, { mode: delivery.mode }, { critical: true, tx });
+          return true;
         });
       } catch (error) {
         // The credential remains pending (and therefore unverifiable) if the
