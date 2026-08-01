@@ -23,16 +23,19 @@ export type SectionType = typeof SECTION_TYPES[number];
 // Approved acknowledgement copy is server-owned and versioned. Clients submit
 // only the exact identifier returned in publicView; arbitrary text or a missing
 // checkbox can never be interpreted as acceptance.
+function canonicalTemplate(id: string, version: string, text: string) {
+  return { id, version, text, contentHash: createHash('sha256').update(text, 'utf8').digest('hex') };
+}
+
 export const INTAKE_ACKNOWLEDGEMENTS = {
   payment_policy: {
-    id: 'payment_policy:v1',
-    version: 'v1',
-    text: 'I have reviewed and accept the clinic payment and deposit policy presented for this intake.',
+    ...canonicalTemplate('payment_policy:v1', 'v1', 'I have reviewed and accept the clinic payment and deposit policy presented for this intake.'),
   },
   estimate_acknowledgement: {
-    id: 'estimate_acknowledgement:v1',
-    version: 'v1',
-    text: 'I understand the patient responsibility amount presented is an estimate, not a guarantee, and may change after insurer adjudication.',
+    ...canonicalTemplate('estimate_acknowledgement:v1', 'v1', 'I understand the patient responsibility amount presented is an estimate, not a guarantee, and may change after insurer adjudication.'),
+  },
+  consent_forms: {
+    ...canonicalTemplate('consent_forms:standard:v1', 'v1', 'I have reviewed and explicitly acknowledge the clinic consent form presented with this intake.'),
   },
 } as const;
 
@@ -44,7 +47,21 @@ function approvedAcknowledgement(sectionType: string) {
     : null;
 }
 
-const REQUIRED_FOR_READINESS: SectionType[] = ['demographics', 'communication_consent', 'pre_visit_checklist'];
+// A generated section is required unless an explicit server policy says
+// otherwise. Staff may later waive a required section only with an audited,
+// structured disposition; client timestamps/status alone never satisfy it.
+export const SECTION_REQUIREMENT_POLICY: Record<SectionType, boolean> = {
+  demographics: true,
+  communication_consent: true,
+  insurance: true,
+  insurance_card: true,
+  photo_id: true,
+  payment_policy: true,
+  estimate_acknowledgement: true,
+  consent_forms: true,
+  pre_visit_checklist: true,
+  custom: true,
+};
 const TOKEN_TTL_DAYS = 7;
 export const MUTABLE_PACKET_STATUSES = ['draft', 'sent', 'in_progress'] as const;
 export const REVIEWABLE_PACKET_STATUSES = ['submitted', 'needs_review'] as const;
@@ -55,7 +72,11 @@ const optionalText = (max = 160) => z.string().trim().max(max).optional();
 const acknowledgementSchema = (sectionType: AcknowledgementSection) => z.object({
   accepted: z.literal(true, { error: 'Explicit acceptance is required' }),
   acknowledgementId: z.literal(INTAKE_ACKNOWLEDGEMENTS[sectionType].id),
-}).strict().transform(value => ({ ...value, version: INTAKE_ACKNOWLEDGEMENTS[sectionType].version }));
+}).strict().transform(value => ({
+  ...value,
+  version: INTAKE_ACKNOWLEDGEMENTS[sectionType].version,
+  contentHash: INTAKE_ACKNOWLEDGEMENTS[sectionType].contentHash,
+}));
 
 export const INTAKE_SECTION_SCHEMAS: Record<SectionType, z.ZodType<Record<string, unknown>>> = {
   demographics: z.object({
@@ -83,8 +104,10 @@ export const INTAKE_SECTION_SCHEMAS: Record<SectionType, z.ZodType<Record<string
   payment_policy: acknowledgementSchema('payment_policy'),
   estimate_acknowledgement: acknowledgementSchema('estimate_acknowledgement'),
   pre_visit_checklist: z.object({ accepted: z.literal(true, { error: 'Explicit confirmation is required' }) }).strict(),
-  consent_forms: z.object({ accepted: z.literal(true, { error: 'Explicit consent is required' }) }).strict(),
-  custom: z.object({ accepted: z.literal(true, { error: 'Explicit confirmation is required' }) }).strict(),
+  consent_forms: acknowledgementSchema('consent_forms'),
+  // Custom sections are rejected until a tenant-bound, versioned server
+  // template exists. A bare client boolean is not durable consent evidence.
+  custom: z.object({}).strict().superRefine((_value, ctx) => ctx.addIssue({ code: 'custom', message: 'This custom form is not configured with an approved template' })),
 };
 
 export class IntakeSectionValidationError extends Error {
@@ -172,10 +195,10 @@ async function planSections(tx: Prisma.TransactionClient, tenantId: string, ctx:
   // Payment policy when a deposit is owed or a payment failed/expired.
   let needsPayment = false;
   if (ctx.appointmentId) {
-    const [dep, pr] = await Promise.all([
-      tx.depositRequirement.findFirst({ where: { tenantId, appointmentId: ctx.appointmentId, status: { in: ['required', 'requested', 'link_sent'] } }, select: { id: true } }),
-      tx.paymentRequest.findFirst({ where: { tenantId, appointmentId: ctx.appointmentId, status: { in: ['failed', 'expired', 'link_sent'] } }, select: { id: true } }),
-    ]);
+    // Prisma's PostgreSQL adapter serializes transaction callbacks. Keep these
+    // reads explicit and ordered instead of starting parallel client queries.
+    const dep = await tx.depositRequirement.findFirst({ where: { tenantId, appointmentId: ctx.appointmentId, status: { in: ['required', 'requested', 'link_sent'] } }, select: { id: true } });
+    const pr = await tx.paymentRequest.findFirst({ where: { tenantId, appointmentId: ctx.appointmentId, status: { in: ['failed', 'expired', 'link_sent'] } }, select: { id: true } });
     needsPayment = Boolean(dep || pr);
   }
   if (needsPayment) sections.push('payment_policy');
@@ -225,7 +248,7 @@ export async function generateIntakePacket(tenantId: string, target: PacketTarge
         status: 'draft', source: opts.source ?? 'staff', createdByUserId: opts.actorUserId ?? undefined,
         revision: (prior?.revision ?? 0) + 1,
         metadata: { sourceAttribution: opts.source ?? 'staff' },
-        sections: { create: sectionTypes.map(t => ({ tenantId, sectionType: t, status: 'pending' })) },
+        sections: { create: sectionTypes.map(t => ({ tenantId, sectionType: t, status: 'pending', required: SECTION_REQUIREMENT_POLICY[t] })) },
       }, include: { sections: true },
     });
     await writeAudit(tenantId, opts.actorUserId ?? null, 'intake.packet.created', packet.id, { source: packet.source, sections: sectionTypes.length, revision: packet.revision }, { tx, critical: true });
@@ -255,15 +278,45 @@ export async function issueIntakeToken(tenantId: string, packetId: string, actor
 }
 
 // --- Readiness -------------------------------------------------------------
-export function readinessScore(sections: Array<{ sectionType: string; status: string; data?: unknown }>): number {
-  const required = sections.filter(s => REQUIRED_FOR_READINESS.includes(s.sectionType as SectionType));
+export interface IntakeSectionReadinessInput {
+  sectionType: string;
+  status: string;
+  data?: unknown;
+  required?: boolean;
+  waiverReason?: string | null;
+  gapDisposition?: string | null;
+}
+
+export function sectionIsSatisfied(section: IntakeSectionReadinessInput): boolean {
+  if (section.required === false) return true;
+  if (section.status === 'waived') {
+    return Boolean(section.waiverReason?.trim() && section.gapDisposition);
+  }
+  if (section.status !== 'completed' || !SECTION_TYPES.includes(section.sectionType as SectionType)) return false;
+  return INTAKE_SECTION_SCHEMAS[section.sectionType as SectionType].safeParse(section.data).success;
+}
+
+export function unresolvedRequiredSections(sections: IntakeSectionReadinessInput[]): string[] {
+  return sections
+    .filter(section => section.required !== false && !sectionIsSatisfied(section))
+    .map(section => section.sectionType);
+}
+
+export function readinessScore(sections: IntakeSectionReadinessInput[]): number {
+  const required = sections.filter(s => s.required !== false);
   if (required.length === 0) return 0;
-  const done = required.filter(s => s.status === 'completed' && INTAKE_SECTION_SCHEMAS[s.sectionType as SectionType].safeParse(s.data).success).length;
+  const done = required.filter(sectionIsSatisfied).length;
   return Math.round((done / required.length) * 100);
 }
 
 // --- Patient-safe public view (no internal ids/tenant) ---------------------
-export async function publicView(tenantId: string, packet: { id: string; status: string; appointmentId: string | null; tokenExpiresAt: Date | null; readinessScore: number }, sections: Array<{ sectionType: string; status: string; data: unknown }>) {
+function patientSafeSectionData(sectionType: string, data: unknown): Record<string, unknown> | null {
+  if (!SECTION_TYPES.includes(sectionType as SectionType)) return null;
+  const parsed = INTAKE_SECTION_SCHEMAS[sectionType as SectionType].safeParse(data);
+  return parsed.success ? parsed.data : null;
+}
+
+export async function publicView(tenantId: string, packet: { id: string; status: string; appointmentId: string | null; tokenExpiresAt: Date | null; readinessScore: number }, sections: Array<{ sectionType: string; status: string; data: unknown; required?: boolean; waiverReason?: string | null; gapDisposition?: string | null }>) {
   const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { name: true } });
   let appointmentSummary: { service: string; startsAt: string } | null = null;
   if (packet.appointmentId) {
@@ -285,8 +338,12 @@ export async function publicView(tenantId: string, packet: { id: string; status:
     sections: sections.map(s => ({
       sectionType: s.sectionType,
       status: s.status,
+      required: s.required !== false,
+      data: patientSafeSectionData(s.sectionType, s.data),
       prompt: SECTION_PROMPT[s.sectionType] ?? 'Please complete this section.',
       acknowledgement: approvedAcknowledgement(s.sectionType),
+      configurationError: s.sectionType === 'custom' ? 'This clinic form is not configured yet. Contact the clinic.' : null,
+      gapDisposition: s.status === 'waived' ? s.gapDisposition ?? null : null,
     })),
   };
 }
@@ -352,8 +409,12 @@ export async function submitSectionMutation(
   if (sectionType === 'insurance_card' || sectionType === 'photo_id') await recordDocumentMetadata(tx, tenantId, packetId, section.id, sectionType, safe);
   if (sectionType === 'estimate_acknowledgement') await recordConsent(tx, tenantId, packet, 'estimate_acknowledgement', safe, ctx, actorUserId, consentEvents, 'intake.estimate.acknowledged');
   if (sectionType === 'payment_policy') await recordConsent(tx, tenantId, packet, 'payment_policy', safe, ctx, actorUserId, consentEvents);
+  if (sectionType === 'consent_forms') await recordConsent(tx, tenantId, packet, 'consent_forms', safe, ctx, actorUserId, consentEvents);
 
-  const currentSections = await tx.patientIntakeSection.findMany({ where: { packetId }, select: { sectionType: true, status: true, data: true } });
+  const currentSections = await tx.patientIntakeSection.findMany({
+    where: { packetId },
+    select: { sectionType: true, status: true, data: true, required: true, waiverReason: true, gapDisposition: true },
+  });
   await tx.patientIntakePacket.update({ where: { id: packetId }, data: { readinessScore: readinessScore(currentSections) } });
 
   return { sectionId: section.id, tenantId, packetId, sectionType, packetStarted, insurancePatientId, consentEvents };
@@ -410,14 +471,16 @@ async function recordConsent(tx: Prisma.TransactionClient, tenantId: string, pac
   await tx.patientConsentRecord.create({
     data: {
       tenantId, packetId: packet.id, patientId: packet.patientId, leadId: packet.leadId, consentType, status,
+      templateId: acknowledgement?.id ?? null,
       version: acknowledgement?.version ?? 'v1',
+      contentHash: acknowledgement?.contentHash ?? null,
       source: ctx.source ?? 'intake', consentTextSnapshot: acknowledgement?.text ?? (typeof data.consentText === 'string' ? data.consentText.slice(0, 500) : null),
       acceptedAt: accepted ? new Date() : null, revokedAt: accepted ? null : new Date(), ipAddressHash: ctx.ipHash ?? null, userAgentHash: ctx.uaHash ?? null,
     },
   });
   await writeAudit(tenantId, actorUserId ?? null, accepted ? 'intake.consent.accepted' : 'intake.consent.revoked', packet.id, {
     consentType, status,
-    ...(acknowledgement ? { acknowledgementId: acknowledgement.id, version: acknowledgement.version } : {}),
+    ...(acknowledgement ? { acknowledgementId: acknowledgement.id, version: acknowledgement.version, contentHash: acknowledgement.contentHash } : {}),
   }, { tx, critical: true });
   if (eventType) consentEvents.push({ eventType, consentType, status });
 }
@@ -472,8 +535,7 @@ export async function submitPacketMutation(tx: Prisma.TransactionClient, tenantI
   }
   if (!MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number])) throw new Error('packet_read_only');
   const score = readinessScore(packet.sections);
-  const hasGaps = packet.sections.some(s => REQUIRED_FOR_READINESS.includes(s.sectionType as SectionType)
-      && (s.status !== 'completed' || !INTAKE_SECTION_SCHEMAS[s.sectionType as SectionType].safeParse(s.data).success))
+  const hasGaps = unresolvedRequiredSections(packet.sections).length > 0
     || packet.sections.some(s => s.status === 'needs_review');
   const status = hasGaps ? 'needs_review' : 'submitted';
   const changed = await tx.patientIntakePacket.updateMany({ where: { id: packetId, tenantId, status: packet.status }, data: { status, submittedAt: new Date(), readinessScore: score } });
@@ -540,7 +602,28 @@ export async function runIntakeIntelligence(tenantId: string, packet: { id: stri
 }
 
 // --- Review ----------------------------------------------------------------
-export async function reviewPacket(tenantId: string, packetId: string, action: 'approve' | 'needs_review' | 'reject', actorUserId: string, expectedUpdatedAt: Date) {
+export type IntakeGapDisposition = 'waived_by_staff' | 'deferred_to_visit' | 'not_applicable';
+export interface IntakeReviewOverride {
+  reasonCode: 'clinical_judgment' | 'patient_unable' | 'not_applicable' | 'operational_exception';
+  reason: string;
+  gaps: Array<{ sectionType: string; disposition: IntakeGapDisposition; reason: string }>;
+}
+
+export class IntakeReviewError extends Error {
+  constructor(readonly code: 'packet_incomplete' | 'override_forbidden' | 'override_invalid', readonly details: Record<string, unknown>) {
+    super(code);
+    this.name = 'IntakeReviewError';
+  }
+}
+
+export async function reviewPacket(
+  tenantId: string,
+  packetId: string,
+  action: 'approve' | 'needs_review' | 'reject',
+  actorUserId: string,
+  expectedUpdatedAt: Date,
+  options: { override?: IntakeReviewOverride; canOverride?: boolean } = {},
+) {
   const desiredStatus = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'needs_review';
   const result = await db.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${`intake:${packetId}`}))`;
@@ -549,12 +632,82 @@ export async function reviewPacket(tenantId: string, packetId: string, action: '
     if (packet.status === desiredStatus) return { row: packet, changed: false };
     if (!REVIEWABLE_PACKET_STATUSES.includes(packet.status as typeof REVIEWABLE_PACKET_STATUSES[number])) throw new Error('packet_not_reviewable');
     if (packet.updatedAt.getTime() !== expectedUpdatedAt.getTime()) throw new Error('packet_conflict');
+    if (action !== 'approve' && options.override) {
+      throw new IntakeReviewError('override_invalid', { message: 'Overrides apply only when approving an incomplete packet.' });
+    }
+
+    const unresolved = unresolvedRequiredSections(packet.sections);
+    let nextReadiness = readinessScore(packet.sections);
+    let nextMetadata: Prisma.InputJsonValue | undefined;
+    let overrideAudit: Prisma.InputJsonObject | null = null;
+    if (action === 'approve' && unresolved.length > 0) {
+      if (!options.override) {
+        throw new IntakeReviewError('packet_incomplete', { readinessScore: nextReadiness, unresolvedRequiredSections: unresolved });
+      }
+      if (!options.canOverride) {
+        throw new IntakeReviewError('override_forbidden', { requiredRoles: ['OWNER', 'ADMIN', 'MANAGER', 'PROVIDER'] });
+      }
+      const byType = new Map(options.override.gaps.map(gap => [gap.sectionType, gap]));
+      const exactCoverage = byType.size === options.override.gaps.length
+        && unresolved.every(sectionType => byType.has(sectionType))
+        && options.override.gaps.every(gap => unresolved.includes(gap.sectionType));
+      if (!exactCoverage) {
+        throw new IntakeReviewError('override_invalid', { unresolvedRequiredSections: unresolved, message: 'Provide exactly one disposition for every unresolved required section.' });
+      }
+      await tx.$executeRaw`SELECT set_config('app.intake_review_override_packet_id', ${packetId}, true)`;
+      const waivedAt = new Date();
+      for (const sectionType of unresolved) {
+        const gap = byType.get(sectionType)!;
+        const changedGap = await tx.patientIntakeSection.updateMany({
+          where: { packetId, sectionType, required: true, status: { not: 'waived' } },
+          data: {
+            status: 'waived', waivedAt, waivedByUserId: actorUserId,
+            waiverReason: gap.reason, gapDisposition: gap.disposition,
+          },
+        });
+        if (changedGap.count !== 1) throw new Error('packet_conflict');
+      }
+      const afterWaiver = await tx.patientIntakeSection.findMany({ where: { packetId } });
+      nextReadiness = readinessScore(afterWaiver);
+      if (unresolvedRequiredSections(afterWaiver).length > 0 || nextReadiness !== 100) throw new Error('packet_conflict');
+      const priorMetadata = packet.metadata && typeof packet.metadata === 'object' && !Array.isArray(packet.metadata)
+        ? packet.metadata as Prisma.JsonObject : {};
+      nextMetadata = {
+        ...priorMetadata,
+        reviewOverride: {
+          reasonCode: options.override.reasonCode,
+          reason: options.override.reason,
+          gaps: options.override.gaps,
+          actorUserId,
+          recordedAt: waivedAt.toISOString(),
+        },
+      } as Prisma.InputJsonObject;
+      overrideAudit = {
+        reasonCode: options.override.reasonCode,
+        reasonHash: hashValue(options.override.reason),
+        gaps: options.override.gaps.map(gap => ({
+          sectionType: gap.sectionType,
+          disposition: gap.disposition,
+          reasonHash: hashValue(gap.reason),
+        })),
+      } as Prisma.InputJsonObject;
+    } else if (action === 'approve' && nextReadiness !== 100) {
+      // Defensive fail-closed condition for malformed/legacy packets.
+      throw new IntakeReviewError('packet_incomplete', { readinessScore: nextReadiness, unresolvedRequiredSections: unresolved });
+    }
     const changed = await tx.patientIntakePacket.updateMany({
       where: { id: packetId, tenantId, status: packet.status, updatedAt: expectedUpdatedAt },
-      data: { status: desiredStatus, reviewedAt: new Date(), reviewedByUserId: actorUserId },
+      data: {
+        status: desiredStatus, reviewedAt: new Date(), reviewedByUserId: actorUserId,
+        readinessScore: nextReadiness,
+        ...(overrideAudit ? { metadata: nextMetadata as Prisma.InputJsonValue } : {}),
+      },
     });
     if (changed.count !== 1) throw new Error('packet_conflict');
-    await writeAudit(tenantId, actorUserId, 'intake.packet.reviewed', packetId, { action, expectedUpdatedAt: expectedUpdatedAt.toISOString() }, { tx, critical: true });
+    await writeAudit(tenantId, actorUserId, 'intake.packet.reviewed', packetId, {
+      action, expectedUpdatedAt: expectedUpdatedAt.toISOString(), readinessScore: nextReadiness,
+      ...(overrideAudit ? { override: overrideAudit } : {}),
+    }, { tx, critical: true });
     return { row: await tx.patientIntakePacket.findUniqueOrThrow({ where: { id: packetId }, include: { sections: true } }), changed: true };
   });
   if (result.changed) await emitBusinessEvent(tenantId, { eventType: 'intake.packet.reviewed', entityType: 'intakePacket', entityId: packetId, sourceModule: 'intake', payload: { action } }).catch(() => {});
@@ -592,7 +745,9 @@ export async function reopenPacket(tenantId: string, packetId: string, actorUser
         revision: (latest?.revision ?? prior.revision) + 1, reopenedFromPacketId: prior.id,
         createdByUserId: actorUserId, publicTokenHash: hash, tokenExpiresAt: expires,
         metadata: { reopenOperationPacketId: prior.id },
-        sections: { create: prior.sections.map(section => ({ tenantId, sectionType: section.sectionType, status: 'pending' })) },
+        sections: { create: prior.sections.map(section => ({
+          tenantId, sectionType: section.sectionType, status: 'pending', required: section.required,
+        })) },
       }, include: { sections: true },
     });
     await writeAudit(tenantId, actorUserId, 'intake.packet.reopened', packet.id, { priorPacketId: prior.id, revision: packet.revision }, { tx, critical: true });
@@ -603,12 +758,13 @@ export async function reopenPacket(tenantId: string, packetId: string, actorUser
 }
 
 // --- Mobile-ready staff view -----------------------------------------------
-export function packetView(packet: { id: string; status: string; source: string; appointmentId: string | null; appointmentRequestId: string | null; patientId: string | null; leadId: string | null; readinessScore: number; revision: number; reopenedFromPacketId: string | null; submittedAt: Date | null; reviewedAt: Date | null; tokenExpiresAt: Date | null; createdAt: Date; updatedAt: Date; sections?: Array<{ sectionType: string; status: string }> }) {
+export function packetView(packet: { id: string; status: string; source: string; appointmentId: string | null; appointmentRequestId: string | null; patientId: string | null; leadId: string | null; readinessScore: number; revision: number; reopenedFromPacketId: string | null; submittedAt: Date | null; reviewedAt: Date | null; tokenExpiresAt: Date | null; createdAt: Date; updatedAt: Date; sections?: Array<{ sectionType: string; status: string; data?: unknown; required?: boolean; waiverReason?: string | null; gapDisposition?: string | null }> }) {
   const allowed: string[] = [];
   if (['submitted', 'needs_review'].includes(packet.status)) allowed.push('approve', 'reject');
   if (packet.status === 'submitted') allowed.push('mark_needs_review');
   if (MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number])) allowed.push('resend');
   if (['submitted', 'needs_review', 'approved', 'rejected'].includes(packet.status)) allowed.push('reopen');
+  const gaps = unresolvedRequiredSections(packet.sections ?? []);
   return {
     intakePacketId: packet.id,
     appointmentId: packet.appointmentId,
@@ -625,7 +781,12 @@ export function packetView(packet: { id: string; status: string; source: string;
     reviewedAt: packet.reviewedAt?.toISOString() ?? null,
     tokenExpiresAt: packet.tokenExpiresAt?.toISOString() ?? null,
     createdAt: packet.createdAt.toISOString(),
-    sections: packet.sections?.map(s => ({ sectionType: s.sectionType, status: s.status })) ?? [],
+    unresolvedRequiredSections: gaps,
+    approvalRequiresOverride: ['submitted', 'needs_review'].includes(packet.status) && (packet.readinessScore !== 100 || gaps.length > 0),
+    sections: packet.sections?.map(s => ({
+      sectionType: s.sectionType, status: s.status, required: s.required !== false,
+      gapDisposition: s.gapDisposition ?? null,
+    })) ?? [],
     allowedActions: allowed,
     deepLinkTarget: packet.appointmentId ? `appointment/${packet.appointmentId}` : packet.patientId ? `patient/${packet.patientId}` : `intake/${packet.id}`,
     setupRequired: !OBJECT_STORAGE_ENABLED, // document upload requires object storage

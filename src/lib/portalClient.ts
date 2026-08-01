@@ -4,6 +4,19 @@
 const API = (import.meta.env.VITE_API_URL as string | undefined) ?? (import.meta.env.PROD ? '' : 'http://localhost:3001');
 let portalTokenMemory: string | null = null;
 
+export class PortalApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly details?: Readonly<Record<string, unknown>>;
+  constructor(status: number, message: string, code?: string, details?: Readonly<Record<string, unknown>>) {
+    super(message);
+    this.name = 'PortalApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
 export function getPortalToken(): string | null { return portalTokenMemory; }
 export function setPortalToken(token: string | null) { portalTokenMemory = token; }
 
@@ -19,7 +32,13 @@ async function pf<T>(path: string, init?: RequestInit & { auth?: boolean }): Pro
   });
   if (res.status === 401) { setPortalToken(null); throw new Error('Your session has ended. Please sign in again.'); }
   const body = res.status === 204 ? null : await res.json().catch(() => null);
-  if (!res.ok) { const e = body as { message?: string; error?: string } | null; throw new Error(e?.message ?? e?.error ?? `Request failed (${res.status})`); }
+  if (!res.ok) {
+    const details = body && typeof body === 'object' ? body as Record<string, unknown> : undefined;
+    const message = typeof details?.message === 'string' ? details.message
+      : typeof details?.error === 'string' ? details.error : `Request failed (${res.status})`;
+    const code = typeof details?.error === 'string' ? details.error : undefined;
+    throw new PortalApiError(res.status, message, code, details);
+  }
   return body as T;
 }
 
@@ -39,11 +58,15 @@ export interface PortalIntakeSection {
   status: string;
   prompt: string;
   acknowledgement: { id: string; version: string; text: string } | null;
+  data: Record<string, unknown> | null;
+  required: boolean;
+  configurationError: string | null;
+  gapDisposition: string | null;
 }
 export interface PortalIntakePacket {
   clinicName: string; status: string; expiresAt: string | null; readinessScore: number;
   appointment: { service: string; startsAt: string } | null;
-  objectStorageEnabled: boolean; sections: PortalIntakeSection[];
+  objectStorageEnabled: boolean; editable: boolean; finalMessage: string | null; sections: PortalIntakeSection[];
 }
 export interface PortalInsurance { id: string; planName: string; memberId: string; groupNumber: string | null; subscriberName: string | null; status: string }
 export interface PortalPayment { id: string; amount: number; currency: string; status: string; reason: string; payLink: string | null; payLinkUnavailable: boolean; dueAt: string | null }
@@ -72,7 +95,7 @@ export const portalClient = {
   createRequest: (body: { service: string; requestedDateTime?: string; notes?: string }) => pf<{ id: string; status: string; deduped: boolean }>('/v1/portal/appointment-requests', { method: 'POST', body: JSON.stringify(body) }),
   intake: () => pf<PortalIntake[]>('/v1/portal/intake'),
   intakePacket: (packetId: string) => pf<PortalIntakePacket>(`/v1/portal/intake/${packetId}`),
-  submitIntakeSection: (packetId: string, sectionType: string, data: Record<string, unknown>) => pf<string>(`/v1/portal/intake/${packetId}/sections`, { method: 'POST', body: JSON.stringify({ sectionType, data }) }),
+  submitIntakeSection: (packetId: string, sectionType: string, data: Record<string, unknown>) => pf<PortalIntakePacket>(`/v1/portal/intake/${packetId}/sections`, { method: 'POST', body: JSON.stringify({ sectionType, data }) }),
   submitIntakePacket: (packetId: string) => pf<{ alreadySubmitted?: boolean }>(`/v1/portal/intake/${packetId}/submit`, { method: 'POST' }),
   insurance: () => pf<PortalInsurance[]>('/v1/portal/insurance'),
   saveInsurance: (body: { planName: string; memberId: string; groupNumber?: string; subscriberName?: string }) => pf<{ id: string; status: string }>('/v1/portal/insurance', { method: 'POST', body: JSON.stringify(body) }),

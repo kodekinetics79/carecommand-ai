@@ -8,6 +8,7 @@ import EmptyStatePremium from '../../components/ui/EmptyStatePremium';
 import { formatCurrency } from '../../utils/formatters';
 import {
   portalClient, STATE_META,
+  PortalApiError,
   type PortalDashboard, type PortalAppt, type PortalRequest, type PortalIntake,
   type PortalIntakePacket, type PortalIntakeSection,
   type PortalInsurance, type PortalPayment, type PortalEstimate, type PortalPreferences,
@@ -442,13 +443,16 @@ const INTAKE_FIELDS: Record<string, IntakeField[]> = {
     { key: 'sms', label: 'Allow SMS reminders', type: 'checkbox' },
     { key: 'email', label: 'Allow email updates', type: 'checkbox' },
     { key: 'voice', label: 'Allow voice calls', type: 'checkbox' },
+    { key: 'acknowledged', label: 'I reviewed all three choices, including channels I did not select', type: 'checkbox' },
   ],
   insurance_card: [
-    { key: 'hasFront', label: 'I have my insurance card details ready', type: 'checkbox' },
+    { key: 'hasFront', label: 'Insurance card front is ready', type: 'checkbox' },
+    { key: 'hasBack', label: 'Insurance card back is ready', type: 'checkbox' },
     { key: 'fileName', label: 'Reference / note (optional)', type: 'text' },
   ],
   photo_id: [
-    { key: 'hasFront', label: 'I have a valid photo ID', type: 'checkbox' },
+    { key: 'hasFront', label: 'Photo ID front is ready', type: 'checkbox' },
+    { key: 'hasBack', label: 'Photo ID back is ready', type: 'checkbox' },
     { key: 'fileName', label: 'ID type (e.g. Driver license)', type: 'text' },
   ],
 };
@@ -461,6 +465,7 @@ function IntakePacketDetail({ packetId, onClose }: { packetId: string; onClose: 
   const [err, setErr] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   async function load() {
     try { setPacket(await portalClient.intakePacket(packetId)); }
     catch (e) { setErr(e instanceof Error ? e.message : 'Could not load this form'); }
@@ -473,87 +478,114 @@ function IntakePacketDetail({ packetId, onClose }: { packetId: string; onClose: 
     return () => { active = false; };
   }, [packetId]);
   if (err) return <LoadError title="Form unavailable" message={err} />;
-  if (!packet) return <Skel n={3} />;
-  const submitted = ['submitted', 'needs_review', 'approved', 'reviewed'].includes(packet.status);
+  if (!packet) return <div role="status" aria-live="polite"><span className="sr-only">Loading intake form…</span><Skel n={3} /></div>;
+  const readOnly = !packet.editable;
+  const incompleteRequired = packet.sections.filter(section => section.required && !['completed', 'waived'].includes(section.status));
   async function submitPacket() {
-    setSubmitting(true); setMsg(null);
+    setSubmitting(true); setMsg(null); setSubmitError(null);
     try { await portalClient.submitIntakePacket(packetId); await load(); setMsg('Submitted — your clinic will review it.'); }
-    catch (e) { setMsg(e instanceof Error ? e.message : 'Could not submit'); } finally { setSubmitting(false); }
+    catch (e) { setSubmitError(e instanceof Error ? e.message : 'Could not submit'); } finally { setSubmitting(false); }
   }
   return (
     <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
       <div className="flex items-center justify-between gap-2 mb-3">
-        <div><p className="text-[13px] font-bold text-t1">{packet.clinicName} intake</p><p className="text-[11px] text-t3">{packet.readinessScore}% complete{packet.appointment ? ` · for ${packet.appointment.service}` : ''}</p></div>
+        <div><p className="text-[13px] font-bold text-t1">{packet.clinicName} intake</p><p id={`portal-intake-${packetId}-progress-label`} className="text-[11px] text-t3">{packet.readinessScore}% complete{packet.appointment ? ` · for ${packet.appointment.service}` : ''}</p></div>
         <button type="button" onClick={onClose} className="inline-flex items-center gap-1 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[12px] font-semibold text-t2 hover:bg-[var(--s1)]"><X className="w-3.5 h-3.5" /> Close</button>
       </div>
+      <div role="progressbar" aria-labelledby={`portal-intake-${packetId}-progress-label`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={packet.readinessScore} className="prog-track md mb-3"><div className={`prog-fill ${packet.readinessScore >= 80 ? 'pf-emerald' : 'pf-amber'}`} style={{ width: `${packet.readinessScore}%` }} /></div>
       <div className="space-y-2.5">
-        {packet.sections.map(s => <IntakeSection key={s.sectionType} packetId={packetId} section={s} disabled={submitted} onSaved={load} />)}
+        {packet.sections.map(s => <IntakeSection key={s.sectionType} packetId={packetId} section={s} readOnly={readOnly} onSaved={setPacket} />)}
       </div>
-      {!submitted ? (
+      {!readOnly ? (
         <div className="mt-4 flex items-center gap-3">
-          <button type="button" disabled={submitting} onClick={submitPacket} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Submit for review</button>
-          {msg && <span className="text-[12px] text-emerald-v">{msg}</span>}
+          <button type="button" disabled={submitting || packet.readinessScore !== 100} aria-describedby={packet.readinessScore !== 100 ? `portal-intake-${packetId}-submit-help` : undefined} onClick={submitPacket} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{submitting ? <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin" /> : <CheckCircle2 aria-hidden="true" className="w-4 h-4" />} {submitting ? 'Submitting securely…' : 'Submit for review'}</button>
+          {msg && <span role="status" aria-live="polite" className="text-[12px] text-emerald-v">{msg}</span>}
+          {submitError && <span role="alert" className="text-[12px] text-red-v">{submitError}</span>}
+          {packet.readinessScore !== 100 && <span id={`portal-intake-${packetId}-submit-help`} className="text-[12px] text-t3">Complete every clinic-required section{incompleteRequired.length ? `: ${incompleteRequired.map(section => section.sectionType.replaceAll('_', ' ')).join(', ')}` : ''}.</span>}
         </div>
-      ) : <p className="mt-4 text-[12px] text-emerald-v flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4" /> {msg ?? 'This form has been submitted for review.'}</p>}
+      ) : <p className="mt-4 text-[12px] text-emerald-v flex items-center gap-1.5" role="status"><CheckCircle2 aria-hidden="true" className="w-4 h-4" /> {msg ?? packet.finalMessage ?? 'This form is read-only after submission.'}</p>}
     </div>
   );
 }
 
-function IntakeSection({ packetId, section, disabled, onSaved }: { packetId: string; section: PortalIntakeSection; disabled: boolean; onSaved: () => Promise<void> | void }) {
+function IntakeSection({ packetId, section, readOnly, onSaved }: { packetId: string; section: PortalIntakeSection; readOnly: boolean; onSaved: (packet: PortalIntakePacket) => void }) {
   const fields = INTAKE_FIELDS[section.sectionType];
   const isAck = !fields && ACK_SECTIONS.has(section.sectionType);
   const isDoc = section.sectionType === 'insurance_card' || section.sectionType === 'photo_id';
-  const [values, setValues] = useState<Record<string, string | boolean>>({});
-  const [ack, setAck] = useState(false);
+  const [values, setValues] = useState<Record<string, string | boolean>>(() => ({ ...(section.data ?? {}) } as Record<string, string | boolean>));
+  const [ack, setAck] = useState(section.data?.accepted === true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const done = section.status === 'completed';
   const label = section.sectionType.replace(/_/g, ' ');
   const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
 
   async function save() {
-    setBusy(true); setErr(null);
+    setBusy(true); setErr(null); setFieldErrors({});
     const data: Record<string, unknown> = fields
-      ? { ...values }
+      ? fields.reduce<Record<string, unknown>>((payload, field) => {
+          const value = values[field.key];
+          if (field.type === 'checkbox') payload[field.key] = value === true;
+          else if (!((field.key === 'email' || field.key === 'phone' || field.key === 'groupNumber' || field.key === 'payerName' || field.key === 'planName' || field.key === 'fileName') && !String(value ?? '').trim())) payload[field.key] = String(value ?? '');
+          return payload;
+        }, {})
       : { accepted: ack, ...(section.acknowledgement ? { acknowledgementId: section.acknowledgement.id } : {}) };
-    try { await portalClient.submitIntakeSection(packetId, section.sectionType, data); await onSaved(); }
-    catch (e) { setErr(e instanceof Error ? e.message : 'Could not save'); setBusy(false); }
+    try { onSaved(await portalClient.submitIntakeSection(packetId, section.sectionType, data)); }
+    catch (e) {
+      if (e instanceof PortalApiError && Array.isArray(e.details?.fieldErrors)) {
+        const next = Object.fromEntries(e.details.fieldErrors.flatMap(issue => {
+          if (!issue || typeof issue !== 'object') return [];
+          const field = 'field' in issue && typeof issue.field === 'string' ? issue.field : '';
+          const message = 'message' in issue && typeof issue.message === 'string' ? issue.message : '';
+          return field && message ? [[field, message]] : [];
+        }));
+        setFieldErrors(next);
+        setErr(Object.keys(next).length ? 'Please correct the highlighted fields.' : e.message);
+      } else setErr(e instanceof Error ? e.message : 'Could not save');
+    } finally { setBusy(false); }
   }
+
+  const prefix = `portal-intake-${packetId}-${section.sectionType}`;
+  const updateValue = (key: string, value: string | boolean) => {
+    setValues(current => ({ ...current, [key]: value }));
+    setFieldErrors(current => { if (!(key in current)) return current; const next = { ...current }; delete next[key]; return next; });
+  };
 
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[13px] font-bold text-t1 capitalize">{label}</p>
-        {done ? <span className="badge badge-emerald">Completed</span> : <span className="badge badge-amber">Action required</span>}
+        {done ? <span className="badge badge-emerald">Completed</span> : section.status === 'waived' ? <span className="badge badge-blue">Handled by clinic</span> : <span className="badge badge-amber">Action required</span>}
       </div>
       <p className="text-[12px] text-t3 mt-0.5">{section.acknowledgement?.text ?? section.prompt}</p>
       {isDoc && <p className="text-[11px] text-t3 mt-1 italic">Details only — no image is uploaded or stored.</p>}
-      {!done && !disabled && (
-        <div className="mt-2.5 space-y-2">
+      {section.configurationError && <p role="alert" className="mt-2 rounded-lg bg-amber-50/10 px-3 py-2 text-[12px] text-amber-v">{section.configurationError}</p>}
+      {!section.configurationError && <div className="mt-2.5 space-y-2">
           {fields ? fields.map(f => (
             f.type === 'checkbox' ? (
-              <label key={f.key} className="flex items-center gap-2 text-[13px] text-t2">
-                <input type="checkbox" checked={Boolean(values[f.key])} onChange={e => setValues(v => ({ ...v, [f.key]: e.target.checked }))} /> {f.label}
-              </label>
+              <div key={f.key}><label className="flex items-center gap-2 text-[13px] text-t2">
+                <input type="checkbox" checked={Boolean(values[f.key])} disabled={readOnly || busy} aria-invalid={Boolean(fieldErrors[f.key])} aria-describedby={fieldErrors[f.key] ? `${prefix}-${f.key}-error` : undefined} onChange={e => updateValue(f.key, e.target.checked)} /> {f.label}
+              </label>{fieldErrors[f.key] && <p id={`${prefix}-${f.key}-error`} className="ml-6 text-[11px] text-red-v">{fieldErrors[f.key]}</p>}</div>
             ) : (
               <label key={f.key} className="block space-y-1">
                 <span className="text-[11px] font-bold uppercase tracking-wide text-t3">{f.label}</span>
-                <input className={inp} type={f.type} value={String(values[f.key] ?? '')} onChange={e => setValues(v => ({ ...v, [f.key]: e.target.value }))} />
+                <input className={inp} type={f.type} value={String(values[f.key] ?? '')} disabled={readOnly || busy} aria-invalid={Boolean(fieldErrors[f.key])} aria-describedby={fieldErrors[f.key] ? `${prefix}-${f.key}-error` : undefined} onChange={e => updateValue(f.key, e.target.value)} />
+                {fieldErrors[f.key] && <span id={`${prefix}-${f.key}-error`} className="block text-[11px] text-red-v">{fieldErrors[f.key]}</span>}
               </label>
             )
           )) : isAck ? (
-            <label className="flex items-center gap-2 text-[13px] text-t2">
-              <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} /> I confirm / acknowledge the above.
-            </label>
+            <div><label className="flex items-center gap-2 text-[13px] text-t2">
+              <input type="checkbox" checked={ack} disabled={readOnly || busy} aria-invalid={Boolean(fieldErrors.accepted)} aria-describedby={fieldErrors.accepted ? `${prefix}-accepted-error` : undefined} onChange={e => { setAck(e.target.checked); setFieldErrors(current => { const next = { ...current }; delete next.accepted; return next; }); }} /> I confirm / acknowledge the above.
+            </label>{fieldErrors.accepted && <p id={`${prefix}-accepted-error`} className="ml-6 text-[11px] text-red-v">{fieldErrors.accepted}</p>}</div>
           ) : (
             <label className="flex items-center gap-2 text-[13px] text-t2">
-              <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} /> I confirm this section.
+              <input type="checkbox" checked={ack} disabled={readOnly || busy} onChange={e => setAck(e.target.checked)} /> I confirm this section.
             </label>
           )}
-          <button type="button" disabled={busy || (isAck && !ack)} onClick={save} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Save section'}</button>
-          {err && <p className="text-[12px] text-red-v">{err}</p>}
-        </div>
-      )}
+          {!readOnly && <button type="button" disabled={busy || (isAck && !ack)} onClick={save} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <span className="inline-flex items-center gap-1"><Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin" /> Saving…</span> : done ? 'Save changes' : 'Save section'}</button>}
+          {err && <p role="alert" className="text-[12px] text-red-v">{err}</p>}
+        </div>}
     </div>
   );
 }
@@ -591,7 +623,7 @@ export function ClientIntake() {
                 <p className="text-[13px] font-bold text-t1">Intake packet</p>
                 <StateBadge state={p.label} />
               </div>
-              <div className="prog-track md mt-2"><div className={`prog-fill ${p.readinessScore >= 80 ? 'pf-emerald' : 'pf-amber'}`} style={{ width: `${p.readinessScore}%` }} /></div>
+              <div role="progressbar" aria-label="Intake completion" aria-valuemin={0} aria-valuemax={100} aria-valuenow={p.readinessScore} className="prog-track md mt-2"><div className={`prog-fill ${p.readinessScore >= 80 ? 'pf-emerald' : 'pf-amber'}`} style={{ width: `${p.readinessScore}%` }} /></div>
               <p className="text-[11px] text-t3 mt-1.5">{p.readinessScore}% complete · started {new Date(p.createdAt).toLocaleDateString()}</p>
               <button type="button" onClick={() => setOpenId(p.id)} className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">
                 <FileText className="w-3.5 h-3.5" /> {p.label === 'completed' ? 'View form' : 'Complete form'}

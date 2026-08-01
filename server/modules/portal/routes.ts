@@ -376,7 +376,10 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       throw error;
     }
     await emitSectionSubmissionEffects(outcome);
-    return outcome.sectionId;
+    const refreshed = await db.patientIntakePacket.findFirstOrThrow({
+      where: { id: packetId, tenantId, patientId }, include: { sections: { orderBy: { sectionType: 'asc' } } },
+    });
+    return publicView(tenantId, refreshed, refreshed.sections);
   });
   app.post('/intake/:packetId/submit', async (request, reply) => {
     const { packetId } = z.object({ packetId: z.string().uuid() }).parse(request.params);

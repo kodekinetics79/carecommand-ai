@@ -9,7 +9,7 @@ import { enterTenantContext } from '../../lib/tenantContext';
 import { resolveIntakeTokenTenant } from '../../lib/tenantIngressResolvers';
 import {
   generateIntakePacket, issueIntakeToken, submitSection, submitPacketMutation, emitPacketSubmissionEffects, reviewPacket,
-  reopenPacket, packetView, publicView, hashIntakeToken, hashValue, SECTION_TYPES, IntakeSectionValidationError,
+  reopenPacket, packetView, publicView, hashIntakeToken, hashValue, SECTION_TYPES, IntakeSectionValidationError, IntakeReviewError,
 } from '../../lib/intake';
 
 // ===========================================================================
@@ -169,18 +169,39 @@ export const intakeRoutes: FastifyPluginAsync = async app => {
   // ----- Review + resend --------------------------------------------------
   app.patch('/packets/:id/review', { preHandler: intakeWrite }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const input = z.object({ action: z.enum(['approve', 'needs_review', 'reject']), expectedUpdatedAt: z.iso.datetime({ offset: true }) }).strict().parse(request.body);
+    const reason = z.string().trim().min(5).max(500);
+    const input = z.object({
+      action: z.enum(['approve', 'needs_review', 'reject']),
+      expectedUpdatedAt: z.iso.datetime({ offset: true }),
+      override: z.object({
+        reasonCode: z.enum(['clinical_judgment', 'patient_unable', 'not_applicable', 'operational_exception']),
+        reason: reason.min(10),
+        gaps: z.array(z.object({
+          sectionType: sectionEnum,
+          disposition: z.enum(['waived_by_staff', 'deferred_to_visit', 'not_applicable']),
+          reason,
+        }).strict()).min(1).max(SECTION_TYPES.length),
+      }).strict().optional(),
+    }).strict().parse(request.body);
     const existing = await db.patientIntakePacket.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true, appointmentId: true, appointmentRequestId: true, patientId: true, leadId: true } });
     if (!existing) throw app.httpErrors.notFound('Intake packet not found');
     await assertPacketAccess(request, existing);
     let row;
-    try { row = await reviewPacket(request.auth.tenantId, id, input.action, request.auth.userId, new Date(input.expectedUpdatedAt)); }
+    try {
+      row = await reviewPacket(request.auth.tenantId, id, input.action, request.auth.userId, new Date(input.expectedUpdatedAt), {
+        override: input.override,
+        canOverride: ['OWNER', 'ADMIN', 'MANAGER', 'PROVIDER'].includes(request.auth.role),
+      });
+    }
     catch (error) {
       if (error instanceof Error && error.message === 'packet_conflict') return reply.code(409).send({ error: 'intake_version_conflict', message: 'This packet changed after you opened it. Reload before reviewing.' });
       if (error instanceof Error && error.message === 'packet_not_reviewable') return reply.code(409).send({ error: 'intake_state_conflict', message: 'This packet is no longer reviewable.' });
+      if (error instanceof IntakeReviewError && error.code === 'packet_incomplete') return reply.code(409).send({ error: 'intake_incomplete', message: 'Every required section must be completed or dispositioned by an authorized reviewer.', ...error.details });
+      if (error instanceof IntakeReviewError && error.code === 'override_forbidden') return reply.code(403).send({ error: 'intake_override_forbidden', message: 'Your role cannot waive required intake sections.', ...error.details });
+      if (error instanceof IntakeReviewError && error.code === 'override_invalid') return reply.code(422).send({ error: 'intake_override_invalid', ...error.details });
       throw error;
     }
-    return packetView({ ...row, sections: [] });
+    return packetView(row);
   });
 
   app.post('/packets/:id/reopen', { preHandler: intakeWrite }, async (request, reply) => {

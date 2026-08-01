@@ -2945,18 +2945,23 @@ model PatientIntakePacket {
 }
 
 model PatientIntakeSection {
-  id          String              @id @default(uuid()) @db.Uuid
-  tenantId    String              @db.Uuid
-  packetId    String              @db.Uuid
-  sectionType String
-  status      String              @default("pending")
-  data        Json?
-  completedAt DateTime?
-  reviewedAt  DateTime?
-  createdAt   DateTime            @default(now())
-  updatedAt   DateTime            @updatedAt
-  tenant      Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  packet      PatientIntakePacket @relation(fields: [packetId], references: [id], onDelete: Cascade)
+  id             String              @id @default(uuid()) @db.Uuid
+  tenantId       String              @db.Uuid
+  packetId       String              @db.Uuid
+  sectionType    String
+  status         String              @default("pending")
+  required       Boolean             @default(true)
+  data           Json?
+  completedAt    DateTime?
+  reviewedAt     DateTime?
+  waivedAt       DateTime?
+  waivedByUserId String?             @db.Uuid
+  waiverReason   String?
+  gapDisposition String?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  tenant         Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  packet         PatientIntakePacket @relation(fields: [packetId], references: [id], onDelete: Cascade)
 
   @@unique([packetId, sectionType])
   @@index([tenantId, status])
@@ -2991,8 +2996,10 @@ model PatientConsentRecord {
   patientId           String?              @db.Uuid
   leadId              String?              @db.Uuid
   consentType         String
+  templateId          String?
   status              String               @default("unknown")
   version             String               @default("v1")
+  contentHash         String?
   consentTextSnapshot String?
   source              String               @default("intake")
   acceptedAt          DateTime?

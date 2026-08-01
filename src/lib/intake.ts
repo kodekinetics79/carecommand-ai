@@ -19,6 +19,8 @@ export interface IntakePacket {
   tokenExpiresAt: string | null;
   createdAt: string;
   sections: Array<{ sectionType: string; status: string }>;
+  unresolvedRequiredSections: string[];
+  approvalRequiresOverride: boolean;
   allowedActions: string[];
   deepLinkTarget: string;
   setupRequired: boolean;
@@ -46,7 +48,27 @@ export interface PublicIntakeView {
     status: string;
     prompt: string;
     acknowledgement: { id: string; version: string; text: string } | null;
+    /** Canonical, patient-safe values previously saved for this section. */
+    data: Record<string, unknown> | null;
+    required: boolean;
+    configurationError: string | null;
+    gapDisposition: string | null;
   }>;
+}
+
+export type IntakeReviewAction = 'approve' | 'needs_review' | 'reject';
+export type IntakeReviewOverrideReasonCode = 'clinical_judgment' | 'patient_unable' | 'not_applicable' | 'operational_exception';
+export type IntakeGapDisposition = 'waived_by_staff' | 'deferred_to_visit' | 'not_applicable';
+
+/**
+ * Structured staff decision evidence. The server remains authoritative and
+ * must persist/audit this object; the UI never treats a local selection as an
+ * approval receipt.
+ */
+export interface IntakeReviewOverride {
+  reasonCode: IntakeReviewOverrideReasonCode;
+  reason: string;
+  gaps: Array<{ sectionType: string; disposition: IntakeGapDisposition; reason: string }>;
 }
 
 export const INTAKE_STATUS_META: Record<string, { label: string; badge: string }> = {
@@ -76,7 +98,7 @@ export const intakeApi = {
   listPackets: (status?: string) => apiRequest<IntakePacket[]>(`${base}/packets${status ? `?status=${status}` : ''}`),
   queue: () => apiRequest<IntakePacket[]>(`${base}/queue`),
   getPacket: (id: string) => apiRequest<IntakePacketDetail>(`${base}/packets/${id}`),
-  review: (id: string, action: 'approve' | 'needs_review' | 'reject', expectedUpdatedAt: string) => apiRequest<IntakePacket>(`${base}/packets/${id}/review`, { method: 'PATCH', body: JSON.stringify({ action, expectedUpdatedAt }) }),
+  review: (id: string, action: IntakeReviewAction, expectedUpdatedAt: string, override?: IntakeReviewOverride) => apiRequest<IntakePacket>(`${base}/packets/${id}/review`, { method: 'PATCH', body: JSON.stringify({ action, expectedUpdatedAt, ...(override ? { override } : {}) }) }),
   reopen: (id: string) => apiRequest<IntakePacket>(`${base}/packets/${id}/reopen`, { method: 'POST' }),
   resend: (id: string) => apiRequest<{ resent: boolean; publicToken: string; publicUrl: string }>(`${base}/packets/${id}/resend`, { method: 'POST' }),
   forAppointment: (appointmentId: string) => apiRequest<IntakePacket | { exists: false }>(`${base}/appointment/${appointmentId}`),
