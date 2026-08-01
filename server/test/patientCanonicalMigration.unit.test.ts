@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 const migration = readFileSync(new URL('../../prisma/migrations/20260801131000_patient_canonical_identity_contract/migration.sql', import.meta.url), 'utf8');
 const identity = readFileSync(new URL('../lib/patientIdentity.ts', import.meta.url), 'utf8');
+const pilotRoutes = readFileSync(new URL('../modules/platform/pilot.routes.ts', import.meta.url), 'utf8');
 
 describe('patient canonical identity migration contract', () => {
   it('fails dirty duplicate upgrades for explicit manual resolution before replacing indexes', () => {
@@ -23,5 +24,14 @@ describe('patient canonical identity migration contract', () => {
     expect(identity).toContain('carecommand_canonical_patient_phone(phone)');
     expect(identity).not.toContain('.toLowerCase()');
     expect(identity).not.toContain('.normalize(');
+  });
+
+  it('keeps pilot existing-patient mutations in lifecycle, row, identity lock order', () => {
+    const lifecycleLock = pilotRoutes.indexOf('await acquirePatientLifecycleLock(tx, { tenantId, patientId: candidate.id })');
+    const rowLock = pilotRoutes.indexOf('WHERE id = ${candidate.id}::uuid AND "tenantId" = ${tenantId}::uuid');
+    const identityLock = pilotRoutes.indexOf('await lockPatientIdentities(tx, tenantId, [currentIdentity, proposedIdentity])');
+    expect(lifecycleLock).toBeGreaterThan(0);
+    expect(rowLock).toBeGreaterThan(lifecycleLock);
+    expect(identityLock).toBeGreaterThan(rowLock);
   });
 });

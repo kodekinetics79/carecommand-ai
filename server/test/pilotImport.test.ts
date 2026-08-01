@@ -17,6 +17,8 @@ const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { signPlatformToken } = await import('../lib/platformAuth');
 const { generatePasswordHash } = await import('../lib/security');
+const { patientLifecycleLockKey } = await import('../lib/patientLifecycle');
+const { setPilotPatientMutationTestHookForTests } = await import('../modules/platform/pilot.routes');
 
 let app: FastifyInstance;
 const cleanup: Array<() => Promise<void>> = [];
@@ -24,10 +26,78 @@ const cleanup: Array<() => Promise<void>> = [];
 beforeAll(async () => { app = await buildApp(); }, 60_000);
 
 afterAll(async () => {
+  setPilotPatientMutationTestHookForTests(null);
   for (const fn of cleanup.reverse()) await fn().catch(() => {});
   await app?.close();
   await db.$disconnect();
 });
+
+async function withDeadline<T>(operation: Promise<T>, label: string, timeoutMs = 10_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${label}_timeout`)), timeoutMs); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function waitForAdvisoryWaiter(): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const rows = await db.$queryRaw<Array<{ count: number }>>`
+      SELECT count(*)::int AS count FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+    `;
+    if ((rows[0]?.count ?? 0) > 0) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('advisory_lock_waiter_not_observed');
+}
+
+async function patientRaceFixture(label: string) {
+  const tenantId = randomUUID();
+  const platformUserId = randomUUID();
+  const branch = await db.tenant.create({
+    data: {
+      id: tenantId, name: `Pilot patient race ${label}`, slug: `pilot-patient-${label}-${tenantId.slice(0, 8)}`,
+      branches: { create: { name: 'Main', location: 'Main' } },
+    },
+    include: { branches: true },
+  }).then(result => result.branches[0]!);
+  const clinicUser = await db.user.create({
+    data: { tenantId, branchId: branch.id, email: `admin-${tenantId}@test.invalid`, displayName: 'Clinic Admin', role: 'ADMIN' },
+  });
+  const patient = await db.patient.create({
+    data: {
+      tenantId, branchId: branch.id, externalRef: `RACE-${label.toUpperCase()}`,
+      firstName: 'Before', lastName: 'Race', email: `before-${tenantId}@test.invalid`, phone: '+15550123456',
+    },
+  });
+  await db.platformUser.create({
+    data: {
+      id: platformUserId, email: `platform-${tenantId}@test.invalid`, name: 'Platform Operator',
+      passwordHash: await generatePasswordHash('pilot-race-password-2026!'), role: 'PLATFORM_ADMIN', status: 'active',
+    },
+  });
+  cleanup.push(async () => {
+    await db.platformAuditEvent.deleteMany({ where: { tenantId } }).catch(() => {});
+    await db.tenant.delete({ where: { id: tenantId } }).catch(() => {});
+    await db.platformUser.delete({ where: { id: platformUserId } }).catch(() => {});
+  });
+  return {
+    tenantId, branch, clinicUser, patient,
+    pilotHeaders: {
+      authorization: `Bearer ${signPlatformToken(app, { id: platformUserId, role: 'PLATFORM_ADMIN' })}`,
+      'content-type': 'application/json',
+      'idempotency-key': `pilot-patient-race-${label}-${tenantId}`,
+    },
+    clinicHeaders: {
+      authorization: `Bearer ${app.jwt.sign({ tenantId, userId: clinicUser.id, role: clinicUser.role, branchId: branch.id, type: 'access' })}`,
+      'content-type': 'application/json',
+    },
+  };
+}
 
 describe('pilot import flow', () => {
   it('previews and commits patient, appointment, and insurance CSV imports', async () => {
@@ -478,4 +548,132 @@ describe('pilot import flow', () => {
     expect(await db.auditEvent.count({ where: { tenantId, action: 'pilot.import.committed' } })).toBe(1);
     expect(await db.platformAuditEvent.count({ where: { tenantId, action: 'pilot.import.committed.requested' } })).toBe(1);
   });
+});
+
+describe('pilot patient mutation lock order', () => {
+  it('serializes a pilot correction before an API correction without a deadlock or partial audit', async () => {
+    const t = await patientRaceFixture('api');
+    const csvText = [
+      'external_ref,first_name,last_name,email,phone,branch_name',
+      `${t.patient.externalRef},Pilot,Winner,pilot-${t.tenantId}@test.invalid,+15559876543,Main`,
+    ].join('\n');
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let reached!: () => void;
+    const locked = new Promise<void>(resolve => { reached = resolve; });
+    setPilotPatientMutationTestHookForTests(async input => {
+      if (input.patientId !== t.patient.id) return;
+      reached();
+      await held;
+    });
+    const pilotPromise = app.inject({
+      method: 'POST', url: `/v1/platform/tenants/${t.tenantId}/pilot-import/patients/commit`, headers: t.pilotHeaders,
+      payload: JSON.stringify({ csvText, mapping: {} }),
+    });
+    let apiPromise: typeof pilotPromise | undefined;
+    try {
+      await withDeadline(locked, 'pilot_existing_patient_lock');
+      const startedApi = app.inject({
+        method: 'PATCH', url: `/v1/patients/${t.patient.id}`, headers: t.clinicHeaders,
+        payload: JSON.stringify({ firstName: 'API', expectedUpdatedAt: t.patient.updatedAt.toISOString() }),
+      });
+      apiPromise = startedApi;
+      await withDeadline(waitForAdvisoryWaiter(), 'api_lifecycle_waiter');
+      release();
+      const [pilot, api] = await withDeadline(Promise.all([pilotPromise, startedApi]), 'pilot_api_race');
+      expect([pilot.statusCode, api.statusCode]).toEqual([200, 409]);
+      expect(`${pilot.body}\n${api.body}`).not.toMatch(/40P01|deadlock|55P03|lock timeout/i);
+      expect(pilot.json().summary).toMatchObject({ updated: 1, skipped: 0 });
+    } finally {
+      setPilotPatientMutationTestHookForTests(null);
+      release();
+      await pilotPromise.catch(() => undefined);
+      await apiPromise?.catch(() => undefined);
+    }
+    expect(await db.patient.findUniqueOrThrow({ where: { id: t.patient.id } })).toMatchObject({ firstName: 'Pilot', lastName: 'Winner', deletedAt: null });
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'pilot.import.committed' } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'patient.updated', resourceId: t.patient.id } })).toBe(0);
+  });
+
+  it('serializes a pilot correction before archive without a deadlock and preserves both audits', async () => {
+    const t = await patientRaceFixture('archive');
+    const csvText = [
+      'external_ref,first_name,last_name,email,phone,branch_name',
+      `${t.patient.externalRef},Pilot,Archived,pilot-${t.tenantId}@test.invalid,+15557654321,Main`,
+    ].join('\n');
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let reached!: () => void;
+    const locked = new Promise<void>(resolve => { reached = resolve; });
+    setPilotPatientMutationTestHookForTests(async input => {
+      if (input.patientId !== t.patient.id) return;
+      reached();
+      await held;
+    });
+    const pilotPromise = app.inject({
+      method: 'POST', url: `/v1/platform/tenants/${t.tenantId}/pilot-import/patients/commit`, headers: t.pilotHeaders,
+      payload: JSON.stringify({ csvText, mapping: {} }),
+    });
+    let archivePromise: typeof pilotPromise | undefined;
+    try {
+      await withDeadline(locked, 'pilot_archive_patient_lock');
+      const startedArchive = app.inject({ method: 'DELETE', url: `/v1/patients/${t.patient.id}`, headers: t.clinicHeaders });
+      archivePromise = startedArchive;
+      await withDeadline(waitForAdvisoryWaiter(), 'archive_lifecycle_waiter');
+      release();
+      const [pilot, archive] = await withDeadline(Promise.all([pilotPromise, startedArchive]), 'pilot_archive_race');
+      expect([pilot.statusCode, archive.statusCode]).toEqual([200, 200]);
+      expect(`${pilot.body}\n${archive.body}`).not.toMatch(/40P01|deadlock|55P03|lock timeout/i);
+    } finally {
+      setPilotPatientMutationTestHookForTests(null);
+      release();
+      await pilotPromise.catch(() => undefined);
+      await archivePromise?.catch(() => undefined);
+    }
+    const patient = await db.patient.findUniqueOrThrow({ where: { id: t.patient.id } });
+    expect(patient).toMatchObject({ firstName: 'Pilot', lastName: 'Archived' });
+    expect(patient.deletedAt).not.toBeNull();
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'pilot.import.committed' } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'patient.deleted', resourceId: t.patient.id } })).toBe(1);
+    const lockTimeout = await db.$queryRaw<Array<{ value: string }>>`SELECT current_setting('lock_timeout') AS value`;
+    expect(lockTimeout[0]?.value).toBe('0');
+  });
+
+  it('returns a retryable conflict on the bounded lifecycle wait and commits no tenant audit', async () => {
+    const t = await patientRaceFixture('timeout');
+    const csvText = [
+      'external_ref,first_name,last_name,branch_name',
+      'RACE-TIMEOUT-NEW,Must,Rollback,Main',
+      `${t.patient.externalRef},After,Retry,Main`,
+    ].join('\n');
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let acquired!: () => void;
+    const ready = new Promise<void>(resolve => { acquired = resolve; });
+    const blocker = db.$transaction(async tx => {
+      const key = patientLifecycleLockKey(t.tenantId, t.patient.id);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}::text, 0))`;
+      acquired();
+      await held;
+    }, { timeout: 15_000 });
+    await ready;
+    const request = () => app.inject({
+      method: 'POST', url: `/v1/platform/tenants/${t.tenantId}/pilot-import/patients/commit`, headers: t.pilotHeaders,
+      payload: JSON.stringify({ csvText, mapping: {} }),
+    });
+    const conflict = await withDeadline(request(), 'pilot_bounded_conflict', 8_000).finally(release);
+    await blocker;
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toMatchObject({ error: 'pilot_patient_mutation_busy' });
+    expect(conflict.body).toMatch(/busy|retry/i);
+    expect(await db.patient.findUniqueOrThrow({ where: { id: t.patient.id } })).toMatchObject({ firstName: 'Before', lastName: 'Race' });
+    expect(await db.patient.count({ where: { tenantId: t.tenantId, externalRef: 'RACE-TIMEOUT-NEW' } })).toBe(0);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'pilot.import.committed' } })).toBe(0);
+    const retry = await request();
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json().summary).toMatchObject({ created: 1, updated: 1, skipped: 0 });
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'pilot.import.committed' } })).toBe(1);
+    const lockTimeout = await db.$queryRaw<Array<{ value: string }>>`SELECT current_setting('lock_timeout') AS value`;
+    expect(lockTimeout[0]?.value).toBe('0');
+  }, 15_000);
 });

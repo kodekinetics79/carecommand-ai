@@ -18,6 +18,7 @@ import {
   PILOT_ENTITY_SPECS,
 } from '../../lib/pilotImport';
 import { findPatientIdentityCollision, lockPatientIdentities } from '../../lib/patientIdentity';
+import { acquirePatientLifecycleLock, isPatientLifecycleLockTimeout } from '../../lib/patientLifecycle';
 
 const pilotAdmin = requirePlatformAccess('PLATFORM_ADMIN');
 const uuid = z.string().uuid();
@@ -84,6 +85,28 @@ class PilotIdempotencyConflict extends Error {
 class PilotNoValidRows extends Error {
   statusCode = 400;
   code = 'no_valid_rows';
+}
+
+class PilotPatientMutationBusy extends Error {
+  statusCode = 409;
+  code = 'pilot_patient_mutation_busy';
+}
+
+type PilotPatientMutationTestHook = (input: {
+  stage: 'existing_patient_locked';
+  tenantId: string;
+  patientId: string;
+}) => Promise<void>;
+let pilotPatientMutationTestHook: PilotPatientMutationTestHook | null = null;
+export function setPilotPatientMutationTestHookForTests(hook: PilotPatientMutationTestHook | null) {
+  pilotPatientMutationTestHook = hook;
+}
+
+function isRetryablePatientMutationConflict(error: unknown): boolean {
+  if (isPatientLifecycleLockTimeout(error)) return true;
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; meta?: { code?: unknown } };
+  return candidate.code === '40P01' || candidate.meta?.code === '40P01';
 }
 
 function pilotOperationIdentity(
@@ -499,8 +522,24 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
         // A stable generated ref makes rows that intentionally omit an external
         // source key safe to replay after a lost response or process crash.
         const externalRef = row.values.externalRef?.trim() || `pilot-${operationId.slice(0, 24)}-${row.index}`;
-        const existing = externalRef ? await tx.patient.findUnique({ where: { tenantId_externalRef: { tenantId, externalRef } } }) : null;
-        if (existing) {
+        const candidate = externalRef ? await tx.patient.findUnique({ where: { tenantId_externalRef: { tenantId, externalRef } }, select: { id: true } }) : null;
+        if (candidate) {
+          // All patient mutations use lifecycle -> row -> identity. The first
+          // lookup identifies the lock participant only; authority comes from
+          // the tenant-scoped row re-read after the lifecycle lock is held.
+          await acquirePatientLifecycleLock(tx, { tenantId, patientId: candidate.id });
+          const rows = await tx.$queryRaw<Array<{
+            id: string; branchId: string; externalRef: string | null; firstName: string; lastName: string;
+            dateOfBirth: Date | null; email: string | null; phone: string | null; deletedAt: Date | null;
+          }>>`
+            SELECT id, "branchId", "externalRef", "firstName", "lastName", "dateOfBirth", email, phone, "deletedAt"
+            FROM "Patient"
+            WHERE id = ${candidate.id}::uuid AND "tenantId" = ${tenantId}::uuid
+            FOR UPDATE
+          `;
+          const existing = rows[0];
+          if (!existing || existing.deletedAt || existing.externalRef !== externalRef) { committed.skipped++; continue; }
+          await pilotPatientMutationTestHook?.({ stage: 'existing_patient_locked', tenantId, patientId: existing.id });
           const currentIdentity = {
             externalRef: existing.externalRef, firstName: existing.firstName, lastName: existing.lastName,
             dateOfBirth: existing.dateOfBirth, email: existing.email, phone: existing.phone,
@@ -601,6 +640,11 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
       receipt: { version: 1, response: { results: committed, mapping, preset: presetResponse } },
     });
     return { results: committed, mapping, preset: presetResponse };
+    }).catch(error => {
+      if (isRetryablePatientMutationConflict(error)) {
+        throw new PilotPatientMutationBusy('The patient record is busy. Retry this import after the current patient operation completes.');
+      }
+      throw error;
     });
     const responseAnalysis = analyzePilotImport(entityType, body.csvText, receipt.mapping);
     const responseValidRows = responseAnalysis.rows.filter(row => !rowHasFatalIssues(row));
