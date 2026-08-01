@@ -2321,6 +2321,21 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
         const key = `${tenantId}:${idempotencyAnchor}`;
         const prior = await tx.idempotencyKey.findUnique({ where: { scope_key: { scope, key } }, select: { id: true } });
         if (prior) return;
+        const active = optOutPhone
+          ? await tx.receptionistOptOut.findFirst({
+            where: { tenantId, contactPhone: optOutPhone, channel: { in: ['ALL', 'VOICE'] }, revokedAt: null },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true },
+          })
+          : contactEmail ? await tx.receptionistOptOut.findFirst({
+            where: { tenantId, contactEmail, channel: { in: ['ALL', 'EMAIL'] }, revokedAt: null },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true },
+          }) : null;
+        if (active) {
+          await tx.idempotencyKey.create({ data: { scope, key, tenantId, resultId: active.id } });
+          return;
+        }
         const row = await tx.receptionistOptOut.create({
           data: { tenantId, clinicId: trustedClinicId, contactPhone: optOutPhone, contactEmail, channel: 'ALL', reason: 'Requested during AI call' },
         });
