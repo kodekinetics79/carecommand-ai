@@ -17,6 +17,7 @@ async function makeTenant() {
   const id = randomUUID();
   tenantIds.push(id);
   await db.tenant.create({ data: { id, name: `safety-${id.slice(0, 6)}`, slug: `safety-${id.slice(0, 8)}` } });
+  await db.schedulingPolicy.create({ data: { tenantId: id, selfBookEnabled: true } });
   const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'Test', active: true } });
   return { id, branchId: branch.id };
 }

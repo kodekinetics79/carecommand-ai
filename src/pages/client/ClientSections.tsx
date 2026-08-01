@@ -214,7 +214,7 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
               <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">New date</span><input className={inp} type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
               <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Open slots</span>
                 <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots">
-                  {slots.length === 0 ? <option value="">No open slots on this date</option> : slots.map(s => <option key={s.startsAt} value={s.startsAt}>{new Date(s.startsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</option>)}
+                {slots.length === 0 ? <option value="">No open slots on this date</option> : slots.map(s => <option key={s.startsAt} value={s.startsAt}>{s.startsAtLocal.time} {s.startsAtLocal.timezoneLabel}</option>)}
                 </select>
               </label>
             </>
@@ -280,6 +280,7 @@ export function ClientRequests() {
     return d.toISOString().slice(0, 10);
   });
   const [selectedSlot, setSelectedSlot] = useState('');
+  const [bookingTimezone, setBookingTimezone] = useState('');
   const [bookingReason, setBookingReason] = useState('');
   const [service, setService] = useState(''); const [when, setWhen] = useState(''); const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<string | null>(null);
@@ -288,10 +289,11 @@ export function ClientRequests() {
   const [bookingBusy, setBookingBusy] = useState(false);
   async function load() { setRows(await portalClient.requests()); }
   async function loadSlots(nextProviderId = providerId, nextDate = bookingDate) {
-    if (!nextProviderId || !nextDate) { setSlots([]); setSelectedSlot(''); return; }
+    if (!nextProviderId || !nextDate) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); return; }
     const data = await portalClient.bookingSlots(nextProviderId, nextDate);
     setSlots(data.slots);
     setSelectedSlot(data.slots[0]?.startsAt ?? '');
+    setBookingTimezone(data.timezone);
   }
   useEffect(() => {
     let a = true;
@@ -313,15 +315,16 @@ export function ClientRequests() {
   useEffect(() => {
     let a = true;
     void (async () => {
-      if (!providerId) { setSlots([]); setSelectedSlot(''); return; }
+      if (!providerId) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); return; }
       try {
         const data = await portalClient.bookingSlots(providerId, bookingDate);
         if (a) {
           setSlots(data.slots);
           setSelectedSlot(data.slots[0]?.startsAt ?? '');
+          setBookingTimezone(data.timezone);
         }
       } catch (e) {
-        if (a) { setSlots([]); setSelectedSlot(''); setBookingMsg(e instanceof Error ? e.message : 'Could not load slots'); }
+        if (a) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); setBookingMsg(e instanceof Error ? e.message : 'Could not load slots'); }
       }
     })();
     return () => { a = false; };
@@ -334,8 +337,10 @@ export function ClientRequests() {
   async function book() {
     setBookingBusy(true); setBookingMsg(null);
     try {
-      const appt = await portalClient.bookSlot(providerId, { startsAt: selectedSlot, durationMin: 30, reason: bookingReason.trim(), channel: 'EMAIL' });
-      setBookingMsg(`Booked ${appt.service} for ${new Date(appt.startsAt).toLocaleString()}.`);
+      const selected = slots.find(slot => slot.startsAt === selectedSlot);
+      if (!selected || !bookingTimezone) throw new Error('Refresh available times before booking.');
+      const appt = await portalClient.bookSlot(providerId, { startsAt: selectedSlot, timezone: bookingTimezone, durationMin: 30, reason: bookingReason.trim(), channel: 'EMAIL' });
+      setBookingMsg(`Booked ${appt.service} for ${selected.startsAtLocal.date} ${selected.startsAtLocal.time} ${selected.startsAtLocal.timezoneLabel}.`);
       setBookingReason('');
       await loadSlots(providerId, bookingDate);
     } catch (e) {
@@ -381,9 +386,10 @@ export function ClientRequests() {
               <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Open slots</span>
               <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots">
                 {slots.length === 0 ? <option value="">No open slots on this date</option> : slots.map(s => (
-                  <option key={s.startsAt} value={s.startsAt}>{new Date(s.startsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</option>
+                  <option key={s.startsAt} value={s.startsAt}>{s.startsAtLocal.time} {s.startsAtLocal.timezoneLabel}</option>
                 ))}
               </select>
+              {bookingTimezone && <span className="text-[11px] text-t3">Times use the clinic timezone: {bookingTimezone}.</span>}
             </label>
             <label className="block space-y-1">
               <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Reason for visit</span>

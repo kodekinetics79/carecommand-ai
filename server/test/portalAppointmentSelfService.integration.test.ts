@@ -39,6 +39,7 @@ const at = (hhmm: string) => new Date(`${MONDAY}T${hhmm}:00.000Z`);
 async function makeTenant() {
   const id = randomUUID();
   await db.tenant.create({ data: { id, name: `ss-${id.slice(0, 6)}`, slug: `ss-${id.slice(0, 8)}` } });
+  await db.schedulingPolicy.create({ data: { tenantId: id, selfBookEnabled: true } });
   createdTenantIds.push(id);
   const plan = await db.subscriptionPlan.findUnique({ where: { key: 'enterprise' } });
   await db.tenantSubscription.create({ data: { tenantId: id, planId: plan!.id, status: 'ACTIVE', startedAt: new Date() } });
@@ -144,7 +145,7 @@ describe('portal self-service — patient cancels/reschedules only their own app
 
   it('blocks a too-late cancel inside the clinic min-notice window (422)', async () => {
     const t = await makeTenant();
-    await db.schedulingPolicy.create({ data: { tenantId: t.id, selfBookEnabled: true, minNoticeHours: 48, maxHorizonDays: 90 } });
+    await db.schedulingPolicy.update({ where: { tenantId: t.id }, data: { selfBookEnabled: true, minNoticeHours: 48, maxHorizonDays: 90 } });
     // Appointment starts in ~1 hour → well inside a 48-hour notice window.
     const soon = new Date(Date.now() + 60 * 60_000);
     const appt = await makeAppt(t, t.patientId, soon);

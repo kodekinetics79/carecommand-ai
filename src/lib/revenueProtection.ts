@@ -40,6 +40,8 @@ export interface AppointmentVerificationQueueRow {
   patientId: string;
   patientName: string;
   appointmentTime: string;
+  appointmentTimeLocal?: { date: string; time: string; timezone: string; timezoneLabel: string };
+  branchTimezone?: string;
   serviceType: string;
   payerName: string;
   memberId: string;

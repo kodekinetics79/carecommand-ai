@@ -71,6 +71,7 @@ describe('outbound receptionist to signed canonical booking', () => {
     const tenantId = randomUUID();
     tenantIds.push(tenantId);
     await db.tenant.create({ data: { id: tenantId, name: `Signed ${tenantId.slice(0, 6)}`, slug: `signed-${tenantId.slice(0, 8)}` } });
+    await db.schedulingPolicy.create({ data: { tenantId, selfBookEnabled: true } });
     await db.tenantFeatureEntitlement.create({ data: { tenantId, featureKey: 'ai_receptionist', enabled: true, source: 'test' } });
     const branch = await db.branch.create({ data: { tenantId, name: 'Canonical Front Desk', location: '1 Pilot Way', timezone: 'UTC', active: true } });
     const admin = await db.user.create({ data: {

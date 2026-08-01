@@ -5,7 +5,7 @@ import { audit } from '../../lib/audit';
 import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess } from '../../lib/scope';
 import { recordWorkflowEvent } from '../../lib/intelligence';
-import { computeProviderSlots, findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService } from '../../lib/scheduling';
+import { computeProviderSlots, findSlotConflict, formatClinicInstant, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, validateIanaTimezone } from '../../lib/scheduling';
 
 // ===========================================================================
 // Provider scheduling — recurring availability, one-off time-off, open-slot
@@ -33,11 +33,14 @@ export const schedulingRoutes: FastifyPluginAsync = async app => {
   async function loadProvider(request: FastifyRequest, providerId: string) {
     const provider = await db.providerProfile.findFirst({
       where: { id: providerId, tenantId: request.auth.tenantId },
-      select: { id: true, branchId: true, userId: true },
+      select: { id: true, branchId: true, userId: true, branch: { select: { name: true, timezone: true, active: true } } },
     });
     if (!provider) throw app.httpErrors.notFound('Provider not found');
     assertBranchAccess(request, provider.branchId);
-    return provider;
+    if (!provider.branch.active) throw app.httpErrors.conflict('Provider branch is inactive');
+    try { validateIanaTimezone(provider.branch.timezone); }
+    catch { throw app.httpErrors.conflict('Provider branch timezone is missing or invalid; scheduling is blocked'); }
+    return { ...provider, timezone: provider.branch.timezone };
   }
 
   // ----- Self-scheduling policy (per tenant) --------------------------------
@@ -101,11 +104,23 @@ export const schedulingRoutes: FastifyPluginAsync = async app => {
   app.get('/providers/:providerId/slots', async request => {
     const { providerId } = providerParam.parse(request.params);
     const query = z.object({ date: dateISO, serviceCatalogItemId: uuid.optional(), service: z.string().trim().min(1).max(160).optional(), durationMin: z.coerce.number().int().min(5).max(240).optional() }).parse(request.query);
-    await loadProvider(request, providerId);
+    const provider = await loadProvider(request, providerId);
     const service = await resolveSchedulingService({ tenantId: request.auth.tenantId, serviceCatalogItemId: query.serviceCatalogItemId, service: query.service, fallbackDurationMin: query.durationMin });
     if (!service) throw app.httpErrors.badRequest('Select an active service before checking availability');
     const slots = await computeProviderSlots({ tenantId: request.auth.tenantId, providerProfileId: providerId, dateISO: query.date, durationMin: service.durationMin });
-    return { providerId, date: query.date, slots: slots.map(s => ({ startsAt: s.startsAt.toISOString(), endsAt: s.endsAt.toISOString() })) };
+    return {
+      providerId,
+      branchId: provider.branchId,
+      branchName: provider.branch.name,
+      timezone: provider.timezone,
+      date: query.date,
+      slots: slots.map(slot => ({
+        startsAt: slot.startsAt.toISOString(),
+        endsAt: slot.endsAt.toISOString(),
+        startsAtLocal: formatClinicInstant(slot.startsAt, provider.timezone),
+        endsAtLocal: formatClinicInstant(slot.endsAt, provider.timezone),
+      })),
+    };
   });
 
   // ----- Conflict-safe booking ----------------------------------------------
@@ -114,12 +129,14 @@ export const schedulingRoutes: FastifyPluginAsync = async app => {
     const body = z.object({
       patientId: uuid,
       startsAt: z.coerce.date(),
+      timezone: z.string().trim().min(1).max(80).optional(),
       durationMin: z.number().int().min(5).max(240).optional(),
       serviceCatalogItemId: uuid.optional(),
       service: z.string().trim().min(1).max(160),
       channel: z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']).default('EMAIL'),
     }).parse(request.body);
     const provider = await loadProvider(request, providerId);
+    if (body.timezone && body.timezone !== provider.timezone) throw app.httpErrors.conflict('Submitted timezone does not match the authoritative branch timezone');
     const service = await resolveSchedulingService({ tenantId: request.auth.tenantId, serviceCatalogItemId: body.serviceCatalogItemId, service: body.service, fallbackDurationMin: body.durationMin });
     if (!service) throw app.httpErrors.badRequest('Select an active service before booking');
 
@@ -154,8 +171,13 @@ export const schedulingRoutes: FastifyPluginAsync = async app => {
       return reply.code(409).send({ error: 'slot_unavailable', reason: result.conflict });
     }
 
-    await audit(request, { action: 'appointment.booked', resource: 'appointment', resourceId: result.appointment.id, metadata: { providerId, startsAt: body.startsAt.toISOString() } });
+    await audit(request, { action: 'appointment.booked', resource: 'appointment', resourceId: result.appointment.id, metadata: { providerId, startsAt: body.startsAt.toISOString(), branchTimezone: provider.timezone } });
     await recordWorkflowEvent(request.auth.tenantId, { eventType: 'appointment.created', entityType: 'appointment', entityId: result.appointment.id, sourceModule: 'scheduling', payload: { providerId, branchId: provider.branchId } });
-    return reply.code(201).send(result.appointment);
+    return reply.code(201).send({
+      ...result.appointment,
+      branchTimezone: provider.timezone,
+      startsAtLocal: formatClinicInstant(result.appointment.startsAt, provider.timezone),
+      endsAtLocal: formatClinicInstant(result.appointment.endsAt, provider.timezone),
+    });
   });
 };

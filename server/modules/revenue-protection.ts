@@ -15,6 +15,7 @@ import { paymentProviderStatus } from '../lib/deposits';
 import { Prisma } from '../generated/prisma/client';
 import { ELIGIBILITY_DECISION_VALIDITY_DAYS, eligibilityDecisionMetadata, isConfirmedActiveCoverage, isSupportedEligibilityServiceType, isValidNpi } from '../lib/insuranceValidation';
 import { maskedMemberIdentifier, redactMemberEquivalentReference } from '../lib/insurancePrivacy';
+import { formatClinicInstant } from '../lib/scheduling';
 export { isValidNpi } from '../lib/insuranceValidation';
 
 // --- Idempotency -----------------------------------------------------------
@@ -1540,7 +1541,7 @@ function mapAppointmentQueueRow(row: {
       dueAt?: Date | null;
     }>;
   };
-  branch: { name: string };
+  branch: { name: string; timezone: string };
 }) {
   const latestPolicy = row.patient.patientInsurancePolicies[0] ?? null;
   const latestVerification = row.patient.eligibilityVerifications[0] ?? null;
@@ -1564,6 +1565,8 @@ function mapAppointmentQueueRow(row: {
     patientId: row.patient.id,
     patientName: `${row.patient.firstName} ${row.patient.lastName}`,
     appointmentTime: row.startsAt.toISOString(),
+    appointmentTimeLocal: formatClinicInstant(row.startsAt, row.branch.timezone),
+    branchTimezone: row.branch.timezone,
     serviceType: row.service,
     payerName: latestPolicy?.payer?.name ?? latestVerification?.payer?.name ?? '—',
     memberId: latestPolicy?.memberId
@@ -2163,7 +2166,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       orderBy: { startsAt: 'asc' },
       take: query.limit,
       include: {
-        branch: { select: { name: true } },
+        branch: { select: { name: true, timezone: true } },
         patient: {
           select: {
             id: true,

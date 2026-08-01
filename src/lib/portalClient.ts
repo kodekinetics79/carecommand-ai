@@ -51,7 +51,12 @@ export interface PortalDashboard {
 export interface PortalAppt { id: string; service: string; startsAt: string; endsAt: string; status: string; provider: string | null }
 export interface PortalRequest { id: string; service: string | null; requestedDateTime: string | null; status: string; createdAt: string }
 export interface PortalBookingProvider { id: string; name: string; specialty: string | null; rating: number; reviewCount: number }
-export interface PortalBookingSlot { startsAt: string; endsAt: string }
+export interface PortalBookingSlot {
+  startsAt: string; endsAt: string;
+  startsAtLocal: { date: string; time: string; timezone: string; timezoneLabel: string };
+  endsAtLocal: { date: string; time: string; timezone: string; timezoneLabel: string };
+}
+export interface PortalBookingSlotsResponse { providerId: string; branchId: string; branchName: string; timezone: string; date: string; slots: PortalBookingSlot[] }
 export interface PortalIntake { id: string; status: string; label: string; readinessScore: number; createdAt: string }
 export interface PortalIntakeSection {
   sectionType: string;
@@ -88,8 +93,8 @@ export const portalClient = {
   cancelAppointment: (id: string, reason?: string) => pf<{ id: string; status: string; deduped?: boolean; deposit?: { needsManualRefund: boolean } }>(`/v1/portal/appointments/${id}/cancel`, { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) }),
   rescheduleAppointment: (id: string, body: { startsAt: string; durationMin?: number }) => pf<PortalAppt>(`/v1/portal/appointments/${id}/reschedule`, { method: 'POST', body: JSON.stringify(body) }),
   bookingProviders: () => pf<PortalBookingProvider[]>('/v1/portal/booking/providers'),
-  bookingSlots: (providerId: string, date: string) => pf<{ providerId: string; date: string; slots: PortalBookingSlot[] }>(`/v1/portal/booking/providers/${providerId}/slots?date=${encodeURIComponent(date)}`),
-  bookSlot: (providerId: string, body: { startsAt: string; durationMin?: number; reason: string; channel?: 'WHATSAPP' | 'SMS' | 'EMAIL' | 'PUSH' | 'CALL' | 'VIDEO' }) =>
+  bookingSlots: (providerId: string, date: string) => pf<PortalBookingSlotsResponse>(`/v1/portal/booking/providers/${providerId}/slots?date=${encodeURIComponent(date)}`),
+  bookSlot: (providerId: string, body: { startsAt: string; timezone: string; durationMin?: number; reason: string; channel?: 'WHATSAPP' | 'SMS' | 'EMAIL' | 'PUSH' | 'CALL' | 'VIDEO' }) =>
     pf<PortalAppt>(`/v1/portal/booking/providers/${providerId}/book`, { method: 'POST', body: JSON.stringify(body) }),
   requests: () => pf<PortalRequest[]>('/v1/portal/appointment-requests'),
   createRequest: (body: { service: string; requestedDateTime?: string; notes?: string }) => pf<{ id: string; status: string; deduped: boolean }>('/v1/portal/appointment-requests', { method: 'POST', body: JSON.stringify(body) }),

@@ -12,10 +12,23 @@ export type LifecycleStatus = 'ARRIVED' | 'NO_SHOW' | 'COMPLETED';
 export interface ProviderSlot {
   startsAt: string;
   endsAt: string;
+  startsAtLocal: ClinicLocalInstant;
+  endsAtLocal: ClinicLocalInstant;
+}
+
+export interface ClinicLocalInstant {
+  date: string;
+  time: string;
+  dateTime: string;
+  timezone: string;
+  timezoneLabel: string;
 }
 
 export interface ProviderSlotsResponse {
   providerId: string;
+  branchId: string;
+  branchName: string;
+  timezone: string;
   date: string;
   slots: ProviderSlot[];
 }
@@ -37,10 +50,10 @@ export const appointmentsApi = {
       body: JSON.stringify(reason ? { reason } : {}),
     }),
 
-  reschedule: (id: string, startsAt: string, endsAt: string) =>
+  rescheduleLocal: (id: string, localDate: string, localTime: string, timezone: string) =>
     apiRequest<{ id: string; status: string; startsAt: string; endsAt: string }>(`${base}/${id}/reschedule`, {
       method: 'PATCH',
-      body: JSON.stringify({ startsAt, endsAt }),
+      body: JSON.stringify({ localDate, localTime, timezone }),
     }),
 };
 
@@ -53,7 +66,7 @@ export const schedulingApi = {
 
   // Conflict-safe booking — sets providerProfileId and is guarded by the DB
   // exclusion constraint. A taken slot returns 409 { error:'slot_unavailable' }.
-  book: (providerId: string, body: { patientId: string; startsAt: string; durationMin?: number; service: string; channel?: string }) =>
+  book: (providerId: string, body: { patientId: string; startsAt: string; timezone: string; durationMin?: number; service: string; channel?: string }) =>
     apiRequest<{ id: string }>(`${schedulingBase}/providers/${providerId}/book`, {
       method: 'POST',
       body: JSON.stringify(body),

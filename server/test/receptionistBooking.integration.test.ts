@@ -34,6 +34,7 @@ async function makeTenant() {
   const id = randomUUID();
   tenantIds.push(id);
   await db.tenant.create({ data: { id, name: `bk-${id.slice(0, 6)}`, slug: `bk-${id.slice(0, 8)}` } });
+  await db.schedulingPolicy.create({ data: { tenantId: id, selfBookEnabled: true } });
   await db.tenantFeatureEntitlement.create({ data: { tenantId: id, featureKey: 'ai_receptionist', enabled: true, source: 'test' } });
   const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'X', timezone: 'UTC', active: true }, select: { id: true } });
   const admin = await db.user.create({ data: { tenantId: id, role: 'ADMIN', active: true, email: `ad-${id.slice(0, 8)}@bk.test`, displayName: 'Admin' }, select: { id: true } });

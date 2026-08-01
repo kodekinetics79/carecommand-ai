@@ -110,7 +110,7 @@ export interface ApiProviderProfile {
   revenueThisMonth: string;
   repeatVisitRate: number;
   followUpRate: number;
-  branch: { name: string };
+  branch: { name: string; timezone?: string };
   user: { displayName: string };
 }
 
@@ -127,6 +127,10 @@ export interface ApiAppointment {
   value: string;
   noShowRisk: number;
   notes?: string | null;
+  branchTimezone?: string;
+  branch?: { id: string; name: string; timezone: string };
+  startsAtLocal?: { date: string; time: string; dateTime: string; timezone: string; timezoneLabel: string };
+  endsAtLocal?: { date: string; time: string; dateTime: string; timezone: string; timezoneLabel: string };
 }
 
 export interface ApiLead {
@@ -354,7 +358,8 @@ export function mapProviderProfile(row: ApiProviderProfile): Doctor {
 }
 
 export function mapAppointment(row: ApiAppointment): Appointment {
-  const startsAt = new Date(row.startsAt);
+  const localDate = row.startsAtLocal?.date ?? row.startsAt.slice(0, 10);
+  const localTime = row.startsAtLocal?.time ?? row.startsAt.slice(11, 16);
   return {
     id: row.id,
     patientId: row.patientId,
@@ -365,8 +370,11 @@ export function mapAppointment(row: ApiAppointment): Appointment {
     doctorName: row.providerRef ?? 'Assigned provider',
     branchId: row.branchId,
     service: row.service,
-    date: startsAt.toISOString().slice(0, 10),
-    time: startsAt.toTimeString().slice(0, 5),
+    date: localDate,
+    time: localTime,
+    timezone: row.startsAtLocal?.timezone ?? row.branchTimezone ?? 'UTC',
+    timezoneLabel: row.startsAtLocal?.timezoneLabel ?? row.branchTimezone ?? 'UTC',
+    startsAt: row.startsAt,
     status: row.status.toLowerCase().replace('_', '-') as Appointment['status'],
     noShowRisk: row.noShowRisk,
     channel: row.channel.toLowerCase() as Appointment['channel'],

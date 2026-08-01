@@ -55,6 +55,7 @@ async function fixture(fields: Field[] = []) {
   await db.tenant.create({
     data: { id: tenantId, name: `atomic-${tenantId.slice(0, 8)}`, slug: `atomic-${tenantId.slice(0, 8)}` },
   });
+  await db.schedulingPolicy.create({ data: { tenantId, selfBookEnabled: true } });
   await db.tenantFeatureEntitlement.create({
     data: { tenantId, featureKey: 'ai_receptionist', enabled: true, source: 'atomicity-test' },
   });

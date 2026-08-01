@@ -45,7 +45,7 @@ export const providerRoutes: FastifyPluginAsync = async app => {
       skip: query.cursor ? 1 : 0,
       take: query.limit + 1,
       include: {
-        branch: { select: { name: true } },
+        branch: { select: { name: true, timezone: true } },
         user: { select: { displayName: true } },
       },
     });

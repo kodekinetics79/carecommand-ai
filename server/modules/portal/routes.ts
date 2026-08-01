@@ -4,7 +4,7 @@ import type { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
 import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
 import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore, SECTION_TYPES, IntakeSectionValidationError } from '../../lib/intake';
-import { computeProviderSlots, findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements } from '../../lib/scheduling';
+import { computeProviderSlots, findSlotConflict, formatClinicInstant, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
 import { evaluateDepositForAppointment } from '../../lib/deposits';
 import { canonicalDncDestination } from '../../lib/receptionist/dncFence';
 
@@ -155,7 +155,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   async function loadBookableProvider(tenantId: string, patientId: string, providerId: string) {
     const patient = await db.patient.findUnique({ where: { id: patientId }, select: { branchId: true } });
     if (!patient) return null;
-    return db.providerProfile.findFirst({ where: { id: providerId, tenantId, branchId: patient.branchId }, select: { id: true, branchId: true } });
+    return db.providerProfile.findFirst({ where: { id: providerId, tenantId, branchId: patient.branchId }, select: { id: true, branchId: true, branch: { select: { name: true, timezone: true, active: true } } } });
   }
 
   app.get('/booking/providers/:providerId/slots', async (request, reply) => {
@@ -164,10 +164,22 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const { date, durationMin, serviceCatalogItemId, service: serviceName } = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), durationMin: z.coerce.number().int().min(5).max(240).optional(), serviceCatalogItemId: z.string().uuid().optional(), service: z.string().trim().max(160).optional() }).parse(request.query);
     const provider = await loadBookableProvider(tenantId, patientId, providerId);
     if (!provider) return reply.code(404).send({ error: 'not_found' });
+    if (!provider.branch.active) return reply.code(409).send({ error: 'branch_inactive', message: 'Online scheduling is unavailable for this clinic location.' });
+    try { validateIanaTimezone(provider.branch.timezone); }
+    catch { return reply.code(409).send({ error: 'timezone_invalid', message: 'This clinic location needs staff timezone configuration before online scheduling can continue.' }); }
+    const policy = await getSchedulingPolicy(tenantId);
+    if (!policy.selfBookEnabled) return reply.code(403).send({ error: 'self_book_disabled', message: policy.configurationNotice ?? 'Online self-booking is not available at this clinic.' });
     const service = await resolveSchedulingService({ tenantId, serviceCatalogItemId, service: serviceName, fallbackDurationMin: durationMin });
     if (!service) return reply.code(400).send({ error: 'invalid_service' });
     const slots = await computeProviderSlots({ tenantId, providerProfileId: providerId, dateISO: date, durationMin: service.durationMin });
-    return { providerId, date, slots: slots.map(s => ({ startsAt: s.startsAt.toISOString(), endsAt: s.endsAt.toISOString() })) };
+    return {
+      providerId, branchId: provider.branchId, branchName: provider.branch.name, timezone: provider.branch.timezone, date,
+      slots: slots.map(slot => ({
+        startsAt: slot.startsAt.toISOString(), endsAt: slot.endsAt.toISOString(),
+        startsAtLocal: formatClinicInstant(slot.startsAt, provider.branch.timezone),
+        endsAtLocal: formatClinicInstant(slot.endsAt, provider.branch.timezone),
+      })),
+    };
   });
 
   app.post('/booking/providers/:providerId/book', async (request, reply) => {
@@ -175,6 +187,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const { providerId } = z.object({ providerId: z.string().uuid() }).parse(request.params);
     const body = z.object({
       startsAt: z.coerce.date(),
+      timezone: z.string().trim().min(1).max(80).optional(),
       durationMin: z.number().int().min(5).max(240).optional(),
       serviceCatalogItemId: z.string().uuid().optional(),
       reason: z.string().trim().min(2).max(160),
@@ -182,6 +195,10 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     }).parse(request.body);
     const provider = await loadBookableProvider(tenantId, patientId, providerId);
     if (!provider) return reply.code(404).send({ error: 'not_found' });
+    if (!provider.branch.active) return reply.code(409).send({ error: 'branch_inactive', message: 'Online scheduling is unavailable for this clinic location.' });
+    try { validateIanaTimezone(provider.branch.timezone); }
+    catch { return reply.code(409).send({ error: 'timezone_invalid', message: 'This clinic location needs staff timezone configuration before online scheduling can continue.' }); }
+    if (body.timezone && body.timezone !== provider.branch.timezone) return reply.code(409).send({ error: 'timezone_mismatch', message: 'The selected slot timezone no longer matches this clinic location. Refresh available times.' });
     const service = await resolveSchedulingService({ tenantId, serviceCatalogItemId: body.serviceCatalogItemId, service: body.reason, fallbackDurationMin: body.durationMin });
     if (!service) return reply.code(400).send({ error: 'invalid_service', message: 'Select an active service before booking.' });
 

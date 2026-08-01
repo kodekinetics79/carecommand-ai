@@ -718,12 +718,12 @@ model ProviderAvailability {
 
 // Per-tenant self-scheduling policy: whether patients may self-book, the booking
 // horizon/notice, and which pre-visit requirements must be satisfied before a
-// patient self-book is allowed to confirm. One row per tenant; absence = defaults
-// (self-book on, no pre-visit gating) so existing behaviour is unchanged.
+// patient self-book is allowed to confirm. One row per tenant; absence is
+// intentionally fail-closed. Existing explicit rows retain their configured value.
 model SchedulingPolicy {
   id                            String   @id @default(uuid()) @db.Uuid
   tenantId                      String   @unique @db.Uuid
-  selfBookEnabled               Boolean  @default(true)
+  selfBookEnabled               Boolean  @default(false)
   requireEligibilityForSelfBook Boolean  @default(false)
   requireIntakeForSelfBook      Boolean  @default(false)
   maxHorizonDays                Int      @default(90)

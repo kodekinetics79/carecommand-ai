@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { CalendarDays, Zap, AlertCircle, CheckCircle2, Clock, Users, DollarSign, RefreshCw, CreditCard, LogIn, UserX, CheckCheck, XCircle, CalendarClock, Copy } from 'lucide-react';
 import AppointmentPaymentCard from '../components/payments/AppointmentPaymentCard';
@@ -12,15 +12,14 @@ import ProgressBar from '../components/ui/ProgressBar';
 import { formatCurrency } from '../utils/formatters';
 import { useApiResource } from '../hooks/useApiResource';
 import { mapAppointment, mapProviderProfile, mapPatient, type ApiAppointment, type ApiProviderProfile, type ApiPatient } from '../lib/apiAdapters';
-import { ApiError, setupRequiredGuidance } from '../lib/api';
+import { ApiError, apiRequest, setupRequiredGuidance } from '../lib/api';
 import { appointmentsApi, schedulingApi, type LifecycleStatus, type ProviderSlot } from '../lib/appointments';
 import { intakeApi } from '../lib/intake';
 import { useSession } from '../hooks/useSession';
 import { checkEligibility, ELIGIBILITY_SERVICE_TYPE_OPTIONS, fetchAppointmentVerificationQueue, type AppointmentVerificationQueueRow } from '../lib/revenueProtection';
 
 const isoDate = (offsetDays: number) => {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
+  const d = new Date(Date.now() + offsetDays * 86_400_000);
   return d.toISOString().slice(0, 10);
 };
 const dateOptions = [0, 1, 2].map(offset => ({
@@ -36,6 +35,10 @@ export interface AppointmentCreationReceipt {
   providerName: string;
   service: string;
   startsAt: string;
+  localDate: string;
+  localTime: string;
+  timezone: string;
+  timezoneLabel: string;
 }
 
 export function CanonicalAppointmentReceipt({ receipt, onDismiss }: { receipt: AppointmentCreationReceipt; onDismiss: () => void }) {
@@ -46,7 +49,8 @@ export function CanonicalAppointmentReceipt({ receipt, onDismiss }: { receipt: A
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-sm font-bold text-emerald-v">Canonical appointment created</p>
-          <p className="mt-1 text-xs text-t2">{receipt.patientName} · {receipt.service} · {receipt.providerName} · {new Date(receipt.startsAt).toLocaleString()}</p>
+          <p className="mt-1 text-xs text-t2">{receipt.patientName} · {receipt.service} · {receipt.providerName} · {receipt.localDate} {receipt.localTime} {receipt.timezoneLabel}</p>
+          <p className="mt-1 text-[11px] text-t3">Authoritative timezone: {receipt.timezone}. Canonical instant: {receipt.startsAt}</p>
           <p className="mt-2 text-[11px] text-t3">Use this server-issued ID to reconcile a Front Desk appointment request. Keep this receipt until the request is linked.</p>
           <code className="mt-2 block break-all text-xs font-semibold text-t1">{receipt.id}</code>
         </div>
@@ -84,7 +88,13 @@ const statusConfig: Record<string, { label: string; dot: string; bg: string; tex
   waitlist:   { label: 'Waitlist',  dot: 'bg-amber-500',   bg: 'bg-[var(--amber-soft)]',    text: 'text-amber-v' },
 };
 
-interface ApiBranchOption { id: string; name: string }
+interface ApiBranchOption { id: string; name: string; timezone: string }
+interface AppointmentPage {
+  data: ApiAppointment[];
+  nextCursor?: string;
+  hasMore: boolean;
+  limit: number;
+}
 
 export default function Scheduling() {
   const navigate = useNavigate();
@@ -97,16 +107,21 @@ export default function Scheduling() {
   const [queueError, setQueueError] = useState<string | null>(null);
   const [queueBusy, setQueueBusy] = useState<string | null>(null);
   const [eligibilityServiceTypeCode, setEligibilityServiceTypeCode] = useState('30');
-  // Server-side day/branch filtering: fetch only the selected UTC day (and branch)
-  // instead of the first 100 rows ordered by id — so a busy day past the first 100
-  // rows is no longer silently dropped. UTC bounds match mapAppointment's date.
+  // The API interprets this civil date independently in every selected branch's
+  // authoritative IANA timezone. Pages are explicit; no appointment is silently
+  // dropped after the first 100 records.
   const appointmentsPath = useMemo(() => {
-    const from = `${selectedDate}T00:00:00.000Z`;
-    const to = `${selectedDate}T23:59:59.999Z`;
     const branchParam = selectedBranch === 'all' ? '' : `&branchId=${selectedBranch}`;
-    return `/v1/appointments?limit=100&from=${from}&to=${to}${branchParam}`;
+    return `/v1/appointments?limit=100&localDate=${selectedDate}${branchParam}`;
   }, [selectedDate, selectedBranch]);
-  const { data: appointmentRecords, source, error: appointmentError, reload } = useApiResource<ApiAppointment, ReturnType<typeof mapAppointment>>(appointmentsPath, [], mapAppointment);
+  const [appointmentRecords, setAppointmentRecords] = useState<ReturnType<typeof mapAppointment>[]>([]);
+  const [appointmentError, setAppointmentError] = useState<string | null>(null);
+  const [appointmentsLoading, setAppointmentsLoading] = useState(true);
+  const [nextAppointmentCursor, setNextAppointmentCursor] = useState<string | null>(null);
+  const [loadingMoreAppointments, setLoadingMoreAppointments] = useState(false);
+  const [appointmentReload, setAppointmentReload] = useState(0);
+  const source = appointmentError ? 'offline' : 'live';
+  const reload = () => setAppointmentReload(value => value + 1);
   const { data: providerRecords, error: providerError } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
   const { data: patientRecords, error: patientError } = useApiResource<ApiPatient, ReturnType<typeof mapPatient>>('/v1/patients?limit=100', [], mapPatient);
   const { data: branchRecords, error: branchError } = useApiResource<ApiBranchOption, ApiBranchOption>('/v1/branches?limit=100', [], row => row);
@@ -119,6 +134,7 @@ export default function Scheduling() {
   const [creationReceipt, setCreationReceipt] = useState<AppointmentCreationReceipt | null>(null);
   // Real provider slots for the conflict-safe booking path.
   const [slots, setSlots] = useState<ProviderSlot[]>([]);
+  const [slotTimezone, setSlotTimezone] = useState<string | null>(null);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsError, setSlotsError] = useState<string | null>(null);
   // Per-row lifecycle action state.
@@ -127,6 +143,64 @@ export default function Scheduling() {
   const [rescheduleFor, setRescheduleFor] = useState<string | null>(null);
   const [rescheduleForm, setRescheduleForm] = useState({ date: todayDate, time: '10:00' });
   const [intakeBusy, setIntakeBusy] = useState<string | null>(null);
+  const bookingDialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve()
+      .then(() => {
+        if (!active) return null;
+        setAppointmentsLoading(true);
+        setAppointmentError(null);
+        return apiRequest<AppointmentPage>(appointmentsPath);
+      })
+      .then(page => {
+        if (!active || !page) return;
+        setAppointmentRecords(page.data.map(mapAppointment));
+        setNextAppointmentCursor(page.nextCursor ?? null);
+      })
+      .catch(error => {
+        if (!active) return;
+        setAppointmentRecords([]);
+        setNextAppointmentCursor(null);
+        setAppointmentError(error instanceof Error ? error.message : 'Unable to load the branch-local calendar');
+      })
+      .finally(() => { if (active) setAppointmentsLoading(false); });
+    return () => { active = false; };
+  }, [appointmentsPath, appointmentReload]);
+
+  async function loadMoreAppointments() {
+    if (!nextAppointmentCursor || loadingMoreAppointments) return;
+    setLoadingMoreAppointments(true);
+    setAppointmentError(null);
+    try {
+      const separator = appointmentsPath.includes('?') ? '&' : '?';
+      const page = await apiRequest<AppointmentPage>(`${appointmentsPath}${separator}cursor=${nextAppointmentCursor}`);
+      setAppointmentRecords(current => [...current, ...page.data.map(mapAppointment)]);
+      setNextAppointmentCursor(page.nextCursor ?? null);
+    } catch (error) {
+      setAppointmentError(error instanceof Error ? error.message : 'Unable to load the next appointment page');
+    } finally {
+      setLoadingMoreAppointments(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!showBooking) return;
+    const dialog = bookingDialogRef.current;
+    dialog?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setBooking(emptyBooking);
+        setShowBooking(false);
+        setSlots([]);
+        setSlotTimezone(null);
+        setSlotsError(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [showBooking]);
 
   // Providers bookable for the chosen patient (same branch — the book route
   // requires the patient to belong to the provider's clinic).
@@ -149,10 +223,12 @@ export default function Scheduling() {
         const res = await schedulingApi.slots(booking.providerId, booking.date, booking.service.trim());
         if (!active) return;
         setSlots(res.slots);
+        setSlotTimezone(res.timezone);
         if (res.slots.length === 0) setSlotsError('No open slots for this provider on this day. Set availability or pick another provider or day.');
       } catch (err) {
         if (!active) return;
         setSlots([]);
+        setSlotTimezone(null);
         setSlotsError(err instanceof Error ? err.message : 'Unable to load slots');
       } finally {
         if (active) setSlotsLoading(false);
@@ -186,13 +262,15 @@ export default function Scheduling() {
     setBooking(emptyBooking);
     setShowBooking(false);
     setSlots([]);
+    setSlotTimezone(null);
     setSlotsError(null);
   }
 
   async function bookAppointment() {
     const patient = patientRecords.find(p => p.id === booking.patientId);
     const provider = providerRecords.find(p => p.id === booking.providerId);
-    if (!patient || !patient.branchId || !provider || !booking.service.trim() || !booking.slotStart) {
+    const selectedSlot = slots.find(slot => slot.startsAt === booking.slotStart);
+    if (!patient || !patient.branchId || !provider || !booking.service.trim() || !booking.slotStart || !selectedSlot || !slotTimezone) {
       setBookingError('Pick a customer, provider, service, and an open slot. Confirmed appointments cannot be created without a provider-bound slot.');
       return;
     }
@@ -205,6 +283,7 @@ export default function Scheduling() {
       const created = await schedulingApi.book(booking.providerId, {
         patientId: patient.id,
         startsAt: booking.slotStart,
+        timezone: slotTimezone,
         durationMin,
         service: booking.service.trim(),
         channel: booking.channel,
@@ -215,6 +294,10 @@ export default function Scheduling() {
         providerName: provider.name,
         service: booking.service.trim(),
         startsAt: booking.slotStart,
+        localDate: selectedSlot.startsAtLocal.date,
+        localTime: selectedSlot.startsAtLocal.time,
+        timezone: selectedSlot.startsAtLocal.timezone,
+        timezoneLabel: selectedSlot.startsAtLocal.timezoneLabel,
       });
       const bookedDate = booking.date;
       closeBooking();
@@ -228,6 +311,7 @@ export default function Scheduling() {
           try {
             const res = await schedulingApi.slots(booking.providerId, booking.date, booking.service.trim());
             setSlots(res.slots);
+            setSlotTimezone(res.timezone);
           } catch { /* keep prior slots */ }
         }
       } else {
@@ -260,9 +344,12 @@ export default function Scheduling() {
   const cancelAppointment = (id: string) => runRowAction(id, () => appointmentsApi.cancel(id), 'Appointment cancelled.');
 
   async function submitReschedule(id: string) {
-    const startsAt = new Date(`${rescheduleForm.date}T${rescheduleForm.time}:00`);
-    const endsAt = new Date(startsAt.getTime() + 30 * 60000);
-    await runRowAction(id, () => appointmentsApi.reschedule(id, startsAt.toISOString(), endsAt.toISOString()), 'Appointment rescheduled.');
+    const appointment = appointmentRecords.find(row => row.id === id);
+    if (!appointment?.timezone) {
+      setRowNotice({ id, kind: 'error', text: 'The branch timezone is unavailable. Rescheduling is blocked.' });
+      return;
+    }
+    await runRowAction(id, () => appointmentsApi.rescheduleLocal(id, rescheduleForm.date, rescheduleForm.time, appointment.timezone!), `Appointment rescheduled in ${appointment.timezone}.`);
     setRescheduleFor(null);
     setSelectedDate(rescheduleForm.date);
   }
@@ -335,9 +422,9 @@ export default function Scheduling() {
 
       {showBooking && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={closeBooking}>
-          <div className="w-full max-w-md rounded-2xl bg-[var(--s1)] border border-[var(--b2)] p-5 shadow-xl max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <p className="text-sm font-bold text-t1 mb-3">Book Appointment</p>
-            {bookingError && <p className="text-[11px] text-red-v mb-2">{bookingError}</p>}
+          <div ref={bookingDialogRef} role="dialog" aria-modal="true" aria-labelledby="book-appointment-title" tabIndex={-1} className="w-full max-w-md rounded-2xl bg-[var(--s1)] border border-[var(--b2)] p-5 shadow-xl max-h-[90vh] overflow-y-auto outline-none" onClick={e => e.stopPropagation()}>
+            <p id="book-appointment-title" className="text-sm font-bold text-t1 mb-3">Book Appointment</p>
+            {bookingError && <p role="alert" className="text-[11px] text-red-v mb-2">{bookingError}</p>}
             <div className="space-y-2.5">
               <select aria-label="Customer" title="Customer" value={booking.patientId} onChange={e => setBooking(b => ({ ...b, patientId: e.target.value, providerId: '', slotStart: '', slotEnd: '' }))} className="w-full px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]">
                 <option value="">Select customer…</option>
@@ -359,12 +446,13 @@ export default function Scheduling() {
               {booking.providerId && (
                 <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
                   <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-2">Open slots</p>
+                  {slotTimezone && <p className="mb-2 text-[11px] text-t3">Times shown in the provider branch timezone: <span className="font-semibold text-t2">{slotTimezone}</span>.</p>}
                   {slotsLoading ? (
                     <p className="text-[11px] text-t3">Loading open slots…</p>
                   ) : slots.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5">
                       {slots.map(s => {
-                        const label = new Date(s.startsAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+                        const label = `${s.startsAtLocal.time} ${s.startsAtLocal.timezoneLabel}`;
                         const active = booking.slotStart === s.startsAt;
                         return (
                           <button key={s.startsAt} type="button" onClick={() => setBooking(b => ({ ...b, slotStart: s.startsAt, slotEnd: s.endsAt }))} className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${active ? 'bg-[var(--indigo)] text-white' : 'bg-[var(--s3)] text-t2 hover:bg-[var(--b1)]'}`}>{label}</button>
@@ -388,17 +476,23 @@ export default function Scheduling() {
       )}
 
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
-        <StatCard title="Today's Appointments" value={todayAppts.length} subtitle="All branches" icon={<CalendarDays className="w-4 h-4" />} accent="blue" />
+        <StatCard title="Appointments on Date" value={todayAppts.length} subtitle={selectedBranch === 'all' ? 'Each branch local day' : branchRecords.find(branch => branch.id === selectedBranch)?.timezone ?? 'Branch local day'} icon={<CalendarDays className="w-4 h-4" />} accent="blue" />
         <StatCard title="Confirmed / Arrived" value={confirmedCount} subtitle="On track" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
         <StatCard title="No-Show Risk" value={riskyCount} subtitle="AI flagged today" icon={<AlertCircle className="w-4 h-4" />} accent="red" />
         <StatCard title="Today's Value" value={formatCurrency(totalValue)} subtitle="Appointment revenue" icon={<DollarSign className="w-4 h-4" />} accent="violet" />
       </div>
 
       {loadError && (
-        <div className="rounded-2xl border border-[rgba(220,38,38,0.18)] bg-red-soft px-4 py-3 text-xs font-semibold text-red-v">
+        <div role="alert" className="rounded-2xl border border-[rgba(220,38,38,0.18)] bg-red-soft px-4 py-3 text-xs font-semibold text-red-v">
           Scheduling data could not be loaded from the live API: {loadError}
         </div>
       )}
+
+      <div role="note" className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-xs text-t2">
+        {selectedBranch === 'all'
+          ? `The civil date ${selectedDate} is evaluated separately in every authorized branch timezone. Each appointment displays its own timezone.`
+          : `The civil date ${selectedDate} and all edits are interpreted in ${branchRecords.find(branch => branch.id === selectedBranch)?.timezone ?? 'the selected branch timezone'}.`}
+      </div>
 
       {/* Filters */}
       <div className="flex items-center gap-3 flex-wrap">
@@ -461,7 +555,8 @@ export default function Scheduling() {
                             <p className="text-[11px] text-t3">{row.branchName}</p>
                           </td>
                           <td className="px-4 py-3">
-                            <p className="font-semibold text-t1">{new Date(row.appointmentTime).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</p>
+                            <p className="font-semibold text-t1">{row.appointmentTimeLocal ? `${row.appointmentTimeLocal.time} ${row.appointmentTimeLocal.timezoneLabel}` : row.appointmentTime}</p>
+                            <p className="text-[11px] text-t3">{row.appointmentTimeLocal?.date} · {row.branchTimezone ?? 'Timezone unavailable'}</p>
                             <p className="text-[11px] text-t3">{row.serviceType}</p>
                           </td>
                           <td className="px-4 py-3 text-t2">{row.payerName}</td>
@@ -499,7 +594,9 @@ export default function Scheduling() {
             <span className="text-xs font-semibold text-t3">{todayAppts.length} appointments · {formatCurrency(totalValue)}</span>
           }>
             <div className="space-y-2">
-              {todayAppts.length === 0 ? (
+              {appointmentsLoading ? (
+                <div className="py-8 text-center text-sm text-t3">Loading the branch-local calendar…</div>
+              ) : todayAppts.length === 0 ? (
                 <div className="py-8 text-center text-sm text-t3">No appointments for this date / branch.</div>
               ) : todayAppts.map((appt) => {
                 const sc = statusConfig[appt.status] ?? statusConfig['confirmed'];
@@ -508,6 +605,7 @@ export default function Scheduling() {
                   <div key={appt.id} data-appointment-id={appt.id} className={`flex items-start gap-3 p-3.5 rounded-xl border transition-all hover:bg-[var(--s3)] ${isRisky ? 'border-[var(--b2)] bg-[var(--red-soft)]' : 'border-[var(--b1)]'}`}>
                     <div className="text-center shrink-0 w-14">
                       <p className="text-sm font-bold text-t1">{appt.time}</p>
+                      <p className="text-[10px] font-semibold text-t3">{appt.timezoneLabel}</p>
                       <p className="text-[10px] text-t3">{appt.value ? formatCurrency(Number(appt.value)) : ''}</p>
                     </div>
                     <div className="w-px self-stretch bg-[var(--b1)] shrink-0" />
@@ -543,7 +641,7 @@ export default function Scheduling() {
                                 </button>
                               )}
                               {act.reschedule && (
-                                <button type="button" disabled={busy} onClick={() => { setRescheduleFor(prev => (prev === appt.id ? null : appt.id)); setRescheduleForm({ date: appt.date, time: appt.time }); }} className="inline-flex items-center gap-1 text-[10px] font-semibold text-t2 bg-[var(--s2)] border border-[var(--b1)] px-2 py-0.5 rounded-full hover:bg-[var(--s3)] transition-colors disabled:opacity-40">
+                                <button type="button" disabled={busy || !appt.timezone} aria-expanded={rescheduleFor === appt.id} aria-controls={`reschedule-${appt.id}`} onClick={() => { setRescheduleFor(prev => (prev === appt.id ? null : appt.id)); setRescheduleForm({ date: appt.date, time: appt.time }); }} className="inline-flex items-center gap-1 text-[10px] font-semibold text-t2 bg-[var(--s2)] border border-[var(--b1)] px-2 py-0.5 rounded-full hover:bg-[var(--s3)] transition-colors disabled:opacity-40">
                                   <CalendarClock className="w-2.5 h-2.5" /> {rescheduleFor === appt.id ? 'Close' : 'Reschedule'}
                                 </button>
                               )}
@@ -563,10 +661,11 @@ export default function Scheduling() {
                               )}
                             </div>
                             {rowNotice?.id === appt.id && (
-                              <p className={`mt-1.5 text-[10px] font-semibold ${rowNotice.kind === 'ok' ? 'text-emerald-v' : 'text-red-v'}`}>{rowNotice.text}</p>
+                              <p role={rowNotice.kind === 'error' ? 'alert' : 'status'} className={`mt-1.5 text-[10px] font-semibold ${rowNotice.kind === 'ok' ? 'text-emerald-v' : 'text-red-v'}`}>{rowNotice.text}</p>
                             )}
                             {rescheduleFor === appt.id && (
-                              <div className="mt-2 flex items-center gap-1.5 flex-wrap">
+                              <div id={`reschedule-${appt.id}`} role="group" aria-label={`Reschedule ${appt.patientName} in ${appt.timezone}`} className="mt-2 flex items-center gap-1.5 flex-wrap">
+                                <p className="w-full text-[10px] font-semibold text-t3">Enter branch-local time ({appt.timezone}). DST gaps and repeated times are rejected.</p>
                                 <input type="date" aria-label="New date" value={rescheduleForm.date} onChange={e => setRescheduleForm(f => ({ ...f, date: e.target.value }))} className="px-2 py-1 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-[11px] text-t1 outline-none focus:border-[var(--b3)]" />
                                 <input type="time" aria-label="New time" value={rescheduleForm.time} onChange={e => setRescheduleForm(f => ({ ...f, time: e.target.value }))} className="px-2 py-1 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-[11px] text-t1 outline-none focus:border-[var(--b3)]" />
                                 <button type="button" disabled={busy} onClick={() => void submitReschedule(appt.id)} className="px-2.5 py-1 rounded-lg bg-[var(--indigo)] text-white text-[11px] font-semibold hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Confirm'}</button>
@@ -586,6 +685,11 @@ export default function Scheduling() {
                 );
               })}
             </div>
+            {nextAppointmentCursor && (
+              <button type="button" disabled={loadingMoreAppointments} onClick={() => void loadMoreAppointments()} className="mt-4 w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] disabled:opacity-50">
+                {loadingMoreAppointments ? 'Loading more appointments…' : `Load more appointments (${todayAppts.length} shown)`}
+              </button>
+            )}
           </BentoCard>
         </div>
 

@@ -74,6 +74,9 @@ export interface Appointment {
   service: string;
   date: string;
   time: string;
+  timezone?: string;
+  timezoneLabel?: string;
+  startsAt?: string;
   status: AppointmentStatus;
   noShowRisk: number; // 0-100
   channel: Channel;

@@ -9,6 +9,8 @@ import type { Prisma } from '../generated/prisma/client';
 export interface Slot { startsAt: Date; endsAt: Date }
 
 export interface SchedulingPolicy {
+  configured: boolean;
+  configurationNotice: string | null;
   selfBookEnabled: boolean;
   requireEligibilityForSelfBook: boolean;
   requireIntakeForSelfBook: boolean;
@@ -17,7 +19,9 @@ export interface SchedulingPolicy {
 }
 
 export const DEFAULT_SCHEDULING_POLICY: SchedulingPolicy = {
-  selfBookEnabled: true,
+  configured: false,
+  configurationNotice: 'Online self-booking is disabled until clinic scheduling policy is explicitly configured.',
+  selfBookEnabled: false,
   requireEligibilityForSelfBook: false,
   requireIntakeForSelfBook: false,
   maxHorizonDays: 90,
@@ -30,6 +34,8 @@ export async function getSchedulingPolicy(tenantId: string, client: Client = db)
   const row = await client.schedulingPolicy.findUnique({ where: { tenantId } });
   if (!row) return DEFAULT_SCHEDULING_POLICY;
   return {
+    configured: true,
+    configurationNotice: null,
     selfBookEnabled: row.selfBookEnabled,
     requireEligibilityForSelfBook: row.requireEligibilityForSelfBook,
     requireIntakeForSelfBook: row.requireIntakeForSelfBook,
@@ -104,6 +110,15 @@ const BLOCKING_STATUSES = ['CONFIRMED', 'RISKY', 'ARRIVED', 'COMPLETED', 'WAITLI
 const overlaps = (aStart: Date, aEnd: Date, bStart: Date, bEnd: Date) => aStart < bEnd && bStart < aEnd;
 
 interface ParsedDate { year: number; month: number; day: number; dayOfWeek: number }
+export interface ClinicLocalParts {
+  date: string;
+  time: string;
+  dateTime: string;
+  minuteOfDay: number;
+  dayOfWeek: number;
+  timezone: string;
+  timezoneLabel: string;
+}
 interface LocalParts { dateISO: string; minuteOfDay: number; dayOfWeek: number }
 
 function parseDateISO(dateISO: string): ParsedDate {
@@ -136,15 +151,16 @@ function partsAt(instant: Date, timezone: string): LocalParts {
   return { dateISO, minuteOfDay: hour * 60 + minute, dayOfWeek: new Date(Date.UTC(year, month - 1, day)).getUTCDay() };
 }
 
-/**
- * Convert a clinic-local date/minute to UTC. DST gaps return null. DST folds
- * choose the earlier matching instant, deterministically, so duplicate
- * wall-clock slots are neither advertised nor accepted through another path.
- */
-export function clinicLocalMinuteToUtc(dateISO: string, minuteOfDay: number, timezone: string): Date | null {
+function addLocalDays(dateISO: string, days: number): string {
+  const parsed = parseDateISO(dateISO);
+  const date = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day + days));
+  return date.toISOString().slice(0, 10);
+}
+
+function clinicLocalMinuteCandidates(dateISO: string, minuteOfDay: number, timezone: string): Date[] {
   const { year, month, day } = parseDateISO(dateISO);
   validateIanaTimezone(timezone);
-  if (!Number.isInteger(minuteOfDay) || minuteOfDay < 0 || minuteOfDay >= 1440) return null;
+  if (!Number.isInteger(minuteOfDay) || minuteOfDay < 0 || minuteOfDay >= 1440) return [];
   const localEpoch = Date.UTC(year, month - 1, day, Math.floor(minuteOfDay / 60), minuteOfDay % 60);
   const offsets = new Set<number>();
   for (let h = -36; h <= 36; h += 1) {
@@ -154,14 +170,68 @@ export function clinicLocalMinuteToUtc(dateISO: string, minuteOfDay: number, tim
     const representedLocal = Date.UTC(parsed.year, parsed.month - 1, parsed.day, Math.floor(local.minuteOfDay / 60), local.minuteOfDay % 60);
     offsets.add(representedLocal - sampleMs);
   }
-  const candidates = [...offsets]
+  return [...offsets]
     .map(offset => new Date(localEpoch - offset))
     .filter(candidate => {
       const local = partsAt(candidate, timezone);
       return local.dateISO === dateISO && local.minuteOfDay === minuteOfDay;
     })
     .sort((a, b) => a.getTime() - b.getTime());
-  return candidates[0] ?? null;
+}
+
+/**
+ * Convert a clinic-local date/minute to UTC. DST gaps and folds both return
+ * null: a clinical booking must never silently choose one of two wall-clock
+ * occurrences. Callers must ask the user for an unambiguous local time.
+ */
+export function clinicLocalMinuteToUtc(dateISO: string, minuteOfDay: number, timezone: string): Date | null {
+  const candidates = clinicLocalMinuteCandidates(dateISO, minuteOfDay, timezone);
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+export type ClinicLocalResolution =
+  | { kind: 'valid'; instant: Date }
+  | { kind: 'nonexistent' }
+  | { kind: 'ambiguous' };
+
+/** Resolve a user-entered clinic wall time while preserving the DST failure reason. */
+export function resolveClinicLocalDateTime(dateISO: string, time: string, timezone: string): ClinicLocalResolution {
+  const match = /^(\d{2}):(\d{2})$/.exec(time.trim());
+  if (!match) return { kind: 'nonexistent' };
+  const hour = Number(match[1]); const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return { kind: 'nonexistent' };
+  const candidates = clinicLocalMinuteCandidates(dateISO, hour * 60 + minute, timezone);
+  if (candidates.length === 0) return { kind: 'nonexistent' };
+  if (candidates.length > 1) return { kind: 'ambiguous' };
+  return { kind: 'valid', instant: candidates[0] };
+}
+
+/** Exact UTC bounds for one civil day in a validated clinic timezone. */
+export function clinicLocalDateRange(dateISO: string, timezone: string): { start: Date; end: Date } {
+  const start = clinicLocalMinuteToUtc(dateISO, 0, timezone);
+  const end = clinicLocalMinuteToUtc(addLocalDays(dateISO, 1), 0, timezone);
+  if (!start || !end || end <= start) throw new Error(`Unable to resolve local day ${dateISO} in branch timezone ${timezone}`);
+  return { start, end };
+}
+
+/** Canonical branch-local presentation for an otherwise canonical UTC instant. */
+export function formatClinicInstant(instant: Date, timezone: string): ClinicLocalParts {
+  validateIanaTimezone(timezone);
+  const local = partsAt(instant, timezone);
+  const hour = Math.floor(local.minuteOfDay / 60);
+  const minute = local.minuteOfDay % 60;
+  const time = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  const zoneParts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, timeZoneName: 'short' }).formatToParts(instant);
+  const timezoneLabel = zoneParts.find(part => part.type === 'timeZoneName')?.value ?? timezone;
+  return {
+    date: local.dateISO,
+    time,
+    dateTime: `${local.dateISO}T${time}:00`,
+    minuteOfDay: local.minuteOfDay,
+    dayOfWeek: local.dayOfWeek,
+    timezone,
+    timezoneLabel,
+  };
 }
 
 export function parseClinicSlot(dateISO: string, time: string, timezone: string): Date | null {

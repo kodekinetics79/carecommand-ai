@@ -40,6 +40,7 @@ const at = (hhmm: string) => `${MONDAY}T${hhmm}:00.000Z`;
 async function makeTenant() {
   const id = randomUUID();
   await db.tenant.create({ data: { id, name: `xp-${id.slice(0, 6)}`, slug: `xp-${id.slice(0, 8)}` } });
+  await db.schedulingPolicy.create({ data: { tenantId: id, selfBookEnabled: true } });
   createdTenantIds.push(id);
   const plan = await db.subscriptionPlan.findUnique({ where: { key: 'enterprise' } });
   await db.tenantSubscription.create({ data: { tenantId: id, planId: plan!.id, status: 'ACTIVE', startedAt: new Date() } });

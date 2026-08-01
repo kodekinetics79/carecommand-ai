@@ -58,7 +58,7 @@ async function makeTenant() {
 type T = Awaited<ReturnType<typeof makeTenant>>;
 const staff = (t: T, userId: string) => ({ authorization: `Bearer ${app.jwt.sign({ userId, tenantId: t.id, role: 'OWNER', type: 'access' })}` });
 const portal = (t: T) => ({ authorization: `Bearer ${t.portalToken}` });
-const setPolicy = (t: T, body: Record<string, unknown>, userId = t.adminId) => app.inject({ method: 'PUT', url: '/v1/scheduling/policy', headers: staff(t, userId), payload: body });
+const setPolicy = (t: T, body: Record<string, unknown>, userId = t.adminId) => app.inject({ method: 'PUT', url: '/v1/scheduling/policy', headers: staff(t, userId), payload: Object.hasOwn(body, 'selfBookEnabled') ? body : { selfBookEnabled: true, ...body } });
 const book = (t: T, time = '09:00') => app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: portal(t), payload: { startsAt: at(time), durationMin: 30, reason: 'Annual physical' } });
 
 beforeAll(async () => {
@@ -83,10 +83,26 @@ afterAll(async () => {
 });
 
 describe('scheduling policy — pre-visit gating on self-book', () => {
-  it('defaults: no policy row → GET returns defaults and self-book works', async () => {
+  it('defaults fail closed: no policy row disables self-book with an explicit configuration notice', async () => {
     const t = await makeTenant();
     const pol = await app.inject({ method: 'GET', url: '/v1/scheduling/policy', headers: staff(t, t.adminId) });
-    expect(pol.json()).toMatchObject({ selfBookEnabled: true, requireEligibilityForSelfBook: false, requireIntakeForSelfBook: false, maxHorizonDays: 90 });
+    expect(pol.json()).toMatchObject({ configured: false, selfBookEnabled: false, requireEligibilityForSelfBook: false, requireIntakeForSelfBook: false, maxHorizonDays: 90 });
+    expect(pol.json().configurationNotice).toMatch(/disabled until.*explicitly configured/i);
+    expect((await book(t)).statusCode).toBe(403);
+  });
+
+  it('a newly created partial policy row also defaults self-booking to false', async () => {
+    const t = await makeTenant();
+    await db.schedulingPolicy.create({ data: { tenantId: t.id, minNoticeHours: 24 } });
+    const row = await db.schedulingPolicy.findUniqueOrThrow({ where: { tenantId: t.id } });
+    expect(row.selfBookEnabled).toBe(false);
+    const pol = await app.inject({ method: 'GET', url: '/v1/scheduling/policy', headers: staff(t, t.adminId) });
+    expect(pol.json()).toMatchObject({ configured: true, selfBookEnabled: false, minNoticeHours: 24 });
+  });
+
+  it('preserves an explicitly enabled policy', async () => {
+    const t = await makeTenant();
+    expect((await setPolicy(t, { selfBookEnabled: true })).statusCode).toBe(200);
     expect((await book(t)).statusCode).toBe(201);
   });
 
