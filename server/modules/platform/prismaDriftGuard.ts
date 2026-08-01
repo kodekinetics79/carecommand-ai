@@ -16,10 +16,10 @@ export const TENANT_INTEGRITY_MANIFEST = Object.freeze({
   childSupportingIndexes: 123,
   parentUniqueIndexes: 31,
   totalManagedIndexes: 154,
-  // Seventeen managed indexes are structurally represented by ordinary Prisma
+  // Eighteen managed indexes are structurally represented by ordinary Prisma
   // indexes. Prisma therefore preserves them even though their physical names
   // use the migration-owned prefixes; only the remainder appears in diff SQL.
-  prismaDiffManagedIndexes: 137,
+  prismaDiffManagedIndexes: 136,
   foreignKeyPrefix: 'rls_fk_',
   childIndexPrefix: 'rls_ix_',
   parentIndexPrefix: 'rls_uq_',

@@ -25,6 +25,20 @@ const foreignKeys = new Set<string>();
 const indexes = new Set<string>();
 const unexpected: string[] = [];
 
+// PartnerReport legacy repair uses append-only, access-revoked provenance
+// tables and a deliberately named tenant-scoped reviewer constraint. Prisma
+// cannot model the preflight artifacts, but the migration-upgrade verifier
+// validates their schema, privileges, hashes, and lifecycle behavior. Keep this
+// allowlist exact so similarly named or newly introduced objects still fail.
+const PARTNER_REPORT_MIGRATION_ONLY_STATEMENTS = new Set([
+  'ALTER TABLE "_carecommand_partner_report_legacy_capture_v2" DROP CONSTRAINT "_carecommand_partner_report_legacy_capture_v2_runId_fkey"',
+  'DROP TABLE "_carecommand_partner_report_legacy_capture"',
+  'DROP TABLE "_carecommand_partner_report_legacy_capture_v2"',
+  'DROP TABLE "_carecommand_partner_report_preflight_run"',
+  'DROP TABLE "_carecommand_partner_report_preflight_run_v2"',
+  'ALTER TABLE "PartnerReport" RENAME CONSTRAINT "PartnerReport_reviewedByUser_fkey" TO "PartnerReport_tenantId_reviewedByUserId_fkey"',
+]);
+
 for (const statement of statements) {
   const foreignKey = statement.match(
     /^ALTER TABLE "[^"]+" DROP CONSTRAINT "(rls_fk_[0-9a-f]+)"$/,
@@ -47,6 +61,7 @@ for (const statement of statements) {
   // indexes. They are migration-owned and verified by patient concurrency tests.
   if (statement === 'DROP INDEX "Patient_active_canonical_email_key"') continue;
   if (statement === 'DROP INDEX "Patient_active_canonical_phone_key"') continue;
+  if (PARTNER_REPORT_MIGRATION_ONLY_STATEMENTS.has(statement)) continue;
 
   unexpected.push(statement);
 }
