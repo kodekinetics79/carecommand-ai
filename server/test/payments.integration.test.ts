@@ -121,7 +121,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
   it('rejects a webhook with an invalid signature (400)', async () => {
     const t = await makeTenant();
     const pr = await makePaymentRequest(t.id, t.branchId);
-    const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
+    const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: Math.round(Number(pr.amount) * 100), currency: pr.currency.toLowerCase() } } });
     const res = await webhook(body, { 'stripe-signature': `t=${Math.floor(Date.now() / 1000)},v1=deadbeef` });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('INVALID_SIGNATURE');
@@ -134,7 +134,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const t = await makeTenant();
     const pr = await makePaymentRequest(t.id, t.branchId);
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
+    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: Math.round(Number(pr.amount) * 100), currency: pr.currency.toLowerCase() } } });
 
     const first = await webhook(body, { 'stripe-signature': stripeSignature(body) });
     expect(first.statusCode).toBe(200);
@@ -161,7 +161,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     });
     const pr = await makePaymentRequest(t.id, t.branchId, { patientId: patient.id });
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000 } } });
+    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000, currency: 'usd' } } });
     const removeFault = await installPaymentSuccessFanoutFailure(t.id);
 
     const response = await webhook(body, { 'stripe-signature': stripeSignature(body) });
@@ -191,7 +191,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     });
     const pr = await makePaymentRequest(t.id, t.branchId, { patientId: patient.id });
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000 } } });
+    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000, currency: 'usd' } } });
 
     const responses = await Promise.all([
       webhook(body, { 'stripe-signature': stripeSignature(body) }),
@@ -211,8 +211,8 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
       data: { tenantId: t.id, branchId: t.branchId, firstName: 'Related', lastName: 'Events', outstandingBalance: 100 },
     });
     const pr = await makePaymentRequest(t.id, t.branchId, { patientId: patient.id });
-    const checkout = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000 } } });
-    const paymentIntent = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'payment_intent.succeeded', data: { object: { id: pr.providerReference, amount_received: 5000 } } });
+    const checkout = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000, currency: 'usd' } } });
+    const paymentIntent = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'payment_intent.succeeded', data: { object: { id: pr.providerReference, amount_received: 5000, currency: 'usd' } } });
 
     const responses = await Promise.all([
       webhook(checkout, { 'stripe-signature': stripeSignature(checkout) }),
@@ -289,7 +289,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: claim.paymentRequestId } })).status).toBe(initialStatus);
 
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: 'payment_intent.succeeded', data: { object: { id: providerReference, amount_received: 5000 } } });
+    const body = JSON.stringify({ id: eventId, type: 'payment_intent.succeeded', data: { object: { id: providerReference, amount_received: 5000, currency: 'usd' } } });
 
     const response = await webhook(body, { 'stripe-signature': stripeSignature(body) });
     expect(response.statusCode).toBe(200);
@@ -328,7 +328,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const t = await makeTenant();
     const pr = await makePaymentRequest(t.id, t.branchId);
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
+    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: Math.round(Number(pr.amount) * 100), currency: pr.currency.toLowerCase() } } });
     const removeFault = await installPaymentAuditFailure(t.id, 'payment.webhook.received');
 
     const failed = await webhook(body, { 'stripe-signature': stripeSignature(body) });
@@ -349,7 +349,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const t = await makeTenant();
     const pr = await makePaymentRequest(t.id, t.branchId);
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000 } } });
+    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000, currency: 'usd' } } });
     const removeFault = await installPaymentAuditFailure(t.id, 'payment.succeeded');
 
     const failed = await webhook(body, { 'stripe-signature': stripeSignature(body) });
@@ -379,8 +379,15 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
         status: 'collected', requiredAmount: 50, collectedAmount: 50, collectedAt: new Date(), reason: 'Appointment deposit', mode: 'live',
       },
     });
+    await db.paymentTransaction.create({
+      data: {
+        tenantId: t.id, branchId: t.branchId, patientId: patient.id, paymentRequestId: pr.id,
+        amount: 50, currency: 'USD', status: 'succeeded', mode: 'live', providerReference: pr.providerReference,
+        receivedAt: new Date(), rawResponse: { source: 'synthetic_prior_settlement' },
+      },
+    });
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: 'charge.refunded', data: { object: { id: pr.providerReference, amount_refunded: 5000 } } });
+    const body = JSON.stringify({ id: eventId, type: 'charge.refunded', data: { object: { id: pr.providerReference, amount_refunded: 5000, currency: 'usd' } } });
     const removeFault = await installPaymentAuditFailure(t.id, 'payment.refunded');
 
     const failed = await webhook(body, { 'stripe-signature': stripeSignature(body) });
@@ -435,7 +442,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const t = await makeTenant();
     const pr = await makePaymentRequest(t.id, t.branchId);
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: eventType, data: { object: { id: pr.providerReference } } });
+    const body = JSON.stringify({ id: eventId, type: eventType, data: { object: { id: pr.providerReference, amount_total: Math.round(Number(pr.amount) * 100), currency: pr.currency.toLowerCase() } } });
     const removeFault = await installPaymentAuditFailure(t.id, action);
 
     const failed = await webhook(body, { 'stripe-signature': stripeSignature(body) });
@@ -467,7 +474,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const t = await makeTenant();
     const pr = await makePaymentRequest(t.id, t.branchId, { status: terminalStatus });
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: eventType, data: { object: { id: pr.providerReference } } });
+    const body = JSON.stringify({ id: eventId, type: eventType, data: { object: { id: pr.providerReference, amount_total: Math.round(Number(pr.amount) * 100), currency: pr.currency.toLowerCase() } } });
 
     const response = await webhook(body, { 'stripe-signature': stripeSignature(body) });
     expect(response.statusCode).toBe(200);
@@ -487,7 +494,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const t = await makeTenant();
     const pr = await makePaymentRequest(t.id, t.branchId);
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
+    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: Math.round(Number(pr.amount) * 100), currency: pr.currency.toLowerCase() } } });
 
     // Inject the failure in the real PostgreSQL engine. Mocking the fixture
     // client cannot affect the restricted runtime transaction and would not be

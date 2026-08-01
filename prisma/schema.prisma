@@ -136,6 +136,7 @@ model Tenant {
   paymentProviderConnections          PaymentProviderConnection[]
   paymentRequests                     PaymentRequest[]
   paymentTransactions                 PaymentTransaction[]
+  paymentReconciliationCases          PaymentReconciliationCase[]
   depositRules                        DepositRule[]
   depositRequirements                 DepositRequirement[]
   revenueProtectionAlerts             RevenueProtectionAlert[]
@@ -266,6 +267,8 @@ model User {
   receptionistVoiceConsentEvents ReceptionistVoiceConsentEvent[] @relation("ReceptionistVoiceConsentActor")
   campaignConsentEvidenceEvents CampaignConsentEvidenceEvent[] @relation("CampaignConsentEvidenceActor")
   eligibilityReviews EligibilityVerification[] @relation("EligibilityReviewer")
+  paymentReconciliationsRequested PaymentReconciliationCase[] @relation("PaymentReconciliationRequester")
+  paymentReconciliationsReviewed  PaymentReconciliationCase[] @relation("PaymentReconciliationReviewer")
 
   @@unique([tenantId, email])
   @@unique([tenantId, id])
@@ -300,6 +303,7 @@ model Branch {
   patientResponsibilityEstimates PatientResponsibilityEstimate[]
   paymentRequests                PaymentRequest[]
   paymentTransactions            PaymentTransaction[]
+  paymentReconciliationCases     PaymentReconciliationCase[]
   depositRules                   DepositRule[]
   depositRequirements            DepositRequirement[]
   revenueProtectionAlerts        RevenueProtectionAlert[]
@@ -1092,7 +1096,9 @@ model PaymentRequest {
   paymentProviderConnection   PaymentProviderConnection? @relation(fields: [paymentProviderConnectionId], references: [id], onDelete: SetNull)
   paymentTransactions         PaymentTransaction[]
   depositRequirements         DepositRequirement[]
+  reconciliationCases         PaymentReconciliationCase[]
 
+  @@unique([tenantId, id])
   @@index([tenantId, branchId, status])
 }
 
@@ -1122,6 +1128,37 @@ model PaymentTransaction {
 
   @@index([tenantId, branchId, createdAt])
   @@index([tenantId, status, createdAt])
+}
+
+// Human-entered money may only become a settled transaction after a second,
+// privileged reviewer approves the evidence. This is deliberately separate
+// from provider webhooks: it never implies that Stripe (or another processor)
+// moved money.
+model PaymentReconciliationCase {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @db.Uuid
+  branchId          String   @db.Uuid
+  paymentRequestId  String   @db.Uuid
+  amount             Decimal  @db.Decimal(12, 2)
+  currency           String   @default("USD") @db.VarChar(3)
+  evidenceReference String   @db.VarChar(160)
+  note               String   @db.VarChar(500)
+  status             String   @default("pending_review") @db.VarChar(32)
+  requestedByUserId String   @db.Uuid
+  reviewedByUserId  String?  @db.Uuid
+  reviewNote         String?  @db.VarChar(500)
+  reviewedAt         DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  tenant             Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade, map: "PaymentReconciliationCase_tenant_fkey")
+  branch             Branch         @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, map: "PaymentReconciliationCase_branch_fkey")
+  paymentRequest     PaymentRequest @relation(fields: [tenantId, paymentRequestId], references: [tenantId, id], onDelete: Restrict, map: "PaymentReconciliationCase_request_fkey")
+  requestedBy        User           @relation("PaymentReconciliationRequester", fields: [tenantId, requestedByUserId], references: [tenantId, id], onDelete: Restrict, map: "PaymentReconciliationCase_requester_fkey")
+  reviewedBy         User?          @relation("PaymentReconciliationReviewer", fields: [tenantId, reviewedByUserId], references: [tenantId, id], onDelete: Restrict, map: "PaymentReconciliationCase_reviewer_fkey")
+
+  @@unique([tenantId, evidenceReference])
+  @@index([tenantId, branchId, status, createdAt])
+  @@index([tenantId, paymentRequestId, status])
 }
 
 model DepositRule {

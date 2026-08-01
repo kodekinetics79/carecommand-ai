@@ -148,6 +148,8 @@ function syntheticE164Phone(seed: string): string {
 
 function syntheticScalar(column: Column, suffix: string): unknown {
   const name = column.name.toLowerCase();
+  if (column.table === 'DepositRule' && name === 'amounttype') return 'fixed';
+  if (column.table === 'DepositRule' && name === 'duetiming') return 'at_booking';
   if (column.enumValue !== null) return column.enumValue;
   if (column.typeKind === 'e') return column.enumValue;
   if (column.typeName.endsWith('[]')) return [];
@@ -161,7 +163,11 @@ function syntheticScalar(column: Column, suffix: string): unknown {
   }
   if (column.typeName === 'date') return new Date().toISOString().slice(0, 10);
   if (column.typeName.startsWith('time')) return name.includes('end') ? '10:00:00' : '09:00:00';
-  if (['smallint', 'integer', 'bigint', 'numeric', 'real', 'double precision', 'money'].includes(column.typeName)) return 1;
+  if (
+    ['smallint', 'integer', 'bigint', 'real', 'double precision', 'money'].includes(column.typeName)
+    || column.typeName.startsWith('numeric')
+    || column.typeName.startsWith('decimal')
+  ) return 1;
   if (column.typeName === 'inet') return '192.0.2.1';
   if (name.includes('email')) return `rls-${suffix}@example.test`;
   if (name.includes('phone')) return syntheticE164Phone(`${column.table}:${column.name}:${suffix}`);
@@ -928,6 +934,10 @@ export class RlsBehaviorHarness {
       values.set('prevHash', prevHash);
       values.set('rowHash', rowHash);
       values.set('actorUserId', actorUserId);
+    }
+    if (table === 'PaymentRequest' || table === 'PaymentTransaction') {
+      values.set('amount', 1);
+      values.set('currency', 'USD');
     }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver

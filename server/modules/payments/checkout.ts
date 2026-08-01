@@ -10,7 +10,7 @@ import {
   evaluateDepositForAppointment, deriveAppointmentPaymentStatus, allowedPaymentActions,
   paymentProviderStatus, newPublicToken, toAmount,
 } from '../../lib/deposits';
-import { enterTenantContext } from '../../lib/tenantContext';
+import { enterTenantContext, runWithTenantContext } from '../../lib/tenantContext';
 import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
@@ -236,7 +236,7 @@ function buildPaymentView(appointmentId: string, patientId: string | null, state
     dueAt: requirement?.dueAt?.toISOString() ?? null,
     expiresAt: paymentRequest?.linkExpiresAt?.toISOString() ?? null,
     allowedActions: allowedPaymentActions(status),
-    followUpNeeded: status === 'failed' || status === 'expired',
+    followUpNeeded: ['failed', 'expired', 'partially_paid', 'reconciliation_required'].includes(status),
     deepLinkTarget: `appointment/${appointmentId}`,
     setupRequired: providerSetupRequired,
   };
@@ -320,6 +320,7 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
     const ctx = {
       tenantId: request.auth.tenantId,
       branchId: appointment.branchId,
+      paymentRequestId: claim.paymentRequestId,
       amount,
       reason: requirement.reason || 'Appointment deposit',
       patient: appointment.patient ? { id: appointment.patient.id, firstName: appointment.patient.firstName, lastName: appointment.patient.lastName, branchId: appointment.branchId, outstandingBalance: 0, lifecycleStage: appointment.patient.lifecycleStage, churnRisk: appointment.patient.churnRisk } : undefined,
@@ -398,9 +399,39 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
     const requirement = await db.depositRequirement.findFirst({ where: { id, tenantId: request.auth.tenantId, ...branchScope(request) } });
     if (!requirement) throw app.httpErrors.notFound('Deposit requirement not found');
     assertBranchAccess(request, requirement.branchId);
-    if (requirement.status === 'collected') throw app.httpErrors.conflict('A collected deposit cannot be waived');
-    const row = await db.depositRequirement.update({ where: { id }, data: { status: 'waived', waiverReason: body.reason } });
-    await audit(request, { action: 'deposit.waived', resource: 'depositRequirement', resourceId: id, metadata: { reason: body.reason, appointmentId: requirement.appointmentId } });
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'deposit.requirement:' + id}, 0))`;
+      if (requirement.paymentRequestId) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.request:' + requirement.paymentRequestId}, 0))`;
+      const fresh = await tx.depositRequirement.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!fresh) throw app.httpErrors.notFound('Deposit requirement not found');
+      const transactionCount = fresh.paymentRequestId
+        ? await tx.paymentTransaction.count({ where: { tenantId: request.auth.tenantId, paymentRequestId: fresh.paymentRequestId, status: { in: ['succeeded', 'paid'] } } })
+        : 0;
+      if (toAmount(fresh.collectedAmount) > 0 || transactionCount > 0 || ['collected', 'partially_collected'].includes(fresh.status)) {
+        throw app.httpErrors.conflict('A deposit with settled money cannot be waived');
+      }
+      const waived = await tx.depositRequirement.update({ where: { id }, data: { status: 'waived', waiverReason: body.reason } });
+      if (fresh.paymentRequestId) {
+        await tx.paymentRequest.updateMany({
+          where: { id: fresh.paymentRequestId, tenantId: request.auth.tenantId, status: { notIn: ['collected', 'refunded'] } },
+          data: { status: 'cancelled', paymentUrl: null, publicToken: null, linkExpiresAt: new Date() },
+        });
+      }
+      await tx.auditEvent.create({
+        data: {
+          tenantId: request.auth.tenantId,
+          actorUserId: request.auth.userId,
+          requestId: request.id,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+          action: 'deposit.waived',
+          resource: 'depositRequirement',
+          resourceId: id,
+          metadata: { reason: body.reason, appointmentId: fresh.appointmentId },
+        },
+      });
+      return waived;
+    });
     return { id: row.id, status: row.status, waiverReason: row.waiverReason };
   });
 
@@ -427,7 +458,7 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
       paymentUrl: r.paymentUrl,
       dueAt: r.dueAt?.toISOString() ?? null,
       expiresAt: r.linkExpiresAt?.toISOString() ?? null,
-      followUpNeeded: r.status === 'failed' || r.status === 'expired',
+      followUpNeeded: ['failed', 'expired', 'partially_collected', 'partially_refunded', 'reconciliation_required', 'reconciliation_required_paid'].includes(r.status),
       deepLinkTarget: `payment-request/${r.id}`,
     }));
   });

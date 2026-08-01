@@ -28,6 +28,14 @@ interface BranchOption { id: string; name: string }
 
 type RevenueRow = ReturnType<typeof mapRevenueSnapshot>;
 
+function csvCell(value: string | number): string {
+  let text = String(value);
+  // Spreadsheet applications execute leading formula characters in CSV.
+  // Prefix text cells so exported tenant/provider labels remain data.
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
 export default function Revenue() {
   const navigate = useNavigate();
   const { data: revenueRecords, source: revenueSource, error: revenueError } = useApiResource<ApiRevenueSnapshot, RevenueRow>('/v1/revenue-snapshots?limit=100', [], mapRevenueSnapshot);
@@ -52,8 +60,8 @@ export default function Revenue() {
 
   function exportReport() {
     const header = ['Month', 'Revenue', 'Campaigns', 'Recovered', 'Lost'];
-    const lines = revenueRecords.map(r => [r.month, r.revenue, r.campaigns, r.recovered, r.lost].join(','));
-    const csv = [header.join(','), ...lines].join('\n');
+    const lines = revenueRecords.map(r => [r.month, r.revenue, r.campaigns, r.recovered, r.lost].map(csvCell).join(','));
+    const csv = [header.map(csvCell).join(','), ...lines].join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
     const link = document.createElement('a');
     link.href = url;
@@ -118,7 +126,7 @@ export default function Revenue() {
       {/* KPI Strip — money tiles are wired to real DB aggregates (revenue-protection
           /overview); snapshot tiles come from live revenue snapshots. No hardcoded money. */}
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
-        <StatCard title="Monthly Revenue" value={formatCurrency(latest?.revenue ?? 0)} subtitle="Live snapshot" trend={revGrowth} icon={<TrendingUp className="w-4 h-4" />} accent="blue" />
+        <StatCard title="Monthly Revenue" value={formatCurrency(latest?.revenue ?? 0)} subtitle="Recorded snapshot" trend={revGrowth} icon={<TrendingUp className="w-4 h-4" />} accent="blue" />
         <StatCard title="Revenue Protected" value={formatCurrency(rpSummary?.revenueProtected ?? 0)} subtitle="Collected + settled (DB)" icon={<ShieldCheck className="w-4 h-4" />} accent="emerald" />
         <StatCard title="Deposits Collected" value={formatCurrency(rpSummary?.depositsCollected ?? 0)} subtitle="Via checkout (DB)" icon={<DollarSign className="w-4 h-4" />} accent="violet" />
         <StatCard title="Open AR (Unpaid)" value={formatCurrency(rpSummary?.unpaidBalances ?? 0)} subtitle="Genuinely-open requests (DB)" icon={<Megaphone className="w-4 h-4" />} accent="cyan" />
@@ -184,7 +192,7 @@ export default function Revenue() {
 
         <div className="space-y-4">
           {/* Service category revenue */}
-          <BentoCard title="Service Category Revenue" subtitle="Live appointment value by service">
+          <BentoCard title="Scheduled Value by Service" subtitle="Appointment list value; not collected revenue">
             <div className="space-y-3">
               {serviceRows.length === 0 ? (
                 <p className="text-xs text-t3 py-2">No live appointment revenue is available to break down by service.</p>

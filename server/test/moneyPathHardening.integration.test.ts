@@ -53,8 +53,9 @@ async function makeTenant() {
   await recomputeEntitlements(id, db);
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
   const owner = await db.user.create({ data: { tenantId: id, role: 'OWNER', active: true, email: `own-${id.slice(0, 8)}@mph.test`, displayName: 'Owner' } });
+  const reviewer = await db.user.create({ data: { tenantId: id, role: 'OWNER', active: true, email: `review-${id.slice(0, 8)}@mph.test`, displayName: 'Independent Reviewer' } });
   const frontDesk = await db.user.create({ data: { tenantId: id, role: 'FRONT_DESK', active: true, email: `fd-${id.slice(0, 8)}@mph.test`, displayName: 'Front Desk' } });
-  return { id, branchId: branch.id, ownerId: owner.id, frontDeskId: frontDesk.id };
+  return { id, branchId: branch.id, ownerId: owner.id, reviewerId: reviewer.id, frontDeskId: frontDesk.id };
 }
 
 const auth = (t: { id: string }, userId: string) => ({ authorization: `Bearer ${app.jwt.sign({ userId, tenantId: t.id, role: 'OWNER', type: 'access' })}` });
@@ -158,7 +159,7 @@ describe('#1 revenueProtected counts a settled deposit exactly once', () => {
     await db.depositRequirement.create({
       data: { tenantId: t.id, branchId: t.branchId, paymentRequestId: pr.id, status: 'requested', requiredAmount: 50, collectedAmount: 0, reason: 'Appointment deposit', mode: 'live' },
     });
-    const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
+    const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: Math.round(Number(pr.amount) * 100), currency: pr.currency.toLowerCase() } } });
     const res = await webhook(body);
     expect(res.statusCode).toBe(200);
 
@@ -195,8 +196,8 @@ describe('#2 open AR excludes failed/expired/cancelled (no stale double-count)',
 // ---------------------------------------------------------------------------
 // #4 — Segregation of duties on manual collect.
 // ---------------------------------------------------------------------------
-describe('#4 FRONT_DESK cannot fabricate revenue via manual collect', () => {
-  it('FRONT_DESK marking a payment collected is 403; OWNER is allowed', async () => {
+describe('#4 manual collection requires independent reconciliation approval', () => {
+  it('direct collection is blocked and requester cannot approve their own evidence', async () => {
     const t = await makeTenant();
     const pr = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, amount: 40, currency: 'USD', status: 'link_sent', reason: 'copay', mode: 'live', providerReference: `cs_${randomUUID()}` } });
 
@@ -204,9 +205,20 @@ describe('#4 FRONT_DESK cannot fabricate revenue via manual collect', () => {
     expect(denied.statusCode).toBe(403);
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id } })).toBe(0);
 
-    const ok = await app.inject({ method: 'PATCH', url: `/v1/revenue-protection/payment/${pr.id}/status`, headers: jsonAuth(t, t.ownerId), payload: JSON.stringify({ status: 'collected' }) });
-    expect(ok.statusCode).toBe(200);
+    const direct = await app.inject({ method: 'PATCH', url: `/v1/revenue-protection/payment/${pr.id}/status`, headers: jsonAuth(t, t.ownerId), payload: JSON.stringify({ status: 'collected' }) });
+    expect(direct.statusCode).toBe(409);
+    const requested = await app.inject({
+      method: 'POST', url: `/v1/revenue-protection/payment/${pr.id}/reconciliations`, headers: jsonAuth(t, t.ownerId),
+      payload: JSON.stringify({ amount: 40, evidenceReference: `receipt-${randomUUID()}`, note: 'External receipt independently available for review.' }),
+    });
+    expect(requested.statusCode).toBe(201);
+    const caseId = requested.json().id as string;
+    const selfReview = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-reconciliations/${caseId}/review`, headers: jsonAuth(t, t.ownerId), payload: JSON.stringify({ decision: 'approve', note: 'Attempting to approve the submitted evidence.' }) });
+    expect(selfReview.statusCode).toBe(403);
+    const approved = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-reconciliations/${caseId}/review`, headers: jsonAuth(t, t.reviewerId), payload: JSON.stringify({ decision: 'approve', note: 'Receipt and ledger evidence independently verified.' }) });
+    expect(approved.statusCode).toBe(200);
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'succeeded' } })).toBe(1);
+    expect((await db.paymentRequest.findUnique({ where: { id: pr.id } }))?.status).toBe('collected');
   });
 
   it('FRONT_DESK cannot mark a deposit collected, and an over-required amount is rejected', async () => {
@@ -216,9 +228,9 @@ describe('#4 FRONT_DESK cannot fabricate revenue via manual collect', () => {
     const denied = await app.inject({ method: 'PATCH', url: `/v1/revenue-protection/deposit-requirements/${dep.id}/status`, headers: jsonAuth(t, t.frontDeskId), payload: JSON.stringify({ status: 'collected', collectedAmount: 50 }) });
     expect(denied.statusCode).toBe(403);
 
-    // Even an authorized controller cannot record MORE than was required.
+    // Even an authorized controller cannot bypass the review workflow.
     const over = await app.inject({ method: 'PATCH', url: `/v1/revenue-protection/deposit-requirements/${dep.id}/status`, headers: jsonAuth(t, t.ownerId), payload: JSON.stringify({ status: 'collected', collectedAmount: 500 }) });
-    expect(over.statusCode).toBe(400);
+    expect(over.statusCode).toBe(409);
 
     const still = await db.depositRequirement.findUnique({ where: { id: dep.id } });
     expect(still?.status).toBe('requested');
@@ -235,12 +247,12 @@ describe('#5 refund and dispute webhooks reconcile correctly', () => {
     await db.depositRequirement.create({ data: { tenantId: t.id, branchId: t.branchId, paymentRequestId: pr.id, status: 'requested', requiredAmount: 60, collectedAmount: 0, reason: 'deposit', mode: 'live' } });
 
     // Settle it.
-    const paidBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
+    const paidBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: Math.round(Number(pr.amount) * 100), currency: pr.currency.toLowerCase() } } });
     expect((await webhook(paidBody)).statusCode).toBe(200);
     expect((await overview(t, t.ownerId)).revenueProtected).toBe(60);
 
     // Refund it.
-    const refundBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: pr.providerReference, amount_refunded: 6000 } } });
+    const refundBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: pr.providerReference, amount_refunded: 6000, currency: 'usd' } } });
     expect((await webhook(refundBody)).statusCode).toBe(200);
 
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'refunded' } })).toBe(1);
@@ -275,10 +287,30 @@ describe('#5 refund and dispute webhooks reconcile correctly', () => {
     const t = await makeTenant();
     const pr = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, amount: 50, currency: 'USD', status: 'link_sent', reason: 'deposit', mode: 'live', providerReference: `cs_${randomUUID()}` } });
     // Patient paid only $25 (amount_total is in minor units).
-    const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 2500 } } });
+    const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 2500, currency: 'usd' } } });
     expect((await webhook(body)).statusCode).toBe(200);
     const txn = await db.paymentTransaction.findFirst({ where: { paymentRequestId: pr.id, status: 'succeeded' } });
     expect(Number(txn?.amount)).toBe(25);
+    expect((await db.paymentRequest.findUnique({ where: { id: pr.id } }))?.status).toBe('partially_collected');
+    const variance = await runWithTenantContext(t.id, tx => tx.revenueProtectionAlert.findFirst({ where: { tenantId: t.id, sourceType: 'payment_amount_variance', appointmentId: pr.appointmentId ?? undefined } }), { id: t.ownerId, role: 'OWNER' });
+    expect(variance).not.toBeNull();
+  });
+
+  it.each([
+    { label: 'missing amount', object: {} },
+    { label: 'mismatched currency', object: { amount_total: 5000, currency: 'eur' } },
+  ])('quarantines a signed success with $label without ledger mutation', async ({ object }) => {
+    const t = await makeTenant();
+    const pr = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, amount: 50, currency: 'USD', status: 'link_sent', reason: 'deposit', mode: 'live', providerReference: `cs_${randomUUID()}`, paymentUrl: 'https://checkout.example.test/session' } });
+    const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, ...object } } });
+    const response = await webhook(body);
+    expect(response.statusCode).toBe(200);
+    expect(response.json().reconciliationRequired).toBe(true);
+    expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id } })).toBe(0);
+    const quarantined = await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } });
+    expect(quarantined.status).toBe('reconciliation_required');
+    expect(quarantined.paymentUrl).toBeNull();
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'payment.webhook.reconciliation_required', resourceId: pr.id } })).toBe(1);
   });
 });
 
@@ -291,7 +323,7 @@ describe('#7 a successful collection reduces the patient outstanding balance', (
     const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Pat', lastName: 'Ay', outstandingBalance: 200 } });
     const pr = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, patientId: patient.id, amount: 50, currency: 'USD', status: 'link_sent', reason: 'copay', mode: 'live', providerReference: `cs_${randomUUID()}` } });
 
-    const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
+    const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: Math.round(Number(pr.amount) * 100), currency: pr.currency.toLowerCase() } } });
     expect((await webhook(body)).statusCode).toBe(200);
 
     const after = await db.patient.findUnique({ where: { id: patient.id }, select: { outstandingBalance: true } });

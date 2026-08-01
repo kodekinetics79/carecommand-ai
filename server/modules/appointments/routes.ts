@@ -253,15 +253,18 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
       throw app.httpErrors.conflict(`An appointment in ${appointment.status} status cannot be cancelled`);
     }
 
-    const changed = await runWithTenantContext(request.auth.tenantId, tx => tx.appointment.updateMany({
-      where: { id, tenantId: request.auth.tenantId, status: appointment.status, deletedAt: null },
-      data: { status: 'CANCELED' },
-    }));
-    if (changed.count !== 1) throw app.httpErrors.conflict('Appointment changed concurrently; refresh and retry');
-    // Void unpaid deposit requirements; paid ones are flagged for MANUAL refund.
-    const depositOutcome = await handleAppointmentCancellationDeposit(request.auth.tenantId, id, request.auth.userId);
-    await audit(request, { action: 'appointment.cancelled', resource: 'appointment', resourceId: id, metadata: { reason: reason.reason ?? null, needsManualRefund: depositOutcome.needsManualRefund } });
-    await recordWorkflowEvent(request.auth.tenantId, { eventType: 'appointment.cancelled', entityType: 'appointment', entityId: id, sourceModule: 'appointments', payload: { needsManualRefund: depositOutcome.needsManualRefund } });
+    let depositOutcome;
+    try {
+      // Appointment, unpaid deposit, and local checkout revocation are one
+      // transaction. External processor sessions are never claimed cancelled;
+      // they are placed in an explicit reconciliation queue.
+      depositOutcome = await handleAppointmentCancellationDeposit(request.auth.tenantId, id, request.auth.userId, appointment.status);
+    } catch (error) {
+      if ((error as Error).message === 'appointment_changed_concurrently') throw app.httpErrors.conflict('Appointment changed concurrently; refresh and retry');
+      throw error;
+    }
+    await audit(request, { action: 'appointment.cancelled', resource: 'appointment', resourceId: id, metadata: { reason: reason.reason ?? null, needsManualRefund: depositOutcome.needsManualRefund, needsProviderReconciliation: depositOutcome.needsProviderReconciliation } });
+    await recordWorkflowEvent(request.auth.tenantId, { eventType: 'appointment.cancelled', entityType: 'appointment', entityId: id, sourceModule: 'appointments', payload: { needsManualRefund: depositOutcome.needsManualRefund, needsProviderReconciliation: depositOutcome.needsProviderReconciliation } });
 
     const summaries = await getAppointmentPaymentSummaries(request.auth.tenantId, [id]);
     return { id, status: 'CANCELED', deposit: depositOutcome, payment: summaries.get(id) ?? null };

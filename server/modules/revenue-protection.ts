@@ -8,7 +8,7 @@ import { assertBranchAccess } from '../lib/scope';
 import { requirePermission } from '../lib/permissions';
 import { requireFeature } from '../lib/entitlements';
 import { enterTenantContext, runWithTenantContext } from '../lib/tenantContext';
-import { resolveIngressTenant } from '../lib/tenantIngressResolvers';
+import { resolveIngressTenant, resolveStripePaymentRequest } from '../lib/tenantIngressResolvers';
 import { recordWorkflowEvent, emitBusinessEvent } from '../lib/intelligence';
 import { eligibilityProviderStatus, runDenialPreventionForAppointment } from '../lib/insuranceIntelligence';
 import { paymentProviderStatus } from '../lib/deposits';
@@ -63,22 +63,23 @@ const STRIPE_SIGNATURE_TOLERANCE_SECONDS = 5 * 60;
 
 function verifyStripeSignature(rawBody: Buffer | undefined, signatureHeader: string | undefined, secret: string): boolean {
   if (!rawBody || !signatureHeader) return false;
-  const parts = signatureHeader.split(',').reduce<Record<string, string>>((acc, part) => {
+  const parts = signatureHeader.split(',').reduce<Record<string, string[]>>((acc, part) => {
     const [name, value] = part.split('=');
-    if (name && value) acc[name.trim()] = value.trim();
+    if (name && value) (acc[name.trim()] ??= []).push(value.trim());
     return acc;
   }, {});
-  const timestamp = parts.t;
-  const signature = parts.v1;
-  if (!timestamp || !signature) return false;
+  const timestamp = parts.t?.[0];
+  const signatures = parts.v1 ?? [];
+  if (!timestamp || signatures.length === 0) return false;
   // Reject replays outside the tolerance window.
   const age = Math.abs(Date.now() / 1000 - Number(timestamp));
   if (!Number.isFinite(age) || age > STRIPE_SIGNATURE_TOLERANCE_SECONDS) return false;
   const expected = createHmac('sha256', secret).update(`${timestamp}.${rawBody.toString('utf8')}`).digest('hex');
   const expectedBuffer = Buffer.from(expected);
-  const signatureBuffer = Buffer.from(signature);
-  if (expectedBuffer.length !== signatureBuffer.length) return false;
-  return timingSafeEqual(expectedBuffer, signatureBuffer);
+  return signatures.some(signature => {
+    const signatureBuffer = Buffer.from(signature);
+    return expectedBuffer.length === signatureBuffer.length && timingSafeEqual(expectedBuffer, signatureBuffer);
+  });
 }
 
 export type ProviderMode = 'mock' | 'sandbox' | 'live';
@@ -120,6 +121,10 @@ type StripePayload = {
 };
 
 const uuid = z.string().uuid();
+const moneyAmount = z.coerce.number().finite().positive().max(1_000_000)
+  .refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-7, 'Amount must have at most two decimal places');
+const nonnegativeMoneyAmount = z.coerce.number().finite().min(0).max(1_000_000)
+  .refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-7, 'Amount must have at most two decimal places');
 const listLimit = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(25),
   branchId: uuid.optional(),
@@ -142,6 +147,20 @@ const MANUAL_ELIGIBILITY_STATUSES = ['verified', 'inactive', 'needs_review'] as 
 const paymentsFeature = requireFeature('payments_deposits');
 // Insurance/eligibility routes require the insurance_eligibility entitlement.
 const insuranceFeature = requireFeature('insurance_eligibility');
+
+function paymentAuditData(request: FastifyRequest, action: string, resource: string, resourceId: string, metadata?: Prisma.InputJsonObject): Prisma.AuditEventUncheckedCreateInput {
+  return {
+    tenantId: request.auth.tenantId,
+    actorUserId: request.auth.userId,
+    requestId: request.id,
+    ipAddress: request.ip,
+    userAgent: request.headers['user-agent'],
+    action,
+    resource,
+    resourceId,
+    metadata,
+  };
+}
 
 type RevenueContext = {
   tenantId: string;
@@ -189,6 +208,9 @@ type EligibilityCheckContext = RevenueContext & {
 };
 
 export type PaymentRequestContext = RevenueContext & {
+  // Pre-reserved local request id. When present it is the only correlation id
+  // sent to the processor and also drives provider idempotency.
+  paymentRequestId?: string;
   amount: number;
   reason: string;
   patient?: {
@@ -303,6 +325,18 @@ function toOptionalNumber(value: unknown): number | null {
   if (value && typeof value === 'object' && 'toNumber' in value && typeof (value as { toNumber: () => number }).toNumber === 'function') {
     const parsed = (value as { toNumber: () => number }).toNumber();
     return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function strictMinorUnits(...candidates: unknown[]): number | null {
+  for (const candidate of candidates) {
+    if (candidate == null || candidate === '') continue;
+    const parsed = typeof candidate === 'number'
+      ? candidate
+      : typeof candidate === 'string' && /^\d+$/.test(candidate) ? Number(candidate) : Number.NaN;
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+    return null;
   }
   return null;
 }
@@ -1163,7 +1197,7 @@ export class StripePaymentProvider extends MockPaymentProvider {
   displayName = 'Stripe Payments';
   mode: ProviderMode = env.STRIPE_SECRET_KEY?.startsWith('sk_test_') || env.NODE_ENV !== 'production' ? 'sandbox' : 'live';
 
-  private async stripeForm(path: string, fields: Record<string, string>): Promise<StripePayload | null> {
+  private async stripeForm(path: string, fields: Record<string, string>, idempotencyKey?: string): Promise<StripePayload | null> {
     if (!env.STRIPE_SECRET_KEY) return null;
     const body = new URLSearchParams(fields);
     const { response, body: payload } = await fetchJsonWithTimeout(`https://api.stripe.com${path}`, {
@@ -1171,6 +1205,7 @@ export class StripePaymentProvider extends MockPaymentProvider {
       headers: {
         Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`,
         'Content-Type': 'application/x-www-form-urlencoded',
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       },
       body,
     });
@@ -1183,20 +1218,20 @@ export class StripePaymentProvider extends MockPaymentProvider {
 
     try {
       const amount = roundMoney(input.amount);
+      const correlationId = input.paymentRequestId ?? randomUUID();
       const payload = await this.stripeForm('/v1/checkout/sessions', {
         mode: 'payment',
         success_url: env.STRIPE_SUCCESS_URL,
         cancel_url: env.STRIPE_CANCEL_URL,
-        client_reference_id: input.patient?.id ?? input.appointment?.id ?? randomUUID(),
+        client_reference_id: correlationId,
         'line_items[0][price_data][currency]': 'usd',
-        'line_items[0][price_data][product_data][name]': input.reason || 'CareCommand Payment Request',
-        'line_items[0][price_data][product_data][description]': input.patient ? `${input.patient.firstName} ${input.patient.lastName}` : 'Patient payment request',
+        'line_items[0][price_data][product_data][name]': 'Clinic payment request',
+        'line_items[0][price_data][product_data][description]': 'Payment requested by your clinic',
         'line_items[0][price_data][unit_amount]': toMinorUnits(amount),
         'line_items[0][quantity]': '1',
-        'metadata[tenantId]': input.tenantId,
-        'metadata[branchId]': input.branchId ?? '',
-        'metadata[reason]': input.reason,
-      });
+        'metadata[carecommand_payment_request_id]': correlationId,
+        'payment_intent_data[metadata][carecommand_payment_request_id]': correlationId,
+      }, `carecommand-payment-request:${correlationId}`);
       if (!payload) throw new ProviderOperationError(this.displayName, 'checkout session creation');
       return {
         amount,
@@ -1216,38 +1251,10 @@ export class StripePaymentProvider extends MockPaymentProvider {
   }
 
   async createPaymentLink(input: PaymentRequestContext): Promise<PaymentOutcome> {
-    if (!env.STRIPE_SECRET_KEY) throw new ProviderOperationError(this.displayName, 'payment link creation');
-
-    try {
-      const amount = roundMoney(input.amount);
-      const payload = await this.stripeForm('/v1/payment_links', {
-        'line_items[0][price_data][currency]': 'usd',
-        'line_items[0][price_data][product_data][name]': input.reason || 'CareCommand Deposit',
-        'line_items[0][price_data][product_data][description]': input.patient ? `${input.patient.firstName} ${input.patient.lastName}` : 'Patient deposit request',
-        'line_items[0][price_data][unit_amount]': toMinorUnits(amount),
-        'line_items[0][quantity]': '1',
-        'after_completion[type]': 'redirect',
-        'after_completion[redirect][url]': env.STRIPE_SUCCESS_URL,
-        'metadata[tenantId]': input.tenantId,
-        'metadata[branchId]': input.branchId ?? '',
-        'metadata[reason]': input.reason,
-      });
-      if (!payload) throw new ProviderOperationError(this.displayName, 'payment link creation');
-      return {
-        amount,
-        currency: 'USD',
-        status: payload.active ? 'pending' : 'inactive',
-        provider: this.displayName,
-        providerMode: this.mode,
-        providerReference: String(payload.id),
-        paymentUrl: String(payload.url ?? ''),
-        message: 'Stripe payment link created.',
-        rawResponse: payload,
-        storeRawResponse: true,
-      };
-    } catch {
-      throw new ProviderOperationError(this.displayName, 'payment link creation');
-    }
+    // Stripe Payment Links are reusable catalog objects and cannot safely
+    // represent one patient's one-time obligation. Issue a one-time Checkout
+    // Session instead, correlated to the pre-reserved local request.
+    return this.createPaymentRequest(input);
   }
 
   async getPaymentStatus(reference: string) {
@@ -1385,25 +1392,13 @@ async function createEligibilityAlert(context: RevenueContext, branchId: string,
 }
 
 async function buildResponsibilityEstimate(context: RevenueContext, branchId: string, patientId: string, appointmentId: string | null, verificationId: string, outcome: EligibilityOutcome) {
-  if (outcome.copay == null || outcome.deductibleRemaining == null || outcome.coinsurance == null) return null;
-  const appointment = appointmentId
-    ? await db.appointment.findFirst({
-        where: { id: appointmentId, tenantId: context.tenantId },
-        select: { value: true, noShowRisk: true, service: true },
-      })
-    : null;
-  const patient = await db.patient.findFirst({
-    where: { id: patientId, tenantId: context.tenantId },
-    select: { outstandingBalance: true, churnRisk: true, lifecycleStage: true },
-  });
-  const appointmentValue = toNumber(appointment?.value ?? 180);
-  const deductiblePortion = Math.min(outcome.deductibleRemaining * 0.25, appointmentValue * 0.5);
-  const responsibility = Math.max(0, outcome.copay + deductiblePortion + toNumber(patient?.outstandingBalance ?? 0) * 0.25);
-  const insurancePortion = Math.max(0, appointmentValue - responsibility);
-  const recommendedCollectAmount = Math.max(
-    outcome.copay,
-    Math.min(responsibility, appointmentValue * 0.4),
-  );
+  // Eligibility is not an adjudicated claim. A deductible balance does not say
+  // how much deductible applies to this service, coinsurance needs an allowed
+  // amount, and prior AR is a separate obligation. Never blend those facts into
+  // a patient quote. The only safely actionable estimate here is an explicit
+  // payer-reported copay when no deductible/coinsurance calculation is needed.
+  if (!outcome.coverageActive || outcome.copay == null || outcome.deductibleRemaining !== 0 || outcome.coinsurance !== 0) return null;
+  const responsibility = roundMoney(outcome.copay);
 
   return db.patientResponsibilityEstimate.create({
     data: {
@@ -1412,14 +1407,10 @@ async function buildResponsibilityEstimate(context: RevenueContext, branchId: st
       patientId,
       appointmentId: appointmentId ?? undefined,
       eligibilityVerificationId: verificationId,
-      estimatedInsurancePortion: insurancePortion,
+      estimatedInsurancePortion: 0,
       estimatedPatientResponsibility: responsibility,
-      recommendedCollectAmount,
-      reason: outcome.coverageActive
-        ? outcome.deductibleRemaining > 1200
-          ? 'Active coverage with a high deductible.'
-          : 'Active coverage and a recoverable copay.'
-        : 'Coverage is inactive and the patient should be reviewed before the visit.',
+      recommendedCollectAmount: responsibility,
+      reason: 'Payer-reported copay only; excludes deductible, coinsurance, prior balances, provider charges, and claim adjudication. Not a final bill.',
     },
   });
 }
@@ -2680,7 +2671,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       branchId: uuid.optional(),
       patientId: uuid.optional(),
       appointmentId: uuid.optional(),
-      amount: z.coerce.number().min(0),
+      amount: moneyAmount,
       reason: z.string().min(2).max(240),
       depositRuleId: uuid.optional(),
       dueAt: z.coerce.date().optional(),
@@ -2698,6 +2689,13 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const paymentStatus = paymentProviderStatus();
     if (paymentStatus.setupRequired) {
       return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: paymentStatus.provider, message: `Connect ${paymentStatus.provider} to issue real payment requests.` });
+    }
+    if (!paymentStatus.mock) {
+      return reply.code(409).send({
+        status: 'appointment_checkout_required',
+        retryable: false,
+        message: 'Live processor requests must use the appointment checkout workflow so a local request is reserved before the provider call.',
+      });
     }
 
     // Optional client idempotency: replays with the same Idempotency-Key return
@@ -2852,7 +2850,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       branchId: uuid.optional(),
       patientId: uuid.optional(),
       appointmentId: uuid.optional(),
-      amount: z.coerce.number().min(0),
+      amount: moneyAmount,
       reason: z.string().min(2).max(240),
       depositRuleId: uuid.optional(),
       dueAt: z.coerce.date().optional(),
@@ -2868,6 +2866,13 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const linkProviderStatus = paymentProviderStatus();
     if (linkProviderStatus.setupRequired) {
       return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: linkProviderStatus.provider, message: `Connect ${linkProviderStatus.provider} to generate real payment links.` });
+    }
+    if (!linkProviderStatus.mock) {
+      return reply.code(409).send({
+        status: 'appointment_checkout_required',
+        retryable: false,
+        message: 'Live processor links must use the appointment checkout workflow so a local request is reserved before the provider call.',
+      });
     }
 
     const entities = await resolveBranchIdAndEntities(request, { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined }, body);
@@ -2990,9 +2995,11 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       status: z.enum(PAYMENT_REQUEST_STATUSES),
       providerReference: z.string().max(120).optional(),
     }).parse(request.body);
-    // Segregation of duties: FRONT_DESK cannot manually attest a collection.
-    if (body.status === 'collected' && !COLLECT_PRIVILEGED_ROLES.includes(request.auth.role as typeof COLLECT_PRIVILEGED_ROLES[number])) {
-      throw app.httpErrors.forbidden('Your role cannot manually mark a payment as collected');
+    // A generic status edit must never mint or reverse money. Provider
+    // webhooks own processor settlements/refunds; human evidence uses the
+    // two-person reconciliation workflow below.
+    if (body.status === 'collected' || body.status === 'refunded') {
+      throw app.httpErrors.conflict('Money status requires a verified provider webhook or an approved manual reconciliation case');
     }
     const existing = await db.paymentRequest.findFirst({
       where: { id: params.id, tenantId: request.auth.tenantId },
@@ -3000,43 +3007,20 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     if (!existing) throw app.httpErrors.notFound('Payment request not found');
     assertBranchAccess(request, existing.branchId);
 
-    const isNewCollection = body.status === 'collected' && existing.status !== 'collected';
-    const collectedAmount = toNumber(existing.amount);
+    const transitions: Record<string, readonly string[]> = {
+      pending: ['failed', 'expired', 'cancelled'],
+      link_sent: ['failed', 'expired', 'cancelled'],
+      failed: ['cancelled'],
+      expired: ['cancelled'],
+    };
+    if (!(transitions[existing.status] ?? []).includes(body.status)) {
+      throw app.httpErrors.conflict(`Payment request cannot transition from ${existing.status} to ${body.status}`);
+    }
 
     const row = await db.paymentRequest.update({
       where: { id: params.id },
       data: { status: body.status, providerReference: body.providerReference ?? existing.providerReference },
     });
-
-    if (isNewCollection) {
-      await db.$transaction(async tx => {
-        await tx.paymentTransaction.create({
-          data: {
-            tenantId: request.auth.tenantId,
-            branchId: row.branchId,
-            patientId: row.patientId ?? undefined,
-            appointmentId: row.appointmentId ?? undefined,
-            paymentRequestId: row.id,
-            amount: row.amount,
-            currency: row.currency,
-            status: 'succeeded',
-            mode: row.mode,
-            providerReference: body.providerReference ?? row.providerReference ?? undefined,
-            receivedAt: new Date(),
-            rawResponse: {
-              status: 'succeeded',
-              source: 'manual',
-              actorUserId: request.auth.userId,
-            },
-          },
-        });
-        // AR reconciliation: a real collection reduces the patient's outstanding
-        // balance (clamped at 0 — the column is non-negative by constraint).
-        if (row.patientId) {
-          await decrementOutstandingBalance(request.auth.tenantId, row.patientId, collectedAmount, tx);
-        }
-      });
-    }
 
     await audit(request, {
       action: 'payment.status.updated',
@@ -3050,6 +3034,126 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       status: row.status,
       providerReference: row.providerReference ?? null,
     });
+  });
+
+  // ----- Governed manual reconciliation -----------------------------------
+  app.post('/payment/:id/reconciliations', { preHandler: [paymentsFeature, billingWrite] }, async (request, reply) => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({
+      amount: moneyAmount,
+      evidenceReference: z.string().trim().min(3).max(160),
+      note: z.string().trim().min(10).max(500),
+    }).strict().parse(request.body);
+
+    const payment = await db.paymentRequest.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+    if (!payment) throw app.httpErrors.notFound('Payment request not found');
+    assertBranchAccess(request, payment.branchId);
+
+    try {
+      const result = await runWithTenantContext(request.auth.tenantId, async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.request:' + id}, 0))`;
+        const fresh = await tx.paymentRequest.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+        if (!fresh) throw app.httpErrors.notFound('Payment request not found');
+        if (['refunded', 'cancelled'].includes(fresh.status)) throw app.httpErrors.conflict('A closed payment request cannot be reconciled');
+        const paid = await tx.paymentTransaction.aggregate({
+          _sum: { amount: true },
+          where: { tenantId: request.auth.tenantId, paymentRequestId: id, status: { in: ['succeeded', 'paid'] } },
+        });
+        const remaining = roundMoney(toNumber(fresh.amount) - toNumber(paid._sum.amount));
+        if (body.amount > remaining) throw app.httpErrors.badRequest('Reconciliation amount exceeds the remaining requested balance');
+        const row = await tx.paymentReconciliationCase.create({
+          data: {
+            tenantId: request.auth.tenantId,
+            branchId: fresh.branchId,
+            paymentRequestId: fresh.id,
+            amount: body.amount,
+            currency: fresh.currency,
+            evidenceReference: body.evidenceReference,
+            note: body.note,
+            requestedByUserId: request.auth.userId,
+          },
+        });
+        await tx.auditEvent.create({ data: paymentAuditData(request, 'payment.reconciliation.requested', 'paymentReconciliationCase', row.id, { paymentRequestId: fresh.id, amount: body.amount, currency: fresh.currency }) });
+        return row;
+      });
+      return reply.code(201).send({ id: result.id, paymentRequestId: result.paymentRequestId, amount: toNumber(result.amount), currency: result.currency, status: result.status, createdAt: result.createdAt.toISOString() });
+    } catch (error) {
+      if ((error as { code?: string }).code === 'P2002') throw app.httpErrors.conflict('This evidence reference has already been submitted');
+      throw error;
+    }
+  });
+
+  app.post('/payment-reconciliations/:id/review', { preHandler: [paymentsFeature, billingWrite] }, async (request, reply) => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({ decision: z.enum(['approve', 'reject']), note: z.string().trim().min(10).max(500) }).strict().parse(request.body);
+    if (!COLLECT_PRIVILEGED_ROLES.includes(request.auth.role as typeof COLLECT_PRIVILEGED_ROLES[number])) {
+      throw app.httpErrors.forbidden('Your role cannot approve manual money reconciliation');
+    }
+
+    const preview = await runWithTenantContext(request.auth.tenantId, tx => tx.paymentReconciliationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } }));
+    if (!preview) throw app.httpErrors.notFound('Reconciliation case not found');
+    assertBranchAccess(request, preview.branchId);
+    if (preview.requestedByUserId === request.auth.userId) throw app.httpErrors.forbidden('The requester cannot review their own reconciliation case');
+
+    const result = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.reconciliation:' + id}, 0))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.request:' + preview.paymentRequestId}, 0))`;
+      const row = await tx.paymentReconciliationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!row) throw app.httpErrors.notFound('Reconciliation case not found');
+      if (row.status !== 'pending_review') throw app.httpErrors.conflict('Reconciliation case has already been reviewed');
+      if (row.requestedByUserId === request.auth.userId) throw app.httpErrors.forbidden('The requester cannot review their own reconciliation case');
+      const reviewedAt = new Date();
+      if (body.decision === 'reject') {
+        const rejected = await tx.paymentReconciliationCase.update({ where: { id }, data: { status: 'rejected', reviewedByUserId: request.auth.userId, reviewedAt, reviewNote: body.note } });
+        await tx.auditEvent.create({ data: paymentAuditData(request, 'payment.reconciliation.rejected', 'paymentReconciliationCase', id, { paymentRequestId: row.paymentRequestId }) });
+        return rejected;
+      }
+
+      const payment = await tx.paymentRequest.findFirst({ where: { id: row.paymentRequestId, tenantId: request.auth.tenantId } });
+      if (!payment || ['refunded', 'cancelled'].includes(payment.status)) throw app.httpErrors.conflict('Payment request is no longer eligible for reconciliation');
+      const paid = await tx.paymentTransaction.aggregate({
+        _sum: { amount: true },
+        where: { tenantId: request.auth.tenantId, paymentRequestId: payment.id, status: { in: ['succeeded', 'paid'] } },
+      });
+      const previouslyPaid = toNumber(paid._sum.amount);
+      const amount = toNumber(row.amount);
+      const requested = toNumber(payment.amount);
+      const totalPaid = roundMoney(previouslyPaid + amount);
+      if (totalPaid > requested) throw app.httpErrors.conflict('Payment balance changed; approval would over-collect');
+
+      await tx.paymentTransaction.create({
+        data: {
+          tenantId: payment.tenantId,
+          branchId: payment.branchId,
+          patientId: payment.patientId ?? undefined,
+          appointmentId: payment.appointmentId ?? undefined,
+          paymentRequestId: payment.id,
+          amount,
+          currency: payment.currency,
+          status: 'succeeded',
+          mode: 'manual_reconciliation',
+          providerReference: `reconciliation:${row.id}`,
+          receivedAt: reviewedAt,
+          rawResponse: { source: 'manual_reconciliation', reconciliationCaseId: row.id },
+        },
+      });
+      const fullyCollected = totalPaid === requested;
+      await tx.paymentRequest.update({ where: { id: payment.id }, data: { status: fullyCollected ? 'collected' : 'partially_collected' } });
+      const requirements = await tx.depositRequirement.findMany({ where: { tenantId: payment.tenantId, paymentRequestId: payment.id } });
+      for (const requirement of requirements) {
+        const next = roundMoney(toNumber(requirement.collectedAmount) + amount);
+        if (next > toNumber(requirement.requiredAmount)) throw app.httpErrors.conflict('Linked deposit balance changed; approval would over-collect');
+        await tx.depositRequirement.update({
+          where: { id: requirement.id },
+          data: { collectedAmount: next, collectedAt: reviewedAt, status: next === toNumber(requirement.requiredAmount) ? 'collected' : 'partially_collected' },
+        });
+      }
+      if (payment.patientId) await decrementOutstandingBalance(payment.tenantId, payment.patientId, amount, tx);
+      const approved = await tx.paymentReconciliationCase.update({ where: { id }, data: { status: 'approved', reviewedByUserId: request.auth.userId, reviewedAt, reviewNote: body.note } });
+      await tx.auditEvent.create({ data: paymentAuditData(request, 'payment.reconciliation.approved', 'paymentReconciliationCase', id, { paymentRequestId: payment.id, amount, currency: payment.currency, fullyCollected }) });
+      return approved;
+    });
+    return reply.send({ id: result.id, paymentRequestId: result.paymentRequestId, status: result.status, reviewedAt: result.reviewedAt?.toISOString() ?? null });
   });
 
   // Stripe webhook moved to the public, signature-verified plugin
@@ -3077,8 +3181,8 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       description: z.string().min(2).max(500),
       active: z.boolean().default(true),
       depositRequired: z.boolean().default(true),
-      amountType: z.string().min(2).max(40).default('fixed'),
-      amountValue: z.coerce.number().min(0).default(0),
+      amountType: z.enum(['fixed', 'fixed_amount', 'percentage', 'none']).default('fixed'),
+      amountValue: nonnegativeMoneyAmount.default(0),
       refundable: z.boolean().default(true),
       cancellationWindowHours: z.coerce.number().int().min(0).default(24),
       appliesToNewPatients: z.boolean().default(false),
@@ -3087,7 +3191,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       appliesToSameDayAppointments: z.boolean().default(false),
       appliesToExemptPatients: z.boolean().default(false),
       sortOrder: z.coerce.number().int().min(0).default(0),
-    }).parse(request.body);
+    }).refine(value => value.amountType !== 'percentage' || value.amountValue <= 100, { message: 'Percentage deposit cannot exceed 100', path: ['amountValue'] }).parse(request.body);
     const branchId = branchIdForWrite(request, body.branchId);
     if (branchId) assertBranchAccess(request, branchId);
     const row = await runWithTenantContext(request.auth.tenantId, tx => tx.depositRule.create({
@@ -3125,8 +3229,8 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       description: z.string().min(2).max(500).optional(),
       active: z.boolean().optional(),
       depositRequired: z.boolean().optional(),
-      amountType: z.string().min(2).max(40).optional(),
-      amountValue: z.coerce.number().min(0).optional(),
+      amountType: z.enum(['fixed', 'fixed_amount', 'percentage', 'none']).optional(),
+      amountValue: nonnegativeMoneyAmount.optional(),
       refundable: z.boolean().optional(),
       cancellationWindowHours: z.coerce.number().int().min(0).optional(),
       appliesToNewPatients: z.boolean().optional(),
@@ -3163,12 +3267,11 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const body = z.object({
       status: z.enum(DEPOSIT_REQUIREMENT_STATUSES),
       reason: z.string().max(240).optional(),
-      collectedAmount: z.coerce.number().min(0).optional(),
+      collectedAmount: nonnegativeMoneyAmount.optional(),
       waiverReason: z.string().max(240).optional(),
     }).parse(request.body);
-    // Segregation of duties: FRONT_DESK cannot manually attest a collection.
-    if (body.status === 'collected' && !COLLECT_PRIVILEGED_ROLES.includes(request.auth.role as typeof COLLECT_PRIVILEGED_ROLES[number])) {
-      throw app.httpErrors.forbidden('Your role cannot manually mark a deposit as collected');
+    if (['collected', 'refunded', 'waived'].includes(body.status) || body.collectedAmount != null) {
+      throw app.httpErrors.conflict('Money status requires a verified provider webhook or approved manual reconciliation; use the dedicated waiver route for waivers');
     }
     const existing = await db.depositRequirement.findFirst({
       where: { id: params.id, tenantId: request.auth.tenantId },
@@ -3176,31 +3279,25 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     if (!existing) throw app.httpErrors.notFound('Deposit requirement not found');
     assertBranchAccess(request, existing.branchId);
 
-    // Integrity: a manual collectedAmount can never exceed the required amount —
-    // otherwise revenue is fabricated beyond what was ever owed.
-    const requiredAmount = toNumber(existing.requiredAmount);
-    if (body.collectedAmount != null && body.collectedAmount > requiredAmount) {
-      throw app.httpErrors.badRequest('collectedAmount cannot exceed the required amount');
+    const transitions: Record<string, readonly string[]> = {
+      required: ['requested', 'cancelled'],
+      requested: ['link_sent', 'failed', 'expired', 'cancelled'],
+      link_sent: ['failed', 'expired', 'cancelled'],
+      failed: ['requested', 'cancelled'],
+      expired: ['requested', 'cancelled'],
+    };
+    if (!(transitions[existing.status] ?? []).includes(body.status)) {
+      throw app.httpErrors.conflict(`Deposit requirement cannot transition from ${existing.status} to ${body.status}`);
     }
-    const isNewCollection = body.status === 'collected' && existing.status !== 'collected';
-    const collectedAmount = body.collectedAmount ?? (isNewCollection ? requiredAmount : toNumber(existing.collectedAmount));
 
     const row = await db.depositRequirement.update({
       where: { id: params.id },
       data: {
         status: body.status,
-        collectedAmount,
         waiverReason: body.waiverReason ?? existing.waiverReason,
-        collectedAt: body.status === 'collected' ? new Date() : existing.collectedAt,
         reason: body.reason ?? existing.reason,
       },
     });
-
-    // AR reconciliation: a fresh manual deposit collection reduces the patient's
-    // outstanding balance (tenant-scoped, clamped at 0).
-    if (isNewCollection && existing.patientId) {
-      await decrementOutstandingBalance(request.auth.tenantId, existing.patientId, collectedAmount);
-    }
 
     await audit(request, {
       action: 'depositRequirement.status.updated',
@@ -3313,27 +3410,32 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
     }
 
     const event = z.object({
-      id: z.string(),
-      type: z.string(),
+      id: z.string().min(4).max(255),
+      type: z.string().min(3).max(160),
       data: z.object({ object: z.record(z.string(), z.unknown()).optional() }).partial().optional(),
     }).partial().parse(request.body ?? {});
     if (!event.id || !event.type) return reply.code(400).send({ error: 'INVALID_EVENT' });
     const eventId = event.id;
 
     const object = (event.data?.object ?? {}) as Record<string, unknown>;
-    const candidates = [...new Set([object.id, object.payment_intent, object.client_reference_id].filter(
+    const metadata = asRecord(object.metadata);
+    const providerCandidates = [...new Set([object.id, object.payment_intent].filter(
       (value): value is string => typeof value === 'string',
     ))];
-    if (candidates.length === 0) {
+    const requestIdCandidates = [...new Set([object.client_reference_id, metadata.carecommand_payment_request_id].filter(
+      (value): value is string => typeof value === 'string' && uuid.safeParse(value).success,
+    ))];
+    if (providerCandidates.length === 0 && requestIdCandidates.length === 0) {
       return reply.code(200).send({ received: true });
     }
 
     // The Stripe signature is verified above. Only then may the opaque provider
     // reference cross the narrow bootstrap resolver. Multiple distinct matches
     // fail closed instead of selecting an arbitrary tenant.
-    const resolvedMatches = (await Promise.all(candidates.map(candidate =>
-      resolveIngressTenant('stripe_provider_reference', candidate),
-    ))).filter((row): row is NonNullable<typeof row> => row !== null);
+    const resolvedMatches = (await Promise.all([
+      ...providerCandidates.map(candidate => resolveIngressTenant('stripe_provider_reference', candidate)),
+      ...requestIdCandidates.map(candidate => resolveStripePaymentRequest(candidate)),
+    ])).filter((row): row is NonNullable<typeof row> => row !== null);
     const distinctMatches = [...new Map(resolvedMatches.map(row => [`${row.tenantId}:${row.resourceId}`, row])).values()];
     if (distinctMatches.length !== 1) {
       request.log.info({ eventId: event.id, type: event.type }, 'Stripe webhook: no matching payment request');
@@ -3350,11 +3452,8 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       return reply.code(200).send({ received: true, duplicate: true });
     }
 
-    const paymentRequest = await db.paymentRequest.findFirst({ where: { id: resolved.resourceId, providerReference: { in: candidates } } });
+    const paymentRequest = await db.paymentRequest.findFirst({ where: { id: resolved.resourceId, tenantId: resolved.tenantId } });
     if (!paymentRequest) return reply.code(200).send({ received: true, matched: false });
-
-    // Audit receipt of the verified webhook (no PHI — ids + event type only).
-    await db.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId: event.id, type: event.type } } });
 
     const succeeded = ['checkout.session.completed', 'payment_intent.succeeded', 'charge.succeeded'].includes(event.type)
       || object.payment_status === 'paid';
@@ -3365,10 +3464,43 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
 
     // Reconcile against the ACTUAL settled amount reported by Stripe (minor units),
     // not the requested amount — a partial/adjusted settlement must be recorded truthfully.
-    const eventMinorUnits = toNumber(object.amount_total ?? object.amount_received ?? object.amount);
-    const settledAmount = eventMinorUnits > 0 ? eventMinorUnits / 100 : toNumber(paymentRequest.amount);
-    const refundMinorUnits = toNumber(object.amount_refunded ?? object.amount);
-    const refundAmount = refundMinorUnits > 0 ? refundMinorUnits / 100 : toNumber(paymentRequest.amount);
+    const eventMinorUnits = strictMinorUnits(object.amount_total, object.amount_received, object.amount);
+    const refundMinorUnits = strictMinorUnits(object.amount_refunded, object.amount);
+    const eventCurrency = typeof object.currency === 'string' ? object.currency.toUpperCase() : null;
+    const quarantineMoneyEvent = async (reason: string) => {
+      await db.$transaction(async tx => {
+        const locked = await lockStripeReconciliation(tx, eventId, paymentRequest.id);
+        if (locked.eventComplete) return;
+        const preservesPaidFact = ['collected', 'partially_collected', 'partially_refunded', 'reconciliation_required_paid'].includes(locked.paymentStatus ?? '');
+        await tx.paymentRequest.updateMany({
+          where: { id: paymentRequest.id, tenantId: paymentRequest.tenantId },
+          data: { status: preservesPaidFact ? 'reconciliation_required_paid' : 'reconciliation_required', paymentUrl: null, publicToken: null, linkExpiresAt: new Date() },
+        });
+        await tx.auditEvent.create({
+          data: {
+            tenantId: paymentRequest.tenantId,
+            action: 'payment.webhook.reconciliation_required',
+            resource: 'paymentRequest',
+            resourceId: paymentRequest.id,
+            ipAddress: request.ip,
+            metadata: { eventId: event.id, type: event.type, reason },
+          },
+        });
+        await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
+      });
+    };
+    if ((succeeded && eventMinorUnits == null) || (refunded && refundMinorUnits == null)) {
+      request.log.error({ eventId: event.id, type: event.type, paymentRequestId: paymentRequest.id }, 'Stripe money event rejected: exact amount is missing or invalid');
+      await quarantineMoneyEvent('amount_missing_or_invalid');
+      return reply.code(200).send({ received: true, reconciliationRequired: true, error: 'PAYMENT_AMOUNT_REQUIRED' });
+    }
+    if ((succeeded || refunded) && eventCurrency !== paymentRequest.currency.toUpperCase()) {
+      request.log.error({ eventId: event.id, type: event.type, paymentRequestId: paymentRequest.id }, 'Stripe money event rejected: currency is missing or mismatched');
+      await quarantineMoneyEvent('currency_missing_or_mismatched');
+      return reply.code(200).send({ received: true, reconciliationRequired: true, error: 'PAYMENT_CURRENCY_MISMATCH' });
+    }
+    const settledAmount = eventMinorUnits == null ? 0 : eventMinorUnits / 100;
+    const refundAmount = refundMinorUnits == null ? 0 : refundMinorUnits / 100;
 
     if (succeeded) {
       const successResult = await db.$transaction(async tx => {
@@ -3378,6 +3510,8 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return 'terminal_state' as const;
         }
+        const requestedAmount = toNumber(paymentRequest.amount);
+        const settlementDisposition = settledAmount === requestedAmount ? 'exact' : settledAmount < requestedAmount ? 'partial' : 'overpayment';
         await tx.paymentTransaction.create({
           data: {
             tenantId: paymentRequest.tenantId,
@@ -3394,17 +3528,36 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             rawResponse: { eventId: event.id, type: event.type, source: 'stripe-webhook', settledAmount },
           },
         });
-        await tx.paymentRequest.update({ where: { id: paymentRequest.id }, data: { status: 'collected' } });
+        await tx.paymentRequest.update({
+          where: { id: paymentRequest.id },
+          data: {
+            status: settlementDisposition === 'exact' ? 'collected' : settlementDisposition === 'partial' ? 'partially_collected' : 'reconciliation_required_paid',
+            paymentUrl: null,
+            publicToken: null,
+            linkExpiresAt: new Date(),
+          },
+        });
         // Appointment Checkout: settle the linked deposit requirement(s) at the
         // actually-settled amount.
-        await tx.depositRequirement.updateMany({
-          where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: { notIn: ['collected', 'waived'] } },
-          data: { status: 'collected', collectedAmount: settledAmount, collectedAt: new Date() },
+        const requirements = await tx.depositRequirement.findMany({
+          where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: { notIn: ['waived', 'cancelled', 'refunded'] } },
         });
+        for (const requirement of requirements) {
+          const appliedAmount = Math.min(settledAmount, toNumber(requirement.requiredAmount));
+          await tx.depositRequirement.update({
+            where: { id: requirement.id },
+            data: {
+              status: appliedAmount === toNumber(requirement.requiredAmount) ? 'collected' : 'partially_collected',
+              collectedAmount: appliedAmount,
+              collectedAt: new Date(),
+            },
+          });
+        }
         // AR reconciliation (#7): a real settlement reduces the patient's outstanding
         // balance (clamped at 0 — the column is non-negative by constraint).
         if (paymentRequest.patientId) {
-          await tx.$executeRaw`UPDATE "Patient" SET "outstandingBalance" = GREATEST(0, "outstandingBalance" - ${settledAmount}::numeric) WHERE "id" = ${paymentRequest.patientId}::uuid AND "tenantId" = ${paymentRequest.tenantId}::uuid`;
+          const amountAppliedToAr = Math.min(settledAmount, requestedAmount);
+          await tx.$executeRaw`UPDATE "Patient" SET "outstandingBalance" = GREATEST(0, "outstandingBalance" - ${amountAppliedToAr}::numeric) WHERE "id" = ${paymentRequest.patientId}::uuid AND "tenantId" = ${paymentRequest.tenantId}::uuid`;
         }
         await tx.integrationRunLog.create({
           data: {
@@ -3415,7 +3568,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             operation: 'webhook.payment',
             status: 'success',
             requestSummary: { eventId: event.id, type: event.type },
-            responseSummary: { paymentRequestId: paymentRequest.id, settledAmount },
+            responseSummary: { paymentRequestId: paymentRequest.id, settledAmount, requestedAmount, settlementDisposition },
           },
         });
         await tx.auditEvent.create({
@@ -3424,14 +3577,15 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             action: 'payment.succeeded',
             resource: 'paymentRequest',
             resourceId: paymentRequest.id,
-            metadata: { eventId: event.id, appointmentId: paymentRequest.appointmentId, settledAmount },
+            metadata: { eventId: event.id, appointmentId: paymentRequest.appointmentId, settledAmount, requestedAmount, settlementDisposition },
           },
         });
+        await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId: event.id, type: event.type } } });
         // Mark the webhook idempotency key COMPLETED atomically with the money
         // movement: only now is a redelivery a true duplicate. If any step above
         // fails, this update rolls back too, leaving the key reprocessable.
         await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
-        return 'processed' as const;
+        return settlementDisposition;
       });
       if (successResult === 'duplicate') return reply.code(200).send({ received: true, duplicate: true });
       if (successResult === 'terminal_state') return reply.code(200).send({ received: true, ignored: 'terminal_payment_state' });
@@ -3444,16 +3598,47 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       } catch (error) {
         request.log.warn({ err: error, eventId: event.id, operation: 'payment_success_workflow_event' }, 'Optional payment success workflow event fan-out failed');
       }
+      if (successResult === 'partial' || successResult === 'overpayment') {
+        try {
+          await runWithTenantContext(paymentRequest.tenantId, tx => tx.revenueProtectionAlert.create({
+            data: {
+              tenantId: paymentRequest.tenantId,
+              branchId: paymentRequest.branchId,
+              patientId: paymentRequest.patientId ?? undefined,
+              appointmentId: paymentRequest.appointmentId ?? undefined,
+              sourceType: 'payment_amount_variance',
+              severity: 'high',
+              title: successResult === 'partial' ? 'Partial payment requires reconciliation' : 'Overpayment requires reconciliation',
+              description: 'The processor-settled amount differs from the requested amount. Review the provider record and patient ledger.',
+              estimatedValue: Math.abs(settledAmount - toNumber(paymentRequest.amount)),
+              status: 'open',
+              recommendedAction: 'Reconcile the amount variance in the payment provider and patient ledger.',
+              actionLink: paymentRequest.appointmentId ? `appointment/${paymentRequest.appointmentId}` : null,
+            },
+          }));
+        } catch (error) {
+          request.log.warn({ err: error, eventId: event.id }, 'Optional payment variance alert fan-out failed');
+        }
+      }
     } else if (refunded) {
       // Refund: record a `refunded` transaction (reduces net revenueProtected), reverse
       // the request/deposit collection state, and restore the patient's AR balance.
       const refundResult = await db.$transaction(async tx => {
         const locked = await lockStripeReconciliation(tx, eventId, paymentRequest.id);
         if (locked.eventComplete) return 'duplicate' as const;
-        if (locked.paymentStatus !== 'collected') {
+        if (!['collected', 'partially_collected', 'reconciliation_required_paid', 'partially_refunded'].includes(locked.paymentStatus ?? '')) {
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return 'terminal_state' as const;
         }
+        const settled = await tx.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: { in: ['succeeded', 'paid'] } } });
+        const alreadyRefunded = await tx.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: 'refunded' } });
+        const settledTotal = toNumber(settled._sum.amount);
+        const previousRefundTotal = toNumber(alreadyRefunded._sum.amount);
+        if (refundAmount > roundMoney(settledTotal - previousRefundTotal)) {
+          return 'refund_exceeds_settlement' as const;
+        }
+        const cumulativeRefund = roundMoney(previousRefundTotal + refundAmount);
+        const netSettled = roundMoney(settledTotal - cumulativeRefund);
         await tx.paymentTransaction.create({
           data: {
             tenantId: paymentRequest.tenantId,
@@ -3470,14 +3655,24 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             rawResponse: { eventId: event.id, type: event.type, source: 'stripe-webhook', refundAmount },
           },
         });
-        await tx.paymentRequest.update({ where: { id: paymentRequest.id }, data: { status: 'refunded' } });
-        await tx.depositRequirement.updateMany({
-          where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: 'collected' },
-          data: { status: 'refunded', collectedAmount: 0 },
-        });
+        await tx.paymentRequest.update({ where: { id: paymentRequest.id }, data: { status: netSettled === 0 ? 'refunded' : 'partially_refunded' } });
+        const requirements = await tx.depositRequirement.findMany({ where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, status: { not: 'waived' } } });
+        for (const requirement of requirements) {
+          const remainingDeposit = Math.min(netSettled, toNumber(requirement.requiredAmount));
+          await tx.depositRequirement.update({
+            where: { id: requirement.id },
+            data: { status: remainingDeposit === 0 ? 'refunded' : remainingDeposit === toNumber(requirement.requiredAmount) ? 'collected' : 'partially_collected', collectedAmount: remainingDeposit },
+          });
+        }
         // AR reconciliation: a refund restores the previously-reduced outstanding balance.
         if (paymentRequest.patientId) {
-          await tx.patient.updateMany({ where: { id: paymentRequest.patientId, tenantId: paymentRequest.tenantId }, data: { outstandingBalance: { increment: refundAmount } } });
+          const requestedAmount = toNumber(paymentRequest.amount);
+          const arBefore = Math.min(requestedAmount, Math.max(0, settledTotal - previousRefundTotal));
+          const arAfter = Math.min(requestedAmount, Math.max(0, netSettled));
+          const amountRestoredToAr = roundMoney(arBefore - arAfter);
+          if (amountRestoredToAr > 0) {
+            await tx.patient.updateMany({ where: { id: paymentRequest.patientId, tenantId: paymentRequest.tenantId }, data: { outstandingBalance: { increment: amountRestoredToAr } } });
+          }
         }
         await tx.integrationRunLog.create({
           data: {
@@ -3488,7 +3683,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             operation: 'webhook.refund',
             status: 'success',
             requestSummary: { eventId: event.id, type: event.type },
-            responseSummary: { paymentRequestId: paymentRequest.id, refundAmount },
+            responseSummary: { paymentRequestId: paymentRequest.id, refundAmount, cumulativeRefund, netSettled },
           },
         });
         await tx.auditEvent.create({
@@ -3497,9 +3692,10 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             action: 'payment.refunded',
             resource: 'paymentRequest',
             resourceId: paymentRequest.id,
-            metadata: { eventId: event.id, appointmentId: paymentRequest.appointmentId, refundAmount },
+            metadata: { eventId: event.id, appointmentId: paymentRequest.appointmentId, refundAmount, cumulativeRefund, netSettled },
           },
         });
+        await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId: event.id, type: event.type } } });
         // A refund is complete only when its money state and mandatory audit
         // evidence are durable together. An audit failure rolls this whole
         // transaction back and leaves the original claim reprocessable.
@@ -3508,6 +3704,10 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       });
       if (refundResult === 'duplicate') return reply.code(200).send({ received: true, duplicate: true });
       if (refundResult === 'terminal_state') return reply.code(200).send({ received: true, ignored: 'terminal_payment_state' });
+      if (refundResult === 'refund_exceeds_settlement') {
+        await quarantineMoneyEvent('refund_exceeds_settled_amount');
+        return reply.code(200).send({ received: true, reconciliationRequired: true, error: 'REFUND_EXCEEDS_SETTLED_AMOUNT' });
+      }
     } else if (disputed) {
       // The durable dispute fact, its mandatory audit evidence, and webhook
       // completion are one unit. The operational alert is downstream fan-out:
@@ -3531,6 +3731,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             metadata: { eventId: event.id, appointmentId: paymentRequest.appointmentId },
           },
         });
+        await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId: event.id, type: event.type } } });
         await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
         return 'processed' as const;
       });
@@ -3542,9 +3743,9 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             patientId: paymentRequest.patientId ?? undefined, appointmentId: paymentRequest.appointmentId ?? undefined,
             sourceType: 'payment_dispute', severity: 'high',
             title: 'Payment dispute opened',
-            description: 'A patient (or their bank) opened a dispute/chargeback on a collected payment. Respond before the evidence deadline.',
-            estimatedValue: refundAmount, status: 'open',
-            recommendedAction: 'Review the dispute in Stripe and submit evidence before the deadline.',
+            description: 'The configured payment provider reported a dispute or chargeback. Review the provider record for amount, deadlines, and required evidence.',
+            estimatedValue: eventMinorUnits == null ? null : eventMinorUnits / 100, status: 'open',
+            recommendedAction: 'Review the dispute in the configured payment provider and follow its evidence workflow promptly.',
             actionLink: paymentRequest.appointmentId ? `appointment/${paymentRequest.appointmentId}` : null,
           },
         }));
@@ -3559,12 +3760,12 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       const terminal = await db.$transaction(async tx => {
         const locked = await lockStripeReconciliation(tx, eventId, paymentRequest.id);
         if (locked.eventComplete) return { duplicate: true, ignored: false };
-        if (locked.paymentStatus !== 'pending' && locked.paymentStatus !== 'link_sent') {
+        if (!['pending', 'link_sent', 'provider_pending', 'reconciliation_required'].includes(locked.paymentStatus ?? '')) {
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return { duplicate: false, ignored: true };
         }
         const updated = await tx.paymentRequest.updateMany({
-          where: { id: paymentRequest.id, status: { in: ['pending', 'link_sent'] } },
+          where: { id: paymentRequest.id, status: { in: ['pending', 'link_sent', 'provider_pending', 'reconciliation_required'] } },
           data: { status: newStatus },
         });
         if (updated.count === 0) {
@@ -3580,6 +3781,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             metadata: { eventId: event.id, type: event.type },
           },
         });
+        await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId: event.id, type: event.type } } });
         await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
         return { duplicate: false, ignored: false };
       });

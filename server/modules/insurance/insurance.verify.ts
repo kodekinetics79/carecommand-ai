@@ -67,7 +67,7 @@ async function main() {
   const link = JSON.parse((await call('POST', `/v1/payments/appointments/${payAppt.id}/payment-link`, aTok)).body);
   const pr = await ownerDb.paymentRequest.findFirst({ where: { tenantId: tA.id, appointmentId: payAppt.id }, orderBy: { createdAt: 'desc' } });
   const signed = (raw: string) => { const ts = Math.floor(Date.now() / 1000); return `t=${ts},v1=${createHmac('sha256', env.STRIPE_WEBHOOK_SECRET!).update(`${ts}.${raw}`).digest('hex')}`; };
-  const okEvt = JSON.stringify({ id: `evt_${randomUUID().slice(0, 12)}`, type: 'checkout.session.completed', data: { object: { id: pr!.providerReference, payment_status: 'paid' } } });
+  const okEvt = JSON.stringify({ id: `evt_${randomUUID().slice(0, 12)}`, type: 'checkout.session.completed', data: { object: { id: pr!.providerReference, payment_status: 'paid', amount_total: Math.round(Number(pr!.amount) * 100), currency: pr!.currency.toLowerCase() } } });
   await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': signed(okEvt), 'x-forwarded-for': ip() }, payload: okEvt });
   const lateFail = JSON.stringify({ id: `evt_${randomUUID().slice(0, 12)}`, type: 'payment_intent.payment_failed', data: { object: { id: pr!.providerReference } } });
   const lateResp = await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': signed(lateFail), 'x-forwarded-for': ip() }, payload: lateFail });

@@ -4,6 +4,7 @@ import { runWithTenantContext } from './tenantContext';
 import { isFeatureEnabled } from './entitlements';
 import { recordWorkflowEvent } from './intelligence';
 import type { Prisma } from '../generated/prisma/client';
+import type { AppointmentStatus } from '../generated/prisma/enums';
 
 // ===========================================================================
 // Appointment Checkout — deposit evaluation, linkage, and payment-status
@@ -109,9 +110,40 @@ export async function evaluateDepositForAppointment(
   // Idempotency: an active (non-cancelled, non-waived) requirement already exists.
   const existing = await runWithTenantContext(tenantId, tx => tx.depositRequirement.findFirst({
     where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'waived'] } },
-    select: { id: true, depositRuleId: true, requiredAmount: true, dueAt: true },
+    select: { id: true, depositRuleId: true, paymentRequestId: true, status: true, requiredAmount: true, dueAt: true },
   }));
   if (existing) {
+    // Explicit/manual requirements do not have a rule to recalculate. Preserve
+    // the authorized obligation and its linkage exactly.
+    if (!existing.depositRuleId) {
+      return { applied: true, created: false, requirementId: existing.id, requiredAmount: toAmount(existing.requiredAmount), dueAt: existing.dueAt?.toISOString() ?? null, reason: 'already_linked' };
+    }
+    const ctx: ApptCtx = { branchId: appointment.branchId, startsAt: appointment.startsAt, value: toAmount(appointment.value), noShowRisk: appointment.noShowRisk, lifecycleStage: appointment.patient?.lifecycleStage ?? null };
+    const existingRule = existing.depositRuleId
+      ? await runWithTenantContext(tenantId, tx => tx.depositRule.findFirst({ where: { id: existing.depositRuleId!, tenantId } })) as unknown as RuleRow | null
+      : null;
+    const ruleStillApplies = Boolean(existingRule?.depositRequired && existingRule.amountType !== 'none' && ruleApplies(existingRule, ctx));
+    const hasIssuedPayment = Boolean(existing.paymentRequestId) || ['link_sent', 'collected', 'partially_collected'].includes(existing.status);
+    if (!ruleStillApplies) {
+      if (hasIssuedPayment) {
+        return { applied: true, created: false, requirementId: existing.id, ruleId: existing.depositRuleId ?? undefined, requiredAmount: toAmount(existing.requiredAmount), dueAt: existing.dueAt?.toISOString() ?? null, reason: 'linked_payment_requires_reconciliation' };
+      }
+      await runWithTenantContext(tenantId, tx => tx.depositRequirement.update({ where: { id: existing.id }, data: { status: 'cancelled' } }));
+      await writeAudit(tenantId, opts.actorUserId ?? null, 'deposit.cancelled', 'depositRequirement', existing.id, { appointmentId, reason: 'rule_no_longer_applies' });
+      return { applied: false, created: false, requirementId: existing.id, ruleId: existing.depositRuleId ?? undefined, reason: 'rule_no_longer_applies' };
+    }
+    const recalculatedAmount = computeRequiredAmount(existingRule!, ctx.value);
+    const recalculatedDueAt = depositDueAt(existingRule!, appointment.startsAt);
+    const changed = recalculatedAmount !== toAmount(existing.requiredAmount)
+      || (recalculatedDueAt?.getTime() ?? null) !== (existing.dueAt?.getTime() ?? null);
+    if (changed && hasIssuedPayment) {
+      return { applied: true, created: false, requirementId: existing.id, ruleId: existing.depositRuleId ?? undefined, requiredAmount: toAmount(existing.requiredAmount), dueAt: existing.dueAt?.toISOString() ?? null, reason: 'linked_payment_requires_reconciliation' };
+    }
+    if (changed) {
+      const updated = await runWithTenantContext(tenantId, tx => tx.depositRequirement.update({ where: { id: existing.id }, data: { requiredAmount: recalculatedAmount, dueAt: recalculatedDueAt } }));
+      await writeAudit(tenantId, opts.actorUserId ?? null, 'deposit.recalculated', 'depositRequirement', existing.id, { appointmentId, requiredAmount: recalculatedAmount, dueAt: recalculatedDueAt?.toISOString() ?? null });
+      return { applied: true, created: false, requirementId: existing.id, ruleId: existing.depositRuleId ?? undefined, requiredAmount: toAmount(updated.requiredAmount), dueAt: updated.dueAt?.toISOString() ?? null, reason: 'recalculated' };
+    }
     return { applied: true, created: false, requirementId: existing.id, ruleId: existing.depositRuleId ?? undefined, requiredAmount: toAmount(existing.requiredAmount), dueAt: existing.dueAt?.toISOString() ?? null, reason: 'already_linked' };
   }
 
@@ -146,22 +178,82 @@ export async function evaluateDepositForAppointment(
 
 // On cancellation: void an unpaid requirement. Never fakes a refund — a paid
 // deposit is left intact and flagged for manual review.
-export async function handleAppointmentCancellationDeposit(tenantId: string, appointmentId: string, actorUserId?: string | null): Promise<{ updated: number; needsManualRefund: boolean }> {
-  const requirements = await runWithTenantContext(tenantId, tx => tx.depositRequirement.findMany({ where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'waived'] } }, select: { id: true, status: true } }));
-  let updated = 0;
-  let needsManualRefund = false;
-  for (const req of requirements) {
-    if (req.status === 'collected') { needsManualRefund = true; continue; }
-    await runWithTenantContext(tenantId, tx => tx.depositRequirement.update({ where: { id: req.id }, data: { status: 'cancelled' } }));
-    await writeAudit(tenantId, actorUserId ?? null, 'deposit.cancelled', 'depositRequirement', req.id, { appointmentId });
-    updated += 1;
-  }
-  return { updated, needsManualRefund };
+export async function handleAppointmentCancellationDeposit(
+  tenantId: string,
+  appointmentId: string,
+  actorUserId?: string | null,
+  expectedAppointmentStatus?: AppointmentStatus,
+): Promise<{ updated: number; needsManualRefund: boolean; needsProviderReconciliation: boolean }> {
+  return runWithTenantContext(tenantId, async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'appointment.cancel:' + tenantId + ':' + appointmentId}, 0))`;
+    if (expectedAppointmentStatus) {
+      const changed = await tx.appointment.updateMany({
+        where: { id: appointmentId, tenantId, status: expectedAppointmentStatus, deletedAt: null },
+        data: { status: 'CANCELED' },
+      });
+      if (changed.count !== 1) throw new Error('appointment_changed_concurrently');
+    }
+
+    const requirements = await tx.depositRequirement.findMany({
+      where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'waived'] } },
+      select: { id: true, status: true, collectedAmount: true },
+    });
+    const requests = await tx.paymentRequest.findMany({
+      where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'refunded', 'failed', 'expired'] } },
+    });
+    let updated = 0;
+    let needsManualRefund = false;
+    let needsProviderReconciliation = false;
+
+    for (const req of requirements) {
+      if (toAmount(req.collectedAmount) > 0 || ['collected', 'partially_collected'].includes(req.status)) {
+        needsManualRefund = true;
+        continue;
+      }
+      await tx.depositRequirement.update({ where: { id: req.id }, data: { status: 'cancelled' } });
+      await tx.auditEvent.create({ data: { tenantId, actorUserId: actorUserId ?? undefined, action: 'deposit.cancelled', resource: 'depositRequirement', resourceId: req.id, metadata: { appointmentId } } });
+      updated += 1;
+    }
+
+    for (const payment of requests) {
+      if (['collected', 'partially_collected', 'partially_refunded', 'reconciliation_required_paid'].includes(payment.status)) {
+        needsManualRefund = true;
+        continue;
+      }
+      const externalProvider = payment.mode === 'sandbox' || payment.mode === 'live';
+      if (externalProvider && (payment.paymentUrl || ['provider_pending', 'provider_outcome_unknown', 'reconciliation_required'].includes(payment.status))) {
+        needsProviderReconciliation = true;
+        await tx.paymentRequest.update({
+          where: { id: payment.id },
+          data: { status: 'reconciliation_required', paymentUrl: null, publicToken: null, linkExpiresAt: new Date() },
+        });
+        await tx.revenueProtectionAlert.create({
+          data: {
+            tenantId,
+            branchId: payment.branchId,
+            patientId: payment.patientId ?? undefined,
+            appointmentId,
+            sourceType: 'cancelled_appointment_payment_link',
+            severity: 'high',
+            title: 'Cancelled appointment has a provider payment session to reconcile',
+            description: 'Local checkout access was revoked, but the external processor session may still require expiration or reconciliation.',
+            estimatedValue: payment.amount,
+            status: 'open',
+            recommendedAction: 'Review and expire the processor session; reconcile any post-cancellation settlement.',
+            actionLink: `appointment/${appointmentId}`,
+          },
+        });
+      } else {
+        await tx.paymentRequest.update({ where: { id: payment.id }, data: { status: 'cancelled', paymentUrl: null, publicToken: null, linkExpiresAt: new Date() } });
+      }
+    }
+    return { updated, needsManualRefund, needsProviderReconciliation };
+  });
 }
 
 // --- Appointment payment status derivation ---------------------------------
 export type AppointmentPaymentStatus =
-  | 'not_required' | 'required_unpaid' | 'link_created' | 'paid' | 'failed' | 'expired' | 'waived' | 'refunded';
+  | 'not_required' | 'required_unpaid' | 'link_created' | 'paid' | 'partially_paid' | 'reconciliation_required' | 'failed' | 'expired' | 'waived' | 'refunded';
 
 interface StatusInputs {
   requirement?: { status: string } | null;
@@ -173,6 +265,8 @@ interface StatusInputs {
 export function deriveAppointmentPaymentStatus(i: StatusInputs): AppointmentPaymentStatus {
   if (i.hasRefundedTxn) return 'refunded';
   if (i.requirement?.status === 'waived') return 'waived';
+  if (i.paymentRequest?.status === 'reconciliation_required_paid' || i.paymentRequest?.status === 'partially_refunded') return 'reconciliation_required';
+  if (i.paymentRequest?.status === 'partially_collected' || i.requirement?.status === 'partially_collected') return 'partially_paid';
   if (i.requirement?.status === 'collected' || i.hasSucceededTxn || i.paymentRequest?.status === 'collected') return 'paid';
   if (!i.requirement) return 'not_required';
   const pr = i.paymentRequest;
@@ -193,6 +287,8 @@ export function allowedPaymentActions(status: AppointmentPaymentStatus): string[
     case 'failed': return ['generate_link', 'review_failed', 'waive'];
     case 'expired': return ['generate_link', 'waive'];
     case 'paid': return ['view_receipt'];
+    case 'partially_paid': return ['review_balance'];
+    case 'reconciliation_required': return ['review_reconciliation'];
     case 'waived': return [];
     case 'refunded': return ['view_receipt'];
     default: return [];
@@ -242,7 +338,7 @@ export async function getAppointmentPaymentSummaries(tenantId: string, appointme
       paymentUrl: paymentRequest?.paymentUrl ?? null,
       paymentRequestId: paymentRequest?.id ?? null,
       depositRequirementId: requirement?.id ?? null,
-      followUpNeeded: status === 'failed' || status === 'expired',
+      followUpNeeded: ['failed', 'expired', 'partially_paid', 'reconciliation_required'].includes(status),
     });
   }
   return map;

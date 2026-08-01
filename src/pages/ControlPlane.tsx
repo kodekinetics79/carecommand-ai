@@ -1130,7 +1130,7 @@ export default function ControlPlane() {
                     <p>Webhooks: {provider.webhooksConfigured ? 'Configured' : 'Missing'}</p>
                     <p>Failed payments: {provider.failedPaymentCount}</p>
                   </div>
-                  <button type="button" onClick={() => void testFinance(provider.provider)} disabled={!canManage} className="mt-3 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40">Test payment link</button>
+                  <button type="button" onClick={() => void testFinance(provider.provider)} disabled={!canManage} className="mt-3 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40">Check payment readiness</button>
                 </div>
               ))}
             </div>

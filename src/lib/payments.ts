@@ -3,7 +3,7 @@ import { apiRequest } from './api';
 // --- Types -----------------------------------------------------------------
 
 export type AppointmentPaymentStatus =
-  | 'not_required' | 'required_unpaid' | 'link_created' | 'paid' | 'failed' | 'expired' | 'waived' | 'refunded';
+  | 'not_required' | 'required_unpaid' | 'link_created' | 'paid' | 'partially_paid' | 'reconciliation_required' | 'failed' | 'expired' | 'waived' | 'refunded';
 
 export interface AppointmentPaymentView {
   appointmentId: string;
@@ -61,6 +61,8 @@ export const PAYMENT_STATUS_META: Record<AppointmentPaymentStatus, { label: stri
   required_unpaid: { label: 'Deposit due', badge: 'badge-amber' },
   link_created: { label: 'Link sent', badge: 'badge-violet' },
   paid: { label: 'Paid', badge: 'badge-emerald' },
+  partially_paid: { label: 'Partially paid', badge: 'badge-amber' },
+  reconciliation_required: { label: 'Reconciliation required', badge: 'badge-red' },
   failed: { label: 'Payment failed', badge: 'badge-red' },
   expired: { label: 'Link expired', badge: 'badge-red' },
   waived: { label: 'Waived', badge: 'badge-blue' },

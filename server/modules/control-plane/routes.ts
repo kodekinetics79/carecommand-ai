@@ -7,7 +7,6 @@ import { generatePasswordHash, validatePassword } from '../../lib/security';
 import { requireRoles } from '../../plugins/roles';
 import { setUserActiveSafely, setUserRoleSafely } from '../../lib/adminSafety';
 import { autopilotQueue } from '../../workers/queues';
-import { createPaymentProvider, type PaymentRequestContext } from '../revenue-protection';
 import { paymentProviderStatus } from '../../lib/deposits';
 import { eligibilityProviderStatus } from '../../lib/insuranceIntelligence';
 import { runWithTenantContext } from '../../lib/tenantContext';
@@ -355,8 +354,9 @@ async function buildFinanceRails(tenantId: string) {
     const providerRequests = requests.filter(request => request.paymentProviderConnection?.providerKey === provider || request.mode === provider || request.paymentProviderConnectionId != null && connection?.id === request.paymentProviderConnectionId);
     const providerTransactions = transactions.filter(transaction => transaction.paymentProviderConnection?.providerKey === provider || transaction.mode === provider || transaction.paymentProviderConnectionId != null && connection?.id === transaction.paymentProviderConnectionId);
     const providerLogs = logs.filter(log => log.provider === provider);
-    const configured = provider === 'stripe' ? Boolean(env.STRIPE_SECRET_KEY) : Boolean(connection?.status === 'connected');
-    const mode = connection?.mode === 'live' ? 'live' : configured ? 'sandbox' : 'mock';
+    const implementationAvailable = provider === 'stripe';
+    const configured = implementationAvailable && Boolean(env.STRIPE_SECRET_KEY);
+    const mode = configured && connection?.mode === 'live' ? 'live' : configured ? 'sandbox' : 'mock';
 
     return {
       provider,
@@ -364,11 +364,11 @@ async function buildFinanceRails(tenantId: string) {
       configured,
       mode,
       modeLabel: formatMode(mode, configured),
-      paymentLinksSupported: true,
-      depositsSupported: true,
-      copayCollectionSupported: true,
-      refundsFuture: true,
-      webhooksConfigured: provider === 'stripe' ? Boolean(env.STRIPE_WEBHOOK_SECRET) : Boolean(connection?.configuration),
+      paymentLinksSupported: implementationAvailable,
+      depositsSupported: implementationAvailable,
+      copayCollectionSupported: implementationAvailable,
+      refundsFuture: false,
+      webhooksConfigured: implementationAvailable && Boolean(env.STRIPE_WEBHOOK_SECRET),
       lastPaymentRequest: providerRequests[0]?.createdAt.toISOString() ?? null,
       failedPaymentCount: providerTransactions.filter(transaction => transaction.status !== 'paid' && transaction.status !== 'succeeded').length,
       health: configured ? 'healthy' : 'not_configured',
@@ -1241,46 +1241,19 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       });
     }
 
-    // Real provider path: create an ACTUAL payment link via the live provider and
-    // report the real URL. This is a connectivity test — no PaymentRequest row is
-    // persisted (it is not a collectible patient charge).
-    const providerImpl = createPaymentProvider();
-    try {
-      const outcome = await providerImpl.createPaymentLink({
-        tenantId: request.auth.tenantId,
-        branchId: branchId ?? '',
-        amount: 1,
-        reason: 'CareCommand connectivity test',
-      } as PaymentRequestContext);
-      const ok = Boolean(outcome.paymentUrl);
-      await db.integrationRunLog.create({
-        data: {
-          tenantId: request.auth.tenantId, branchId, provider, providerMode: outcome.providerMode,
-          operation: 'test-payment-link', status: ok ? 'success' : 'error',
-          requestSummary: { provider }, responseSummary: { providerReference: outcome.providerReference, paymentUrl: outcome.paymentUrl ?? null },
-        },
-      });
-      await audit(request, { action: 'controlPlane.finance.tested', resource: 'financeRail', resourceId: provider, metadata: { status: ok ? 'success' : 'error', providerReference: outcome.providerReference } });
-      if (!ok) {
-        return reply.code(502).send({ provider, providerName: outcome.provider, status: 'error', configured: true, paymentUrl: null, message: 'Live payment provider returned no link.' });
-      }
-      return reply.send({
-        provider, providerName: outcome.provider, providerMode: outcome.providerMode,
-        modeLabel: formatMode(outcome.providerMode, true), status: 'success', configured: true,
-        paymentUrl: outcome.paymentUrl, providerReference: outcome.providerReference,
-        message: `Live payment link created via ${outcome.provider}.`,
-      });
-    } catch (error) {
-      await db.integrationRunLog.create({
-        data: {
-          tenantId: request.auth.tenantId, branchId, provider, providerMode: status.mode,
-          operation: 'test-payment-link', status: 'error',
-          requestSummary: { provider }, errorMessage: (error as Error).message?.slice(0, 500) ?? 'Payment link call failed',
-        },
-      });
-      await audit(request, { action: 'controlPlane.finance.tested', resource: 'financeRail', resourceId: provider, metadata: { status: 'error' } });
-      return reply.code(502).send({ provider, providerName: connection?.displayName ?? provider, status: 'error', configured: true, paymentUrl: null, message: 'Live payment provider call failed.' });
-    }
+    // Never create an orphan processor session as a "connectivity test". A
+    // payment session is a money-capable object and must be reserved against a
+    // real, authorized PaymentRequest before any provider mutation.
+    const note = 'Provider is configured. Connectivity tests do not create payment sessions; use an authorized appointment checkout to validate end to end.';
+    await db.integrationRunLog.create({
+      data: {
+        tenantId: request.auth.tenantId, branchId, provider, providerMode: status.mode,
+        operation: 'test-payment-link', status: 'blocked_non_mutating',
+        requestSummary: { provider }, responseSummary: { status: 'blocked_non_mutating', note },
+      },
+    });
+    await audit(request, { action: 'controlPlane.finance.tested', resource: 'financeRail', resourceId: provider, metadata: { status: 'blocked_non_mutating' } });
+    return reply.code(409).send({ provider, providerName: connection?.displayName ?? provider, status: 'blocked_non_mutating', configured: true, paymentUrl: null, message: note });
   });
 
   app.get('/finance-rails/logs', { preHandler: ownerAdminRoles }, async request => {

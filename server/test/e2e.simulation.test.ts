@@ -117,10 +117,10 @@ async function runJourney(c: Clinic): Promise<Record<string, StepResult>> {
   let paymentsOk = false; let payDetail = '';
   if (appointmentId) {
     const link = await app.inject({ method: 'POST', url: `/v1/payments/appointments/${appointmentId}/payment-link`, headers: admin, payload: {} });
-    const pr = await db.paymentRequest.findFirst({ where: { tenantId: c.id, appointmentId }, orderBy: { createdAt: 'desc' }, select: { id: true, providerReference: true } });
+    const pr = await db.paymentRequest.findFirst({ where: { tenantId: c.id, appointmentId }, orderBy: { createdAt: 'desc' }, select: { id: true, providerReference: true, amount: true, currency: true } });
     payDetail = `link=${link.statusCode} ref=${pr?.providerReference ? 'y' : 'n'}`;
     if (pr?.providerReference) {
-      const evt = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
+      const evt = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: Math.round(Number(pr.amount) * 100), currency: pr.currency.toLowerCase() } } });
       const hook = await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': stripeSig(evt) }, payload: evt });
       const after = await db.paymentRequest.findUnique({ where: { id: pr.id }, select: { status: true } });
       paymentsOk = hook.statusCode === 200 && after?.status === 'collected';
