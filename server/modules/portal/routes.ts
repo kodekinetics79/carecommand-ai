@@ -4,7 +4,7 @@ import type { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
 import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
 import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore, SECTION_TYPES, IntakeSectionValidationError } from '../../lib/intake';
-import { computeProviderSlots, findSlotConflict, formatClinicInstant, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
+import { computeProviderSlots, findSlotConflict, formatClinicInstant, getLockedSchedulingPolicy, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
 import { evaluateDepositForAppointment } from '../../lib/deposits';
 import { canonicalDncDestination } from '../../lib/receptionist/dncFence';
 
@@ -241,6 +241,17 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> } | { appointment: Awaited<ReturnType<typeof db.appointment.create>> };
     try {
       result = await db.$transaction(async tx => {
+        const currentPolicy = await getLockedSchedulingPolicy(tenantId, tx);
+        if (!currentPolicy.selfBookEnabled) throw app.httpErrors.forbidden('Online self-booking is not available at this clinic.');
+        const transactionNow = Date.now();
+        if (startsAt.getTime() < transactionNow + currentPolicy.minNoticeHours * 3600_000) {
+          throw app.httpErrors.badRequest(`Bookings require at least ${currentPolicy.minNoticeHours} hours notice.`);
+        }
+        if (startsAt.getTime() > transactionNow + currentPolicy.maxHorizonDays * 86400000) {
+          throw app.httpErrors.badRequest(`Bookings are limited to the next ${currentPolicy.maxHorizonDays} days.`);
+        }
+        const currentUnmet = await unmetPreVisitRequirements(tenantId, patientId, currentPolicy, tx);
+        if (currentUnmet.length > 0) throw app.httpErrors.unprocessableEntity('Please complete the required pre-visit steps before booking.');
         const currentProvider = await tx.providerProfile.findFirst({
           where: { id: providerId, tenantId, branchId: provider.branchId },
           select: { branch: { select: { active: true, timezone: true } } },
@@ -364,6 +375,8 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       | { reviewRequest: { id: string; status: string; deduped: boolean } };
     try {
       result = await db.$transaction(async tx => {
+        const currentPolicy = await getLockedSchedulingPolicy(tenantId, tx);
+        if (!currentPolicy.selfBookEnabled) throw app.httpErrors.forbidden('Online self-scheduling is not available at this clinic.');
         const current = await tx.appointment.findFirst({
           where: { id, tenantId, patientId, deletedAt: null },
           include: { branch: { select: { id: true, name: true, active: true, timezone: true } } },
@@ -378,6 +391,18 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         const resolution = resolveClinicLocalDateTime(body.localDate, body.localTime, branchTimezone);
         if (resolution.kind !== 'valid') throw app.httpErrors.conflict('The selected local time is not uniquely valid in this clinic timezone. Choose another time.');
         const startsAt = resolution.instant;
+        const transactionNow = Date.now();
+        if (currentPolicy.minNoticeHours > 0 && transactionNow > current.startsAt.getTime() - currentPolicy.minNoticeHours * 3600_000) {
+          throw app.httpErrors.unprocessableEntity(`Changes require at least ${currentPolicy.minNoticeHours} hours notice. Please contact the clinic.`);
+        }
+        if (startsAt.getTime() < transactionNow + currentPolicy.minNoticeHours * 3600_000) {
+          throw app.httpErrors.badRequest(`Bookings require at least ${currentPolicy.minNoticeHours} hours notice.`);
+        }
+        if (startsAt.getTime() > transactionNow + currentPolicy.maxHorizonDays * 86400000) {
+          throw app.httpErrors.badRequest(`Bookings are limited to the next ${currentPolicy.maxHorizonDays} days.`);
+        }
+        const currentUnmet = await unmetPreVisitRequirements(tenantId, patientId, currentPolicy, tx);
+        if (currentUnmet.length > 0) throw app.httpErrors.unprocessableEntity('Please complete the required pre-visit steps before rescheduling.');
 
         if (!current.providerProfileId) {
           const existing = await tx.appointmentRequest.findFirst({

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Prisma } from '../../generated/prisma/client';
 import { toE164, isValidE164 } from '../campaigns';
 import { getOpenSlots, parseSlot, speakTime, SLOT_MIN } from './availability';
-import { computeProviderSlots, findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../scheduling';
+import { computeProviderSlots, findSlotConflict, formatClinicInstant, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../scheduling';
 import { evaluateDepositForAppointment } from '../deposits';
 import {
   bookAppointmentToolFingerprint,
@@ -1028,6 +1028,16 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-book-slot:${ctx.tenantId}:${providerProfileId}:${startsAt.toISOString()}`})::bigint)`;
     const slotConflict = await findSlotConflict({ tenantId: ctx.tenantId, providerProfileId, startsAt, durationMin: schedulingService.durationMin }, tx);
     if (slotConflict) return review(`Canonical scheduler rejected the slot: ${slotConflict}`, ['preferredDateTime'], `I'm sorry — that time is unavailable. I recorded the same request for staff review.`);
+    const localSlotDate = formatClinicInstant(startsAt, trusted.branchTimezone!).date;
+    const canonicalSlots = await computeProviderSlots({
+      tenantId: ctx.tenantId,
+      providerProfileId,
+      dateISO: localSlotDate,
+      durationMin: schedulingService.durationMin,
+    }, tx);
+    if (!canonicalSlots.some(slot => slot.startsAt.getTime() === startsAt.getTime())) {
+      return review('Canonical scheduler rejected an off-grid slot', ['preferredDateTime'], `I'm sorry — that time is not an available appointment slot. I recorded the same request for staff review.`);
+    }
 
     let patient = verifiedExistingPatientId
       ? await tx.patient.findFirst({ where: { id: verifiedExistingPatientId, tenantId: ctx.tenantId, deletedAt: null }, select: { id: true } })

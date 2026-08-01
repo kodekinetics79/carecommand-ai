@@ -1,3 +1,5 @@
+import { useEffect, useMemo, useState } from 'react';
+
 export interface CivilDateOption { value: string; label: string }
 
 export function civilDateInTimezone(instant: Date, timezone: string): string {
@@ -32,4 +34,38 @@ export function clinicCivilDateOptions(instant: Date, timezone: string | null): 
       label: timezone ? (offset === 0 ? 'Today' : offset === 1 ? 'Tomorrow' : value) : value,
     };
   });
+}
+
+/** Milliseconds until the next civil-date boundary in a clinic timezone. */
+export function millisecondsUntilNextCivilDate(instant: Date, timezone: string | null): number {
+  const zone = timezone ?? 'UTC';
+  const currentDate = civilDateInTimezone(instant, zone);
+  const start = instant.getTime();
+  let low = start;
+  let high = start + 30 * 60 * 60 * 1000;
+  while (high - low > 1) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (civilDateInTimezone(new Date(middle), zone) === currentDate) low = middle;
+    else high = middle;
+  }
+  return Math.max(1, high - start);
+}
+
+/**
+ * Calendar state follows clinic midnight until the operator deliberately picks
+ * a date. A later zone load or clock rollover never overwrites that choice.
+ */
+export function useClinicCalendarDate(timezone: string | null) {
+  const [clock, setClock] = useState(() => new Date());
+  const [chosenDate, setChosenDate] = useState<string | null>(null);
+  const dateOptions = useMemo(() => clinicCivilDateOptions(clock, timezone), [clock, timezone]);
+  const selectedDate = chosenDate ?? dateOptions[0]!.value;
+
+  useEffect(() => {
+    const delay = millisecondsUntilNextCivilDate(new Date(), timezone);
+    const timer = globalThis.setTimeout(() => setClock(new Date()), delay);
+    return () => globalThis.clearTimeout(timer);
+  }, [clock, timezone]);
+
+  return { dateOptions, selectedDate, chooseDate: setChosenDate };
 }

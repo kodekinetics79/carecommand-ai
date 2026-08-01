@@ -17,7 +17,7 @@ import { appointmentsApi, schedulingApi, type LifecycleStatus, type ProviderSlot
 import { intakeApi } from '../lib/intake';
 import { useSession } from '../hooks/useSession';
 import { checkEligibility, ELIGIBILITY_SERVICE_TYPE_OPTIONS, fetchAppointmentVerificationQueue, type AppointmentVerificationQueueRow } from '../lib/revenueProtection';
-import { civilDateInTimezone, clinicCivilDateOptions } from '../lib/clinicTime';
+import { civilDateInTimezone, clinicCivilDateOptions, useClinicCalendarDate } from '../lib/clinicTime';
 
 const todayDate = clinicCivilDateOptions(new Date(), null)[0]!.value;
 const emptyBooking = { patientId: '', providerId: '', service: '', date: todayDate, channel: 'EMAIL', slotStart: '', slotEnd: '' };
@@ -94,7 +94,6 @@ export default function Scheduling() {
   const { user } = useSession();
   const isFrontDesk = user?.role === 'FRONT_DESK';
   const [selectedBranch, setSelectedBranch] = useState('all');
-  const [selectedDate, setSelectedDate] = useState(todayDate);
   const [insuranceQueue, setInsuranceQueue] = useState<AppointmentVerificationQueueRow[]>([]);
   const [queueLoading, setQueueLoading] = useState(true);
   const [queueError, setQueueError] = useState<string | null>(null);
@@ -103,10 +102,6 @@ export default function Scheduling() {
   // The API interprets this civil date independently in every selected branch's
   // authoritative IANA timezone. Pages are explicit; no appointment is silently
   // dropped after the first 100 records.
-  const appointmentsPath = useMemo(() => {
-    const branchParam = selectedBranch === 'all' ? '' : `&branchId=${selectedBranch}`;
-    return `/v1/appointments?limit=100&localDate=${selectedDate}${branchParam}`;
-  }, [selectedDate, selectedBranch]);
   const [appointmentRecords, setAppointmentRecords] = useState<ReturnType<typeof mapAppointment>[]>([]);
   const [appointmentError, setAppointmentError] = useState<string | null>(null);
   const [appointmentsLoading, setAppointmentsLoading] = useState(true);
@@ -123,13 +118,13 @@ export default function Scheduling() {
     const zones = new Set(branchRecords.map(branch => branch.timezone));
     return zones.size === 1 ? [...zones][0]! : null;
   }, [branchRecords, selectedBranch]);
-  const dateOptions = useMemo(() => clinicCivilDateOptions(new Date(), calendarTimezone), [calendarTimezone]);
+  const { dateOptions, selectedDate, chooseDate } = useClinicCalendarDate(calendarTimezone);
+  const appointmentsPath = useMemo(() => {
+    const branchParam = selectedBranch === 'all' ? '' : `&branchId=${selectedBranch}`;
+    return `/v1/appointments?limit=100&localDate=${selectedDate}${branchParam}`;
+  }, [selectedDate, selectedBranch]);
   function chooseBranch(branchId: string) {
-    const nextTimezone = branchId === 'all'
-      ? (new Set(branchRecords.map(branch => branch.timezone)).size === 1 ? branchRecords[0]?.timezone ?? null : null)
-      : branchRecords.find(branch => branch.id === branchId)?.timezone ?? null;
     setSelectedBranch(branchId);
-    setSelectedDate(clinicCivilDateOptions(new Date(), nextTimezone)[0]!.value);
   }
 
   const [showBooking, setShowBooking] = useState(false);
@@ -332,7 +327,7 @@ export default function Scheduling() {
       });
       const bookedDate = booking.date;
       closeBooking();
-      setSelectedDate(bookedDate);
+      chooseDate(bookedDate);
       reload();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -382,7 +377,7 @@ export default function Scheduling() {
     }
     await runRowAction(id, () => appointmentsApi.rescheduleLocal(id, rescheduleForm.date, rescheduleForm.time, appointment.timezone!), `Appointment rescheduled in ${appointment.timezone}.`);
     setRescheduleFor(null);
-    setSelectedDate(rescheduleForm.date);
+    chooseDate(rescheduleForm.date);
   }
 
   // ----- Originate an intake link for an appointment's patient ---------------
@@ -533,10 +528,10 @@ export default function Scheduling() {
       <div className="flex items-center gap-3 flex-wrap">
         <div className="flex items-center gap-1 bg-[var(--s2)] border border-[var(--b1)] p-1 rounded-xl">
           {dateOptions.map(opt => (
-            <button key={opt.value} type="button" onClick={() => setSelectedDate(opt.value)} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedDate === opt.value ? 'bg-[var(--indigo)] text-white' : 'text-t3 hover:text-t1'}`}>{opt.label}</button>
+            <button key={opt.value} type="button" onClick={() => chooseDate(opt.value)} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedDate === opt.value ? 'bg-[var(--indigo)] text-white' : 'text-t3 hover:text-t1'}`}>{opt.label}</button>
           ))}
           {/* Pick any day server-side (not just Today/Tomorrow/+2). */}
-          <input type="date" aria-label="Pick a date" value={selectedDate} onChange={e => setSelectedDate(e.target.value || dateOptions[0]!.value)} className={`px-2 py-1.5 rounded-lg text-xs font-semibold bg-transparent outline-none ${dateOptions.some(o => o.value === selectedDate) ? 'text-t3' : 'bg-[var(--indigo)] text-white'}`} />
+          <input type="date" aria-label="Pick a date" value={selectedDate} onChange={e => chooseDate(e.target.value || dateOptions[0]!.value)} className={`px-2 py-1.5 rounded-lg text-xs font-semibold bg-transparent outline-none ${dateOptions.some(o => o.value === selectedDate) ? 'text-t3' : 'bg-[var(--indigo)] text-white'}`} />
         </div>
         <div className="flex items-center gap-1 bg-[var(--s2)] border border-[var(--b1)] p-1 rounded-xl">
           <button type="button" onClick={() => chooseBranch('all')} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedBranch === 'all' ? 'bg-[var(--s3)] text-t1' : 'text-t3 hover:text-t1'}`}>All Branches</button>

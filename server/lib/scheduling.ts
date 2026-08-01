@@ -44,6 +44,22 @@ export async function getSchedulingPolicy(tenantId: string, client: Client = db)
   };
 }
 
+/**
+ * Hold the existing policy row stable through a self-scheduling write. A
+ * concurrent disable/update waits for this transaction, while a disable that
+ * commits first is observed by the read below. Missing policy remains
+ * fail-closed and needs no row lock.
+ */
+export async function getLockedSchedulingPolicy(
+  tenantId: string,
+  client: Prisma.TransactionClient,
+): Promise<SchedulingPolicy> {
+  await client.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "SchedulingPolicy" WHERE "tenantId" = ${tenantId}::uuid FOR SHARE
+  `;
+  return getSchedulingPolicy(tenantId, client);
+}
+
 export type PreVisitRequirement = 'eligibility' | 'intake';
 
 export async function unmetPreVisitRequirements(

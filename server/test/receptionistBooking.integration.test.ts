@@ -330,6 +330,28 @@ describe('receptionist /fn booking — real availability + booking', () => {
     expect(avail2.slots.some(s => s.time === slot)).toBe(false);
   });
 
+  it('routes an off-grid direct booking tool call to review without creating a patient or appointment', async () => {
+    const t = await makeTenant();
+    const callId = `off-grid-${randomUUID()}`;
+    const beforePatients = await db.patient.count({ where: { tenantId: t.id } });
+
+    const response = (await fn(t, 'book_appointment', {
+      first_name: 'Grid', last_name: 'Bypass', appointment_date: futureDate(4), appointment_time: '09:07',
+    }, callId, '+15551235555')).json() as { booked: boolean; needs_review?: boolean; appointment_request_id?: string };
+
+    expect(response).toMatchObject({ booked: false, needs_review: true });
+    expect(response.appointment_request_id).toBeTruthy();
+    expect(await db.appointment.count({ where: { tenantId: t.id } })).toBe(0);
+    expect(await db.patient.count({ where: { tenantId: t.id } })).toBe(beforePatients);
+    expect(await db.appointmentRequest.findFirstOrThrow({ where: { tenantId: t.id, callLogId: { not: null } } })).toMatchObject({
+      id: response.appointment_request_id,
+      status: 'MISSING_INFO',
+      outcomeReason: 'Canonical scheduler rejected an off-grid slot',
+      bookedAppointmentId: null,
+    });
+    expect(await db.auditEvent.findFirst({ where: { tenantId: t.id, action: 'receptionist.appointmentRequest.needsReview', resourceId: response.appointment_request_id } })).not.toBeNull();
+  });
+
   it('keeps canonical BOOKED immutable across reordered conflicting signed lifecycle events and charges usage once', async () => {
     const t = await makeTenant();
     const callId = `canonical-lifecycle-${randomUUID()}`;

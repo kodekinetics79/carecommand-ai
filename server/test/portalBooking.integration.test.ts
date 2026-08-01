@@ -57,6 +57,19 @@ const portalTok = (t: { id: string; patientId: string; accountId: string }) =>
   'portalToken' in t ? String(t.portalToken) : '';
 const phdr = (t: { id: string; patientId: string; accountId: string; portalToken: string }) => ({ authorization: `Bearer ${portalTok(t)}` });
 
+async function waitForDatabaseLockWait(): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const rows = await db.$queryRaw<Array<{ waiting: number }>>`
+      SELECT count(*)::int AS waiting
+      FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock'
+    `;
+    if ((rows[0]?.waiting ?? 0) > 0) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('portal booking did not reach the transaction policy lock');
+}
+
 beforeAll(async () => { app = await buildApp(); }, 60_000);
 afterAll(async () => {
   for (const id of createdTenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
@@ -107,6 +120,38 @@ describe('portal self-scheduling — patient books real availability for themsel
     // a disclosure/booking is audited as a patient action (actorUserId null)
     const audited = await db.auditEvent.findFirst({ where: { tenantId: t.id, action: 'portal.appointment.booked', actorUserId: null } });
     expect(audited).not.toBeNull();
+  });
+
+  it('observes a concurrent policy disable before the write transaction and creates nothing', async () => {
+    const t = await makeTenant();
+    let releasePolicyLock!: () => void;
+    let policyLocked!: () => void;
+    const release = new Promise<void>(resolve => { releasePolicyLock = resolve; });
+    const locked = new Promise<void>(resolve => { policyLocked = resolve; });
+    const policyChange = db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "id" FROM "SchedulingPolicy" WHERE "tenantId" = ${t.id}::uuid FOR UPDATE`;
+      policyLocked();
+      await release;
+      await tx.schedulingPolicy.update({ where: { tenantId: t.id }, data: { selfBookEnabled: false } });
+    });
+    await locked;
+
+    const booking = app.inject({
+      method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: phdr(t),
+      payload: { localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, reason: 'Race test' },
+    });
+    try {
+      await waitForDatabaseLockWait();
+    } finally {
+      releasePolicyLock();
+    }
+    await policyChange;
+    const response = await booking;
+
+    expect(response.statusCode).toBe(403);
+    expect(response.json().message).toMatch(/not available/);
+    expect(await db.appointment.count({ where: { tenantId: t.id } })).toBe(0);
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'portal.appointment.booked' } })).toBe(0);
   });
 
   it('rejects booking a provider outside the patient\'s clinic/tenant (404)', async () => {
