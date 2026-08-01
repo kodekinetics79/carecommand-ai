@@ -329,8 +329,12 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
       await lockAutopilotAuthority(transaction, request.auth.tenantId, id);
       const existing = await transaction.autopilotApproval.findFirst({
         where: { id, tenantId: request.auth.tenantId, status: 'PENDING' },
+        include: { playbook: { select: { key: true } } },
       });
       if (!existing) throw app.httpErrors.conflict('Approval is no longer pending');
+      if (request.auth.branchId && existing.playbook.key !== 'staff-task') {
+        throw app.httpErrors.forbidden('Branch-restricted reviewers cannot dismiss an unscoped or unsupported action.');
+      }
       const action = parseAutopilotStaffTaskAction(existing.payload);
       if (action) {
         const authorization = await authorizeAutopilotStaffTask(transaction, {

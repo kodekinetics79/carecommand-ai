@@ -69,7 +69,12 @@ async function fixture() {
   } });
   const unsupportedApproval = await db.autopilotApproval.create({ data: {
     tenantId, playbookId: unsupported.id, title: 'Send recall', reason: 'No handler', confidence: 80,
-    payload: { actionType: 'SEND_MESSAGE' },
+    payload: {
+      // Deliberately mimic the supported action schema. Authorization must
+      // remain bound to the stored playbook key, never to payload shape alone.
+      actionType: 'CREATE_STAFF_TASK',
+      task: { title: 'Disguised recall', priority: 'HIGH', branchId: branch.id },
+    },
   } });
   const headers = { authorization: `Bearer ${app.jwt.sign({ userId: admin.id, tenantId, role: 'ADMIN', type: 'access' })}` };
   const branchAdminHeaders = { authorization: `Bearer ${app.jwt.sign({ userId: branchAdmin.id, tenantId, role: 'ADMIN', type: 'access' })}` };
@@ -113,6 +118,62 @@ describe('Autopilot approval API execution truthfulness', () => {
     expect(denied.json().message).toMatch(/manual handling|invalid/i);
     expect((await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.unsupportedApproval.id } })).status).toBe('PENDING');
     expect(queueMocks.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('hides and refuses dismissal of an unsupported playbook that mimics a branch staff-task action', async () => {
+    const t = await fixture();
+    const listed = await app.inject({
+      method: 'GET', url: '/v1/autopilot/approvals?status=PENDING', headers: t.managerHeaders,
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: t.unsupportedApproval.id }),
+    ]));
+
+    const denied = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.unsupportedApproval.id}/dismiss`, headers: t.managerHeaders,
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().message).toMatch(/unsupported action/i);
+    expect(await db.autopilotApproval.findUniqueOrThrow({ where: { id: t.unsupportedApproval.id } }))
+      .toMatchObject({ status: 'PENDING', reviewedById: null, reviewedAt: null });
+    expect(await db.auditEvent.count({
+      where: { tenantId: t.tenantId, action: 'autopilot.approval.dismissed', resourceId: t.unsupportedApproval.id },
+    })).toBe(0);
+  });
+
+  it('preserves tenant-wide unsupported dismissal and own-branch staff-task dismissal', async () => {
+    const t = await fixture();
+    const ownBranchApproval = await db.autopilotApproval.create({ data: {
+      tenantId: t.tenantId,
+      playbookId: t.staffTaskId,
+      title: 'Own branch task',
+      reason: 'Dismissal control test',
+      confidence: 90,
+      payload: {
+        actionType: 'CREATE_STAFF_TASK',
+        task: { title: 'Own branch task', priority: 'NORMAL', branchId: t.branchId },
+      },
+    } });
+
+    const tenantWide = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${t.unsupportedApproval.id}/dismiss`, headers: t.headers,
+    });
+    expect(tenantWide.statusCode).toBe(200);
+    expect(tenantWide.json()).toEqual({ id: t.unsupportedApproval.id, status: 'DISMISSED' });
+
+    const ownBranch = await app.inject({
+      method: 'POST', url: `/v1/autopilot/approvals/${ownBranchApproval.id}/dismiss`, headers: t.managerHeaders,
+    });
+    expect(ownBranch.statusCode).toBe(200);
+    expect(ownBranch.json()).toEqual({ id: ownBranchApproval.id, status: 'DISMISSED' });
+    expect(await db.autopilotApproval.findMany({
+      where: { id: { in: [t.unsupportedApproval.id, ownBranchApproval.id] } },
+      select: { id: true, status: true },
+    })).toEqual(expect.arrayContaining([
+      { id: t.unsupportedApproval.id, status: 'DISMISSED' },
+      { id: ownBranchApproval.id, status: 'DISMISSED' },
+    ]));
   });
 
   it('approves and enqueues only the allowlisted action without claiming it executed', async () => {
