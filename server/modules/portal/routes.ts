@@ -19,10 +19,13 @@ const n = (v: unknown): number => typeof v === 'object' && v !== null && 'toStri
 
 async function reconcilePortalAccountIdentity(
   tx: Prisma.TransactionClient,
-  input: { tenantId: string; patientId: string; accountId: string; email?: string; phone?: string },
+  input: { tenantId: string; patientId: string; accountId: string; currentSessionHash: string; email?: string; phone?: string },
 ): Promise<boolean> {
   const account = await lockActivePortalAccountById(tx, input, 'profile_reconciliation');
   if (!account) return false;
+  const resultingEmail = input.email !== undefined ? input.email : account.email;
+  const resultingPhone = input.phone !== undefined ? input.phone : account.phone;
+  if (!resultingEmail && !resultingPhone) return false;
   const contactChanged = (input.email !== undefined && account.email !== input.email)
     || (input.phone !== undefined && account.phone !== input.phone);
   const changed = await tx.patientPortalAccount.updateMany({
@@ -35,6 +38,12 @@ async function reconcilePortalAccountIdentity(
     // contact/login identity correction. Active portal sessions remain valid.
     await tx.patientPortalToken.deleteMany({
       where: { tenantId: input.tenantId, accountId: input.accountId, usedAt: null, type: { in: ['magic_login', 'pending_magic_login'] } },
+    });
+    // A contact identity change preserves only the authenticated session that
+    // performed it; every other live portal session is revoked server-side.
+    await tx.patientPortalToken.updateMany({
+      where: { tenantId: input.tenantId, accountId: input.accountId, usedAt: null, type: 'session', tokenHash: { not: input.currentSessionHash } },
+      data: { usedAt: new Date() },
     });
   }
   return true;
@@ -84,8 +93,8 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.get('/dashboard', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
     const now = new Date();
-    const [patient, tenant, upcoming, requests, packet, payments, policy, estimate, account] = await Promise.all([
-      db.patient.findUnique({ where: { id: patientId }, select: { firstName: true, lastName: true, branchId: true } }),
+    const [patient, tenant, upcoming, requests, packet, payments, policy, estimate, account, documentCount, notificationCount] = await Promise.all([
+      db.patient.findFirst({ where: { id: patientId, tenantId, deletedAt: null }, select: { firstName: true, lastName: true, branchId: true } }),
       db.tenant.findUnique({ where: { id: tenantId }, select: { name: true } }),
       db.appointment.findMany({ where: { tenantId, patientId, startsAt: { gte: now }, status: { notIn: ['CANCELED', 'NO_SHOW'] } }, orderBy: { startsAt: 'asc' }, take: 3, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerRef: true, branch: { select: { id: true, name: true, timezone: true } } } }),
       db.appointmentRequest.count({ where: { tenantId, patientId, status: 'PENDING_REVIEW' } }),
@@ -94,10 +103,14 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       db.patientInsurancePolicy.findFirst({ where: { tenantId, patientId, active: true }, orderBy: { createdAt: 'desc' }, select: { verificationStatus: true, verifiedAt: true } }),
       db.patientResponsibilityEstimate.findFirst({ where: { tenantId, patientId }, orderBy: { createdAt: 'desc' }, select: { id: true, acknowledgedAt: true } }),
       db.patientPortalAccount.findFirst({ where: { tenantId, patientId }, select: { paymentPolicyAckAt: true } }),
+      db.patientIntakeDocument.count({ where: { tenantId, packet: { patientId } } }),
+      db.notificationEvent.count({ where: { tenantId, patientId, recipientType: 'patient' } }),
     ]);
 
     const branchName = patient?.branchId ? (await db.branch.findUnique({ where: { id: patient.branchId }, select: { name: true } }))?.name ?? null : null;
-    const unpaidTotal = payments.reduce((s, p) => s + n(p.amount), 0);
+    const unpaidByCurrency = new Map<string, number>();
+    for (const payment of payments) unpaidByCurrency.set(payment.currency, (unpaidByCurrency.get(payment.currency) ?? 0) + n(payment.amount));
+    const unpaidTotal = [...unpaidByCurrency.values()].reduce((sum, amount) => sum + amount, 0);
     const insuranceStatus = safeInsuranceStatus(policy);
     let nextAppointment: ReturnType<typeof safeAppt> | null;
     try { nextAppointment = upcoming[0] ? safeAppt(upcoming[0]) : null; }
@@ -106,9 +119,14 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       nextAppointment: nextAppointment ? { ...nextAppointment, state: 'scheduled' } : { state: 'unavailable' },
       intake: packet ? { state: intakeLabel(packet.status) } : { state: 'unavailable' },
       insurance: { state: insuranceCardState(insuranceStatus), detail: insuranceStatus },
-      payment: unpaidTotal > 0 ? { state: 'payment_required', amount: unpaidTotal, currency: payments[0]?.currency ?? 'USD' } : { state: 'completed' },
+      payment: unpaidTotal <= 0 ? { state: 'completed' }
+        : unpaidByCurrency.size === 1 ? { state: 'payment_required', amount: unpaidTotal, currency: [...unpaidByCurrency.keys()][0] }
+        : { state: 'payment_required', count: payments.length, detail: 'multiple_currencies' },
       estimate: estimate ? { state: estimate.acknowledgedAt ? 'completed' : 'action_required' } : { state: 'unavailable' },
       appointmentRequests: requests > 0 ? { state: 'pending_review', count: requests } : { state: 'completed' },
+      documents: documentCount > 0 ? { state: 'on_file', count: documentCount, downloadAvailable: false } : { state: 'unavailable' },
+      notifications: notificationCount > 0 ? { state: 'on_file', count: notificationCount } : { state: 'unavailable' },
+      results: { state: 'unavailable', detail: 'patient_release_workflow_not_configured' },
     };
     return {
       displayName: `${patient?.firstName ?? ''} ${patient?.lastName ?? ''}`.trim() || 'Patient',
@@ -116,8 +134,8 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       branchName,
       cards,
       paymentPolicyAcknowledged: !!account?.paymentPolicyAckAt,
-      allowedActions: ['view_appointments', 'request_appointment', 'continue_intake', 'update_insurance', 'view_payments', 'acknowledge_estimate', 'update_preferences'],
-      deepLinkTargets: { appointments: '/client/appointments', requests: '/client/requests', intake: '/client/intake', insurance: '/client/insurance', payments: '/client/payments', profile: '/client/profile', preferences: '/client/preferences' },
+      allowedActions: ['view_appointments', 'request_appointment', 'continue_intake', 'update_insurance', 'view_payments', 'acknowledge_estimate', 'view_document_metadata', 'view_notifications', 'update_preferences'],
+      deepLinkTargets: { appointments: '/client/appointments', requests: '/client/requests', intake: '/client/intake', insurance: '/client/insurance', payments: '/client/payments', documents: '/client/documents', notifications: '/client/notifications', profile: '/client/profile', preferences: '/client/preferences' },
     };
   });
 
@@ -186,7 +204,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
 
   app.get('/booking/providers', async request => {
     const { tenantId, patientId } = request.portal!;
-    const patient = await db.patient.findUnique({ where: { id: patientId }, select: { branchId: true } });
+    const patient = await db.patient.findFirst({ where: { id: patientId, tenantId, deletedAt: null }, select: { branchId: true } });
     if (!patient) return [];
     const providers = await db.providerProfile.findMany({
       where: { tenantId, branchId: patient.branchId },
@@ -198,7 +216,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   });
 
   async function loadBookableProvider(tenantId: string, patientId: string, providerId: string) {
-    const patient = await db.patient.findUnique({ where: { id: patientId }, select: { branchId: true } });
+    const patient = await db.patient.findFirst({ where: { id: patientId, tenantId, deletedAt: null }, select: { branchId: true } });
     if (!patient) return null;
     return db.providerProfile.findFirst({ where: { id: providerId, tenantId, branchId: patient.branchId }, select: { id: true, branchId: true, branch: { select: { name: true, timezone: true, active: true } } } });
   }
@@ -417,6 +435,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       | { reviewRequest: { id: string; status: string; deduped: boolean } };
     try {
       result = await db.$transaction(async tx => {
+        if (!await lockActivePatient(tx, { tenantId, patientId, branchId: appt.branchId })) throw app.httpErrors.unauthorized('This account is no longer active.');
         const currentPolicy = await getLockedSchedulingPolicy(tenantId, tx);
         if (!currentPolicy.selfBookEnabled) throw app.httpErrors.forbidden('Online self-scheduling is not available at this clinic.');
         const current = await tx.appointment.findFirst({
@@ -482,6 +501,8 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       });
     } catch (error) {
       if (isDoubleBookConflictError(error)) return reply.code(409).send({ error: 'slot_unavailable', reason: 'already_booked', message: 'That time is no longer available. Please pick another.' });
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
       throw error;
     }
     if ('conflict' in result) {
@@ -522,6 +543,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     let outcome;
     try {
       outcome = await db.$transaction(async tx => {
+        if (!await lockActivePatient(tx, { tenantId, patientId })) throw app.httpErrors.unauthorized('This account is no longer active.');
         const mutation = await submitSectionMutation(tx, tenantId, packetId, body.sectionType, body.data as Record<string, unknown>, { source: 'patient_portal' });
         await portalAudit(tenantId, 'portal.intake.updated', packetId, request, { sectionType: body.sectionType }, { critical: true, tx });
         return mutation;
@@ -530,6 +552,8 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       if (error instanceof IntakeSectionValidationError) return reply.code(422).send({ error: 'intake_section_invalid', message: 'Please correct the highlighted fields.', fieldErrors: error.issues });
       const code = error instanceof Error ? error.message : '';
       if (code === 'packet_read_only') return reply.code(409).send({ error: 'intake_read_only', message: 'This intake was submitted and is now read-only.' });
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
       throw error;
     }
     await emitSectionSubmissionEffects(outcome);
@@ -546,16 +570,65 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     let outcome;
     try {
       outcome = await db.$transaction(async tx => {
+        if (!await lockActivePatient(tx, { tenantId, patientId })) throw app.httpErrors.unauthorized('This account is no longer active.');
         const mutation = await submitPacketMutation(tx, tenantId, packetId);
         await portalAudit(tenantId, 'portal.intake.submitted', packetId, request, undefined, { critical: true, tx });
         return mutation;
       });
     } catch (error) {
       if (error instanceof Error && error.message === 'packet_read_only') return reply.code(409).send({ error: 'intake_read_only', message: 'This intake is read-only.' });
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
       throw error;
     }
     await emitPacketSubmissionEffects(tenantId, outcome);
     return outcome;
+  });
+
+  // ===== Documents, results, and notification history =====================
+  // Intake document rows are the only canonical patient-owned document data
+  // currently modeled. Storage keys are never exposed, and downloads remain
+  // unavailable until a patient-release grant + signed-download boundary exists.
+  app.get('/documents', async request => {
+    const { tenantId, patientId } = request.portal!;
+    const rows = await db.patientIntakeDocument.findMany({
+      where: { tenantId, packet: { patientId } },
+      orderBy: { createdAt: 'desc' }, take: 50,
+      select: { id: true, packetId: true, documentType: true, fileName: true, mimeType: true, fileSize: true, status: true, uploadedAt: true, createdAt: true },
+    });
+    return {
+      capability: { uploadAvailable: false, downloadAvailable: false, reason: 'secure_patient_document_delivery_not_configured' },
+      items: rows.map(row => ({
+        id: row.id, packetId: row.packetId, documentType: row.documentType,
+        fileName: row.fileName, mimeType: row.mimeType, fileSize: row.fileSize,
+        status: row.status, recordedAt: (row.uploadedAt ?? row.createdAt).toISOString(),
+        downloadUrl: null,
+      })),
+    };
+  });
+
+  // The repository has no canonical patient-linked clinical-result release
+  // grant. Returning an explicit empty capability is safer than inferring
+  // ownership from staff partner-report data or fabricating a download path.
+  app.get('/results', async () => ({
+    capability: { available: false, reason: 'patient_result_release_workflow_not_configured' },
+    items: [],
+  }));
+
+  app.get('/notifications', async request => {
+    const { tenantId, patientId } = request.portal!;
+    const rows = await db.notificationEvent.findMany({
+      where: { tenantId, patientId, recipientType: 'patient' },
+      orderBy: { createdAt: 'desc' }, take: 50,
+      select: { id: true, channel: true, status: true, createdAt: true, sentAt: true, deliveredAt: true },
+    });
+    return rows.map(row => ({
+      id: row.id, channel: row.channel,
+      status: ['queued', 'sent', 'delivered', 'failed', 'retrying'].includes(row.status) ? row.status : 'processing',
+      createdAt: row.createdAt.toISOString(), sentAt: row.sentAt?.toISOString() ?? null,
+      deliveredAt: row.deliveredAt?.toISOString() ?? null,
+      title: 'Clinic notification',
+    }));
   });
 
   // ===== Insurance (patient-safe) =========================================
@@ -567,34 +640,49 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.post('/insurance', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
     const body = insuranceSchema.parse(request.body);
-    const patient = await db.patient.findUnique({ where: { id: patientId }, select: { branchId: true } });
-    // Idempotent: same memberId updates the existing policy (no duplicate).
-    const existing = await db.patientInsurancePolicy.findFirst({ where: { tenantId, patientId, memberId: body.memberId } });
-    if (existing) {
-      await db.$transaction(async tx => {
-        await tx.patientInsurancePolicy.update({ where: { id: existing.id }, data: { planName: body.planName, groupNumber: body.groupNumber, subscriberName: body.subscriberName, verificationStatus: 'pending', verifiedAt: null, active: true } });
-        await portalAudit(tenantId, 'portal.insurance.updated', existing.id, request, { deduped: true }, { critical: true, tx });
+    let result;
+    try {
+      result = await db.$transaction(async tx => {
+        const patient = await lockActivePatient(tx, { tenantId, patientId });
+        if (!patient) return { inactive: true } as const;
+        // The patient lifecycle fence serializes same-patient submissions, so a
+        // replay cannot create duplicate policy rows before the idempotency read.
+        const existing = await tx.patientInsurancePolicy.findFirst({ where: { tenantId, patientId, memberId: body.memberId } });
+        if (existing) {
+          await tx.patientInsurancePolicy.update({ where: { id: existing.id }, data: { planName: body.planName, groupNumber: body.groupNumber, subscriberName: body.subscriberName, verificationStatus: 'pending', verifiedAt: null, active: true } });
+          await portalAudit(tenantId, 'portal.insurance.updated', existing.id, request, { deduped: true }, { critical: true, tx });
+          return { id: existing.id, deduped: true } as const;
+        }
+        const created = await tx.patientInsurancePolicy.create({ data: { tenantId, branchId: patient.branchId, patientId, planName: body.planName, memberId: body.memberId, groupNumber: body.groupNumber, subscriberName: body.subscriberName, verificationStatus: 'pending', active: true } });
+        await portalAudit(tenantId, 'portal.insurance.updated', created.id, request, { deduped: false }, { critical: true, tx });
+        return { id: created.id, deduped: false } as const;
       });
-      return { id: existing.id, status: 'pending_review', deduped: true };
+    } catch (error) {
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
+      throw error;
     }
-    const branchId = patient?.branchId ?? (await firstBranch(tenantId));
-    const row = await db.$transaction(async tx => {
-      const created = await tx.patientInsurancePolicy.create({ data: { tenantId, branchId, patientId, planName: body.planName, memberId: body.memberId, groupNumber: body.groupNumber, subscriberName: body.subscriberName, verificationStatus: 'pending', active: true } });
-      await portalAudit(tenantId, 'portal.insurance.updated', created.id, request, undefined, { critical: true, tx });
-      return created;
-    });
-    return reply.code(201).send({ id: row.id, status: 'pending_review', deduped: false });
+    if ('inactive' in result) return reply.code(401).send({ error: 'portal_unauthorized' });
+    return reply.code(result.deduped ? 200 : 201).send({ id: result.id, status: 'pending_review', deduped: result.deduped });
   });
   app.patch('/insurance/:policyId', async (request, reply) => {
     const { policyId } = z.object({ policyId: z.string().uuid() }).parse(request.params);
     const { tenantId, patientId } = request.portal!;
     const body = insuranceSchema.partial().refine(v => Object.keys(v).length > 0, { message: 'Provide at least one policy field.' }).parse(request.body);
-    const existing = await db.patientInsurancePolicy.findFirst({ where: { id: policyId, tenantId, patientId } });
-    if (!existing) return reply.code(404).send({ error: 'not_found' });
-    await db.$transaction(async tx => {
-      await tx.patientInsurancePolicy.update({ where: { id: policyId }, data: { planName: body.planName, memberId: body.memberId, payerReference: body.memberId, groupNumber: body.groupNumber, subscriberName: body.subscriberName, verificationStatus: 'pending', verifiedAt: null } });
-      await portalAudit(tenantId, 'portal.insurance.updated', policyId, request, undefined, { critical: true, tx });
-    });
+    try {
+      const changed = await db.$transaction(async tx => {
+        if (!await lockActivePatient(tx, { tenantId, patientId })) return false;
+        const updated = await tx.patientInsurancePolicy.updateMany({ where: { id: policyId, tenantId, patientId }, data: { planName: body.planName, memberId: body.memberId, payerReference: body.memberId, groupNumber: body.groupNumber, subscriberName: body.subscriberName, verificationStatus: 'pending', verifiedAt: null } });
+        if (updated.count !== 1) return false;
+        await portalAudit(tenantId, 'portal.insurance.updated', policyId, request, undefined, { critical: true, tx });
+        return true;
+      });
+      if (!changed) return reply.code(404).send({ error: 'not_found' });
+    } catch (error) {
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
+      throw error;
+    }
     return { id: policyId, status: 'pending_review' };
   });
 
@@ -628,35 +716,59 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.post('/estimates/:id/acknowledge', async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const { tenantId, patientId } = request.portal!;
-    const e = await db.patientResponsibilityEstimate.findFirst({ where: { id, tenantId, patientId } });
-    if (!e) return reply.code(404).send({ error: 'not_found' });
-    if (e.acknowledgedAt) return { id, acknowledged: true, deduped: true }; // idempotent
-    await db.$transaction(async tx => {
-      await tx.patientResponsibilityEstimate.update({ where: { id }, data: { acknowledgedAt: new Date() } });
-      await portalAudit(tenantId, 'portal.estimate.acknowledged', id, request, undefined, { critical: true, tx });
-    });
-    return { id, acknowledged: true, deduped: false };
+    let outcome;
+    try {
+      outcome = await db.$transaction(async tx => {
+        if (!await lockActivePatient(tx, { tenantId, patientId })) return 'inactive' as const;
+        const estimate = await tx.patientResponsibilityEstimate.findFirst({ where: { id, tenantId, patientId }, select: { acknowledgedAt: true } });
+        if (!estimate) return 'missing' as const;
+        if (estimate.acknowledgedAt) return 'deduped' as const;
+        const changed = await tx.patientResponsibilityEstimate.updateMany({ where: { id, tenantId, patientId, acknowledgedAt: null }, data: { acknowledgedAt: new Date() } });
+        if (changed.count !== 1) return 'deduped' as const;
+        await portalAudit(tenantId, 'portal.estimate.acknowledged', id, request, undefined, { critical: true, tx });
+        return 'created' as const;
+      });
+    } catch (error) {
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
+      throw error;
+    }
+    if (outcome === 'inactive') return reply.code(401).send({ error: 'portal_unauthorized' });
+    if (outcome === 'missing') return reply.code(404).send({ error: 'not_found' });
+    return { id, acknowledged: true, deduped: outcome === 'deduped' };
   });
-  app.post('/payment-policy/acknowledge', async request => {
+  app.post('/payment-policy/acknowledge', async (request, reply) => {
     const { tenantId, patientId, accountId } = request.portal!;
-    const acct = await db.patientPortalAccount.findUnique({ where: { id: accountId }, select: { paymentPolicyAckAt: true } });
-    if (acct?.paymentPolicyAckAt) return { acknowledged: true, deduped: true }; // idempotent
-    await db.$transaction(async tx => {
-      await tx.patientPortalAccount.update({ where: { id: accountId }, data: { paymentPolicyAckAt: new Date() } });
-      await portalAudit(tenantId, 'portal.paymentPolicy.acknowledged', patientId, request, undefined, { critical: true, tx });
-    });
-    return { acknowledged: true, deduped: false };
+    let outcome;
+    try {
+      outcome = await db.$transaction(async tx => {
+        if (!await lockActivePatient(tx, { tenantId, patientId })) return 'inactive' as const;
+        const account = await tx.patientPortalAccount.findFirst({ where: { id: accountId, tenantId, patientId, status: 'active' }, select: { paymentPolicyAckAt: true } });
+        if (!account) return 'inactive' as const;
+        if (account.paymentPolicyAckAt) return 'deduped' as const;
+        const changed = await tx.patientPortalAccount.updateMany({ where: { id: accountId, tenantId, patientId, status: 'active', paymentPolicyAckAt: null }, data: { paymentPolicyAckAt: new Date() } });
+        if (changed.count !== 1) return 'deduped' as const;
+        await portalAudit(tenantId, 'portal.paymentPolicy.acknowledged', patientId, request, undefined, { critical: true, tx });
+        return 'created' as const;
+      });
+    } catch (error) {
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
+      throw error;
+    }
+    if (outcome === 'inactive') throw app.httpErrors.unauthorized('This account is no longer active.');
+    return { acknowledged: true, deduped: outcome === 'deduped' };
   });
 
   // ===== Profile & communication preferences =============================
   app.get('/profile', async request => {
-    const { patientId } = request.portal!;
-    const p = await db.patient.findUnique({ where: { id: patientId }, select: { firstName: true, lastName: true, email: true, phone: true, updatedAt: true } });
+    const { tenantId, patientId } = request.portal!;
+    const p = await db.patient.findFirst({ where: { id: patientId, tenantId, deletedAt: null }, select: { firstName: true, lastName: true, email: true, phone: true, updatedAt: true } });
     return { firstName: p?.firstName ?? '', lastName: p?.lastName ?? '', email: p?.email ?? '', phone: p?.phone ?? '', updatedAt: p?.updatedAt.toISOString() ?? null };
   });
   app.patch('/profile', async (request, reply) => {
-    const { tenantId, patientId, accountId } = request.portal!;
-    const body = z.object({ email: z.string().email().trim().optional(), phone: z.string().trim().max(40).optional(), expectedUpdatedAt: z.coerce.date() }).refine(value => value.email !== undefined || value.phone !== undefined, { message: 'Provide an email or phone update.' }).parse(request.body);
+    const { tenantId, patientId, accountId, sessionIdHash } = request.portal!;
+    const body = z.object({ email: z.string().email().trim().toLowerCase().optional(), phone: z.string().trim().min(7).max(40).optional(), expectedUpdatedAt: z.coerce.date() }).refine(value => value.email !== undefined || value.phone !== undefined, { message: 'Provide an email or phone update.' }).parse(request.body);
     const normalized = { email: body.email, phone: body.phone?.trim() };
     let outcome: boolean;
     try {
@@ -672,7 +784,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
           const alreadyApplied = (normalized.email === undefined || current.email === normalized.email)
             && (normalized.phone === undefined || current.phone === normalized.phone);
           if (!alreadyApplied) return false;
-          const reconciled = await reconcilePortalAccountIdentity(tx, { tenantId, patientId, accountId, ...normalized });
+          const reconciled = await reconcilePortalAccountIdentity(tx, { tenantId, patientId, accountId, currentSessionHash: sessionIdHash, ...normalized });
           if (!reconciled) return false;
           await portalAudit(tenantId, 'portal.profile.reconciled', patientId, request, { fields: Object.keys(normalized).filter(field => normalized[field as keyof typeof normalized] !== undefined) }, { critical: true, tx });
           return true;
@@ -682,7 +794,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         if (await findPatientIdentityCollision(tx, tenantId, identity, patientId)) return false;
         const changed = await tx.patient.updateMany({ where: { id: patientId, tenantId, deletedAt: null, updatedAt: body.expectedUpdatedAt }, data: normalized });
         if (changed.count !== 1) return false;
-        if (!await reconcilePortalAccountIdentity(tx, { tenantId, patientId, accountId, ...normalized })) {
+        if (!await reconcilePortalAccountIdentity(tx, { tenantId, patientId, accountId, currentSessionHash: sessionIdHash, ...normalized })) {
           throw new Error('portal_profile_account_reconciliation_failed');
         }
         await portalAudit(tenantId, 'portal.profile.updated', patientId, request, { fields: Object.keys(normalized).filter(field => normalized[field as keyof typeof normalized] !== undefined) }, { critical: true, tx });
@@ -711,10 +823,11 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const voice = !globallyOptedOut && voiceConsents[0]?.status === 'opted_in';
     return { sms: latest('SMS'), email: latest('EMAIL'), whatsapp: latest('WHATSAPP'), voice, marketing: latest('MARKETING') };
   });
-  app.patch('/preferences', async request => {
+  app.patch('/preferences', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
-    const body = z.object({ sms: z.boolean().optional(), email: z.boolean().optional(), whatsapp: z.boolean().optional(), voice: z.boolean().optional(), marketing: z.boolean().optional() })
-      .refine(value => Object.values(value).some(v => v !== undefined), { message: 'Provide at least one preference.' }).parse(request.body);
+    const preferenceFields = z.object({ sms: z.boolean().optional(), email: z.boolean().optional(), whatsapp: z.boolean().optional(), voice: z.boolean().optional(), marketing: z.boolean().optional() });
+    const body = preferenceFields.extend({ expected: preferenceFields.optional() })
+      .refine(value => ['sms', 'email', 'whatsapp', 'voice', 'marketing'].some(key => value[key as keyof typeof value] !== undefined), { message: 'Provide at least one preference.' }).parse(request.body);
     if (body.voice === true) {
       throw app.httpErrors.conflict('Voice opt-in requires a purpose-specific disclosure and consent workflow; the generic preference toggle cannot grant outbound authority.');
     }
@@ -724,8 +837,31 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     if (body.whatsapp !== undefined) updates.push(['WHATSAPP', body.whatsapp]);
     if (body.voice !== undefined) updates.push(['VOICE', body.voice]);
     if (body.marketing !== undefined) updates.push(['MARKETING', body.marketing]);
-    await db.$transaction(async tx => {
-      for (const [purpose, granted] of updates) {
+    let outcome;
+    try {
+      outcome = await db.$transaction(async tx => {
+      if (!await lockActivePatient(tx, { tenantId, patientId })) return { inactive: true } as const;
+      const [events, voiceConsents, patient, voiceOptOuts] = await Promise.all([
+        tx.consentEvent.findMany({ where: { tenantId, patientId }, orderBy: { occurredAt: 'desc' } }),
+        tx.communicationConsent.findMany({ where: { tenantId, patientId, channel: 'voice' }, orderBy: { capturedAt: 'desc' }, select: { status: true } }),
+        tx.patient.findFirst({ where: { tenantId, id: patientId, deletedAt: null }, select: { phone: true } }),
+        tx.receptionistOptOut.findMany({ where: { tenantId, revokedAt: null, channel: { in: ['ALL', 'VOICE'] }, contactPhone: { not: null } }, select: { contactPhone: true } }),
+      ]);
+      if (!patient) return { inactive: true } as const;
+      const latest = (purpose: string) => events.find(event => event.purpose === purpose)?.granted ?? false;
+      const phone = canonicalDncDestination(patient.phone ?? '');
+      const current = {
+        sms: latest('SMS'), email: latest('EMAIL'), whatsapp: latest('WHATSAPP'), marketing: latest('MARKETING'),
+        voice: Boolean(phone) && !voiceOptOuts.some(row => canonicalDncDestination(row.contactPhone ?? '') === phone) && voiceConsents[0]?.status === 'opted_in',
+      };
+      for (const [key, expected] of Object.entries(body.expected ?? {})) {
+        if (expected !== undefined && current[key as keyof typeof current] !== expected) return { conflict: true } as const;
+      }
+      const changedUpdates = updates.filter(([purpose, granted]) => {
+        const key = purpose.toLowerCase() as keyof typeof current;
+        return current[key] !== granted;
+      });
+      for (const [purpose, granted] of changedUpdates) {
         // Append-only consent history. SMS/EMAIL/WHATSAPP/MARKETING continue to
         // use ConsentEvent; voice uses CommunicationConsent so the portal can read
         // and persist it without expanding the legacy enum. No history is erased.
@@ -739,7 +875,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         }
         await tx.consentEvent.create({ data: { tenantId, patientId, purpose: purpose as 'SMS' | 'EMAIL' | 'WHATSAPP' | 'MARKETING', granted, source: 'patient_portal' } });
       }
-      if (body.voice !== undefined) {
+      if (changedUpdates.some(([purpose]) => purpose === 'VOICE')) {
         await tx.businessEvent.create({ data: {
           tenantId,
           eventType: 'receptionist.voice_global_opt_out.recorded',
@@ -747,9 +883,17 @@ export const portalRoutes: FastifyPluginAsync = async app => {
           payload: { channel: 'voice', granted: false },
         } });
       }
-      await portalAudit(tenantId, 'portal.preference.updated', patientId, request, { changed: updates.map(u => u[0]) }, { critical: true, tx });
-    });
-    return { ok: true };
+      if (changedUpdates.length > 0) await portalAudit(tenantId, 'portal.preference.updated', patientId, request, { changed: changedUpdates.map(u => u[0]) }, { critical: true, tx });
+      return { deduped: changedUpdates.length === 0 } as const;
+      });
+    } catch (error) {
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
+      throw error;
+    }
+    if ('inactive' in outcome) return reply.code(401).send({ error: 'portal_unauthorized' });
+    if ('conflict' in outcome) return reply.code(409).send({ error: 'preference_conflict', message: 'These preferences changed in another session. Refresh before retrying.' });
+    return { ok: true, deduped: outcome.deduped };
   });
 
   app.get('/consents', async request => {
@@ -805,8 +949,4 @@ async function recordPortalVoiceOptOut(
     ipAddress: requestEvidence.ipAddress,
     userAgent: requestEvidence.userAgent,
   });
-}
-async function firstBranch(tenantId: string): Promise<string> {
-  const b = await db.branch.findFirst({ where: { tenantId }, select: { id: true } });
-  return b!.id;
 }

@@ -5,6 +5,8 @@ import { env } from '../../config/env';
 import { requireRoles } from '../../plugins/roles';
 import { createMagicToken, portalConfig } from '../../lib/portalAuth';
 import { deliverPortalToken } from '../../lib/portalDelivery';
+import { lockPortalAccountForRequestLinkPromotion } from '../../lib/portalIdentityFence';
+import { lockActivePatient, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 
 const uuid = z.string().uuid();
 const onboardRoles = requireRoles('OWNER', 'ADMIN');
@@ -65,7 +67,20 @@ export const portalAdminRoutes: FastifyPluginAsync = async app => {
 
     const t = createMagicToken();
     const deliveryRequired = env.NODE_ENV === 'production' || Boolean(env.PORTAL_TOKEN_OUTBOX_PATH);
-    const account = await db.$transaction(async tx => {
+    let account;
+    try {
+      account = await db.$transaction(async tx => {
+      const activePatient = await lockActivePatient(tx, { tenantId, patientId });
+      if (!activePatient) throw app.httpErrors.conflict('The patient record is no longer active');
+      const currentPatient = await tx.patient.findFirst({
+        where: { id: patientId, tenantId, deletedAt: null },
+        select: { email: true, phone: true, dateOfBirth: true },
+      });
+      const currentCutoff = new Date();
+      currentCutoff.setUTCFullYear(currentCutoff.getUTCFullYear() - 18);
+      if (!currentPatient?.dateOfBirth || currentPatient.dateOfBirth > currentCutoff) {
+        throw app.httpErrors.conflict('Patient self-access requires a currently verified adult patient record');
+      }
       // Compare-and-set ensures concurrent reviewers cannot both approve and
       // mint credentials. Account, token, request state, and audit are atomic.
       const claimed = await tx.portalAccessRequest.updateMany({
@@ -75,8 +90,8 @@ export const portalAdminRoutes: FastifyPluginAsync = async app => {
       if (claimed.count !== 1) throw app.httpErrors.conflict('Request was already resolved by another reviewer');
       const portalAccount = await tx.patientPortalAccount.upsert({
         where: { tenantId_patientId: { tenantId, patientId } },
-        create: { tenantId, patientId, email: patient.email ?? req.email, phone: patient.phone ?? req.phone, status: 'invited' },
-        update: { email: patient.email ?? req.email, phone: patient.phone ?? req.phone },
+        create: { tenantId, patientId, email: currentPatient.email ?? req.email, phone: currentPatient.phone ?? req.phone, status: 'invited' },
+        update: { email: currentPatient.email ?? req.email, phone: currentPatient.phone ?? req.phone },
       });
       if (portalAccount.status === 'disabled') throw app.httpErrors.conflict('The patient portal account is disabled and requires separate review');
       if (!portalAccount.email && !portalAccount.phone) throw app.httpErrors.unprocessableEntity('A verified delivery destination is required before portal access can be granted');
@@ -87,7 +102,12 @@ export const portalAdminRoutes: FastifyPluginAsync = async app => {
         ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { patientId, authority, authorityConfirmed },
       } });
       return portalAccount;
-    });
+      });
+    } catch (error) {
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
+      throw error;
+    }
     if (deliveryRequired) {
       const delivery = await deliverPortalToken({ tenantId, patientId, accountId: account.id, token: t.raw, email: account.email, phone: account.phone, purpose: 'staff-approval' });
       if (!delivery.ok) {
@@ -99,12 +119,25 @@ export const portalAdminRoutes: FastifyPluginAsync = async app => {
         return reply.code(503).send({ error: 'delivery_unavailable', message: 'Portal credential delivery is unavailable; the request remains pending.' });
       }
       try {
-        await db.$transaction(async tx => {
+        const finalized = await db.$transaction(async tx => {
+          const activePatient = await lockActivePatient(tx, { tenantId, patientId });
+          const currentAccount = activePatient ? await lockPortalAccountForRequestLinkPromotion(tx, {
+            tenantId, patientId, accountId: account.id,
+            email: account.email ?? undefined, phone: account.phone ?? undefined,
+          }) : null;
+          if (!currentAccount) {
+            await tx.patientPortalToken.deleteMany({ where: { accountId: account.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null } });
+            await tx.portalAccessRequest.updateMany({ where: { id, tenantId, status: 'delivery_pending' }, data: { status: 'pending', resolvedByUserId: null, resolvedAt: null, note: 'Patient identity changed during delivery; repeat review.' } });
+            await tx.auditEvent.create({ data: { tenantId, actorUserId: request.auth.userId, action: 'portal.access_request.identity_changed', resource: 'portalAccessRequest', resourceId: id, requestId: request.id, metadata: { patientId, credentialActivated: false } } });
+            return false;
+          }
           const promoted = await tx.patientPortalToken.updateMany({ where: { accountId: account.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null }, data: { type: 'magic_login' } });
           const approved = await tx.portalAccessRequest.updateMany({ where: { id, tenantId, status: 'delivery_pending', resolvedByUserId: request.auth.userId }, data: { status: 'approved', resolvedAt: new Date(), note: null } });
           if (promoted.count !== 1 || approved.count !== 1) throw new Error('portal approval delivery finalization failed');
           await tx.auditEvent.create({ data: { tenantId, actorUserId: request.auth.userId, action: 'portal.access_request.approved', resource: 'portalAccessRequest', resourceId: id, requestId: request.id, metadata: { patientId, authority, authorityConfirmed, deliveryMode: delivery.mode } } });
+          return true;
         });
+        if (!finalized) return reply.code(409).send({ error: 'identity_changed', message: 'The patient identity changed during delivery. No credential was activated; repeat review.' });
       } catch (error) {
         request.log.error({ err: error }, 'portal approval activation failed after confirmed delivery');
         return reply.code(503).send({ error: 'approval_pending', message: 'Delivery was confirmed but access activation is pending administrative recovery.' });

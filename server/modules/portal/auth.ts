@@ -6,7 +6,8 @@ import { issuePortalSession, createMagicToken, hashPortalToken, requirePortalAcc
 import { enterTenantContext } from '../../lib/tenantContext';
 import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 import { deliverPortalToken } from '../../lib/portalDelivery';
-import { lockPortalAccountForRequestLink, lockPortalAccountForRequestLinkPromotion } from '../../lib/portalIdentityFence';
+import { lockPortalAccountForRequestLinkPromotion } from '../../lib/portalIdentityFence';
+import { lockActivePatient, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 
 // Generic response used for every request-link outcome to prevent account
 // enumeration (we never reveal whether an email/phone matched an account).
@@ -36,19 +37,27 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
 
     const t = createMagicToken();
     const deliveryRequired = tokenDeliveryRequired();
-    const issued = await db.$transaction(async tx => {
+    let issued;
+    try {
+      issued = await db.$transaction(async tx => {
       // The submitted contact match, account status, patient activity,
       // cooldown, credential creation, and audit all share the same account
       // row fence as profile reconciliation. A stale destination can therefore
       // never mint after a committed contact correction.
-      const account = await lockPortalAccountForRequestLink(tx, {
-        tenantId: tenant.tenantId, email: body.email, phone: body.phone,
-      }, 'request_link_issuance');
-      if (!account) return null;
-      const activePatient = await tx.patient.findFirst({
-        where: { id: account.patientId, tenantId: tenant.tenantId, deletedAt: null }, select: { id: true },
+      const candidates = await tx.patientPortalAccount.findMany({
+        where: {
+          tenantId: tenant.tenantId, status: { in: ['invited', 'active'] },
+          ...(body.email ? { email: body.email } : {}), ...(body.phone ? { phone: body.phone } : {}),
+        },
+        select: { id: true, patientId: true }, orderBy: { id: 'asc' }, take: 2,
       });
-      if (!activePatient) return null;
+      const candidate = candidates.length === 1 ? candidates[0] : null;
+      if (!candidate || !await lockActivePatient(tx, { tenantId: tenant.tenantId, patientId: candidate.patientId })) return null;
+      const account = await lockPortalAccountForRequestLinkPromotion(tx, {
+        tenantId: tenant.tenantId, patientId: candidate.patientId, accountId: candidate.id,
+        email: body.email, phone: body.phone,
+      });
+      if (!account) return null;
       // Pending provider deliveries participate in the cooldown too; otherwise
       // a second request could mint while the first delivery is in flight.
       const recent = await tx.patientPortalToken.findFirst({
@@ -73,7 +82,13 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       });
       await portalAudit(tenant.tenantId, 'portal.login.requested', account.id, request, { channel: body.email ? 'email' : 'sms', reused: false }, { critical: true, tx });
       return { account, created: true } as const;
-    });
+      });
+    } catch (error) {
+      // Public authentication ingress remains enumeration-safe even when a
+      // patient archive/profile mutation temporarily owns the lifecycle lock.
+      if (patientMutationBusyPayload(error)) return GENERIC;
+      throw error;
+    }
     if (!issued) return GENERIC;
     if (!issued.created) {
       // Preserve the existing cooldown outcome: an observability write cannot
@@ -94,15 +109,14 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       }
       try {
         await db.$transaction(async tx => {
-          const currentAccount = await lockPortalAccountForRequestLinkPromotion(tx, {
+          const activePatient = await lockActivePatient(tx, { tenantId: tenant.tenantId, patientId: account.patientId });
+          const currentAccount = activePatient ? await lockPortalAccountForRequestLinkPromotion(tx, {
             tenantId: tenant.tenantId, patientId: account.patientId, accountId: account.id,
             email: body.email, phone: body.phone,
-          });
-          const activePatient = currentAccount ? await tx.patient.findFirst({
-            where: { id: currentAccount.patientId, tenantId: tenant.tenantId, deletedAt: null }, select: { id: true },
           }) : null;
           if (!currentAccount || !activePatient) {
             await tx.patientPortalToken.deleteMany({ where: { accountId: account.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null } });
+            await portalAudit(tenant.tenantId, 'portal.login.identity_changed', account.id, request, { credentialActivated: false }, { critical: true, tx });
             return false;
           }
           const promoted = await tx.patientPortalToken.updateMany({ where: { accountId: account.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null }, data: { type: 'magic_login' } });
@@ -139,6 +153,18 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
     const tenant = await resolveIngressTenant('tenant_slug', body.clinicSlug);
     if (!tenant) return GENERIC_SIGNUP;
     enterTenantContext({ tenantId: tenant.tenantId, actorId: 'portal:signup', actorRole: 'PUBLIC_PORTAL', source: 'portal', requestId: request.id });
+    const queueReview = async (matchCount: number, reason: string) => {
+      await db.$transaction(async tx => {
+        const identityKey = body.email ?? body.phone!;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenant.tenantId}), hashtext(${identityKey}))`;
+        let pending = await tx.portalAccessRequest.findFirst({
+          where: { tenantId: tenant.tenantId, email: body.email ?? null, phone: body.phone ?? null, status: 'pending' },
+          select: { id: true },
+        });
+        pending ??= await tx.portalAccessRequest.create({ data: { tenantId: tenant.tenantId, email: body.email ?? null, phone: body.phone ?? null, status: 'pending', matchCount }, select: { id: true } });
+        await portalAudit(tenant.tenantId, 'portal.signup.review_queued', pending.id, request, { matchCount, reason }, { critical: true, tx });
+      });
+    };
 
     // Match all supplied identity attributes to one patient. This prevents a
     // valid phone for patient A being combined with an unrelated email that
@@ -160,23 +186,50 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
     if (unambiguouslyAdult) {
       const t = createMagicToken();
       const deliveryRequired = tokenDeliveryRequired();
-      const issued = await db.$transaction(async tx => {
+      let issued;
+      try {
+        issued = await db.$transaction(async tx => {
+        const activePatient = await lockActivePatient(tx, { tenantId: tenant.tenantId, patientId: matches[0].id });
+        if (!activePatient) return { account: null, created: false, disabled: true } as const;
+        const currentMatch = await tx.patient.findFirst({
+          where: {
+            id: matches[0].id, tenantId: tenant.tenantId, deletedAt: null,
+            ...(body.email ? { email: body.email } : {}), ...(body.phone ? { phone: body.phone } : {}),
+          },
+          select: { id: true, dateOfBirth: true },
+        });
+        const currentCutoff = new Date();
+        currentCutoff.setUTCFullYear(currentCutoff.getUTCFullYear() - 18);
+        if (!currentMatch?.dateOfBirth || currentMatch.dateOfBirth > currentCutoff) {
+          return { account: null, created: false, disabled: true } as const;
+        }
+        const existingAccount = await tx.patientPortalAccount.findUnique({ where: { tenantId_patientId: { tenantId: tenant.tenantId, patientId: matches[0].id } } });
+        const contactMismatch = existingAccount && ((body.email !== undefined && existingAccount.email !== body.email) || (body.phone !== undefined && existingAccount.phone !== body.phone));
+        if (contactMismatch) return { account: null, created: false, disabled: false, reviewRequired: true } as const;
         const account = await tx.patientPortalAccount.upsert({
           where: { tenantId_patientId: { tenantId: tenant.tenantId, patientId: matches[0].id } },
           create: { tenantId: tenant.tenantId, patientId: matches[0].id, email: body.email ?? null, phone: body.phone ?? null, status: 'invited' },
           update: {},
         });
-        if (account.status === 'disabled') return { account, created: false, disabled: true } as const;
-        const recent = await tx.patientPortalToken.findFirst({ where: { accountId: account.id, type: 'magic_login', usedAt: null, expiresAt: { gt: new Date() }, createdAt: { gt: new Date(Date.now() - portalConfig.RESEND_COOLDOWN_MS) } }, orderBy: { createdAt: 'desc' } });
+        if (account.status === 'disabled') return { account, created: false, disabled: true, reviewRequired: false } as const;
+        const recent = await tx.patientPortalToken.findFirst({ where: { accountId: account.id, type: { in: ['magic_login', PENDING_MAGIC_LOGIN] }, usedAt: null, expiresAt: { gt: new Date() }, createdAt: { gt: new Date(Date.now() - portalConfig.RESEND_COOLDOWN_MS) } }, orderBy: { createdAt: 'desc' } });
         if (!recent) {
           await tx.patientPortalToken.create({ data: { tenantId: tenant.tenantId, accountId: account.id, tokenHash: t.hash, type: deliveryRequired ? PENDING_MAGIC_LOGIN : 'magic_login', expiresAt: new Date(Date.now() + portalConfig.MAGIC_TTL_MINUTES * 60_000) } });
         }
         // Binding a signup to a patient and minting a credential is one audited
         // transaction. Audit failure rolls both operations back.
         await portalAudit(tenant.tenantId, 'portal.signup.matched', account.id, request, { channel: body.email ? 'email' : 'sms', reused: Boolean(recent) }, { critical: true, tx });
-        return { account, created: !recent, disabled: false } as const;
-      });
-      if (issued.disabled || !issued.created) return GENERIC_SIGNUP;
+        return { account, created: !recent, disabled: false, reviewRequired: false } as const;
+        });
+      } catch (error) {
+        if (patientMutationBusyPayload(error)) return GENERIC_SIGNUP;
+        throw error;
+      }
+      if ('reviewRequired' in issued && issued.reviewRequired) {
+        await queueReview(1, 'portal_account_contact_review_required');
+        return GENERIC_SIGNUP;
+      }
+      if (issued.disabled || !issued.created || !issued.account) return GENERIC_SIGNUP;
 
       if (deliveryRequired) {
         const delivery = await deliverPortalToken({ tenantId: tenant.tenantId, patientId: issued.account.patientId, accountId: issued.account.id, token: t.raw, email: issued.account.email, phone: issued.account.phone, purpose: 'signup' });
@@ -189,7 +242,17 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
         }
         try {
           await db.$transaction(async tx => {
-            const promoted = await tx.patientPortalToken.updateMany({ where: { accountId: issued.account.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null }, data: { type: 'magic_login' } });
+            const activePatient = await lockActivePatient(tx, { tenantId: tenant.tenantId, patientId: issued.account!.patientId });
+            const currentAccount = activePatient ? await lockPortalAccountForRequestLinkPromotion(tx, {
+              tenantId: tenant.tenantId, patientId: issued.account!.patientId, accountId: issued.account!.id,
+              email: body.email, phone: body.phone,
+            }) : null;
+            if (!currentAccount) {
+              await tx.patientPortalToken.deleteMany({ where: { accountId: issued.account!.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null } });
+              await portalAudit(tenant.tenantId, 'portal.signup.identity_changed', issued.account!.id, request, { credentialActivated: false }, { critical: true, tx });
+              return;
+            }
+            const promoted = await tx.patientPortalToken.updateMany({ where: { accountId: issued.account!.id, tokenHash: t.hash, type: PENDING_MAGIC_LOGIN, usedAt: null }, data: { type: 'magic_login' } });
             if (promoted.count !== 1) throw new Error('portal pending signup credential promotion failed');
             await portalAudit(tenant.tenantId, 'portal.signup.delivered', issued.account.id, request, { mode: delivery.mode }, { critical: true, tx });
           });
@@ -202,16 +265,7 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
     }
 
     // 0 or >1 matches → queue for staff review (no PHI access granted).
-    await db.$transaction(async tx => {
-      const identityKey = body.email ?? body.phone!;
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenant.tenantId}), hashtext(${identityKey}))`;
-      let pending = await tx.portalAccessRequest.findFirst({
-        where: { tenantId: tenant.tenantId, email: body.email ?? null, phone: body.phone ?? null, status: 'pending' },
-        select: { id: true },
-      });
-      pending ??= await tx.portalAccessRequest.create({ data: { tenantId: tenant.tenantId, email: body.email ?? null, phone: body.phone ?? null, status: 'pending', matchCount: matches.length }, select: { id: true } });
-      await portalAudit(tenant.tenantId, 'portal.signup.review_queued', pending.id, request, { matchCount: matches.length, reason: matches.length === 1 ? 'age_or_authority_review_required' : 'non_unique_contact' }, { critical: true, tx });
-    });
+    await queueReview(matches.length, matches.length === 1 ? 'age_or_authority_review_required' : 'non_unique_contact');
     return GENERIC_SIGNUP;
   });
 
