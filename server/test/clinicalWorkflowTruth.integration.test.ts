@@ -40,7 +40,12 @@ async function fixture() {
   });
   const patient = await db.patient.create({ data: { tenantId, branchId: branch.id, firstName: 'Synthetic', lastName: 'Patient' } });
   const token = app.jwt.sign({ userId: owner.id, tenantId, role: 'OWNER', type: 'access' });
-  return { tenantId, branch, otherBranch, owner, provider, patient, headers: { authorization: `Bearer ${token}` } };
+  const providerToken = app.jwt.sign({ userId: providerUser.id, tenantId, role: 'PROVIDER', type: 'access' });
+  return {
+    tenantId, branch, otherBranch, owner, providerUser, provider, patient,
+    headers: { authorization: `Bearer ${token}` },
+    providerHeaders: { authorization: `Bearer ${providerToken}` },
+  };
 }
 
 beforeAll(async () => { app = await buildApp(); }, 60_000);
@@ -75,7 +80,7 @@ describe('clinical workflow truth and integrity', () => {
 
     const response = await app.inject({ method: 'GET', url: '/v1/telehealth/sessions', headers: t.headers });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual([expect.objectContaining({
+    expect(response.json()).toMatchObject({ data: [expect.objectContaining({
       id: today.id,
       provider: 'Dr Canonical',
       providerSource: 'provider_profile',
@@ -83,7 +88,7 @@ describe('clinical workflow truth and integrity', () => {
       intakeComplete: true,
       startsAtLocal: expect.objectContaining({ timezone: 'UTC' }),
       capabilities: expect.objectContaining({ videoSession: false, waitingRoom: false, sessionNotes: false }),
-    })]);
+    })], meta: { totalCount: 1 } });
   });
 
   it('derives provider appointment metrics at request time and quarantines unproven stored aggregates', async () => {
@@ -116,6 +121,28 @@ describe('clinical workflow truth and integrity', () => {
     expect(row).not.toHaveProperty('revenueThisMonth');
   });
 
+  it('preserves historical appointment branch/timezone attribution after provider reassignment', async () => {
+    const t = await fixture();
+    const historical = await db.appointment.create({ data: {
+      tenantId: t.tenantId, branchId: t.branch.id, patientId: t.patient.id, providerProfileId: t.provider.id,
+      service: 'Historical branch appointment', startsAt: new Date(), endsAt: new Date(Date.now() + 1_800_000), channel: 'VIDEO', value: 75,
+    } });
+    await db.providerProfile.update({ where: { id: t.provider.id }, data: { branchId: t.otherBranch.id } });
+    const response = await app.inject({ method: 'GET', url: '/v1/providers/overview?limit=100', headers: t.headers });
+    const row = response.json().data.find((item: { id: string }) => item.id === t.provider.id);
+    expect(row).toMatchObject({
+      appointmentsToday: 1,
+      scheduledValueThisMonth: '75.00',
+      metrics: { attribution: 'appointment_branch', timezone: 'UTC' },
+      appointmentBranchBreakdown: [expect.objectContaining({ branchId: t.branch.id, timezone: 'UTC', appointmentsToday: 1 })],
+    });
+    expect((await db.appointment.findUniqueOrThrow({ where: { id: historical.id } })).branchId).toBe(t.branch.id);
+    await expect(db.appointment.create({ data: {
+      tenantId: t.tenantId, branchId: t.branch.id, patientId: t.patient.id, providerProfileId: t.provider.id,
+      service: 'Stale assignment', startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), channel: 'VIDEO',
+    } })).rejects.toThrow(/current branch/i);
+  });
+
   it('closes partner-report creation and review states with stale-write rejection and durable audit evidence', async () => {
     const t = await fixture();
     const fabricated = await app.inject({
@@ -146,11 +173,31 @@ describe('clinical workflow truth and integrity', () => {
     });
     expect(statusAudit.metadata).toMatchObject({
       evidenceSource: 'staff_observation',
-      evidenceReferenceHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      evidenceReferenceHmac: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
     expect(JSON.stringify(statusAudit.metadata)).not.toContain('Synthetic receipt log');
+    const otherTenant = await fixture();
+    const otherCreated = (await app.inject({
+      method: 'POST', url: '/v1/partner-reports', headers: otherTenant.headers,
+      payload: { branchId: otherTenant.branch.id, reportType: 'Synthetic document', partner: 'Synthetic partner', urgency: 'routine' },
+    })).json();
+    await app.inject({
+      method: 'PATCH', url: `/v1/partner-reports/${otherCreated.id}/status`, headers: otherTenant.headers,
+      payload: { status: 'result-received', expectedUpdatedAt: otherCreated.updatedAt, evidence: { source: 'staff_observation', reference: 'Synthetic receipt log' } },
+    });
+    const otherAudit = await db.auditEvent.findFirstOrThrow({ where: { tenantId: otherTenant.tenantId, resourceId: otherCreated.id, action: 'partnerReport.statusChanged' } });
+    expect((otherAudit.metadata as Record<string, unknown>).evidenceReferenceHmac).not.toBe((statusAudit.metadata as Record<string, unknown>).evidenceReferenceHmac);
 
-    const reviewPayload = { status: 'doctor-reviewed', expectedUpdatedAt: received.updatedAt, summary: 'Synthetic review attestation' };
+    const missingAttestation = await app.inject({
+      method: 'PATCH', url: `/v1/partner-reports/${created.id}/review`, headers: t.headers,
+      payload: { status: 'doctor-reviewed', expectedUpdatedAt: received.updatedAt },
+    });
+    expect(missingAttestation.statusCode).toBe(400);
+
+    const reviewPayload = {
+      status: 'doctor-reviewed', expectedUpdatedAt: received.updatedAt, summary: 'Synthetic review attestation',
+      attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true },
+    };
     const [first, duplicate] = await Promise.all([
       app.inject({ method: 'PATCH', url: `/v1/partner-reports/${created.id}/review`, headers: t.headers, payload: reviewPayload }),
       app.inject({ method: 'PATCH', url: `/v1/partner-reports/${created.id}/review`, headers: t.headers, payload: reviewPayload }),
@@ -159,7 +206,51 @@ describe('clinical workflow truth and integrity', () => {
     const stored = await db.partnerReport.findUniqueOrThrow({ where: { id: created.id } });
     expect(stored).toMatchObject({ status: 'doctor-reviewed', reviewedByUserId: t.owner.id, summary: 'Synthetic review attestation' });
     expect(stored.reviewedAt).not.toBeNull();
-    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, resourceId: created.id, action: 'partnerReport.reviewed' } })).toBe(1);
-    await expect(db.partnerReport.update({ where: { id: created.id }, data: { status: 'ordered' } })).rejects.toThrow(/backwards|immutable/i);
+    const reviewAudit = await db.auditEvent.findMany({ where: { tenantId: t.tenantId, resourceId: created.id, action: 'partnerReport.reviewed' } });
+    expect(reviewAudit).toHaveLength(1);
+    expect(reviewAudit[0]?.metadata).toMatchObject({ attestationVersion: 'partner-report-review-v1', sourceDocumentReviewed: true, finalityAcknowledged: true });
+    await expect(db.partnerReport.update({ where: { id: created.id }, data: { status: 'ordered' } })).rejects.toThrow(/immutable/i);
+  });
+
+  it('returns stable pages with exact all-record and urgent totals plus permission-derived review capability', async () => {
+    const t = await fixture();
+    await db.partnerReport.createMany({ data: Array.from({ length: 105 }, (_, index) => ({
+      tenantId: t.tenantId, branchId: t.branch.id, reportType: `Synthetic ${index}`, partner: 'Synthetic partner',
+      urgency: index >= 100 ? 'urgent' : 'routine', status: 'ordered',
+    })) });
+    const ownerPage = await app.inject({ method: 'GET', url: '/v1/partner-reports?limit=100', headers: t.headers });
+    expect(ownerPage.statusCode).toBe(200);
+    expect(ownerPage.json()).toMatchObject({
+      data: expect.any(Array), nextCursor: expect.any(String),
+      totals: { all: 105, open: 105, urgent: 5, received: 0, reviewed: 0 },
+      capabilities: { canReview: true, reviewIsFinal: true, reviewRequiresSourceDocumentAttestation: true },
+    });
+    expect(ownerPage.json().data).toHaveLength(100);
+    const second = await app.inject({ method: 'GET', url: `/v1/partner-reports?limit=100&cursor=${ownerPage.json().nextCursor}`, headers: t.headers });
+    expect(second.json().data).toHaveLength(5);
+    const providerPage = await app.inject({ method: 'GET', url: '/v1/partner-reports?limit=1', headers: t.providerHeaders });
+    expect(providerPage.json().capabilities).toMatchObject({ canReview: true, canReconcileLegacy: false });
+  });
+
+  it('requires the restricted audited path to reconcile a quarantined legacy report', async () => {
+    const t = await fixture();
+    const quarantined = await db.partnerReport.create({ data: {
+      tenantId: t.tenantId, branchId: t.branch.id, reportType: 'Legacy record', partner: 'Legacy source',
+      urgency: 'legacy-unclassified', status: 'legacy-quarantined',
+    } });
+    await expect(db.partnerReport.update({ where: { id: quarantined.id }, data: { status: 'ordered', urgency: 'routine' } })).rejects.toThrow(/audited reconciliation path/i);
+    const denied = await app.inject({
+      method: 'POST', url: `/v1/partner-reports/${quarantined.id}/reconcile-legacy`, headers: t.providerHeaders,
+      payload: { expectedUpdatedAt: quarantined.updatedAt.toISOString(), status: 'ordered', urgency: 'routine', evidence: { sourceRecordChecked: true, reasonCode: 'source_record_verified' } },
+    });
+    expect(denied.statusCode).toBe(403);
+    const reconciled = await app.inject({
+      method: 'POST', url: `/v1/partner-reports/${quarantined.id}/reconcile-legacy`, headers: t.headers,
+      payload: { expectedUpdatedAt: quarantined.updatedAt.toISOString(), status: 'ordered', urgency: 'urgent', evidence: { sourceRecordChecked: true, reasonCode: 'partner_confirmed' } },
+    });
+    expect(reconciled.statusCode).toBe(200);
+    expect(reconciled.json()).toMatchObject({ status: 'ordered', urgency: 'urgent' });
+    const audit = await db.auditEvent.findFirstOrThrow({ where: { tenantId: t.tenantId, resourceId: quarantined.id, action: 'partnerReport.legacyReconciled' } });
+    expect(audit.metadata).toMatchObject({ sourceRecordChecked: true, reasonCode: 'partner_confirmed' });
   });
 });

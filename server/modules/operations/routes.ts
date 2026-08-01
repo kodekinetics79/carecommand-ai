@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import { db } from '../../lib/db';
@@ -33,6 +33,7 @@ const integrationsManage = requirePermission('integrations:manage');
 const partnerReportRead = requirePermission('partner-report:read');
 const partnerReportWrite = requirePermission('partner-report:write');
 const partnerReportReview = requirePermission('partner-report:review');
+const partnerReportReconcile = requirePermission('partner-report:reconcile');
 const staffTaskRead = requirePermission('staff:read');
 const staffTaskWrite = requirePermission('staff:write');
 
@@ -664,17 +665,46 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   // OWNER/ADMIN/MANAGER/FRONT_DESK; clinical review is OWNER/ADMIN/PROVIDER only.
   // operations:write does not satisfy any of these clinical guards.
   app.get('/partner-reports', { preHandler: partnerReportRead }, async request => {
-    const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
-    return db.partnerReport.findMany({
-      where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) },
-      take: query.limit,
-      orderBy: { orderedAt: 'desc' },
+    const query = listLimit.extend({ branchId: uuid.optional(), cursor: uuid.optional() }).parse(request.query);
+    const where = { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) };
+    const permissions = await getRequestPermissions(request);
+    const [rows, totalCount, urgentCount, receivedCount, reviewedCount] = await Promise.all([
+      db.partnerReport.findMany({
+      where,
+      take: query.limit + 1,
+      cursor: query.cursor ? { id: query.cursor } : undefined,
+      skip: query.cursor ? 1 : 0,
+      orderBy: [{ orderedAt: 'desc' }, { id: 'desc' }],
       include: {
         branch: { select: { name: true, timezone: true } },
         patient: { select: { firstName: true, lastName: true } },
         reviewedByUser: { select: { displayName: true } },
       },
-    });
+      }),
+      db.partnerReport.count({ where }),
+      db.partnerReport.count({ where: { ...where, urgency: { in: ['urgent', 'stat'] } } }),
+      db.partnerReport.count({ where: { ...where, status: 'result-received' } }),
+      db.partnerReport.count({ where: { ...where, status: 'doctor-reviewed' } }),
+    ]);
+    const hasMore = rows.length > query.limit;
+    const data = hasMore ? rows.slice(0, query.limit) : rows;
+    return {
+      data,
+      nextCursor: hasMore ? data.at(-1)?.id : undefined,
+      totals: {
+        all: totalCount,
+        open: totalCount - reviewedCount,
+        urgent: urgentCount,
+        received: receivedCount,
+        reviewed: reviewedCount,
+      },
+      capabilities: {
+        canReview: permissions.has('partner-report:review'),
+        canReconcileLegacy: permissions.has('partner-report:reconcile'),
+        reviewIsFinal: true,
+        reviewRequiresSourceDocumentAttestation: true,
+      },
+    };
   });
   app.post('/partner-reports', { preHandler: partnerReportWrite }, async (request, reply) => {
     const input = z.object({
@@ -778,7 +808,9 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
             evidenceSource: body.evidence.source,
             // References can contain filenames or external identifiers. Keep
             // the append-only audit useful without copying potential PHI.
-            evidenceReferenceHash: createHash('sha256').update(body.evidence.reference).digest('hex'),
+            evidenceReferenceHmac: createHmac('sha256', env.JWT_SECRET)
+              .update(`partner-report-evidence:${request.auth.tenantId}:${body.evidence.reference}`)
+              .digest('hex'),
           },
         },
       });
@@ -800,6 +832,10 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       status: z.literal('doctor-reviewed').optional().default('doctor-reviewed'),
       summary: z.string().trim().max(4000).optional(),
       expectedUpdatedAt: z.string().datetime({ offset: true }),
+      attestation: z.object({
+        sourceDocumentReviewed: z.literal(true),
+        finalityAcknowledged: z.literal(true),
+      }).strict(),
     }).strict().parse(request.body);
     const row = await db.partnerReport.findFirst({ where: { id: params.id, tenantId: request.auth.tenantId } });
     if (!row) throw request.server.httpErrors.notFound('Partner report not found');
@@ -851,6 +887,9 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
             patientLinked: Boolean(row.patientId),
             providerReferenceRecorded: Boolean(row.providerRef),
             summaryUpdated: body.summary !== undefined,
+            attestationVersion: 'partner-report-review-v1',
+            sourceDocumentReviewed: body.attestation.sourceDocumentReviewed,
+            finalityAcknowledged: body.attestation.finalityAcknowledged,
           },
         },
       });
@@ -862,6 +901,55 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
           reviewedByUser: { select: { displayName: true } },
         },
       });
+    });
+    return updated;
+  });
+
+  app.post('/partner-reports/:id/reconcile-legacy', { preHandler: partnerReportReconcile }, async (request, reply) => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      status: z.literal('ordered'),
+      urgency: z.enum(['routine', 'urgent', 'stat']),
+      evidence: z.object({
+        sourceRecordChecked: z.literal(true),
+        reasonCode: z.enum(['source_record_verified', 'partner_confirmed', 'administrative_correction']),
+      }).strict(),
+    }).strict().parse(request.body);
+    const existing = await db.partnerReport.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+    if (!existing) throw request.server.httpErrors.notFound('Partner report not found');
+    assertBranchAccess(request, existing.branchId);
+    if (existing.status !== 'legacy-quarantined') {
+      return reply.code(409).send({ error: 'report_not_quarantined', message: 'Only a quarantined legacy report can be reconciled.' });
+    }
+    const expectedUpdatedAt = new Date(body.expectedUpdatedAt);
+    const reconciledAt = new Date();
+    const updated = await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT set_config('app.partner_report_reconciliation', 'allowed', true)`;
+      const changed = await tx.partnerReport.updateMany({
+        where: { id, tenantId: request.auth.tenantId, branchId: existing.branchId, status: 'legacy-quarantined', updatedAt: expectedUpdatedAt },
+        data: { status: body.status, urgency: body.urgency },
+      });
+      if (changed.count !== 1) throw request.server.httpErrors.conflict('Partner report changed; reload before reconciling.');
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId,
+        actorUserId: request.auth.userId,
+        action: 'partnerReport.legacyReconciled',
+        resource: 'partnerReport',
+        resourceId: id,
+        requestId: request.id,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+        occurredAt: reconciledAt,
+        metadata: {
+          branchId: existing.branchId,
+          toStatus: body.status,
+          toUrgency: body.urgency,
+          sourceRecordChecked: body.evidence.sourceRecordChecked,
+          reasonCode: body.evidence.reasonCode,
+        },
+      } });
+      return tx.partnerReport.findUniqueOrThrow({ where: { id } });
     });
     return updated;
   });

@@ -37,7 +37,7 @@ export interface Doctor {
   followUpRate: number | null;
   branchName: string;
   metricsAsOf: string;
-  metricsTimezone: string;
+  metricsTimezone: string | null;
 }
 
 export interface Patient {
@@ -170,7 +170,7 @@ export interface LabOrder {
   branchName: string | null;
   testName: string;
   orderedAt: string;
-  status: 'ordered' | 'sample-collected' | 'pending-result' | 'result-received' | 'doctor-reviewed' | 'unknown';
+  status: 'legacy-quarantined' | 'ordered' | 'sample-collected' | 'pending-result' | 'result-received' | 'doctor-reviewed' | 'unknown';
   lab: string;
   urgency: 'routine' | 'urgent' | 'stat' | 'unknown';
   resultSummary?: string;

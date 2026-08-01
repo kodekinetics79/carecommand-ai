@@ -15,6 +15,7 @@ export function useApiResource<TApi, TView extends { id: string }>(
   const [source, setSource] = useState<'live' | 'offline'>('offline');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [metadata, setMetadata] = useState<Record<string, unknown> | null>(null);
   const [reloadIndex, setReloadIndex] = useState(0);
 
   useEffect(() => {
@@ -26,12 +27,16 @@ export function useApiResource<TApi, TView extends { id: string }>(
         // Always show live data once it loads, even when empty — never merge mock in.
         setData(rows.map(mapRow));
         setSource('live');
+        setMetadata(Array.isArray(response)
+          ? null
+          : Object.fromEntries(Object.entries(response as Record<string, unknown>).filter(([key]) => key !== 'data')));
       })
       .catch(() => {
         if (!active) return;
         setData(fallbackRef.current ?? EMPTY_ROWS);
         setSource('offline');
         setError('Unable to load live data');
+        setMetadata(null);
       })
       .finally(() => {
         if (!active) return;
@@ -45,6 +50,7 @@ export function useApiResource<TApi, TView extends { id: string }>(
     source,
     loading,
     error,
+    metadata,
     reload: () => {
       setLoading(true);
       setError(null);

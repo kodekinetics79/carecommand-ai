@@ -29,6 +29,7 @@
     "verify:db-lifecycle": "tsx server/scripts/verifyReleaseDatabaseLifecycle.ts",
     "verify:crm-migration-upgrade": "tsx server/scripts/verifyCrmMigrationUpgrade.ts",
     "verify:insurance-migration-upgrade": "tsx server/scripts/verifyInsuranceNullableBenefitsMigration.ts",
+    "verify:partner-report-migration-upgrade": "tsx server/scripts/verifyPartnerReportLifecycleMigration.ts",
     "verify:intake-migration-upgrade": "tsx server/scripts/verifyIntakeLifecycleMigration.ts",
     "verify:clean-clone": "bash scripts/verify-clean-clone.sh",
     "verify:production-engineering": "vitest run server/test/productionEngineering.test.ts server/test/envSchema.test.ts",

@@ -423,7 +423,7 @@ model Appointment {
   depositRequirements            DepositRequirement[]
   revenueProtectionAlerts        RevenueProtectionAlert[]
   serviceCatalogItem             ServiceCatalogItem?             @relation(fields: [serviceCatalogItemId], references: [id], onDelete: SetNull)
-  providerProfile                ProviderProfile?                @relation(fields: [tenantId, branchId, providerProfileId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_providerProfileId_fkey")
+  providerProfile                ProviderProfile?                @relation(fields: [tenantId, providerProfileId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_providerProfileId_fkey")
   sourceCallLog                  ReceptionistCallLog?             @relation("AppointmentSourceCall", fields: [tenantId, receptionistCallLogId], references: [tenantId, id], onDelete: Restrict)
   appointmentRequests            AppointmentRequest[]             @relation("AppointmentRequestBookedAppointment")
   notificationEvents             NotificationEvent[]
@@ -644,8 +644,9 @@ model PartnerReport {
   tenant           Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch           Branch    @relation(fields: [branchId], references: [id], onDelete: Restrict)
   patient          Patient?  @relation(fields: [patientId], references: [id], onDelete: SetNull)
-  reviewedByUser   User?     @relation("PartnerReportReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  reviewedByUser   User?     @relation("PartnerReportReviewer", fields: [tenantId, reviewedByUserId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
 
+  @@unique([tenantId, id])
   @@index([tenantId, branchId, status])
 }
 
@@ -690,6 +691,7 @@ model ProviderProfile {
   appointments          Appointment[]
 
   @@unique([tenantId, branchId, id])
+  @@unique([tenantId, id])
   @@index([tenantId, branchId, utilization])
   @@index([tenantId, revenueThisMonth])
 }
