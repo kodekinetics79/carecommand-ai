@@ -2,6 +2,8 @@ import type { Prisma } from '../generated/prisma/client';
 
 export const PATIENT_LIFECYCLE_LOCK_PREFIX = 'patient-lifecycle';
 export const PATIENT_LIFECYCLE_LOCK_TIMEOUT_MS = 5_000;
+export const PATIENT_MUTATION_BUSY_CODE = 'patient_mutation_busy';
+export const PATIENT_MUTATION_BUSY_MESSAGE = 'The patient record is busy. Retry after the current patient operation completes.';
 const MAX_PATIENT_LIFECYCLE_LOCK_TIMEOUT_MS = 30_000;
 
 export function patientLifecycleLockKey(tenantId: string, patientId: string): string {
@@ -47,10 +49,37 @@ export async function lockActivePatient(
 }
 
 export function isPatientLifecycleLockTimeout(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const candidate = error as { code?: unknown; meta?: { code?: unknown; message?: unknown }; message?: unknown };
-  return candidate.code === '55P03'
-    || candidate.meta?.code === '55P03'
-    || (typeof candidate.meta?.message === 'string' && candidate.meta.message.includes('lock timeout'))
-    || (typeof candidate.message === 'string' && candidate.message.includes('lock timeout'));
+  return patientMutationPgCode(error) === '55P03'
+    || patientMutationErrorMessage(error).includes('lock timeout');
+}
+
+/** Lock timeout/deadlock errors are safe to expose only as one retry contract. */
+export function isPatientMutationRetryableConflict(error: unknown): boolean {
+  const code = patientMutationPgCode(error);
+  return code === '55P03' || code === '40P01'
+    || patientMutationErrorMessage(error).includes('lock timeout')
+    || patientMutationErrorMessage(error).includes('deadlock detected');
+}
+
+export function patientMutationBusyPayload(error: unknown): { error: string; message: string } | null {
+  return isPatientMutationRetryableConflict(error)
+    ? { error: PATIENT_MUTATION_BUSY_CODE, message: PATIENT_MUTATION_BUSY_MESSAGE }
+    : null;
+}
+
+function patientMutationPgCode(error: unknown): unknown {
+  if (!error || typeof error !== 'object') return null;
+  const candidate = error as { code?: unknown; meta?: { code?: unknown }; cause?: unknown };
+  const code = candidate.meta?.code ?? candidate.code;
+  if (code === '55P03' || code === '40P01') return code;
+  return patientMutationPgCode(candidate.cause) ?? code ?? null;
+}
+
+function patientMutationErrorMessage(error: unknown): string {
+  if (!error || typeof error !== 'object') return '';
+  const candidate = error as { meta?: { message?: unknown }; message?: unknown; cause?: unknown };
+  const message = typeof candidate.meta?.message === 'string'
+    ? candidate.meta.message
+    : typeof candidate.message === 'string' ? candidate.message : '';
+  return `${message} ${patientMutationErrorMessage(candidate.cause)}`.toLowerCase();
 }

@@ -9,7 +9,7 @@ import { Prisma } from '../../generated/prisma/client';
 import { maskedMemberIdentifier, redactMemberEquivalentReference } from '../../lib/insurancePrivacy';
 import { eligibilityDecisionMetadata, isConfirmedActiveCoverage } from '../../lib/insuranceValidation';
 import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
-import { acquirePatientLifecycleLock, isPatientLifecycleLockTimeout } from '../../lib/patientLifecycle';
+import { acquirePatientLifecycleLock, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 
 // Patient mutations now gate on the action permission `patient:write` (default
 // matrix: OWNER/ADMIN/MANAGER/FRONT_DESK — preserving prior role membership)
@@ -279,13 +279,15 @@ export const patientRoutes: FastifyPluginAsync = async app => {
       });
       return reply.code(201).send(patient);
     } catch (error) {
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw identityConflict(app);
       throw error;
     }
   });
 
   // ----- Correct a patient record (name / contact / demographics) -------------
-  app.patch('/:id', { preHandler: canWritePatients }, async request => {
+  app.patch('/:id', { preHandler: canWritePatients }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const { expectedUpdatedAt, ...parsed } = patientUpdateInput.parse(request.body);
     const input = { ...parsed, ...(parsed.phone !== undefined ? { phone: parsed.phone.trim() } : {}) };
@@ -327,13 +329,15 @@ export const patientRoutes: FastifyPluginAsync = async app => {
         return updated;
       });
     } catch (error) {
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw identityConflict(app);
       throw error;
     }
   });
 
   // ----- Soft-delete a patient (deletedAt convention; never hard-delete PHI) --
-  app.delete('/:id', { preHandler: canWritePatients }, async request => {
+  app.delete('/:id', { preHandler: canWritePatients }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     try {
       await runWithTenantContext(request.auth.tenantId, async tx => {
@@ -364,7 +368,8 @@ export const patientRoutes: FastifyPluginAsync = async app => {
         } });
       });
     } catch (error) {
-      if (isPatientLifecycleLockTimeout(error)) throw app.httpErrors.conflict('The patient record is busy. Retry after the current scheduling operation completes.');
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
       throw error;
     }
     return { deleted: true, id };

@@ -9,7 +9,7 @@ import { evaluateDepositForAppointment, getAppointmentPaymentSummaries, handleAp
 import { recordWorkflowEvent } from '../../lib/intelligence';
 import { clinicLocalDateRange, findSlotConflict, formatClinicInstant, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, validateIanaTimezone } from '../../lib/scheduling';
 import { runWithTenantContext } from '../../lib/tenantContext';
-import { lockActivePatient } from '../../lib/patientLifecycle';
+import { lockActivePatient, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 
 const uuid = z.string().uuid();
 
@@ -219,6 +219,8 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
     } catch (error) {
       // Lost the race to a concurrent booking → the exclusion constraint fires.
       if (isDoubleBookConflictError(error)) return reply.code(409).send({ error: 'already_booked', message: 'Provider is already booked for this time' });
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
       throw error;
     }
     if ('invalidPatient' in creation) throw app.httpErrors.badRequest('Patient and branch must belong to this tenant');

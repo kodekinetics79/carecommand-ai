@@ -7,7 +7,7 @@ import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, su
 import { computeProviderSlots, findSlotConflict, formatClinicInstant, getLockedSchedulingPolicy, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
 import { evaluateDepositForAppointment } from '../../lib/deposits';
 import { canonicalDncDestination } from '../../lib/receptionist/dncFence';
-import { lockActivePatient, acquirePatientLifecycleLock } from '../../lib/patientLifecycle';
+import { lockActivePatient, acquirePatientLifecycleLock, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
 
 // Appointment states a patient can still act on from the portal. COMPLETED /
@@ -15,6 +15,35 @@ import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdenti
 const PATIENT_MUTABLE_STATUSES = ['CONFIRMED', 'RISKY', 'WAITLIST'] as const;
 
 const n = (v: unknown): number => typeof v === 'object' && v !== null && 'toString' in v ? Number(v) : Number(v) || 0;
+
+async function reconcilePortalAccountIdentity(
+  tx: Prisma.TransactionClient,
+  input: { tenantId: string; patientId: string; accountId: string; email?: string; phone?: string },
+): Promise<boolean> {
+  const rows = await tx.$queryRaw<Array<{ id: string; email: string | null; phone: string | null }>>`
+    SELECT id, email, phone FROM "PatientPortalAccount"
+    WHERE id = ${input.accountId}::uuid AND "tenantId" = ${input.tenantId}::uuid
+      AND "patientId" = ${input.patientId}::uuid AND status = 'active'
+    FOR UPDATE
+  `;
+  const account = rows[0];
+  if (!account) return false;
+  const contactChanged = (input.email !== undefined && account.email !== input.email)
+    || (input.phone !== undefined && account.phone !== input.phone);
+  const changed = await tx.patientPortalAccount.updateMany({
+    where: { id: input.accountId, tenantId: input.tenantId, patientId: input.patientId, status: 'active' },
+    data: { email: input.email, phone: input.phone },
+  });
+  if (changed.count !== 1) return false;
+  if (contactChanged) {
+    // Previously delivered one-time login links must not remain valid after a
+    // contact/login identity correction. Active portal sessions remain valid.
+    await tx.patientPortalToken.deleteMany({
+      where: { tenantId: input.tenantId, accountId: input.accountId, usedAt: null, type: { in: ['magic_login', 'pending_magic_login'] } },
+    });
+  }
+  return true;
+}
 
 // Patient-safe wording for insurance state (never the internal setup_required).
 function safeInsuranceStatus(policy: { verificationStatus: string; verifiedAt: Date | null } | null): string {
@@ -129,17 +158,24 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.post('/appointment-requests', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
     const body = z.object({ service: z.string().trim().min(2).max(120), requestedDateTime: z.coerce.date().optional(), notes: z.string().trim().max(500).optional() }).parse(request.body);
-    const result = await db.$transaction(async tx => {
-      const active = await lockActivePatient(tx, { tenantId, patientId });
-      if (!active) return { inactive: true } as const;
-      const patient = await tx.patient.findUniqueOrThrow({ where: { id: patientId }, select: { branchId: true, firstName: true, lastName: true, email: true, phone: true } });
-      // Idempotency check runs under the same lifecycle lock as creation.
-      const existing = await tx.appointmentRequest.findFirst({ where: { tenantId, patientId, status: 'PENDING_REVIEW', requestedService: body.service, requestedDateTime: body.requestedDateTime ?? null } });
-      if (existing) return { existing } as const;
-      const created = await tx.appointmentRequest.create({ data: { tenantId, branchId: patient?.branchId ?? null, patientId, requestedService: body.service, requestedDateTime: body.requestedDateTime, collectedName: `${patient?.firstName ?? ''} ${patient?.lastName ?? ''}`.trim(), collectedEmail: patient?.email ?? null, collectedPhone: patient?.phone ?? null, source: 'patient_portal', status: 'PENDING_REVIEW', rawCollectedFields: body.notes ? { notes: body.notes } : undefined } });
-      await portalAudit(tenantId, 'portal.appointmentRequest.created', created.id, request, { service: body.service }, { critical: true, tx });
-      return { created } as const;
-    });
+    let result;
+    try {
+      result = await db.$transaction(async tx => {
+        const active = await lockActivePatient(tx, { tenantId, patientId });
+        if (!active) return { inactive: true } as const;
+        const patient = await tx.patient.findUniqueOrThrow({ where: { id: patientId }, select: { branchId: true, firstName: true, lastName: true, email: true, phone: true } });
+        // Idempotency check runs under the same lifecycle lock as creation.
+        const existing = await tx.appointmentRequest.findFirst({ where: { tenantId, patientId, status: 'PENDING_REVIEW', requestedService: body.service, requestedDateTime: body.requestedDateTime ?? null } });
+        if (existing) return { existing } as const;
+        const created = await tx.appointmentRequest.create({ data: { tenantId, branchId: patient?.branchId ?? null, patientId, requestedService: body.service, requestedDateTime: body.requestedDateTime, collectedName: `${patient?.firstName ?? ''} ${patient?.lastName ?? ''}`.trim(), collectedEmail: patient?.email ?? null, collectedPhone: patient?.phone ?? null, source: 'patient_portal', status: 'PENDING_REVIEW', rawCollectedFields: body.notes ? { notes: body.notes } : undefined } });
+        await portalAudit(tenantId, 'portal.appointmentRequest.created', created.id, request, { service: body.service }, { critical: true, tx });
+        return { created } as const;
+      });
+    } catch (error) {
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
+      throw error;
+    }
     if ('inactive' in result) return reply.code(401).send({ error: 'portal_unauthorized' });
     if ('existing' in result && result.existing) return reply.code(200).send({ id: result.existing.id, status: result.existing.status, deduped: true });
     return reply.code(201).send({ id: result.created.id, status: result.created.status, deduped: false });
@@ -281,6 +317,8 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       });
     } catch (error) {
       if (isDoubleBookConflictError(error)) return reply.code(409).send({ error: 'slot_unavailable', reason: 'already_booked' });
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
       throw error;
     }
     if ('conflict' in result) return reply.code(409).send({ error: 'slot_unavailable', reason: result.conflict });
@@ -621,31 +659,44 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     return { firstName: p?.firstName ?? '', lastName: p?.lastName ?? '', email: p?.email ?? '', phone: p?.phone ?? '', updatedAt: p?.updatedAt.toISOString() ?? null };
   });
   app.patch('/profile', async (request, reply) => {
-    const { tenantId, patientId } = request.portal!;
+    const { tenantId, patientId, accountId } = request.portal!;
     const body = z.object({ email: z.string().email().trim().optional(), phone: z.string().trim().max(40).optional(), expectedUpdatedAt: z.coerce.date() }).refine(value => value.email !== undefined || value.phone !== undefined, { message: 'Provide an email or phone update.' }).parse(request.body);
     const normalized = { email: body.email, phone: body.phone?.trim() };
-    const outcome = await db.$transaction(async tx => {
-      await acquirePatientLifecycleLock(tx, { tenantId, patientId });
-      const rows = await tx.$queryRaw<Array<PatientIdentity & { id: string; updatedAt: Date; deletedAt: Date | null }>>`
-        SELECT id, "externalRef", "firstName", "lastName", "dateOfBirth", email, phone, "updatedAt", "deletedAt"
-        FROM "Patient" WHERE id = ${patientId}::uuid AND "tenantId" = ${tenantId}::uuid FOR UPDATE
-      `;
-      const current = rows[0];
-      if (!current || current.deletedAt) return false;
-      if (current.updatedAt.getTime() !== body.expectedUpdatedAt.getTime()) {
-        const alreadyApplied = (normalized.email === undefined || current.email === normalized.email)
-          && (normalized.phone === undefined || current.phone === normalized.phone);
-        return alreadyApplied;
-      }
-      const identity = { ...current, ...normalized };
-      await lockPatientIdentities(tx, tenantId, [current, identity]);
-      if (await findPatientIdentityCollision(tx, tenantId, identity, patientId)) return false;
-      const changed = await tx.patient.updateMany({ where: { id: patientId, tenantId, deletedAt: null, updatedAt: body.expectedUpdatedAt }, data: normalized });
-      if (changed.count !== 1) return false;
-      await tx.patientPortalAccount.updateMany({ where: { tenantId, patientId }, data: { email: body.email, phone: body.phone } });
-      await portalAudit(tenantId, 'portal.profile.updated', patientId, request, undefined, { critical: true, tx });
-      return true;
-    });
+    let outcome: boolean;
+    try {
+      outcome = await db.$transaction(async tx => {
+        await acquirePatientLifecycleLock(tx, { tenantId, patientId });
+        const rows = await tx.$queryRaw<Array<PatientIdentity & { id: string; updatedAt: Date; deletedAt: Date | null }>>`
+          SELECT id, "externalRef", "firstName", "lastName", "dateOfBirth", email, phone, "updatedAt", "deletedAt"
+          FROM "Patient" WHERE id = ${patientId}::uuid AND "tenantId" = ${tenantId}::uuid FOR UPDATE
+        `;
+        const current = rows[0];
+        if (!current || current.deletedAt) return false;
+        if (current.updatedAt.getTime() !== body.expectedUpdatedAt.getTime()) {
+          const alreadyApplied = (normalized.email === undefined || current.email === normalized.email)
+            && (normalized.phone === undefined || current.phone === normalized.phone);
+          if (!alreadyApplied) return false;
+          const reconciled = await reconcilePortalAccountIdentity(tx, { tenantId, patientId, accountId, ...normalized });
+          if (!reconciled) return false;
+          await portalAudit(tenantId, 'portal.profile.reconciled', patientId, request, { fields: Object.keys(normalized).filter(field => normalized[field as keyof typeof normalized] !== undefined) }, { critical: true, tx });
+          return true;
+        }
+        const identity = { ...current, ...normalized };
+        await lockPatientIdentities(tx, tenantId, [current, identity]);
+        if (await findPatientIdentityCollision(tx, tenantId, identity, patientId)) return false;
+        const changed = await tx.patient.updateMany({ where: { id: patientId, tenantId, deletedAt: null, updatedAt: body.expectedUpdatedAt }, data: normalized });
+        if (changed.count !== 1) return false;
+        if (!await reconcilePortalAccountIdentity(tx, { tenantId, patientId, accountId, ...normalized })) {
+          throw new Error('portal_profile_account_reconciliation_failed');
+        }
+        await portalAudit(tenantId, 'portal.profile.updated', patientId, request, { fields: Object.keys(normalized).filter(field => normalized[field as keyof typeof normalized] !== undefined) }, { critical: true, tx });
+        return true;
+      });
+    } catch (error) {
+      const busy = patientMutationBusyPayload(error);
+      if (busy) return reply.code(409).send(busy);
+      throw error;
+    }
     if (!outcome) return reply.code(409).send({ error: 'profile_conflict', message: 'The profile could not be saved because it conflicts with another record or changed concurrently. Refresh and review before retrying.' });
     return { ok: true };
   });

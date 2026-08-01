@@ -22,6 +22,9 @@ vi.mock('../workers/queues', () => ({
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
+const { issuePortalSession } = await import('../lib/portalAuth');
+const { patientIdentityKeys } = await import('../lib/patientIdentity');
+const { patientLifecycleLockKey } = await import('../lib/patientLifecycle');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
@@ -49,7 +52,7 @@ async function makeTenant() {
   await db.providerAvailability.create({ data: { tenantId: id, branchId: branch.id, providerProfileId: provider.id, dayOfWeek: 1, startMinute: 540, endMinute: 720, slotMinutes: 30 } });
   const patient = await db.patient.create({ data: { tenantId: id, branchId: branch.id, firstName: 'Ada', lastName: 'Lovelace', lifecycleStage: 'ACTIVE' } });
   const admin = await db.user.create({ data: { tenantId: id, role: 'ADMIN', active: true, email: `ad-${id.slice(0, 8)}@ac.test`, displayName: 'Admin' } });
-  return { id, branchId: branch.id, providerId: provider.id, patientId: patient.id, adminId: admin.id };
+  return { id, branchId: branch.id, providerId: provider.id, patientId: patient.id, patient, adminId: admin.id };
 }
 
 type T = Awaited<ReturnType<typeof makeTenant>>;
@@ -90,6 +93,53 @@ describe('appointment correctness — name, double-book, reschedule, DOB', () =>
     const count = await db.appointment.count({ where: { tenantId: t.id, providerProfileId: t.providerId, startsAt: new Date(at('10:00')) } });
     expect(count).toBe(1);
   });
+
+  it('maps patient, portal, appointment, and scheduling lock waits to one rollback-safe retry response', async () => {
+    const t = await makeTenant();
+    const account = await db.patientPortalAccount.create({
+      data: { tenantId: t.id, patientId: t.patientId, email: `portal-${t.id}@test.invalid`, phone: '+15550100010', status: 'active' },
+    });
+    const portalToken = await issuePortalSession(app, account, db);
+    const createIdentity = { firstName: 'Blocked', lastName: 'Identity', email: `blocked-${t.id}@test.invalid` };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let acquired!: () => void;
+    const ready = new Promise<void>(resolve => { acquired = resolve; });
+    const blocker = db.$transaction(async tx => {
+      const lifecycleKey = patientLifecycleLockKey(t.id, t.patientId);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lifecycleKey}::text, 0))`;
+      for (const identityKey of await patientIdentityKeys(tx, t.id, createIdentity)) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${identityKey}::text, 0))`;
+      }
+      acquired();
+      await held;
+    }, { timeout: 15_000 });
+    await ready;
+    const startsAt = new Date(at('09:00'));
+    const responses = await Promise.all([
+      app.inject({ method: 'PATCH', url: `/v1/patients/${t.patientId}`, headers: staff(t), payload: { firstName: 'Should Roll Back', expectedUpdatedAt: t.patient.updatedAt.toISOString() } }),
+      app.inject({ method: 'POST', url: '/v1/patients', headers: staff(t), payload: { branchId: t.branchId, ...createIdentity } }),
+      staffBook(t, t.providerId),
+      app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: staff(t), payload: { patientId: t.patientId, startsAt, durationMin: 30, service: 'Checkup', channel: 'EMAIL' } }),
+      app.inject({ method: 'PATCH', url: '/v1/portal/profile', headers: { authorization: `Bearer ${portalToken}` }, payload: { phone: '+15550100011', expectedUpdatedAt: t.patient.updatedAt.toISOString() } }),
+    ]).finally(release);
+    await blocker;
+    expect(responses).toHaveLength(5);
+    for (const response of responses) {
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({
+        error: 'patient_mutation_busy',
+        message: 'The patient record is busy. Retry after the current patient operation completes.',
+      });
+    }
+    expect(await db.patient.findUniqueOrThrow({ where: { id: t.patientId } })).toMatchObject({ firstName: t.patient.firstName, updatedAt: t.patient.updatedAt });
+    expect(await db.patient.count({ where: { tenantId: t.id, email: createIdentity.email } })).toBe(0);
+    expect(await db.patientPortalAccount.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ phone: account.phone });
+    expect(await db.appointment.count({ where: { tenantId: t.id, patientId: t.patientId } })).toBe(0);
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: { in: ['patient.updated', 'patient.created', 'portal.profile.updated'] } } })).toBe(0);
+    const lockTimeout = await db.$queryRaw<Array<{ value: string }>>`SELECT current_setting('lock_timeout') AS value`;
+    expect(lockTimeout[0]?.value).toBe('0');
+  }, 15_000);
 
   it('sequential same-provider/slot staff book is rejected (409)', async () => {
     const t = await makeTenant();

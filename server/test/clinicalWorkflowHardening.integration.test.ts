@@ -138,6 +138,40 @@ describe('portal identity and insurance truthfulness', () => {
     expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'portal.profile.updated', resourceId: t.patientA.id } })).toBe(1);
   });
 
+  it('atomically reconciles a stale same-value portal correction with its login destination and critical audit', async () => {
+    const t = await fixture();
+    const portalToken = await issuePortalSession(app, t.account, db);
+    const originalUpdatedAt = t.patientA.updatedAt.toISOString();
+    const correctedEmail = `staff-portal-race-${t.tenantId}@test.invalid`;
+    const staffCorrection = await app.inject({
+      method: 'PATCH', url: `/v1/patients/${t.patientA.id}`, headers: staff(t),
+      payload: { email: correctedEmail, expectedUpdatedAt: originalUpdatedAt },
+    });
+    expect(staffCorrection.statusCode).toBe(200);
+
+    const portalCorrection = await app.inject({
+      method: 'PATCH', url: '/v1/portal/profile', headers: { authorization: `Bearer ${portalToken}` },
+      payload: { email: correctedEmail, expectedUpdatedAt: originalUpdatedAt },
+    });
+    expect(portalCorrection.statusCode).toBe(200);
+    expect(await db.patientPortalAccount.findUniqueOrThrow({ where: { id: t.account.id } })).toMatchObject({
+      tenantId: t.tenantId, patientId: t.patientA.id, email: correctedEmail, phone: t.patientA.phone, status: 'active',
+    });
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'patient.updated', resourceId: t.patientA.id } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'portal.profile.reconciled', resourceId: t.patientA.id } })).toBe(1);
+
+    const beforeMagicTokens = await db.patientPortalToken.count({ where: { tenantId: t.tenantId, accountId: t.account.id, type: 'magic_login' } });
+    const requestHeaders = { 'x-forwarded-for': `203.0.113.${Math.floor(Math.random() * 200) + 1}` };
+    const oldDestination = await app.inject({ method: 'POST', url: '/v1/portal/auth/request-link', headers: requestHeaders, payload: { clinicSlug: t.slug, email: t.patientA.email } });
+    expect(oldDestination.statusCode).toBe(200);
+    expect(oldDestination.json()).not.toHaveProperty('devToken');
+    expect(await db.patientPortalToken.count({ where: { tenantId: t.tenantId, accountId: t.account.id, type: 'magic_login' } })).toBe(beforeMagicTokens);
+    const currentDestination = await app.inject({ method: 'POST', url: '/v1/portal/auth/request-link', headers: requestHeaders, payload: { clinicSlug: t.slug, email: correctedEmail } });
+    expect(currentDestination.statusCode).toBe(200);
+    expect(currentDestination.json()).toHaveProperty('devToken');
+    expect(await db.patientPortalToken.count({ where: { tenantId: t.tenantId, accountId: t.account.id, type: 'magic_login' } })).toBe(beforeMagicTokens + 1);
+  });
+
   it('never labels pending, unknown, failed, or expired insurance as complete', () => {
     expect(insuranceCardState('verified_recently')).toBe('completed');
     expect(insuranceCardState('pending_review')).toBe('pending_review');

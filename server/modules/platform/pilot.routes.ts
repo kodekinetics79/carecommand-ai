@@ -18,7 +18,7 @@ import {
   PILOT_ENTITY_SPECS,
 } from '../../lib/pilotImport';
 import { findPatientIdentityCollision, lockPatientIdentities } from '../../lib/patientIdentity';
-import { acquirePatientLifecycleLock, isPatientLifecycleLockTimeout } from '../../lib/patientLifecycle';
+import { acquirePatientLifecycleLock, isPatientMutationRetryableConflict, PATIENT_MUTATION_BUSY_MESSAGE } from '../../lib/patientLifecycle';
 
 const pilotAdmin = requirePlatformAccess('PLATFORM_ADMIN');
 const uuid = z.string().uuid();
@@ -100,13 +100,6 @@ type PilotPatientMutationTestHook = (input: {
 let pilotPatientMutationTestHook: PilotPatientMutationTestHook | null = null;
 export function setPilotPatientMutationTestHookForTests(hook: PilotPatientMutationTestHook | null) {
   pilotPatientMutationTestHook = hook;
-}
-
-function isRetryablePatientMutationConflict(error: unknown): boolean {
-  if (isPatientLifecycleLockTimeout(error)) return true;
-  if (!error || typeof error !== 'object') return false;
-  const candidate = error as { code?: unknown; meta?: { code?: unknown } };
-  return candidate.code === '40P01' || candidate.meta?.code === '40P01';
 }
 
 function pilotOperationIdentity(
@@ -641,8 +634,8 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
     });
     return { results: committed, mapping, preset: presetResponse };
     }).catch(error => {
-      if (isRetryablePatientMutationConflict(error)) {
-        throw new PilotPatientMutationBusy('The patient record is busy. Retry this import after the current patient operation completes.');
+      if (isPatientMutationRetryableConflict(error)) {
+        throw new PilotPatientMutationBusy(PATIENT_MUTATION_BUSY_MESSAGE);
       }
       throw error;
     });
