@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MemoryRouter } from 'react-router';
@@ -46,5 +46,37 @@ describe('ClinicRadar source truth and partial failures', () => {
     }
     expect(source).toContain('source provenance is not verified on this screen');
     expect(source).toContain('does not estimate revenue, confidence, or branch health');
+    const advisory = readFileSync(join(process.cwd(), 'server/modules/advisory/service.ts'), 'utf8');
+    expect(advisory).toContain("rating unavailable (source provenance not recorded)");
+    expect(advisory).not.toContain('Number(topCompetitor.googleRating).toFixed(1)} rating across');
+  });
+
+  it('does not prioritize a missing/default rating and scopes counts, groups, and timeline when a clinic is selected', async () => {
+    apiMock.mockImplementation(async (url: string) => {
+      if (url === '/v1/branches?limit=100') return { data: [
+        { id: 'branch-1', name: 'North Clinic' },
+        { id: 'branch-2', name: 'South Clinic' },
+      ] };
+      if (url.startsWith('/v1/reputation?')) return { summary: { unresolvedCases: 0, avgBadReviewRisk: 0, avgNpsScore: 0, pendingReviewRequests: 0 }, cases: [], reviewRequests: [] };
+      if (url === '/v1/competitors/radar?limit=10') return [
+        { id: 'missing-rating', name: 'Missing Rating', distanceKm: '1.0', googleRating: null, reviewVolume: 0, complaintThemes: [], activeOffers: [], localRankTrend: '', weaknessSummary: '', opportunityAlert: '', marketOpeningRecommendation: 'Verify', branchId: 'branch-1', createdAt: '2026-07-30T12:00:00.000Z', updatedAt: '2026-07-30T12:00:00.000Z', branch: { name: 'North Clinic' }, insights: [] },
+        { id: 'south-high', name: 'South High', distanceKm: '1.0', googleRating: '4.0', reviewVolume: 10, complaintThemes: [], activeOffers: [], localRankTrend: '', weaknessSummary: '', opportunityAlert: '', marketOpeningRecommendation: 'Verify', branchId: 'branch-2', createdAt: '2026-07-30T13:00:00.000Z', updatedAt: '2026-07-30T13:00:00.000Z', branch: { name: 'South Clinic' }, insights: [] },
+      ];
+      if (url === '/v1/competitors/radar?limit=10&branchId=branch-1') return [
+        { id: 'missing-rating', name: 'Missing Rating', distanceKm: '1.0', googleRating: null, reviewVolume: 0, complaintThemes: [], activeOffers: [], localRankTrend: '', weaknessSummary: '', opportunityAlert: '', marketOpeningRecommendation: 'Verify', branchId: 'branch-1', createdAt: '2026-07-30T12:00:00.000Z', updatedAt: '2026-07-30T12:00:00.000Z', branch: { name: 'North Clinic' }, insights: [] },
+      ];
+      throw new Error(`unexpected request ${url}`);
+    });
+
+    render(<MemoryRouter><ClinicRadar /></MemoryRouter>);
+    await screen.findAllByText('Missing Rating near North Clinic');
+    fireEvent.change(screen.getByLabelText('Clinic'), { target: { value: 'branch-1' } });
+
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith('/v1/competitors/radar?limit=10&branchId=branch-1'));
+    await waitFor(() => expect(screen.getByText('High Priority').parentElement?.textContent).toContain('0'));
+    expect(screen.getByText('Visible Records').parentElement?.textContent).toContain('1');
+    expect(screen.queryByText('South High near South Clinic')).toBeNull();
+    expect(screen.queryByText('South Clinic', { selector: 'p' })).toBeNull();
+    expect(screen.getAllByText(/rating unavailable \(rating provenance absent\)/i).length).toBeGreaterThan(0);
   });
 });

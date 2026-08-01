@@ -81,6 +81,23 @@ describe('dashboard clinical metric truth', () => {
     expect(dashboard).not.toMatch(/Display currency|CURRENCIES|setCurrency/);
     const formatter = readFileSync(join(process.cwd(), 'src/utils/recordedAmounts.ts'), 'utf8');
     expect(formatter).toContain('currency unspecified');
+    expect(formatter).toMatch(/formatRecordedAmountCompact[\s\S]*currency unspecified/);
+  });
+
+  it('renders each failed dashboard source as unavailable instead of an empty panel', () => {
+    const dashboard = readFileSync(join(process.cwd(), 'src/pages/Dashboard.tsx'), 'utf8');
+    expect(dashboard).toContain('Branch metrics are unavailable; an empty branch panel is not inferred.');
+    expect(dashboard).toContain('Provider metrics are unavailable; an empty provider panel is not inferred.');
+    expect(dashboard).toContain('Campaign metrics are unavailable; an empty campaign panel is not inferred.');
+    expect(dashboard).toContain('error={snapshotsError}');
+    const chart = readFileSync(join(process.cwd(), 'src/components/charts/RevenueChart.tsx'), 'utf8');
+    expect(chart).toContain('Revenue chart unavailable:');
+  });
+
+  it('requests only active opportunities for dashboard ranking', async () => {
+    apiRequest.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    await dashboardService.getPriorityActions();
+    expect(apiRequest).toHaveBeenNthCalledWith(1, '/v1/opportunities?status=active');
   });
 
 });

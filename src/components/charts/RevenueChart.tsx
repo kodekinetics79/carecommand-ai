@@ -17,6 +17,7 @@ export type RevenueChartRow = {
 interface RevenueChartProps {
   data?: RevenueChartRow[];
   loading?: boolean;
+  error?: string | null;
   /** Fill the parent's height (cockpit panels) instead of the fixed 220px. */
   fitParent?: boolean;
 }
@@ -56,7 +57,7 @@ function RevenueChartView({ data, emptyMessage, fitParent }: { data: RevenueChar
             {/* Solid hairline grid, horizontal only — recessive, never dashed. */}
             <CartesianGrid stroke="#EEF1F6" vertical={false} />
             <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#9CA3AF' }} axisLine={false} tickLine={false} />
-            <YAxis tick={{ fontSize: 11, fill: '#9CA3AF' }} width={52} axisLine={false} tickLine={false} tickFormatter={v => formatRecordedAmountCompact(Number(v))} />
+            <YAxis tick={{ fontSize: 10, fill: '#9CA3AF' }} width={118} axisLine={false} tickLine={false} tickFormatter={v => formatRecordedAmountCompact(Number(v))} />
             <Tooltip
               contentStyle={{ background: '#FFFFFF', border: '1px solid #E5EAF0', borderRadius: '12px', fontSize: 12, color: '#111827', boxShadow: '0 8px 24px rgba(15,23,42,0.1)' }}
               formatter={(value, name) => [formatRecordedAmount(Number(value)), String(name)]}
@@ -74,12 +75,12 @@ function RevenueChartView({ data, emptyMessage, fitParent }: { data: RevenueChar
   );
 }
 
-export default function RevenueChart({ data, loading, fitParent }: RevenueChartProps) {
+export default function RevenueChart({ data, loading, error, fitParent }: RevenueChartProps) {
   if (data) {
     if (loading && data.length === 0) {
       return <Frame fitParent={fitParent}><div className="w-full h-full skeleton-line rounded-xl" /></Frame>;
     }
-    return <RevenueChartView data={data} emptyMessage="No revenue data available." fitParent={fitParent} />;
+    return <RevenueChartView data={data} emptyMessage={error ? `Revenue chart unavailable: ${error}` : 'No revenue snapshots returned for the current scope.'} fitParent={fitParent} />;
   }
   return <LiveRevenueChart fitParent={fitParent} />;
 }

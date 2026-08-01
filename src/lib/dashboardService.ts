@@ -12,8 +12,8 @@ export interface DashboardSummary {
   networkRevenue: number | null; revenueRecovered: number | null;
   activeCustomers: number; todaysAppointments: number;
   riskOrNoShowAppointments: number; aiHandledCallRecords: number; unreadCallRecords: number;
-  recordedOpportunityEstimate: number; pendingApprovals: number | null;
-  capabilities: { revenueVisible: boolean; opportunityEstimateVisible: true; tenantWidePendingApprovals: boolean };
+  recordedOpportunityEstimate: number | null; openOpportunityApprovalFlags: number | null;
+  capabilities: { revenueVisible: boolean; opportunityEstimateVisible: boolean; opportunityApprovalFlagsVisible: boolean };
   // Optional real period-over-period deltas; the UI hides absent values.
   networkRevenueTrend?: number; revenueRecoveredTrend?: number; recordedOpportunityEstimateTrend?: number;
 }
@@ -150,7 +150,7 @@ export const dashboardService = {
   // [LIVE] derived from /v1/opportunities + /v1/revenue-leaks into a unified rail.
   async getPriorityActions(): Promise<PriorityActionLoad> {
     const [opportunityResult, leakResult] = await Promise.allSettled([
-      apiRequest<Array<Record<string, unknown>>>('/v1/opportunities'),
+      apiRequest<Array<Record<string, unknown>>>('/v1/opportunities?status=active'),
       apiRequest<Array<Record<string, unknown>>>('/v1/revenue-leaks'),
     ]);
     const opps = opportunityResult.status === 'fulfilled' ? opportunityResult.value : [];

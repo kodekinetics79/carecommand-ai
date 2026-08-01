@@ -477,7 +477,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return db.competitor.findMany({
       where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) },
       take: query.limit,
-      orderBy: [{ googleRating: 'asc' }, { reviewVolume: 'desc' }],
+      orderBy: [{ googleRating: { sort: 'asc', nulls: 'last' } }, { reviewVolume: 'desc' }],
       include: { branch: { select: { name: true } }, insights: { orderBy: { complaintCount: 'desc' } } },
     });
   });
@@ -545,9 +545,19 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   });
 
   app.get('/opportunities', { preHandler: revenueRead }, async request => {
-    const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
+    const query = listLimit.extend({
+      branchId: uuid.optional(),
+      status: z.enum(['active', 'deferred', 'dismissed', 'all']).default('active'),
+    }).parse(request.query);
+    const disposition = query.status === 'active'
+      ? { notIn: ['dismissed', 'deferred', 'snoozed', 'completed', 'closed', 'converted', 'executed'] }
+      : query.status === 'deferred'
+        ? { in: ['deferred', 'snoozed'] }
+        : query.status === 'dismissed'
+          ? { equals: 'dismissed' }
+          : undefined;
     return db.opportunity.findMany({
-      where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) },
+      where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId), status: disposition },
       take: query.limit,
       orderBy: { createdAt: 'desc' },
       include: { branch: { select: { name: true } }, ownerUser: { select: { displayName: true } }, patient: { select: { firstName: true, lastName: true } } },
@@ -556,7 +566,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   app.patch('/opportunities/:id', { preHandler: revenueWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({
-      status: z.enum(['dismissed', 'snoozed']),
+      status: z.enum(['dismissed', 'deferred']),
       expectedUpdatedAt: z.string().datetime({ offset: true }),
       reason: z.string().trim().min(3).max(500),
     }).strict().parse(request.body);
@@ -564,6 +574,9 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       const existing = await tx.opportunity.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Opportunity not found');
       assertBranchAccess(request, existing.branchId);
+      if (['dismissed', 'deferred', 'snoozed', 'completed', 'closed', 'converted', 'executed'].includes(existing.status)) {
+        throw app.httpErrors.conflict('Opportunity is no longer active and cannot be dispositioned again.');
+      }
       const changed = await tx.opportunity.updateMany({
         where: { id, tenantId: request.auth.tenantId, updatedAt: new Date(input.expectedUpdatedAt) },
         data: { status: input.status },

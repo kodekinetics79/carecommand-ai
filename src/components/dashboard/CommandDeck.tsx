@@ -39,8 +39,8 @@ export default function CommandDeck({
 
   const chips: Array<{ label: string; value: string; dot: string; route: string }> = [
     { label: 'Recorded recovered · currency not stored', value: summary.revenueRecovered === null ? 'Unavailable' : formatRecordedAmount(summary.revenueRecovered), dot: 'bg-[var(--emerald)]', route: '/revenue-protection' },
-    { label: 'Recorded opportunity estimate · currency not stored', value: formatRecordedAmount(summary.recordedOpportunityEstimate), dot: 'bg-[var(--violet)]', route: '/opportunities' },
-    { label: 'Awaiting approval', value: summary.pendingApprovals === null ? 'Unavailable' : String(summary.pendingApprovals), dot: 'bg-[var(--blue)]', route: '/autopilot' },
+    { label: 'Recorded opportunity estimate · currency not stored', value: summary.recordedOpportunityEstimate === null ? 'Restricted' : formatRecordedAmount(summary.recordedOpportunityEstimate), dot: 'bg-[var(--violet)]', route: '/opportunities' },
+    { label: 'Open opportunity records with approval flag', value: summary.openOpportunityApprovalFlags === null ? 'Restricted' : String(summary.openOpportunityApprovalFlags), dot: 'bg-[var(--blue)]', route: '/opportunities' },
   ];
 
   return (
@@ -58,7 +58,7 @@ export default function CommandDeck({
             </span>
           </div>
           <h2 className="text-[16.5px] font-bold text-t1 leading-snug tracking-tight">
-            {summary.revenueRecovered === null ? 'Recovered value is unavailable' : `${formatRecordedAmount(summary.revenueRecovered)} recorded as recovered this month`} — {formatRecordedAmount(summary.recordedOpportunityEstimate)} is recorded across opportunity estimates in this scope.
+            {summary.revenueRecovered === null ? 'Recovered value is unavailable or restricted' : `${formatRecordedAmount(summary.revenueRecovered)} recorded as recovered this month`} — {summary.recordedOpportunityEstimate === null ? 'opportunity estimates are restricted' : `${formatRecordedAmount(summary.recordedOpportunityEstimate)} is recorded across active opportunity estimates in this scope`}.
           </h2>
           <div className="flex flex-wrap items-center gap-2.5 mt-3">
             <button type="button" onClick={() => onNavigate('/advisory')}

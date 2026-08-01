@@ -387,11 +387,11 @@ describe('cross-module endpoint authorization', () => {
       todayDefinition: 'clinic_local_by_active_branch',
       networkRevenue: 1,
       recordedOpportunityEstimate: 0,
-      pendingApprovals: null,
+      openOpportunityApprovalFlags: 0,
       capabilities: {
         revenueVisible: true,
         opportunityEstimateVisible: true,
-        tenantWidePendingApprovals: false,
+        opportunityApprovalFlagsVisible: true,
       },
     });
 
@@ -467,10 +467,22 @@ describe('cross-module endpoint authorization', () => {
 
     const updated = await app.inject({
       method: 'PATCH', url: `/v1/opportunities/${opportunity.id}`, headers: headers(tenant, 'OWNER'),
-      payload: { status: 'snoozed', expectedUpdatedAt: opportunity.updatedAt.toISOString(), reason: 'Review again after schedule closes' },
+      payload: { status: 'deferred', expectedUpdatedAt: opportunity.updatedAt.toISOString(), reason: 'Remove from active review until manually restored' },
     });
     expect(updated.statusCode).toBe(200);
-    expect(updated.json()).toMatchObject({ id: opportunity.id, status: 'snoozed' });
+    expect(updated.json()).toMatchObject({ id: opportunity.id, status: 'deferred' });
+
+    const activeQueue = await app.inject({
+      method: 'GET', url: '/v1/opportunities?status=active', headers: headers(tenant, 'OWNER'),
+    });
+    expect(activeQueue.statusCode).toBe(200);
+    expect(activeQueue.json().map((row: { id: string }) => row.id)).not.toContain(opportunity.id);
+
+    const deferredQueue = await app.inject({
+      method: 'GET', url: '/v1/opportunities?status=deferred', headers: headers(tenant, 'OWNER'),
+    });
+    expect(deferredQueue.statusCode).toBe(200);
+    expect(deferredQueue.json().map((row: { id: string }) => row.id)).toContain(opportunity.id);
 
     const stale = await app.inject({
       method: 'PATCH', url: `/v1/opportunities/${opportunity.id}`, headers: headers(tenant, 'OWNER'),
@@ -478,11 +490,17 @@ describe('cross-module endpoint authorization', () => {
     });
     expect(stale.statusCode).toBe(409);
 
+    const terminalReversal = await app.inject({
+      method: 'PATCH', url: `/v1/opportunities/${opportunity.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'dismissed', expectedUpdatedAt: updated.json().updatedAt, reason: 'Terminal state must not reverse' },
+    });
+    expect(terminalReversal.statusCode).toBe(409);
+
     const events = await db.auditEvent.findMany({
       where: { tenantId: tenant.id, resource: 'opportunity', resourceId: opportunity.id, action: 'opportunity.dispositionUpdated' },
     });
     expect(events).toHaveLength(1);
-    expect(events[0]?.metadata).toMatchObject({ status: 'snoozed', reason: 'Review again after schedule closes' });
+    expect(events[0]?.metadata).toMatchObject({ status: 'deferred', reason: 'Remove from active review until manually restored' });
   });
 
   it('keeps signal and recommendation triage reasoned, stale-safe, terminal, audited, and non-executing', async () => {
@@ -606,12 +624,40 @@ describe('cross-module endpoint authorization', () => {
     await db.revenueSnapshot.create({ data: {
       tenantId: tenant.id, branchId: null, period: new Date('2026-07-01T00:00:00Z'), revenue: 999, recovered: 111,
     } });
+    await db.opportunity.create({ data: {
+      tenantId: tenant.id, branchId: tenant.branchA, title: 'Restricted financial estimate', source: 'synthetic', category: 'revenue',
+      trigger: 'synthetic', automationSteps: {}, expectedRevenue: 4321, confidence: 50, effortLevel: 'medium', urgency: 'medium',
+      status: 'open', ownerApprovalRequired: true, recommendedAction: 'Review',
+    } });
 
     const response = await app.inject({ method: 'GET', url: '/v1/dashboard/summary', headers: headers(tenant, 'ANALYST') });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
-      scope: 'tenant', networkRevenue: null, revenueRecovered: null,
-      capabilities: { revenueVisible: false },
+      scope: 'tenant', networkRevenue: null, revenueRecovered: null, recordedOpportunityEstimate: null,
+      openOpportunityApprovalFlags: null,
+      capabilities: { revenueVisible: false, opportunityEstimateVisible: false, opportunityApprovalFlagsVisible: false },
+    });
+  });
+
+  it('counts only active opportunity records carrying the stored approval flag', async () => {
+    const tenant = await makeTenant();
+    const base = {
+      tenantId: tenant.id, branchId: tenant.branchA, source: 'synthetic', category: 'revenue', trigger: 'synthetic',
+      automationSteps: {}, confidence: 50, effortLevel: 'medium', urgency: 'medium', recommendedAction: 'Review',
+    };
+    await Promise.all([
+      db.opportunity.create({ data: { ...base, title: 'Open flagged', status: 'open', ownerApprovalRequired: true, expectedRevenue: 100 } }),
+      db.opportunity.create({ data: { ...base, title: 'Open unflagged', status: 'open', ownerApprovalRequired: false, expectedRevenue: 200 } }),
+      db.opportunity.create({ data: { ...base, title: 'Dismissed flagged', status: 'dismissed', ownerApprovalRequired: true, expectedRevenue: 300 } }),
+      db.opportunity.create({ data: { ...base, title: 'Deferred flagged', status: 'deferred', ownerApprovalRequired: true, expectedRevenue: 400 } }),
+    ]);
+
+    const response = await app.inject({ method: 'GET', url: '/v1/dashboard/summary', headers: headers(tenant, 'OWNER') });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      recordedOpportunityEstimate: 300,
+      openOpportunityApprovalFlags: 1,
+      capabilities: { opportunityApprovalFlagsVisible: true },
     });
   });
 });

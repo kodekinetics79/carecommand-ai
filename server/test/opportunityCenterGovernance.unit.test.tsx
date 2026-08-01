@@ -48,6 +48,9 @@ describe('opportunity center governance and partial source truth', () => {
     expect(drawer).not.toMatch(/Approve Campaign|Assign Callback Queue|Send to Front Desk/);
     expect(detail).not.toMatch(/Compliance risk|Patient impact|Cost to execute|Automation.*Eligible/);
     expect(drawer).toContain('does not create, approve, or send outreach');
+    expect(drawer).toContain('This removes the opportunity from the active queue without promising an automatic return.');
+    expect(drawer).not.toMatch(/Snooze opportunity|hides the opportunity temporarily/);
     expect(service).toContain('expectedUpdatedAt');
+    expect(service).toContain('status=active');
   });
 });

@@ -355,7 +355,9 @@ function buildCompetitorAdvisor(context: Awaited<ReturnType<typeof loadContext>>
     expectedImpact,
     confidence: clampConfidence(83),
     evidence: [
-      topCompetitor ? `${topCompetitor.name}: ${Number(topCompetitor.googleRating).toFixed(1)} rating across ${topCompetitor.reviewVolume} reviews.` : 'No competitor data available for the selected clinic.',
+      topCompetitor
+        ? `${topCompetitor.name}: ${topCompetitor.googleRating === null ? 'rating unavailable (source provenance not recorded)' : `${Number(topCompetitor.googleRating).toFixed(1)} stored rating (source provenance not recorded)`} across ${topCompetitor.reviewVolume} stored reviews.`
+        : 'No competitor data available for the selected clinic.',
       topInsight ? `Top complaint theme: ${topInsight.theme} (${topInsight.complaintCount} mentions).` : 'No competitor complaint insight available.',
       `High-risk reputation cases: ${reputationCases}.`,
       `Recent low-rated reviews: ${reviews}.`,

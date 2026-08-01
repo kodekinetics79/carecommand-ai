@@ -66,12 +66,12 @@ export const opportunityService = {
   },
   // [LIVE]
   async listOpportunities(): Promise<Opportunity[]> {
-    const rows = await apiRequest<Array<Record<string, unknown>>>('/v1/opportunities?limit=30');
+    const rows = await apiRequest<Array<Record<string, unknown>>>('/v1/opportunities?limit=30&status=active');
     return rows.map(mapOpportunity).sort((a, b) => b.expectedRevenue - a.expectedRevenue);
   },
   // [LIVE] Queue-only disposition. This does not execute outreach, approve a
   // campaign, assign a callback, or recognize revenue.
-  async setStatus(id: string, status: 'dismissed' | 'snoozed', expectedUpdatedAt: string, reason: string): Promise<Opportunity> {
+  async setStatus(id: string, status: 'dismissed' | 'deferred', expectedUpdatedAt: string, reason: string): Promise<Opportunity> {
     const row = await apiRequest<Record<string, unknown>>(`/v1/opportunities/${id}`, {
       method: 'PATCH', body: JSON.stringify({ status, expectedUpdatedAt, reason }),
     });

@@ -16,7 +16,7 @@ interface ApiCompetitorRadar {
   id: string;
   name: string;
   distanceKm: string;
-  googleRating: string;
+  googleRating: string | null;
   reviewVolume: number;
   complaintThemes: string[];
   activeOffers: string[];
@@ -101,6 +101,12 @@ function severityFromRisk(value: number): AlertSeverity {
   return 'low';
 }
 
+function storedRating(value: string | null): number | null {
+  if (value === null || value.trim() === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 1 && parsed <= 5 ? parsed : null;
+}
+
 export default function ClinicRadar() {
   const navigate = useNavigate();
   const { data: branchOptions, loading: branchLoading, error: branchError } = useApiResource<ApiBranchOption, ApiBranchOption>('/v1/branches?limit=100', [], identityBranch);
@@ -117,9 +123,10 @@ export default function ClinicRadar() {
 
   useEffect(() => {
     let active = true;
+    const branchQuery = selectedBranchId === 'all' ? '' : `&branchId=${encodeURIComponent(selectedBranchId)}`;
     void Promise.allSettled([
-      apiRequest<ReputationResponse>('/v1/reputation?limit=10'),
-      apiRequest<ApiCompetitorRadar[]>('/v1/competitors/radar?limit=10'),
+      apiRequest<ReputationResponse>(`/v1/reputation?limit=10${branchQuery}`),
+      apiRequest<ApiCompetitorRadar[]>(`/v1/competitors/radar?limit=10${branchQuery}`),
     ]).then(([reputationResult, competitorResult]) => {
       if (!active) return;
       if (reputationResult.status === 'fulfilled') setReputation(reputationResult.value);
@@ -132,7 +139,7 @@ export default function ClinicRadar() {
     return () => {
       active = false;
     };
-  }, [reloadIndex]);
+  }, [reloadIndex, selectedBranchId]);
 
   const signals = useMemo<SignalRow[]>(() => {
     const reputationSignals = (reputation?.cases ?? []).map(caseRow => ({
@@ -149,14 +156,18 @@ export default function ClinicRadar() {
     }));
 
     const competitorSignals = competitors.map(competitor => {
-      const score = competitor.googleRating ? Number(competitor.googleRating) : 0;
-      const severity: AlertSeverity = score <= 4.2 || competitor.reviewVolume > 350 ? 'high' : score <= 4.5 ? 'medium' : 'low';
+      const rating = storedRating(competitor.googleRating);
+      const severity: AlertSeverity = competitor.reviewVolume > 350 || (rating !== null && rating <= 4.2)
+        ? 'high'
+        : rating !== null && rating <= 4.5
+          ? 'medium'
+          : 'low';
       return {
         id: competitor.id,
         category: 'operations' as const,
         severity,
         title: `${competitor.name} near ${competitor.branch.name}`,
-        description: `${competitor.reviewVolume} stored reviews, ${competitor.googleRating} stored rating${competitor.complaintThemes.length ? `, themes: ${competitor.complaintThemes.join(' · ')}` : ''}.`,
+        description: `${competitor.reviewVolume} stored reviews, ${rating === null ? 'rating unavailable (rating provenance absent)' : `${rating.toFixed(1)} stored rating (source provenance not recorded)`}${competitor.complaintThemes.length ? `, themes: ${competitor.complaintThemes.join(' · ')}` : ''}.`,
         action: competitor.marketOpeningRecommendation,
         branchId: competitor.branchId,
         branchName: competitor.branch.name,
@@ -168,37 +179,38 @@ export default function ClinicRadar() {
     return [...reputationSignals, ...competitorSignals];
   }, [competitors, reputation]);
 
+  const visibleSignals = useMemo(() => selectedBranchId === 'all'
+    ? signals
+    : signals.filter(signal => signal.branchId === selectedBranchId), [selectedBranchId, signals]);
+
   const filtered = useMemo(() => {
-    let list = activeCategory === 'all' ? signals : signals.filter(a => a.category === activeCategory);
+    let list = activeCategory === 'all' ? visibleSignals : visibleSignals.filter(a => a.category === activeCategory);
     if (activeTab === 'risk') list = list.filter(a => a.severity === 'high' || a.severity === 'medium');
-    if (selectedBranchId !== 'all') {
-      const selectedBranchName = branchOptions.find(branch => branch.id === selectedBranchId)?.name;
-      list = list.filter(a => a.branchId === selectedBranchId || (selectedBranchName && a.branchName === selectedBranchName));
-    }
     return [...list].sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]);
-  }, [activeCategory, activeTab, selectedBranchId, branchOptions, signals]);
+  }, [activeCategory, activeTab, visibleSignals]);
 
   const selectedBranchName = selectedBranchId === 'all' ? 'All clinics' : branchOptions.find(branch => branch.id === selectedBranchId)?.name ?? 'All clinics';
   const visibleCompetitors = selectedBranchId === 'all'
     ? competitors
     : competitors.filter(competitor => competitor.branchId === selectedBranchId);
-  const highCount = signals.filter(signal => signal.severity === 'high').length;
-  const medCount = signals.filter(signal => signal.severity === 'medium').length;
+  const highCount = visibleSignals.filter(signal => signal.severity === 'high').length;
+  const medCount = visibleSignals.filter(signal => signal.severity === 'medium').length;
   const sourceErrors = [
     reputationError ? `Reputation records: ${reputationError}` : null,
     competitorError ? `Competitor records: ${competitorError}` : null,
     branchError ? `Clinic list: ${branchError}` : null,
   ].filter((value): value is string => value !== null);
   const loading = reputationLoading || competitorLoading || branchLoading;
-  const hasStoredData = reputation !== null || competitors.length > 0 || branchOptions.length > 0;
-  const timeline = [...signals].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const hasStoredData = reputation !== null || competitors.length > 0;
+  const timeline = [...visibleSignals].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const visibleBranchOptions = selectedBranchId === 'all' ? branchOptions : branchOptions.filter(branch => branch.id === selectedBranchId);
 
   return (
     <div className="space-y-6 pb-8">
       <PageHeader
         title="ClinicRadar"
         subtitle="Stored reputation and competitor records with transparent rule-based prioritization. This page does not estimate revenue, confidence, or branch health."
-        badge={sourceErrors.length ? 'Partial / Data Error' : loading ? 'Loading stored records' : `${signals.length} Derived Records`}
+        badge={sourceErrors.length ? 'Partial / Data Error' : loading ? 'Loading stored records' : `${visibleSignals.length} Derived Records`}
         badgeColor={sourceErrors.length ? 'red' : 'blue'}
         actions={
           <button
@@ -234,7 +246,7 @@ export default function ClinicRadar() {
       {hasStoredData && <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <div className="bg-[var(--s2)] rounded-2xl border border-[var(--b1)] p-4">
           <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-2">Visible Records</p>
-          <p className="text-2xl font-bold text-t1 tabular-nums">{signals.length}</p>
+          <p className="text-2xl font-bold text-t1 tabular-nums">{visibleSignals.length}</p>
           <p className="text-xs text-t3 mt-0.5">Derived from loaded sources</p>
         </div>
         <div className="bg-[var(--red-soft)] rounded-2xl border border-[var(--b1)] p-4">
@@ -259,7 +271,15 @@ export default function ClinicRadar() {
         <select
           aria-label="Clinic"
           value={selectedBranchId}
-          onChange={e => setSelectedBranchId(e.target.value)}
+          onChange={e => {
+            setReputation(null);
+            setCompetitors([]);
+            setReputationLoading(true);
+            setCompetitorLoading(true);
+            setReputationError(null);
+            setCompetitorError(null);
+            setSelectedBranchId(e.target.value);
+          }}
           className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t1 outline-none"
         >
           <option value="all">All clinics</option>
@@ -393,8 +413,8 @@ export default function ClinicRadar() {
                       <p className="text-[10px] text-t3 mt-0.5">{competitor.branch.name} · {competitor.distanceKm} km away</p>
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-sm font-bold text-t1">{Number(competitor.googleRating).toFixed(1)}</p>
-                      <p className="text-[10px] text-t3">{competitor.reviewVolume} reviews</p>
+                      <p className="text-sm font-bold text-t1">{storedRating(competitor.googleRating)?.toFixed(1) ?? 'Unavailable'}</p>
+                      <p className="text-[10px] text-t3">{competitor.reviewVolume} reviews · rating source not recorded</p>
                     </div>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-1.5">
@@ -414,7 +434,7 @@ export default function ClinicRadar() {
 
           <BentoCard title="Records by Clinic" subtitle="Counts only; not a health or performance score" headerRight={<BarChart3 className="w-4 h-4 text-t3" />}>
             <div className="space-y-3">
-              {branchOptions.map((branch) => {
+              {visibleBranchOptions.map((branch) => {
                 const signalCount = signals.filter(signal => signal.branchId === branch.id || signal.branchName === branch.name).length;
                 return (
                 <div key={branch.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">

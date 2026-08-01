@@ -1382,7 +1382,7 @@ model Competitor {
   branchId                    String                    @db.Uuid
   name                        String
   distanceKm                  Decimal                   @default(0) @db.Decimal(6, 2)
-  googleRating                Decimal                   @default(0) @db.Decimal(3, 2)
+  googleRating                Decimal?                  @db.Decimal(3, 2)
   reviewVolume                Int                       @default(0)
   complaintThemes             String[]
   activeOffers                String[]

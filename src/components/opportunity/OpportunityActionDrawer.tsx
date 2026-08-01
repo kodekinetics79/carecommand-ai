@@ -19,7 +19,7 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
   opportunity: Opportunity; onClose: () => void; onChanged: (o: Opportunity) => void; onNavigate: (route: string) => void;
 }) {
   const [confirm, setConfirm] = useState<Cta | null>(null);
-  const [reasonAction, setReasonAction] = useState<{ kind: 'dismiss' | 'snooze' } | null>(null);
+  const [reasonAction, setReasonAction] = useState<{ kind: 'dismiss' | 'defer' } | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !confirm && !reasonAction) onClose(); };
@@ -59,7 +59,7 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
             <Users className="w-4 h-4" /> Open Patient List
           </button>
           <div className="grid grid-cols-2 gap-2 pt-1">
-            <SmallBtn icon={Clock3} label="Snooze" onClick={() => setReasonAction({ kind: 'snooze' })} />
+            <SmallBtn icon={Clock3} label="Defer" onClick={() => setReasonAction({ kind: 'defer' })} />
             <SmallBtn icon={Ban} label="Dismiss" onClick={() => setReasonAction({ kind: 'dismiss' })} />
           </div>
         </footer>
@@ -76,14 +76,14 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
       )}
       {reasonAction && (
         <ConfirmationModal
-          title={reasonAction.kind === 'dismiss' ? 'Dismiss opportunity?' : 'Snooze opportunity?'}
-          message={reasonAction.kind === 'dismiss' ? 'This removes the opportunity from the active queue. A reason is recorded in the audit trail.' : 'This hides the opportunity temporarily. A reason is recorded in the audit trail.'}
-          confirmLabel={reasonAction.kind === 'dismiss' ? 'Dismiss' : 'Snooze'} tone={reasonAction.kind === 'dismiss' ? 'red' : 'amber'} requireReason
+          title={reasonAction.kind === 'dismiss' ? 'Dismiss opportunity?' : 'Defer opportunity?'}
+          message={reasonAction.kind === 'dismiss' ? 'This removes the opportunity from the active queue. A reason is recorded in the audit trail.' : 'This removes the opportunity from the active queue without promising an automatic return. A reason is recorded in the audit trail.'}
+          confirmLabel={reasonAction.kind === 'dismiss' ? 'Dismiss' : 'Defer'} tone={reasonAction.kind === 'dismiss' ? 'red' : 'amber'} requireReason
           onClose={() => setReasonAction(null)}
           onConfirm={async reason => {
             const updated = await opportunityService.setStatus(
               opportunity.id,
-              reasonAction.kind === 'dismiss' ? 'dismissed' : 'snoozed',
+              reasonAction.kind === 'dismiss' ? 'dismissed' : 'deferred',
               opportunity.updatedAt,
               reason,
             );

@@ -87,6 +87,9 @@ export default function Dashboard() {
   const avgHealth = measuredHealth.length ? Math.round(measuredHealth.reduce((sum, value) => sum + value, 0) / measuredHealth.length) : null;
   const openCta = (a: PriorityAction) => navigate(a.cta.route);
   const allErrors = [...sourceErrors, ...actionSourceErrors, ...(snapshotsError ? ['Revenue trend unavailable'] : [])];
+  const branchSourceUnavailable = sourceErrors.includes('Branch metrics unavailable');
+  const providerSourceUnavailable = sourceErrors.includes('Provider metrics unavailable');
+  const campaignSourceUnavailable = sourceErrors.includes('Campaign metrics unavailable');
 
   return (
     <div className="dash-cockpit animate-fade-up">
@@ -128,11 +131,13 @@ export default function Dashboard() {
       <div className="dash-viz">
         <BentoCard className="cockpit-card" title="Revenue Performance" subtitle="Recovery & growth trend"
           headerRight={<LineChart className="w-4 h-4 text-violet-v" aria-hidden="true" />}>
-          <RevenueChart data={snapshots} loading={snapshotsLoading} fitParent />
+          <RevenueChart data={snapshots} loading={snapshotsLoading} error={snapshotsError} fitParent />
         </BentoCard>
         <BentoCard className="cockpit-card" title="Provider Appointment Metrics" subtitle="Unavailable capacity fields are not inferred"
           headerRight={<Gauge className="w-4 h-4 text-indigo" aria-hidden="true" />}>
-          {loading ? <div className="skeleton-line h-full min-h-[140px] rounded-xl" /> : (
+          {loading ? <div className="skeleton-line h-full min-h-[140px] rounded-xl" /> : providerSourceUnavailable ? (
+            <p className="rounded-xl border border-dashed border-[var(--b1)] p-4 text-center text-xs text-t3">Provider metrics are unavailable; an empty provider panel is not inferred.</p>
+          ) : (
             <Suspense fallback={<div className="skeleton-line h-full min-h-[140px] rounded-xl" />}>
               <ProviderUtilizationPanel providers={providers} />
             </Suspense>
@@ -146,8 +151,10 @@ export default function Dashboard() {
           headerRight={branches.length > 0 ? <span className="text-xs font-semibold text-t3 bg-[var(--s3)] px-2.5 py-1 rounded-full">{avgHealth === null ? 'Health unavailable' : `Avg ${avgHealth}/100`}</span> : undefined}>
           {loading ? (
             <div className="space-y-2.5"><div className="skeleton-line h-20 rounded-xl" /><div className="skeleton-line h-20 rounded-xl" /></div>
+          ) : branchSourceUnavailable ? (
+            <p className="rounded-xl border border-dashed border-[var(--b1)] p-4 text-center text-xs text-t3">Branch metrics are unavailable; an empty branch panel is not inferred.</p>
           ) : branches.length === 0 ? (
-            <p className="text-xs text-t3 py-4 text-center">No branch data available.</p>
+            <p className="text-xs text-t3 py-4 text-center">The branch source returned no records for the current scope.</p>
           ) : (
             <div className="space-y-2.5">
               {branches.map(b => <BranchHealthCard key={b.id} branch={b} onOpen={() => navigate('/scheduling')} />)}
@@ -157,7 +164,9 @@ export default function Dashboard() {
         <BentoCard className="cockpit-card" title="Campaign Activity" subtitle="Stored audience, booking, and amount fields; no ROI is inferred"
           headerRight={<button type="button" onClick={() => navigate('/campaigner')} className="text-xs font-semibold text-indigo hover:opacity-75 inline-flex items-center gap-1"><BarChart3 className="w-3.5 h-3.5" aria-hidden="true" /> All campaigns</button>}>
           {loading ? <SkeletonPanel rows={3} className="!border-0 !shadow-none !p-0" />
-            : <CampaignROIPanel campaigns={campaigns} onViewAll={() => navigate('/campaigner')} onCreate={() => navigate('/campaigner')} />}
+            : campaignSourceUnavailable
+              ? <p className="rounded-xl border border-dashed border-[var(--b1)] p-4 text-center text-xs text-t3">Campaign metrics are unavailable; an empty campaign panel is not inferred.</p>
+              : <CampaignROIPanel campaigns={campaigns} onViewAll={() => navigate('/campaigner')} onCreate={() => navigate('/campaigner')} />}
         </BentoCard>
       </div>
 

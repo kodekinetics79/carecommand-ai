@@ -53,8 +53,8 @@ export default function OpportunityCenter() {
   const opportunitySourceAvailable = !sourceErrors.includes('Opportunity source unavailable');
 
   const onChanged = (updated: Opportunity) => {
-    setOpportunities(prev => prev.map(o => o.id === updated.id ? updated : o));
-    setDrawer(updated);
+    setOpportunities(prev => prev.filter(o => o.id !== updated.id));
+    setDrawer(null);
   };
 
   return (

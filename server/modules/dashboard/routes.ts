@@ -32,7 +32,7 @@ export const dashboardRoutes: FastifyPluginAsync = async app => {
       aiHandledCallRecords,
       unreadCallRecords,
       opportunityEstimate,
-      pendingApprovals,
+      openOpportunityApprovalFlags,
     ] = await Promise.all([
       canReadRevenue ? db.revenueSnapshot.findFirst({
         where: { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? null },
@@ -53,13 +53,22 @@ export const dashboardRoutes: FastifyPluginAsync = async app => {
       db.conversation.count({
         where: { tenantId: request.auth.tenantId, ...scope, channel: 'CALL', status: 'unread' },
       }),
-      db.opportunity.aggregate({
-        where: { tenantId: request.auth.tenantId, ...scope },
+      canReadRevenue ? db.opportunity.aggregate({
+        where: {
+          tenantId: request.auth.tenantId,
+          ...scope,
+          status: { notIn: ['dismissed', 'deferred', 'snoozed', 'completed', 'closed', 'converted', 'executed'] },
+        },
         _sum: { expectedRevenue: true },
-      }),
-      branchBound ? Promise.resolve(null) : db.autopilotApproval.count({
-        where: { tenantId: request.auth.tenantId, status: 'PENDING' },
-      }),
+      }) : Promise.resolve(null),
+      canReadRevenue ? db.opportunity.count({
+        where: {
+          tenantId: request.auth.tenantId,
+          ...scope,
+          ownerApprovalRequired: true,
+          status: { notIn: ['dismissed', 'deferred', 'snoozed', 'completed', 'closed', 'converted', 'executed'] },
+        },
+      }) : Promise.resolve(null),
     ]);
 
     return {
@@ -73,12 +82,12 @@ export const dashboardRoutes: FastifyPluginAsync = async app => {
       riskOrNoShowAppointments,
       aiHandledCallRecords,
       unreadCallRecords,
-      recordedOpportunityEstimate: Number(opportunityEstimate._sum.expectedRevenue ?? 0),
-      pendingApprovals,
+      recordedOpportunityEstimate: opportunityEstimate === null ? null : Number(opportunityEstimate._sum.expectedRevenue ?? 0),
+      openOpportunityApprovalFlags,
       capabilities: {
         revenueVisible: canReadRevenue,
-        opportunityEstimateVisible: true,
-        tenantWidePendingApprovals: !branchBound,
+        opportunityEstimateVisible: canReadRevenue,
+        opportunityApprovalFlagsVisible: canReadRevenue,
       },
     };
   });
