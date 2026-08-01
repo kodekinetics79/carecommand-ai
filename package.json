@@ -20,6 +20,7 @@
     "synthetic:docs": "tsx server/scripts/writeSyntheticCatalog.ts",
     "simulate": "vitest run server/test/e2e.simulation.test.ts",
     "pilot:simulate": "tsx server/scripts/pilotSimulation.ts",
+    "pilot:receptionist:simulate": "tsx server/scripts/runReceptionistSyntheticPilot.ts",
     "rls:verify": "tsx server/scripts/verifyRlsCatalog.ts",
     "rls:verify:role": "tsx server/scripts/verifyRlsStatus.ts",
     "rls:docs": "tsx server/scripts/verifyRlsCatalog.ts --write-docs",

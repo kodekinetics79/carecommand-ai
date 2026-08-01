@@ -694,6 +694,15 @@ export async function recordDoNotCall(ctx: ToolContext, args: Record<string, unk
     await lockDncDestinationFence(tx, ctx.tenantId, [phone]);
     const prior = await tx.idempotencyKey.findUnique({ where: { scope_key: { scope: 'receptionist.voice-optout', key } }, select: { resultId: true } });
     if (prior?.resultId) return { id: prior.resultId, duplicate: true };
+    const active = await tx.receptionistOptOut.findFirst({
+      where: { tenantId: ctx.tenantId, contactPhone: phone, channel: { in: ['ALL', 'VOICE'] }, revokedAt: null },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    if (active) {
+      await tx.idempotencyKey.create({ data: { tenantId: ctx.tenantId, scope: 'receptionist.voice-optout', key, resultId: active.id } });
+      return { id: active.id, duplicate: true };
+    }
     const row = await tx.receptionistOptOut.create({
       data: { tenantId: ctx.tenantId, contactPhone: phone, channel: 'ALL', reason: 'Requested during AI call' },
       select: { id: true },
