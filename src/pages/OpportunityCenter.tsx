@@ -8,7 +8,7 @@ import RevenueLeakCard from '../components/opportunity/RevenueLeakCard';
 import OpportunityRankingPanel from '../components/opportunity/OpportunityRankingPanel';
 import OpportunityActionDrawer from '../components/opportunity/OpportunityActionDrawer';
 import EmptyStatePremium from '../components/ui/EmptyStatePremium';
-import { formatCurrency } from '../utils/formatters';
+import { formatRecordedAmount } from '../utils/recordedAmounts';
 import { opportunityService, type RevenueLeak, type Opportunity } from '../lib/opportunityService';
 
 export default function OpportunityCenter() {
@@ -77,7 +77,7 @@ export default function OpportunityCenter() {
 
       {/* Command metrics */}
       {loadedSources === 2 && <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
-        <OpportunityMetricCard primary label="Leak estimate sum" value={metrics.leakEstimate} format={formatCurrency} subtitle="Sum of loaded revenue-leak estimates only" icon={<CircleDollarSign className="w-4 h-4" />} accent="emerald" />
+        <OpportunityMetricCard primary label="Leak estimate sum" value={metrics.leakEstimate} format={formatRecordedAmount} subtitle="Loaded leak estimates; source currency is not stored" icon={<CircleDollarSign className="w-4 h-4" />} accent="emerald" />
         <OpportunityMetricCard label="Detected leaks" value={metrics.openLeaks} subtitle="Open problems" icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
         <OpportunityMetricCard label="Ranked opportunities" value={metrics.ranked} subtitle={`${metrics.pendingApproval} need approval`} icon={<Target className="w-4 h-4" />} accent="violet" />
         <OpportunityMetricCard label="Confidence records" value={metrics.confidenceRecords} subtitle="Opportunities with a recorded value" icon={<Gauge className="w-4 h-4" />} accent="cyan" />

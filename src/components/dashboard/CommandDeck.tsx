@@ -1,6 +1,6 @@
 import { Sparkles, ArrowUpRight, Megaphone, Shield, ShieldAlert, ShieldCheck, TrendingDown, TrendingUp } from 'lucide-react';
 import { useCountUp } from '../../hooks/useCountUp';
-import { formatCurrency } from '../../utils/formatters';
+import { formatRecordedAmount } from '../../utils/recordedAmounts';
 import type { DashboardSummary } from '../../lib/dashboardService';
 
 export interface SparkPoint { label: string; value: number }
@@ -38,8 +38,8 @@ export default function CommandDeck({
   const TrendIcon = trend != null && trend < 0 ? TrendingDown : TrendingUp;
 
   const chips: Array<{ label: string; value: string; dot: string; route: string }> = [
-    { label: 'Recorded recovered', value: summary.revenueRecovered === null ? 'Unavailable' : formatCurrency(summary.revenueRecovered), dot: 'bg-[var(--emerald)]', route: '/revenue-protection' },
-    { label: 'Recorded opportunity estimate', value: formatCurrency(summary.recordedOpportunityEstimate), dot: 'bg-[var(--violet)]', route: '/opportunities' },
+    { label: 'Recorded recovered · currency not stored', value: summary.revenueRecovered === null ? 'Unavailable' : formatRecordedAmount(summary.revenueRecovered), dot: 'bg-[var(--emerald)]', route: '/revenue-protection' },
+    { label: 'Recorded opportunity estimate · currency not stored', value: formatRecordedAmount(summary.recordedOpportunityEstimate), dot: 'bg-[var(--violet)]', route: '/opportunities' },
     { label: 'Awaiting approval', value: summary.pendingApprovals === null ? 'Unavailable' : String(summary.pendingApprovals), dot: 'bg-[var(--blue)]', route: '/autopilot' },
   ];
 
@@ -58,7 +58,7 @@ export default function CommandDeck({
             </span>
           </div>
           <h2 className="text-[16.5px] font-bold text-t1 leading-snug tracking-tight">
-            {summary.revenueRecovered === null ? 'Recovered value is unavailable' : `${formatCurrency(summary.revenueRecovered)} recorded as recovered this month`} — {formatCurrency(summary.recordedOpportunityEstimate)} is recorded across opportunity estimates in this scope.
+            {summary.revenueRecovered === null ? 'Recovered value is unavailable' : `${formatRecordedAmount(summary.revenueRecovered)} recorded as recovered this month`} — {formatRecordedAmount(summary.recordedOpportunityEstimate)} is recorded across opportunity estimates in this scope.
           </h2>
           <div className="flex flex-wrap items-center gap-2.5 mt-3">
             <button type="button" onClick={() => onNavigate('/advisory')}
@@ -75,12 +75,12 @@ export default function CommandDeck({
         {/* Hero figure + sparkline — the whole block opens the full report */}
         <button type="button" onClick={() => onNavigate('/revenue')}
           className="text-left xl:text-right xl:border-l xl:border-[var(--b1)] xl:pl-6 group cursor-pointer"
-          aria-label={`${summary.scope === 'tenant' ? 'Tenant' : 'Branch'} revenue this month ${summary.networkRevenue === null ? 'unavailable' : formatCurrency(summary.networkRevenue)} — open full report`}>
+          aria-label={`${summary.scope === 'tenant' ? 'Tenant' : 'Branch'} recorded revenue amount this month ${summary.networkRevenue === null ? 'unavailable' : formatRecordedAmount(summary.networkRevenue)} — open full report`}>
           <p className="text-[10.5px] font-semibold uppercase tracking-wider text-t3 group-hover:text-t2 transition">
             {summary.scope === 'tenant' ? 'Tenant' : 'Branch'} revenue · this month <ArrowUpRight className="w-3 h-3 inline-block opacity-0 group-hover:opacity-100 transition" aria-hidden="true" />
           </p>
           <div className="flex items-baseline gap-2 xl:justify-end mt-1">
-            <p className="hero-figure">{summary.networkRevenue === null ? 'Unavailable' : formatCurrency(hero)}</p>
+            <p className="hero-figure">{summary.networkRevenue === null ? 'Unavailable' : formatRecordedAmount(hero)}</p>
             {trend != null && (
               <span className={`inline-flex items-center gap-0.5 text-[12px] font-bold ${trend >= 0 ? 'text-emerald-v' : 'text-red-v'}`}>
                 <TrendIcon className="w-3.5 h-3.5" aria-hidden="true" />
@@ -130,7 +130,7 @@ function Sparkline({ points }: { points: SparkPoint[] }) {
 
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-10" role="img"
-      aria-label={`Monthly revenue trend from ${points[0].label} to ${last.label}, latest ${formatCurrency(last.value)}`}>
+      aria-label={`Monthly recorded revenue amount trend from ${points[0].label} to ${last.label}, latest ${formatRecordedAmount(last.value)}`}>
       <path d={`${line} L${x(points.length - 1).toFixed(1)},${h - pad} L${x(0).toFixed(1)},${h - pad} Z`} fill="var(--indigo)" opacity={0.08} />
       <path d={line} fill="none" stroke="var(--indigo)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
       <circle cx={x(points.length - 1)} cy={y(last.value)} r={4} fill="var(--indigo)" stroke="#FFFFFF" strokeWidth={2} />

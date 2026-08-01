@@ -1,7 +1,7 @@
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { useApiResource } from '../../hooks/useApiResource';
 import { mapRevenueSnapshot, type ApiRevenueSnapshot } from '../../lib/apiAdapters';
-import { formatCurrency, formatCurrencyCompact } from '../../utils/formatters';
+import { formatRecordedAmount, formatRecordedAmountCompact } from '../../utils/recordedAmounts';
 
 export type RevenueChartRow = {
   id: string;
@@ -46,7 +46,7 @@ function RevenueChartView({ data, emptyMessage, fitParent }: { data: RevenueChar
         {SERIES.map(s => (
           <span key={s.key} className="inline-flex items-center gap-1.5 text-[11px] text-t2">
             <span className={`w-2.5 h-2.5 rounded-[3px] ${s.swatch}`} aria-hidden="true" />
-            {s.label} <strong className="font-bold text-t1">{formatCurrency(last[s.key])}</strong>
+            {s.label} <strong className="font-bold text-t1">{formatRecordedAmount(last[s.key])}</strong>
           </span>
         ))}
       </div>
@@ -56,10 +56,10 @@ function RevenueChartView({ data, emptyMessage, fitParent }: { data: RevenueChar
             {/* Solid hairline grid, horizontal only — recessive, never dashed. */}
             <CartesianGrid stroke="#EEF1F6" vertical={false} />
             <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#9CA3AF' }} axisLine={false} tickLine={false} />
-            <YAxis tick={{ fontSize: 11, fill: '#9CA3AF' }} width={52} axisLine={false} tickLine={false} tickFormatter={v => formatCurrencyCompact(Number(v))} />
+            <YAxis tick={{ fontSize: 11, fill: '#9CA3AF' }} width={52} axisLine={false} tickLine={false} tickFormatter={v => formatRecordedAmountCompact(Number(v))} />
             <Tooltip
               contentStyle={{ background: '#FFFFFF', border: '1px solid #E5EAF0', borderRadius: '12px', fontSize: 12, color: '#111827', boxShadow: '0 8px 24px rgba(15,23,42,0.1)' }}
-              formatter={(value, name) => [formatCurrency(Number(value)), String(name)]}
+              formatter={(value, name) => [formatRecordedAmount(Number(value)), String(name)]}
             />
             {SERIES.map(s => (
               <Area key={s.key} type="monotone" dataKey={s.key} name={s.label}

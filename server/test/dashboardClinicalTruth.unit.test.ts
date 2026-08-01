@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const apiRequest = vi.fn();
 vi.mock('../../src/lib/api', () => ({ apiRequest }));
@@ -58,6 +60,27 @@ describe('dashboard clinical metric truth', () => {
 
     expect(result.actions).toEqual([expect.objectContaining({ id: 'leak-leak-1', title: 'insurance' })]);
     expect(result.sourceErrors).toEqual(['Opportunity source unavailable']);
+  });
+
+  it('does not relabel currency-less analytics values with a display currency', () => {
+    const paths = [
+      'src/components/charts/RevenueChart.tsx',
+      'src/components/dashboard/CommandDeck.tsx',
+      'src/components/dashboard/PriorityActionRail.tsx',
+      'src/components/opportunity/OpportunityDetailPanel.tsx',
+      'src/components/opportunity/OpportunityRankingPanel.tsx',
+      'src/components/opportunity/RevenueLeakCard.tsx',
+      'src/pages/OpportunityCenter.tsx',
+    ];
+    for (const path of paths) {
+      const source = readFileSync(join(process.cwd(), path), 'utf8');
+      expect(source, path).not.toContain('formatCurrency(');
+      expect(source, path).toContain('formatRecordedAmount');
+    }
+    const dashboard = readFileSync(join(process.cwd(), 'src/pages/Dashboard.tsx'), 'utf8');
+    expect(dashboard).not.toMatch(/Display currency|CURRENCIES|setCurrency/);
+    const formatter = readFileSync(join(process.cwd(), 'src/utils/recordedAmounts.ts'), 'utf8');
+    expect(formatter).toContain('currency unspecified');
   });
 
 });

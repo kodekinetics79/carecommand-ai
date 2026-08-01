@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { X, Megaphone, ArrowRight } from 'lucide-react';
-import { formatCurrency } from '../../utils/formatters';
+import { formatRecordedAmount } from '../../utils/recordedAmounts';
 import { type PriorityAction, type Severity } from '../../lib/dashboardService';
 
 const SEV_BADGE: Record<Severity, string> = { critical: 'badge-red', high: 'badge-amber', medium: 'badge-blue', low: 'badge-emerald' };
@@ -36,7 +36,7 @@ export default function ActionDrawer({ action, onClose, onNavigate }: { action: 
           {action.description && <p className="text-[13px] text-t2 leading-relaxed">{action.description}</p>}
 
           <div className="grid grid-cols-2 gap-3">
-            <Detail label="Revenue impact" value={action.revenueImpact != null ? formatCurrency(action.revenueImpact) : '—'} />
+            <Detail label="Recorded estimate (currency not stored)" value={action.revenueImpact != null ? formatRecordedAmount(action.revenueImpact) : '—'} />
             <Detail label="Recorded confidence" value={action.confidence === null ? 'Unavailable' : `${action.confidence}%`} />
             <Detail label="Owner" value={action.owner} />
             <Detail label="Due" value={action.dueDate ? new Date(action.dueDate).toLocaleDateString() : 'No due date'} />

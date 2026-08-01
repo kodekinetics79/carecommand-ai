@@ -1,4 +1,4 @@
-import { formatCurrency } from '../../utils/formatters';
+import { formatRecordedAmount } from '../../utils/recordedAmounts';
 import ConfidenceBadge from '../workflow/ConfidenceBadge';
 import ApprovalStatusBadge from '../workflow/ApprovalStatusBadge';
 import type { Opportunity } from '../../lib/opportunityService';
@@ -10,7 +10,7 @@ export default function OpportunityDetailPanel({ opportunity }: { opportunity: O
       <p className="text-[13px] text-t2 leading-relaxed">{o.recommendedAction || o.trigger}</p>
 
       <div className="grid grid-cols-2 gap-2.5">
-        <Field label="Expected revenue" value={formatCurrency(o.expectedRevenue)} strong />
+        <Field label="Expected amount (currency not stored)" value={formatRecordedAmount(o.expectedRevenue)} strong />
         <Field label="ROI" value={`${o.roi}×`} />
         <FieldNode label="Confidence"><ConfidenceBadge value={o.confidence} size="xs" /></FieldNode>
         <FieldNode label="Approval"><ApprovalStatusBadge state={o.approval} /></FieldNode>

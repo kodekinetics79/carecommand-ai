@@ -485,6 +485,115 @@ describe('cross-module endpoint authorization', () => {
     expect(events[0]?.metadata).toMatchObject({ status: 'snoozed', reason: 'Review again after schedule closes' });
   });
 
+  it('keeps signal and recommendation triage reasoned, stale-safe, terminal, audited, and non-executing', async () => {
+    const tenant = await makeTenant();
+    const signal = await db.operationalSignal.create({ data: {
+      tenantId: tenant.id,
+      signalType: 'synthetic_capacity_review',
+      entityType: 'branch',
+      entityId: tenant.branchA,
+      severity: 'medium',
+      score: 41,
+      reason: 'Synthetic review-only signal',
+    } });
+    const recommendation = await db.aIRecommendation.create({ data: {
+      tenantId: tenant.id,
+      signalId: signal.id,
+      title: 'Review synthetic capacity signal',
+      recommendationType: 'review_capacity',
+      reason: 'Synthetic recommendation must remain non-executing',
+      confidence: 64,
+      requiresHumanReview: true,
+      allowedActionType: 'review',
+      createdBy: 'rule',
+    } });
+
+    const accepted = await app.inject({
+      method: 'PATCH', url: `/v1/recommendations/${recommendation.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'accepted', expectedUpdatedAt: recommendation.updatedAt.toISOString(), reason: 'Reviewed as a queue item only' },
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json()).toMatchObject({ id: recommendation.id, status: 'accepted', executionPerformed: false });
+
+    const terminalRetry = await app.inject({
+      method: 'PATCH', url: `/v1/recommendations/${recommendation.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'dismissed', expectedUpdatedAt: accepted.json().updatedAt, reason: 'Terminal retry must fail' },
+    });
+    expect(terminalRetry.statusCode).toBe(409);
+
+    const executionClaim = await app.inject({
+      method: 'PATCH', url: `/v1/recommendations/${randomUUID()}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'executed', expectedUpdatedAt: new Date().toISOString(), reason: 'Execution is unsupported' },
+    });
+    expect(executionClaim.statusCode).toBe(400);
+
+    const acknowledged = await app.inject({
+      method: 'PATCH', url: `/v1/signals/${signal.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'acknowledged', expectedUpdatedAt: signal.updatedAt.toISOString(), reason: 'Operations owner reviewed the signal' },
+    });
+    expect(acknowledged.statusCode).toBe(200);
+    expect(acknowledged.json()).toMatchObject({ id: signal.id, status: 'acknowledged' });
+
+    const staleSignal = await app.inject({
+      method: 'PATCH', url: `/v1/signals/${signal.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'resolved', expectedUpdatedAt: signal.updatedAt.toISOString(), reason: 'Stale resolution must fail' },
+    });
+    expect(staleSignal.statusCode).toBe(409);
+
+    const refreshedSignal = await db.operationalSignal.findUniqueOrThrow({ where: { id: signal.id } });
+    const resolved = await app.inject({
+      method: 'PATCH', url: `/v1/signals/${signal.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'resolved', expectedUpdatedAt: refreshedSignal.updatedAt.toISOString(), reason: 'Resolution evidence reviewed by operations' },
+    });
+    expect(resolved.statusCode).toBe(200);
+    expect(resolved.json()).toMatchObject({ id: signal.id, status: 'resolved' });
+
+    const terminalSignalRetry = await app.inject({
+      method: 'PATCH', url: `/v1/signals/${signal.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'dismissed', expectedUpdatedAt: resolved.json().updatedAt, reason: 'Terminal retry must fail' },
+    });
+    expect(terminalSignalRetry.statusCode).toBe(409);
+
+    const briefing = await app.inject({ method: 'GET', url: '/v1/briefing', headers: headers(tenant, 'OWNER') });
+    expect(briefing.statusCode).toBe(200);
+    expect(briefing.json()).toMatchObject({
+      label: 'Rule-based morning briefing',
+      generation: { method: 'deterministic_rules', aiExecutionPerformed: false },
+      summary: {
+        patientsWithoutRecentVisit: expect.any(Number),
+        noShowAppointments: expect.any(Number),
+        completedAppointments: expect.any(Number),
+        appointments24To48HoursMissingIntake: expect.any(Number),
+      },
+      reports360Hooks: { appointments24To48HoursMissingIntake: expect.any(Number) },
+    });
+    expect(briefing.json()).not.toHaveProperty('aiProviderConfigured');
+    expect(briefing.json().summary).not.toHaveProperty('reviewRequestOpportunities');
+    expect(briefing.json().summary).not.toHaveProperty('unpaidDepositFollowupCandidates');
+    expect(briefing.json().summary).not.toHaveProperty('appointmentRequestFollowupCandidates');
+    expect(briefing.json().summary).not.toHaveProperty('appointmentsTomorrowMissingIntake');
+
+    const events = await db.auditEvent.findMany({
+      where: { tenantId: tenant.id, resourceId: { in: [signal.id, recommendation.id] } },
+      orderBy: { occurredAt: 'asc' },
+    });
+    expect(events).toHaveLength(3);
+    expect(events.map(event => event.action)).toEqual([
+      'aiRecommendation.triaged',
+      'operationalSignal.triaged',
+      'operationalSignal.triaged',
+    ]);
+    expect(events[0]?.metadata).toMatchObject({
+      status: 'accepted', reason: 'Reviewed as a queue item only', executionPerformed: false,
+    });
+    expect(events[1]?.metadata).toMatchObject({
+      previousStatus: 'open', status: 'acknowledged', reason: 'Operations owner reviewed the signal',
+    });
+    expect(events[2]?.metadata).toMatchObject({
+      previousStatus: 'acknowledged', status: 'resolved', reason: 'Resolution evidence reviewed by operations',
+    });
+  });
+
   it('redacts dashboard revenue when a custom operations-only role lacks financial grants', async () => {
     const tenant = await makeTenant();
     await db.roleDefinition.create({ data: {

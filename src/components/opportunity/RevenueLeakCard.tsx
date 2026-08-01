@@ -1,5 +1,5 @@
 import { AlertTriangle } from 'lucide-react';
-import { formatCurrency } from '../../utils/formatters';
+import { formatRecordedAmount } from '../../utils/recordedAmounts';
 import ConfidenceBadge from '../workflow/ConfidenceBadge';
 import type { RevenueLeak } from '../../lib/opportunityService';
 
@@ -23,7 +23,7 @@ export default function RevenueLeakCard({ leak, selected, onSelect }: { leak: Re
           <AlertTriangle className="w-3.5 h-3.5 text-amber-v shrink-0" aria-hidden="true" />
           <span className="text-[10px] font-bold uppercase tracking-wide text-t3 truncate">{CAT_LABEL[leak.category] ?? leak.category}</span>
         </div>
-        <span className="text-sm font-bold text-t1 shrink-0 tabular-nums">{formatCurrency(leak.estimatedValue)}</span>
+        <span className="text-sm font-bold text-t1 shrink-0 tabular-nums">{formatRecordedAmount(leak.estimatedValue)}</span>
       </div>
       <p className="text-[13px] font-semibold text-t1 mt-1 leading-tight">{leak.source}</p>
       <p className="text-[11px] text-t2 mt-0.5 leading-relaxed line-clamp-2">{leak.evidence}</p>

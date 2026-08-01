@@ -1,9 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
-  CalendarDays, Users, AlertCircle, Phone, Coins, Globe, Gauge, LineChart, BarChart3,
+  CalendarDays, Users, AlertCircle, Phone, Gauge, LineChart, BarChart3,
 } from 'lucide-react';
-import { usePreferences, CURRENCIES, LANGUAGES } from '../lib/preferences';
 import BentoCard from '../components/ui/BentoCard';
 import SkeletonPanel from '../components/ui/SkeletonPanel';
 import CommandDeck from '../components/dashboard/CommandDeck';
@@ -94,7 +93,6 @@ export default function Dashboard() {
       {/* Context bar — date + display preferences. Actions live in the deck. */}
       <div className="dash-bar flex flex-wrap items-center justify-between gap-2">
         <p className="text-[12.5px] text-t3">{summary ? `${summary.scope === 'tenant' ? 'Tenant' : 'Branch'} overview${reportDate ? ` · updated ${reportDate}` : ''}` : 'Operational overview'}</p>
-        <CurrencyLanguagePicker />
         {allErrors.length > 0 && (
           <div role="alert" className="basis-full rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700">
             Dashboard loaded partially: {allErrors.join(' · ')}
@@ -156,7 +154,7 @@ export default function Dashboard() {
             </div>
           )}
         </BentoCard>
-        <BentoCard className="cockpit-card" title="Campaign ROI" subtitle="Reactivation & recall performance"
+        <BentoCard className="cockpit-card" title="Campaign Activity" subtitle="Stored audience, booking, and amount fields; no ROI is inferred"
           headerRight={<button type="button" onClick={() => navigate('/campaigner')} className="text-xs font-semibold text-indigo hover:opacity-75 inline-flex items-center gap-1"><BarChart3 className="w-3.5 h-3.5" aria-hidden="true" /> All campaigns</button>}>
           {loading ? <SkeletonPanel rows={3} className="!border-0 !shadow-none !p-0" />
             : <CampaignROIPanel campaigns={campaigns} onViewAll={() => navigate('/campaigner')} onCreate={() => navigate('/campaigner')} />}
@@ -175,27 +173,6 @@ export default function Dashboard() {
       </div>
 
       {drawerAction && <ActionDrawer action={drawerAction} onClose={() => setDrawerAction(null)} onNavigate={(r) => { setDrawerAction(null); navigate(r); }} />}
-    </div>
-  );
-}
-
-function CurrencyLanguagePicker() {
-  const { currency, language, setCurrency, setLanguage } = usePreferences();
-  const selectCls = 'appearance-none rounded-lg border border-[var(--b1)] bg-white pl-7 pr-6 py-1.5 text-[12px] font-semibold text-t1 hover:bg-[var(--s2)] cursor-pointer outline-none';
-  return (
-    <div className="flex items-center gap-2">
-      <div className="relative">
-        <Coins className="w-3.5 h-3.5 text-t3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-        <select aria-label="Display currency" value={currency} onChange={e => setCurrency(e.target.value)} className={selectCls}>
-          {CURRENCIES.map(c => <option key={c.code} value={c.code}>{c.label}</option>)}
-        </select>
-      </div>
-      <div className="relative">
-        <Globe className="w-3.5 h-3.5 text-t3 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-        <select aria-label="Language" value={language} onChange={e => setLanguage(e.target.value)} className={selectCls}>
-          {LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
-        </select>
-      </div>
     </div>
   );
 }

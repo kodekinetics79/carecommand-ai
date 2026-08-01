@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ChevronRight, Zap, ShieldAlert, Flame, CircleDot } from 'lucide-react';
-import { formatCurrency } from '../../utils/formatters';
+import { formatRecordedAmount } from '../../utils/recordedAmounts';
 import type { PriorityAction, ActionCategory, Severity } from '../../lib/dashboardService';
 import EmptyStatePremium from '../ui/EmptyStatePremium';
 
@@ -46,8 +46,8 @@ export default function PriorityActionRail({
         </div>
         {atStake > 0 && (
           <div className="text-right shrink-0">
-            <p className="text-[15px] font-bold text-t1 leading-none">{formatCurrency(atStake)}</p>
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-t3 mt-0.5">at stake</p>
+            <p className="text-[15px] font-bold text-t1 leading-none">{formatRecordedAmount(atStake)}</p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-t3 mt-0.5">recorded estimate sum</p>
           </div>
         )}
       </div>
@@ -95,8 +95,8 @@ export function PriorityActionCard({ action, onOpen, onCta }: { action: Priority
         </button>
         {action.revenueImpact != null && (
           <div className="text-right shrink-0">
-            <p className="text-[13px] font-bold text-t1 leading-none">{formatCurrency(action.revenueImpact)}</p>
-            <p className="text-[9.5px] font-semibold uppercase tracking-wide text-t3 mt-0.5">impact</p>
+            <p className="text-[13px] font-bold text-t1 leading-none">{formatRecordedAmount(action.revenueImpact)}</p>
+            <p className="text-[9.5px] font-semibold uppercase tracking-wide text-t3 mt-0.5">recorded estimate</p>
           </div>
         )}
       </div>

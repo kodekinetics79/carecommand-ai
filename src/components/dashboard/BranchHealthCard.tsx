@@ -1,6 +1,6 @@
 import { ArrowUpRight, CircleCheck, CircleAlert, TriangleAlert } from 'lucide-react';
 import HealthRing, { type RingTone } from './HealthRing';
-import { formatCurrency } from '../../utils/formatters';
+import { formatRecordedAmount } from '../../utils/recordedAmounts';
 import type { BranchHealth } from '../../lib/dashboardService';
 
 function tier(score: number): { tone: RingTone; label: string; chip: string; icon: typeof CircleCheck } {
@@ -32,7 +32,7 @@ export default function BranchHealthCard({ branch, onOpen }: { branch: BranchHea
             <span><strong className="text-t1 font-bold">{branch.utilization === null ? 'Unavailable' : `${branch.utilization}%`}</strong> utilisation</span>
             <span><strong className="text-t1 font-bold">{branch.appointmentsToday}</strong> today</span>
             <span><strong className="text-t1 font-bold">{branch.providers}</strong> providers</span>
-            {branch.scheduledValueThisMonth !== null && <span><strong className="text-t1 font-bold">{formatCurrency(branch.scheduledValueThisMonth)}</strong> scheduled value</span>}
+            {branch.scheduledValueThisMonth !== null && <span><strong className="text-t1 font-bold">{formatRecordedAmount(branch.scheduledValueThisMonth)}</strong> scheduled value</span>}
           </div>
         </div>
         <ArrowUpRight className="w-4 h-4 text-t3 opacity-0 group-hover:opacity-100 transition shrink-0" aria-hidden="true" />

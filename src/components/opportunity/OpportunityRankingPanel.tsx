@@ -1,5 +1,5 @@
 import { ChevronRight, Building2, User } from 'lucide-react';
-import { formatCurrency } from '../../utils/formatters';
+import { formatRecordedAmount } from '../../utils/recordedAmounts';
 import ConfidenceBadge from '../workflow/ConfidenceBadge';
 import ApprovalStatusBadge from '../workflow/ApprovalStatusBadge';
 import EmptyStatePremium from '../ui/EmptyStatePremium';
@@ -22,7 +22,7 @@ export function OpportunityRankingCard({ opportunity, rank, selected, onOpen }: 
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
             <p className="text-[13px] font-bold text-t1 leading-tight">{o.title}</p>
-            <span className="text-sm font-bold text-emerald-v shrink-0 tabular-nums">{formatCurrency(o.expectedRevenue)}</span>
+            <span className="text-sm font-bold text-emerald-v shrink-0 tabular-nums">{formatRecordedAmount(o.expectedRevenue)}</span>
           </div>
           <div className="flex items-center gap-x-3 gap-y-1 flex-wrap mt-1.5 text-[10px] text-t3">
             <span className="inline-flex items-center gap-1"><Building2 className="w-3 h-3" aria-hidden="true" />{o.branch || '—'}</span>

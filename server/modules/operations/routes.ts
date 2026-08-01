@@ -1187,7 +1187,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       appointmentRequestsPending, receptionistHandoffPending, unpaidDeposits,
       failedPayments, expiredPayments, revenueAlertsOpen, openTasks, recommendations, openSignals,
       insuranceGaps, priorAuthAttention, highResponsibilityEstimates, ineligibleVerifications,
-      inactivePatients, noShowRecoveryCandidates, reviewRequestOpportunities, campaignDeliveryFailures, pendingCampaignApprovals,
+      patientsWithoutRecentVisit, noShowAppointments, completedAppointments, campaignDeliveryFailures, pendingCampaignApprovals,
       intakePacketsPending, intakePacketsNeedingReview, intakeConsentMissing, intakeInsuranceCardReview, intakeEstimateAckMissing, intakeHighRiskGaps,
     ] = await Promise.all([
       db.appointmentRequest.count({ where: { tenantId, status: 'PENDING_REVIEW' } }),
@@ -1218,18 +1218,22 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       db.operationalSignal.count({ where: { tenantId, status: 'open', signalType: 'estimate_ack_missing' } }),
       db.operationalSignal.count({ where: { tenantId, status: 'open', signalType: { in: ['previsit_risk', 'intake_needs_review'] } } }),
     ]);
-    // Appointments tomorrow with no intake packet (real diff — no intake relation on Appointment).
-    const tomorrowStart = new Date(Date.now() + 86400000); const tomorrowEnd = new Date(Date.now() + 2 * 86400000);
-    const tomorrowAppts = await db.appointment.findMany({ where: { tenantId, deletedAt: null, status: { notIn: ['CANCELED', 'NO_SHOW', 'COMPLETED'] }, startsAt: { gte: tomorrowStart, lt: tomorrowEnd } }, select: { id: true } });
-    let appointmentsTomorrowMissingIntake = 0;
-    if (tomorrowAppts.length > 0) {
-      const withIntake = new Set((await db.patientIntakePacket.findMany({ where: { tenantId, appointmentId: { in: tomorrowAppts.map(a => a.id) } }, select: { appointmentId: true } })).map(p => p.appointmentId));
-      appointmentsTomorrowMissingIntake = tomorrowAppts.filter(a => !withIntake.has(a.id)).length;
+    // Rolling 24–48 hour window with no intake packet (not a clinic-local
+    // calendar "tomorrow" count). Naming the actual window prevents a
+    // scheduling operator from interpreting the count as a full clinic day.
+    const briefingGeneratedAt = new Date();
+    const window24HoursStart = new Date(briefingGeneratedAt.getTime() + 86400000);
+    const window48HoursEnd = new Date(briefingGeneratedAt.getTime() + 2 * 86400000);
+    const appointments24To48Hours = await db.appointment.findMany({ where: { tenantId, deletedAt: null, status: { notIn: ['CANCELED', 'NO_SHOW', 'COMPLETED'] }, startsAt: { gte: window24HoursStart, lt: window48HoursEnd } }, select: { id: true } });
+    let appointments24To48HoursMissingIntake = 0;
+    if (appointments24To48Hours.length > 0) {
+      const withIntake = new Set((await db.patientIntakePacket.findMany({ where: { tenantId, appointmentId: { in: appointments24To48Hours.map(a => a.id) } }, select: { appointmentId: true } })).map(p => p.appointmentId));
+      appointments24To48HoursMissingIntake = appointments24To48Hours.filter(a => !withIntake.has(a.id)).length;
     }
     return {
       label: 'Rule-based morning briefing',
-      generatedAt: new Date().toISOString(),
-      aiProviderConfigured: env.AI_PROVIDER !== 'mock',
+      generatedAt: briefingGeneratedAt.toISOString(),
+      generation: { method: 'deterministic_rules', aiExecutionPerformed: false },
       summary: {
         appointmentRequestsPending,
         receptionistHandoffPending,
@@ -1243,16 +1247,14 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
         priorAuthAttention,
         highResponsibilityEstimates,
         ineligibleVerifications,
-        inactivePatients,
-        noShowRecoveryCandidates,
-        reviewRequestOpportunities,
-        unpaidDepositFollowupCandidates: unpaidDeposits,
-        appointmentRequestFollowupCandidates: appointmentRequestsPending,
+        patientsWithoutRecentVisit,
+        noShowAppointments,
+        completedAppointments,
         campaignDeliveryFailures,
         pendingCampaignApprovals,
         intakePacketsPending,
         intakePacketsNeedingReview,
-        appointmentsTomorrowMissingIntake,
+        appointments24To48HoursMissingIntake,
         intakeConsentMissing,
         intakeInsuranceCardReview,
         intakeEstimateAckMissing,
@@ -1262,7 +1264,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       reports360Hooks: {
         intakePending: intakePacketsPending,
         intakeNeedingReview: intakePacketsNeedingReview,
-        appointmentsTomorrowMissingIntake,
+        appointments24To48HoursMissingIntake,
         consentMissing: intakeConsentMissing,
         insuranceCardReview: intakeInsuranceCardReview,
         estimateAckMissing: intakeEstimateAckMissing,
@@ -1279,12 +1281,12 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
 
   // ===== Operational signals + AI recommendations (read + triage) =========
   app.get('/signals', { preHandler: [operationsRead, requireTenantWideOperationsScope] }, async request => {
-    const query = z.object({ status: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
+    const query = z.object({ status: z.enum(['open', 'acknowledged', 'resolved', 'dismissed']).optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
     return db.operationalSignal.findMany({ where: { tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}) }, orderBy: [{ severity: 'desc' }, { createdAt: 'desc' }], take: query.limit });
   });
 
   app.get('/recommendations', { preHandler: [operationsRead, requireTenantWideOperationsScope] }, async request => {
-    const query = z.object({ status: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
+    const query = z.object({ status: z.enum(['pending', 'accepted', 'rejected', 'dismissed', 'executed']).optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
     return db.aIRecommendation.findMany({ where: { tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}) }, orderBy: [{ confidence: 'desc' }, { createdAt: 'desc' }], take: query.limit });
   });
 
@@ -1293,37 +1295,69 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     // This endpoint records a human triage decision only. It must never mint an
     // "executed" outcome: execution requires a separate allowlisted domain
     // handler with its own immutable evidence (Autopilot uses that contract).
-    const input = z.object({ status: z.enum(['accepted', 'rejected', 'dismissed']) }).parse(request.body);
+    const input = z.object({
+      status: z.enum(['accepted', 'rejected', 'dismissed']),
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(3).max(500),
+    }).strict().parse(request.body);
     return runWithTenantContext(request.auth.tenantId, async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`ai-recommendation:${id}`}, 0))`;
       const existing = await tx.aIRecommendation.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Recommendation not found');
-      if (existing.status === input.status) return existing;
       if (existing.status !== 'pending') {
         throw app.httpErrors.conflict('Recommendation has already received a terminal triage decision');
       }
       const updated = await tx.aIRecommendation.updateMany({
-        where: { id, tenantId: request.auth.tenantId, status: 'pending' },
+        where: {
+          id,
+          tenantId: request.auth.tenantId,
+          status: 'pending',
+          updatedAt: new Date(input.expectedUpdatedAt),
+        },
         data: { status: input.status },
       });
-      if (updated.count !== 1) throw app.httpErrors.conflict('Recommendation changed while it was being reviewed');
+      if (updated.count !== 1) throw app.httpErrors.conflict('Recommendation changed; reload before retrying.');
       await tx.auditEvent.create({ data: {
         tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
-        action: 'aiRecommendation.statusChanged', resource: 'aiRecommendation', resourceId: id,
+        action: 'aiRecommendation.triaged', resource: 'aiRecommendation', resourceId: id,
         requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
-        metadata: { fromStatus: existing.status, toStatus: input.status, executionClaimed: false },
+        metadata: {
+          previousStatus: existing.status,
+          status: input.status,
+          reason: input.reason,
+          executionPerformed: false,
+        },
       } });
-      return tx.aIRecommendation.findUniqueOrThrow({ where: { id } });
+      const row = await tx.aIRecommendation.findUniqueOrThrow({ where: { id } });
+      return { ...row, executionPerformed: false };
     });
   });
 
   app.patch('/signals/:id', { preHandler: [operationsWrite, requireTenantWideOperationsScope] }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const input = z.object({ status: z.enum(['open', 'acknowledged', 'resolved', 'dismissed']) }).parse(request.body);
-    const existing = await db.operationalSignal.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Signal not found');
-    const row = await db.operationalSignal.update({ where: { id }, data: { status: input.status } });
-    await audit(request, { action: 'operationalSignal.statusChanged', resource: 'operationalSignal', resourceId: id, metadata: { status: input.status } });
-    return row;
+    const input = z.object({
+      status: z.enum(['acknowledged', 'resolved', 'dismissed']),
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(3).max(500),
+    }).strict().parse(request.body);
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await tx.operationalSignal.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Signal not found');
+      const allowed = existing.status === 'open'
+        || (existing.status === 'acknowledged' && input.status !== 'acknowledged');
+      if (!allowed) throw app.httpErrors.conflict('Signal is already terminal or cannot make that transition.');
+      const changed = await tx.operationalSignal.updateMany({
+        where: { id, tenantId: request.auth.tenantId, status: existing.status, updatedAt: new Date(input.expectedUpdatedAt) },
+        data: { status: input.status },
+      });
+      if (changed.count !== 1) throw app.httpErrors.conflict('Signal changed; reload before retrying.');
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'operationalSignal.triaged', resource: 'operationalSignal', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { previousStatus: existing.status, status: input.status, reason: input.reason },
+      } });
+      return tx.operationalSignal.findUniqueOrThrow({ where: { id } });
+    });
   });
 };

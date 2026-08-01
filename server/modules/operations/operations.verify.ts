@@ -107,9 +107,9 @@ async function main() {
 
   // --- Recommendation triage + audit -------------------------------------
   const recRow = JSON.parse((await call('GET', '/v1/recommendations?status=pending', aTok)).body).find((r: any) => r.recommendationType === 'review_failed_payment');
-  const triage = await call('PATCH', `/v1/recommendations/${recRow.id}`, aTok, { status: 'accepted' });
-  const triageAudit = await ownerDb.auditEvent.findFirst({ where: { tenantId: tA.id, action: 'aiRecommendation.statusChanged', resourceId: recRow.id } });
-  check('Recommendation triage updates status + audits', triage.statusCode === 200 && JSON.parse(triage.body).status === 'accepted' && !!triageAudit);
+  const triage = await call('PATCH', `/v1/recommendations/${recRow.id}`, aTok, { status: 'accepted', expectedUpdatedAt: recRow.updatedAt, reason: 'Reviewed synthetic recommendation evidence' });
+  const triageAudit = await ownerDb.auditEvent.findFirst({ where: { tenantId: tA.id, action: 'aiRecommendation.triaged', resourceId: recRow.id } });
+  check('Recommendation triage updates status + audits without claiming execution', triage.statusCode === 200 && JSON.parse(triage.body).status === 'accepted' && JSON.parse(triage.body).executionPerformed === false && !!triageAudit);
 
   // --- Integration Hub: truthful Retell status (Part 5) ------------------
   const integ = JSON.parse((await call('GET', '/v1/integrations/status', aTok)).body);
