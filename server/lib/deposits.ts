@@ -273,7 +273,7 @@ export async function cancelAppointmentWithFinancialFence(
         });
         if (refundable > 0) {
           const existingRefund = await tx.paymentOperationCase.findFirst({
-            where: { tenantId, paymentRequestId: payment.id, kind: 'refund', status: { in: ['requested', 'approved', 'provider_pending', 'provider_failed'] } },
+            where: { tenantId, paymentRequestId: payment.id, kind: 'refund', status: { in: ['requested', 'approved', 'provider_dispatching', 'provider_pending', 'provider_failed'] } },
           });
           if (!existingRefund) await tx.paymentOperationCase.create({ data: {
             tenantId,
@@ -299,7 +299,7 @@ export async function cancelAppointmentWithFinancialFence(
           data: { status: 'cancelled_reconciliation_required', paymentUrl: null, publicToken: null, linkExpiresAt: new Date(), ledgerVersion: { increment: 1 } },
         });
         const existingOperation = await tx.paymentOperationCase.findFirst({ where: {
-          tenantId, paymentRequestId: payment.id, kind: 'provider_session_cancellation', status: { in: ['provider_pending', 'provider_failed'] },
+          tenantId, paymentRequestId: payment.id, kind: 'provider_session_cancellation', status: { in: ['provider_dispatching', 'provider_pending', 'provider_failed'] },
         } });
         if (!existingOperation) await tx.paymentOperationCase.create({ data: {
           tenantId,
@@ -409,8 +409,8 @@ interface StatusInputs {
 export function deriveAppointmentPaymentStatus(i: StatusInputs): AppointmentPaymentStatus {
   if (i.hasRefundedTxn) return 'refunded';
   if (i.requirement?.status === 'waived') return 'waived';
-  if (i.paymentRequest?.status === 'reconciliation_required_paid' || i.paymentRequest?.status === 'partially_refunded') return 'reconciliation_required';
-  if (i.paymentRequest?.status === 'partially_collected' || i.requirement?.status === 'partially_collected') return 'partially_paid';
+  if (['reconciliation_required_paid', 'partially_refunded', 'manual_reconciliation_settlement_detected', 'manual_reconciliation_provider_refunded', 'manual_reconciliation_provider_partially_refunded'].includes(i.paymentRequest?.status ?? '')) return 'reconciliation_required';
+  if (['partially_collected', 'manual_partial_reconciliation_required'].includes(i.paymentRequest?.status ?? '') || i.requirement?.status === 'partially_collected') return 'partially_paid';
   if (i.requirement?.status === 'collected' || i.hasSucceededTxn || i.paymentRequest?.status === 'collected') return 'paid';
   if (!i.requirement) return 'not_required';
   const pr = i.paymentRequest;

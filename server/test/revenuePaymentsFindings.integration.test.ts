@@ -43,7 +43,7 @@ async function tenant() {
   const reviewer = await db.user.create({ data: { tenantId: id, role: 'OWNER', email: `reviewer-${id}@invalid.test`, displayName: 'Reviewer' } });
   return { id, branchId: branch.id, ownerId: owner.id, reviewerId: reviewer.id };
 }
-const headers = (t: { id: string }, userId: string) => ({ authorization: `Bearer ${app.jwt.sign({ userId, tenantId: t.id, role: 'OWNER', type: 'access' })}`, 'content-type': 'application/json' });
+const headers = (t: { id: string }, userId: string, role = 'OWNER', branchId?: string) => ({ authorization: `Bearer ${app.jwt.sign({ userId, tenantId: t.id, role, branchId, type: 'access' })}`, 'content-type': 'application/json' });
 
 beforeAll(async () => {
   const definition = PLANS.find(plan => plan.key === 'enterprise')!;
@@ -108,8 +108,8 @@ describe('independent revenue/payments findings closure', () => {
     const approved = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-operations/${operation.id}/approve`, headers: headers(t, t.reviewerId), payload: { version: operation.version, note: 'Independent reviewer verified the refund evidence.' } });
     expect(approved.statusCode).toBe(200);
     const initiated = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`, headers: headers(t, t.reviewerId), payload: { version: approved.json().version } });
-    expect(initiated.statusCode).toBe(200);
-    expect(initiated.json()).toMatchObject({ status: 'provider_pending', providerOperationRequired: true, providerOperationSucceeded: false });
+    expect(initiated.statusCode).toBe(409);
+    expect(initiated.json()).toMatchObject({ status: 'provider_failed', manualProviderActionRequired: true, providerOperationSucceeded: false });
     await webhook({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: payment.providerReference, amount_refunded: 3000, currency: 'usd' } } });
     expect(await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } })).toMatchObject({ status: 'succeeded', providerAppliedAmount: expect.anything() });
     expect(Number((await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } })).providerAppliedAmount)).toBe(30);
@@ -182,5 +182,147 @@ describe('independent revenue/payments findings closure', () => {
     await webhook({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: paid.providerReference, amount_refunded: 4000, currency: 'usd' } } });
     expect(Number((await db.patient.findUniqueOrThrow({ where: { id: patient.id } })).outstandingBalance)).toBe(100);
     expect(await db.paymentRequest.findUnique({ where: { id: paid.id } })).toMatchObject({ status: 'cancelled_refunded' });
+  });
+
+  it('rejects submission and review across every cancelled payment state without minting money or reducing AR', async () => {
+    const t = await tenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Terminal', lastName: 'Fence', outstandingBalance: 600 } });
+    const terminalStates = [
+      'cancelled',
+      'cancelled_reconciliation_required',
+      'cancelled_refund_required',
+      'cancelled_settlement_detected',
+      'cancelled_partially_refunded',
+      'cancelled_refunded',
+    ];
+    for (const [index, status] of terminalStates.entries()) {
+      const payment = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, patientId: patient.id, amount: 25, currency: 'USD', status: 'link_sent', reason: `Terminal ${status}`, mode: 'live', providerReference: `ch_${randomUUID()}` } });
+      const pending = await db.paymentReconciliationCase.create({ data: {
+        tenantId: t.id, branchId: t.branchId, paymentRequestId: payment.id, amount: 25, currency: 'USD',
+        evidenceReference: `terminal-${index}-${randomUUID()}`, note: 'Evidence existed before cancellation fencing.', requestedByUserId: t.ownerId, paymentLedgerVersion: payment.ledgerVersion,
+      } });
+      await db.paymentRequest.update({ where: { id: payment.id }, data: { status, ledgerVersion: { increment: 1 } } });
+      const submit = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment/${payment.id}/reconciliations`, headers: headers(t, t.ownerId), payload: { amount: 10, evidenceReference: `blocked-${index}-${randomUUID()}`, note: 'This terminal payment must reject new evidence.' } });
+      expect(submit.statusCode, status).toBe(409);
+      const review = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-reconciliations/${pending.id}/review`, headers: headers(t, t.reviewerId), payload: { decision: 'approve', note: 'This terminal payment must reject approval.' } });
+      expect(review.statusCode, status).toBe(409);
+    }
+    expect(await db.paymentTransaction.count({ where: { tenantId: t.id, paymentRequest: { patientId: patient.id } } })).toBe(0);
+    expect(Number((await db.patient.findUniqueOrThrow({ where: { id: patient.id } })).outstandingBalance)).toBe(600);
+  });
+
+  it('exposes a permissioned, branch-safe, cursor-paginated reconciliation review queue and detail', async () => {
+    const t = await tenant();
+    const otherBranch = await db.branch.create({ data: { tenantId: t.id, name: 'Other revenue branch', location: 'Synthetic' } });
+    const branchReviewer = await db.user.create({ data: { tenantId: t.id, branchId: t.branchId, role: 'BILLING', email: `branch-reviewer-${t.id}@invalid.test`, displayName: 'Branch Reviewer' } });
+    const branchRequester = await db.user.create({ data: { tenantId: t.id, branchId: t.branchId, role: 'BILLING', email: `branch-requester-${t.id}@invalid.test`, displayName: 'Branch Requester' } });
+    const paymentA = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, amount: 100, currency: 'USD', status: 'link_sent', reason: 'Branch A', mode: 'mock' } });
+    const paymentB = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: otherBranch.id, amount: 100, currency: 'USD', status: 'link_sent', reason: 'Branch B', mode: 'mock' } });
+    const createCase = (paymentRequestId: string, branchId: string, suffix: string) => db.paymentReconciliationCase.create({ data: {
+      tenantId: t.id, branchId, paymentRequestId, amount: 10, currency: 'USD', evidenceReference: `queue-${suffix}-${randomUUID()}`,
+      note: 'Independent evidence retained for branch-safe review.', requestedByUserId: branchRequester.id, paymentLedgerVersion: 0,
+    } });
+    const a1 = await createCase(paymentA.id, t.branchId, 'a1');
+    await createCase(paymentA.id, t.branchId, 'a2');
+    const b1 = await createCase(paymentB.id, otherBranch.id, 'b1');
+
+    const scopedHeaders = headers(t, branchReviewer.id, 'BILLING', t.branchId);
+    const first = await app.inject({ method: 'GET', url: '/v1/revenue-protection/payment-reconciliations?limit=1', headers: scopedHeaders });
+    expect(first.statusCode).toBe(200);
+    expect(first.json().cases).toHaveLength(1);
+    expect(first.json().cases[0]).toMatchObject({ branchId: t.branchId, canReview: true, requestedByName: 'Branch Requester', paymentLedgerCurrent: true });
+    expect(first.json().nextCursor).toEqual(expect.any(String));
+    const second = await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations?limit=1&cursor=${first.json().nextCursor}`, headers: scopedHeaders });
+    expect(second.statusCode).toBe(200);
+    expect(second.json().cases).toHaveLength(1);
+    expect(second.json().cases[0].branchId).toBe(t.branchId);
+    const foreignCursor = await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations?cursor=${b1.id}`, headers: scopedHeaders });
+    expect(foreignCursor.statusCode).toBe(400);
+    expect((await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations/${a1.id}`, headers: scopedHeaders })).json()).toMatchObject({ id: a1.id, evidenceReference: a1.evidenceReference, canReview: true });
+    expect((await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations/${b1.id}`, headers: scopedHeaders })).statusCode).toBe(403);
+
+    const otherTenant = await tenant();
+    expect((await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-reconciliations/${a1.id}`, headers: headers(otherTenant, otherTenant.ownerId) })).statusCode).toBe(404);
+  });
+
+  it('revokes checkout after partial manual reconciliation and quarantines every later processor settlement without reducing AR twice', async () => {
+    const t = await tenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Partial', lastName: 'Manual', outstandingBalance: 100 } });
+    const payment = await db.paymentRequest.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, amount: 100, currency: 'USD', status: 'link_sent', reason: 'Partial manual proof', mode: 'live',
+      providerReference: `cs_${randomUUID()}`, publicToken: randomUUID(), paymentUrl: 'https://checkout.example.test/manual-partial', linkExpiresAt: new Date(Date.now() + 86_400_000),
+    } });
+    const submitted = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment/${payment.id}/reconciliations`, headers: headers(t, t.ownerId), payload: { amount: 40, evidenceReference: `partial-${randomUUID()}`, note: 'Independent evidence confirms a forty dollar offline payment.' } });
+    expect(submitted.statusCode).toBe(201);
+    const reviewed = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-reconciliations/${submitted.json().id}/review`, headers: headers(t, t.reviewerId), payload: { decision: 'approve', note: 'Independent reviewer validated the offline payment evidence.' } });
+    expect(reviewed.statusCode).toBe(200);
+    expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: payment.id } })).toMatchObject({ status: 'manual_partial_reconciliation_required', paymentUrl: null, publicToken: null });
+    expect(await db.paymentOperationCase.count({ where: { paymentRequestId: payment.id, kind: 'provider_session_cancellation', status: 'requested' } })).toBe(1);
+    expect(Number((await db.patient.findUniqueOrThrow({ where: { id: patient.id } })).outstandingBalance)).toBe(60);
+
+    const late = await webhook({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: payment.providerReference, client_reference_id: payment.id, payment_status: 'paid', amount_total: 10000, currency: 'usd' } } });
+    expect(late.json()).toMatchObject({ reconciliationRequired: true, status: 'post_manual_reconciliation_settlement_detected' });
+    expect(await db.paymentTransaction.count({ where: { paymentRequestId: payment.id, status: 'succeeded', mode: { not: 'manual_reconciliation' } } })).toBe(0);
+    expect(await db.paymentTransaction.count({ where: { paymentRequestId: payment.id, status: 'post_reconciliation_succeeded' } })).toBe(1);
+    expect(Number((await db.patient.findUniqueOrThrow({ where: { id: patient.id } })).outstandingBalance)).toBe(60);
+    expect(await db.paymentOperationCase.count({ where: { paymentRequestId: payment.id, kind: 'refund', status: 'requested' } })).toBe(1);
+
+    const replay = await webhook({ id: `evt_${randomUUID()}`, type: 'payment_intent.succeeded', data: { object: { id: payment.providerReference, amount: 10000, currency: 'usd' } } });
+    expect(replay.json()).toMatchObject({ reconciliationRequired: true, ignored: 'post_manual_reconciliation_settlement_replay' });
+    expect(await db.paymentTransaction.count({ where: { paymentRequestId: payment.id, status: 'post_reconciliation_succeeded' } })).toBe(1);
+  });
+
+  it('keeps won/lost dispute outcomes terminal and preserves their original completion instant', async () => {
+    const t = await tenant();
+    const providerReference = `pi_${randomUUID()}`;
+    const payment = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, amount: 75, currency: 'USD', status: 'link_sent', reason: 'Terminal dispute', mode: 'live', providerReference } });
+    await webhook({ id: `evt_${randomUUID()}`, type: 'payment_intent.succeeded', data: { object: { id: providerReference, amount: 7500, currency: 'usd' } } });
+    const disputeId = `dp_${randomUUID()}`;
+    await webhook({ id: `evt_${randomUUID()}`, type: 'charge.dispute.closed', data: { object: { id: disputeId, payment_intent: providerReference, amount: 7500, currency: 'usd', status: 'won' } } });
+    const terminal = await db.paymentOperationCase.findFirstOrThrow({ where: { paymentRequestId: payment.id, kind: 'dispute', providerReference: disputeId } });
+    expect(terminal.completedAt).not.toBeNull();
+    for (const status of ['needs_response', 'under_review', 'lost']) {
+      const result = await webhook({ id: `evt_${randomUUID()}`, type: 'charge.dispute.updated', data: { object: { id: disputeId, payment_intent: providerReference, amount: 7500, currency: 'usd', status } } });
+      expect(result.json()).toMatchObject({ received: true, ignored: 'terminal_dispute_state' });
+    }
+    const retained = await db.paymentOperationCase.findUniqueOrThrow({ where: { id: terminal.id } });
+    expect(retained.status).toBe('won');
+    expect(retained.completedAt?.toISOString()).toBe(terminal.completedAt?.toISOString());
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'payment.dispute.out_of_order_ignored', resourceId: terminal.id } })).toBe(3);
+  });
+
+  it('manual-routes non-actionable refund initiation without leaving provider_pending work', async () => {
+    const t = await tenant();
+    const scenarios = [
+      { mode: 'mock', providerReference: `ch_${randomUUID()}` },
+      { mode: 'live', providerReference: `cs_${randomUUID()}` },
+    ];
+    for (const [index, scenario] of scenarios.entries()) {
+      const payment = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, amount: 30, currency: 'USD', status: 'collected', reason: 'Manual route', ...scenario } });
+      await db.paymentTransaction.create({ data: { tenantId: t.id, branchId: t.branchId, paymentRequestId: payment.id, amount: 30, currency: 'USD', status: 'succeeded', mode: scenario.mode, providerReference: scenario.providerReference } });
+      const operation = await db.paymentOperationCase.create({ data: {
+        tenantId: t.id, branchId: t.branchId, paymentRequestId: payment.id, kind: 'refund', status: 'approved', amount: 10, currency: 'USD', reason: 'Reviewed refund cannot call this provider reference.',
+        evidence: { references: [`manual-route-${index}`] }, requestedByUserId: t.ownerId, approvedByUserId: t.reviewerId, approvedAt: new Date(), paymentLedgerVersion: payment.ledgerVersion, providerTargetAmount: 10,
+      } });
+      const initiated = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`, headers: headers(t, t.reviewerId), payload: { version: operation.version } });
+      expect(initiated.statusCode).toBe(409);
+      expect(initiated.json()).toMatchObject({ status: 'provider_failed', manualProviderActionRequired: true, providerOperationSucceeded: false });
+      expect(await db.paymentOperationCase.count({ where: { id: operation.id, status: 'provider_pending' } })).toBe(0);
+    }
+  });
+
+  it('recovers a crash-safe provider_dispatching refund from the signed webhook instead of leaving false pending state', async () => {
+    const t = await tenant();
+    const providerReference = `ch_${randomUUID()}`;
+    const payment = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, amount: 50, currency: 'USD', status: 'collected', reason: 'Dispatch recovery', mode: 'live', providerReference } });
+    await db.paymentTransaction.create({ data: { tenantId: t.id, branchId: t.branchId, paymentRequestId: payment.id, amount: 50, currency: 'USD', status: 'succeeded', mode: 'live', providerReference } });
+    const operation = await db.paymentOperationCase.create({ data: {
+      tenantId: t.id, branchId: t.branchId, paymentRequestId: payment.id, kind: 'refund', status: 'provider_dispatching', amount: 20, currency: 'USD', reason: 'Provider request may have succeeded before local acknowledgement.',
+      evidence: { providerDeliveryAcknowledged: false }, requestedByUserId: t.ownerId, approvedByUserId: t.reviewerId, approvedAt: new Date(), initiatedAt: new Date(), paymentLedgerVersion: payment.ledgerVersion, providerTargetAmount: 20,
+    } });
+    const confirmed = await webhook({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: providerReference, amount_refunded: 2000, currency: 'usd' } } });
+    expect(confirmed.statusCode).toBe(200);
+    expect(await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } })).toMatchObject({ status: 'succeeded', fanoutStatus: 'completed', lastErrorCode: null });
+    expect(Number((await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } })).providerAppliedAmount)).toBe(20);
   });
 });

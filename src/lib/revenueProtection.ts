@@ -61,6 +61,32 @@ export interface PaymentOperationCase {
   updatedAt: string;
 }
 
+export interface PaymentReconciliationCase {
+  id: string;
+  paymentRequestId: string;
+  branchId: string;
+  amount: number;
+  currency: string;
+  evidenceReference: string;
+  note: string;
+  status: 'pending_review' | 'approved' | 'rejected' | 'cancelled';
+  requestedByUserId: string;
+  requestedByName?: string | null;
+  paymentLedgerVersion: number;
+  reviewedByUserId?: string | null;
+  reviewedByName?: string | null;
+  reviewNote?: string | null;
+  reviewedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  paymentStatus?: string | null;
+  paymentLedgerCurrent: boolean;
+  providerReferencePresent: boolean;
+  localCheckoutActive: boolean;
+  canReview: boolean;
+  reviewBlockReason?: string | null;
+}
+
 export interface AppointmentVerificationQueueRow {
   id: string;
   branchId: string;
@@ -378,6 +404,34 @@ export async function updatePaymentStatus(id: string, status: string, providerRe
   });
 }
 
+export async function submitPaymentReconciliation(paymentRequestId: string, input: { amount: number; evidenceReference: string; note: string }) {
+  return apiRequest<PaymentReconciliationCase>(`/v1/revenue-protection/payment/${paymentRequestId}/reconciliations`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function fetchPaymentReconciliations(input: { branchId?: string; status?: PaymentReconciliationCase['status']; cursor?: string; limit?: number } = {}) {
+  const params = new URLSearchParams();
+  if (input.branchId) params.set('branchId', input.branchId);
+  if (input.status) params.set('status', input.status);
+  if (input.cursor) params.set('cursor', input.cursor);
+  if (input.limit) params.set('limit', String(input.limit));
+  const suffix = params.size ? `?${params.toString()}` : '';
+  return apiRequest<{ cases: PaymentReconciliationCase[]; nextCursor: string | null }>(`/v1/revenue-protection/payment-reconciliations${suffix}`);
+}
+
+export async function fetchPaymentReconciliation(id: string) {
+  return apiRequest<PaymentReconciliationCase>(`/v1/revenue-protection/payment-reconciliations/${id}`);
+}
+
+export async function reviewPaymentReconciliation(id: string, decision: 'approve' | 'reject', note: string) {
+  return apiRequest<{ id: string; paymentRequestId: string; status: string; reviewedAt: string | null }>(`/v1/revenue-protection/payment-reconciliations/${id}/review`, {
+    method: 'POST',
+    body: JSON.stringify({ decision, note }),
+  });
+}
+
 export async function fetchPaymentOperations(branchId?: string) {
   const params = new URLSearchParams();
   if (branchId) params.set('branchId', branchId);
@@ -402,7 +456,7 @@ export async function prepareDisputeEvidence(id: string, version: number, eviden
 }
 
 export async function initiatePaymentOperation(id: string, version: number) {
-  return apiRequest<PaymentOperationCase & { providerOperationRequired: true; providerOperationSucceeded: false }>(`/v1/revenue-protection/payment-operations/${id}/initiate`, { method: 'POST', body: JSON.stringify({ version }) });
+  return apiRequest<PaymentOperationCase & { providerOperationRequired: boolean; providerOperationSucceeded: boolean; manualProviderActionRequired?: boolean }>(`/v1/revenue-protection/payment-operations/${id}/initiate`, { method: 'POST', body: JSON.stringify({ version }) });
 }
 
 export async function updateDepositRule(id: string, input: Partial<DepositRule> & { branchId?: string | null }) {

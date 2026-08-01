@@ -28,12 +28,15 @@ import {
   cancelPaymentOperation,
   fetchAppointmentVerificationQueue,
   fetchPaymentOperations,
+  fetchPaymentReconciliations,
   fetchRevenueProtectionIntegrationStatus,
   fetchRevenueProtectionOverview,
   markEligibilityVerified,
   initiatePaymentOperation,
   prepareDisputeEvidence,
   requestRefund,
+  reviewPaymentReconciliation,
+  submitPaymentReconciliation,
   updateAlertStatus,
   updateDepositRequirementStatus,
   updateDepositRule,
@@ -48,6 +51,7 @@ import {
   type RevenueProtectionOverview,
   type AppointmentVerificationQueueRow,
   type PaymentOperationCase,
+  type PaymentReconciliationCase,
 } from '../lib/revenueProtection';
 
 type ClinicOption = { id: string; name: string; location: string };
@@ -164,6 +168,8 @@ export default function RevenueProtection() {
   const [queueLoading, setQueueLoading] = useState(true);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [paymentOperations, setPaymentOperations] = useState<PaymentOperationCase[]>([]);
+  const [paymentReconciliations, setPaymentReconciliations] = useState<PaymentReconciliationCase[]>([]);
+  const [reconciliationNextCursor, setReconciliationNextCursor] = useState<string | null>(null);
   const [operationsLoading, setOperationsLoading] = useState(true);
   const [ruleDraft, setRuleDraft] = useState({
     name: 'Same-day deposit',
@@ -203,8 +209,14 @@ export default function RevenueProtection() {
   const refreshPaymentOperations = useCallback(async () => {
     setOperationsLoading(true);
     try {
-      const result = await fetchPaymentOperations(selectedClinicId === 'all' ? undefined : selectedClinicId);
-      setPaymentOperations(result.cases);
+      const branchId = selectedClinicId === 'all' ? undefined : selectedClinicId;
+      const [operations, reconciliations] = await Promise.all([
+        fetchPaymentOperations(branchId),
+        fetchPaymentReconciliations({ branchId }),
+      ]);
+      setPaymentOperations(operations.cases);
+      setPaymentReconciliations(reconciliations.cases);
+      setReconciliationNextCursor(reconciliations.nextCursor);
     } finally {
       setOperationsLoading(false);
     }
@@ -215,8 +227,16 @@ export default function RevenueProtection() {
     void (async () => {
       setOperationsLoading(true);
       try {
-        const result = await fetchPaymentOperations(selectedClinicId === 'all' ? undefined : selectedClinicId);
-        if (active) setPaymentOperations(result.cases);
+        const branchId = selectedClinicId === 'all' ? undefined : selectedClinicId;
+        const [operations, reconciliations] = await Promise.all([
+          fetchPaymentOperations(branchId),
+          fetchPaymentReconciliations({ branchId }),
+        ]);
+        if (active) {
+          setPaymentOperations(operations.cases);
+          setPaymentReconciliations(reconciliations.cases);
+          setReconciliationNextCursor(reconciliations.nextCursor);
+        }
       } catch (loadError) {
         if (active) setActionError(loadError instanceof Error ? loadError.message : 'Unable to load payment operations');
       } finally {
@@ -310,6 +330,40 @@ export default function RevenueProtection() {
     await refreshPaymentOperations();
   };
 
+  const handleSubmitReconciliation = async (row: PaymentActionRow) => {
+    const amount = Number(window.prompt('Amount supported by the independent payment evidence', String(row.amount ?? '')));
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    const evidenceReference = window.prompt('Evidence reference (secure repository identifier; never card data)');
+    const note = window.prompt('Evidence summary for an independent reviewer (minimum 10 characters)');
+    if (!evidenceReference || !note) return;
+    await withRefresh(`reconciliation-submit-${row.id}`, () => submitPaymentReconciliation(row.paymentRequestId ?? row.id, { amount, evidenceReference, note }));
+    await refreshPaymentOperations();
+  };
+
+  const handleReviewReconciliation = async (row: PaymentReconciliationCase, decision: 'approve' | 'reject') => {
+    const note = window.prompt(`${decision === 'approve' ? 'Approval' : 'Rejection'} note (minimum 10 characters)`);
+    if (!note) return;
+    await withRefresh(`reconciliation-${row.id}`, () => reviewPaymentReconciliation(row.id, decision, note));
+    await refreshPaymentOperations();
+  };
+
+  const handleLoadMoreReconciliations = async () => {
+    if (!reconciliationNextCursor) return;
+    setOperationsLoading(true);
+    try {
+      const result = await fetchPaymentReconciliations({
+        branchId: selectedClinicId === 'all' ? undefined : selectedClinicId,
+        cursor: reconciliationNextCursor,
+      });
+      setPaymentReconciliations(current => [...current, ...result.cases]);
+      setReconciliationNextCursor(result.nextCursor);
+    } catch (loadError) {
+      setActionError(loadError instanceof Error ? loadError.message : 'Unable to load more reconciliation cases');
+    } finally {
+      setOperationsLoading(false);
+    }
+  };
+
   const handleApproveOperation = async (row: PaymentOperationCase) => {
     const note = window.prompt('Approval note (a different privileged reviewer is required)');
     if (!note) return;
@@ -326,8 +380,10 @@ export default function RevenueProtection() {
   };
 
   const handleInitiateOperation = async (row: PaymentOperationCase) => {
-    await withRefresh(`operation-${row.id}`, () => initiatePaymentOperation(row.id, row.version));
-    setMessage('Provider operation queued. Success is not recorded until a verified provider webhook confirms it.');
+    const result = await withRefresh(`operation-${row.id}`, () => initiatePaymentOperation(row.id, row.version));
+    setMessage(result.providerOperationSucceeded
+      ? 'The provider confirmed checkout-session deactivation.'
+      : 'The provider accepted the operation. Money movement is not recorded until a verified provider webhook confirms it.');
     await refreshPaymentOperations();
   };
 
@@ -788,6 +844,11 @@ export default function RevenueProtection() {
                     </div>
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2">
+                    {['pending', 'link_sent', 'provider_pending', 'reconciliation_required', 'manual_partial_reconciliation_required'].includes(row.status) && (
+                      <button type="button" disabled={actionBusy === `reconciliation-submit-${row.id}`} onClick={() => void handleSubmitReconciliation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition disabled:opacity-50">
+                        {actionBusy === `reconciliation-submit-${row.id}` ? 'Submitting…' : 'Submit Evidence for Review'}
+                      </button>
+                    )}
                     {['collected', 'partially_collected', 'partially_refunded', 'cancelled_refund_required', 'cancelled_settlement_detected'].includes(row.status) && (
                       <button type="button" disabled={actionBusy === `refund-${row.id}`} onClick={() => void handleRequestRefund(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition disabled:opacity-50">
                         {actionBusy === `refund-${row.id}` ? 'Submitting…' : 'Request Refund Review'}
@@ -806,6 +867,44 @@ export default function RevenueProtection() {
                 </div>
               ))}
             </div>
+          </BentoCard>
+
+          <BentoCard title="Manual Reconciliation Review Queue" subtitle="Paginated evidence cases with independent-review and ledger-current controls">
+            {operationsLoading && <p className="text-xs text-t3">Loading reconciliation queue…</p>}
+            {!operationsLoading && paymentReconciliations.length === 0 && <p className="text-xs text-t3">No manual reconciliation evidence cases are available in this clinic scope.</p>}
+            <div className="space-y-2">
+              {paymentReconciliations.map(row => (
+                <article key={row.id} className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4" aria-label={`Reconciliation case ${row.id}`}>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-bold text-t1">Evidence {row.evidenceReference}</p>
+                        <span className={riskBadgeClass(row.status)}>{row.status.replaceAll('_', ' ')}</span>
+                        {!row.paymentLedgerCurrent && <span className="badge badge-red">ledger changed</span>}
+                      </div>
+                      <p className="mt-1 text-xs text-t3">Submitted by {row.requestedByName ?? 'authorized user'} · {new Date(row.createdAt).toLocaleString()}</p>
+                      <p className="mt-1 text-xs text-t3">{row.note}</p>
+                      <p className="mt-2 text-xs text-t3">Payment {row.paymentRequestId.slice(0, 8)} · payment status {row.paymentStatus ?? 'unavailable'} · evidence ledger v{row.paymentLedgerVersion}</p>
+                      {row.reviewNote && <p className="mt-1 text-xs text-t3">Review: {row.reviewNote}</p>}
+                      {row.reviewBlockReason && row.status === 'pending_review' && <p className="mt-1 text-xs text-amber-v">Review blocked: {row.reviewBlockReason.replaceAll('_', ' ')}</p>}
+                    </div>
+                    <div className="text-right">
+                      <p className="text-xl font-bold text-t1">{formatCurrency(row.amount)}</p>
+                      <p className="text-xs text-t3">{row.currency}</p>
+                    </div>
+                  </div>
+                  {row.status === 'pending_review' && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button type="button" disabled={!row.canReview || actionBusy === `reconciliation-${row.id}`} onClick={() => void handleReviewReconciliation(row, 'approve')} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Approve as independent reviewer</button>
+                      <button type="button" disabled={!row.canReview || actionBusy === `reconciliation-${row.id}`} onClick={() => void handleReviewReconciliation(row, 'reject')} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Reject evidence</button>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+            {reconciliationNextCursor && (
+              <button type="button" disabled={operationsLoading} onClick={() => void handleLoadMoreReconciliations()} className="mt-3 rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Load more reconciliation cases</button>
+            )}
           </BentoCard>
 
           <BentoCard title="Refund, Dispute & Provider Operation Queue" subtitle="Durable two-person review, evidence deadlines, and provider-confirmed outcomes">
@@ -835,13 +934,17 @@ export default function RevenueProtection() {
                     {row.kind === 'dispute' && ['needs_response', 'provider_failed'].includes(row.status) && (
                       <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handlePrepareDispute(row)} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Prepare evidence response</button>
                     )}
-                    {((row.kind === 'refund' && row.status === 'approved') || (row.kind === 'dispute' && row.status === 'response_ready')) && (
+                    {((row.kind === 'refund' && ['approved', 'provider_dispatching', 'provider_failed'].includes(row.status)) || (row.kind === 'dispute' && row.status === 'response_ready')) && (
                       <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleInitiateOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Queue provider operation</button>
+                    )}
+                    {row.kind === 'provider_session_cancellation' && ['requested', 'provider_dispatching', 'provider_failed'].includes(row.status) && (
+                      <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleInitiateOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Deactivate provider checkout</button>
                     )}
                     {['requested', 'approved', 'provider_failed', 'needs_response', 'response_ready'].includes(row.status) && (
                       <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleCancelOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Cancel / reject case</button>
                     )}
                     {row.status === 'provider_pending' && <span className="text-xs text-t3">Awaiting verified provider webhook; no success is claimed.</span>}
+                    {row.status === 'provider_dispatching' && <span className="text-xs text-t3">Provider delivery is not yet durably acknowledged; retry uses the same idempotency key.</span>}
                   </div>
                 </div>
               ))}

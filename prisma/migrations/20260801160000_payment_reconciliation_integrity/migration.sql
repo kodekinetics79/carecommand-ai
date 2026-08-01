@@ -20,6 +20,28 @@ BEGIN
     RAISE EXCEPTION 'payment_integrity_preflight: PaymentTransaction contains invalid legacy currencies';
   END IF;
   IF EXISTS (
+    SELECT 1
+    FROM "PaymentRequest" p
+    JOIN LATERAL (
+      SELECT
+        COALESCE(sum(t.amount) FILTER (WHERE t.status IN ('succeeded', 'paid')), 0) AS settled,
+        COALESCE(sum(t.amount) FILTER (WHERE t.status = 'refunded'), 0) AS refunded
+      FROM "PaymentTransaction" t
+      WHERE t."paymentRequestId" = p.id
+    ) totals ON true
+    WHERE totals.refunded > totals.settled
+  ) THEN
+    RAISE EXCEPTION 'payment_integrity_preflight: PaymentRequest refunds exceed succeeded/paid settlement totals';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM "PaymentTransaction" t
+    JOIN "PaymentRequest" p ON p.id = t."paymentRequestId"
+    WHERE t.currency <> p.currency
+  ) THEN
+    RAISE EXCEPTION 'payment_integrity_preflight: PaymentTransaction currency mismatches its PaymentRequest';
+  END IF;
+  IF EXISTS (
     SELECT 1 FROM "PatientResponsibilityEstimate"
     WHERE "estimatedInsurancePortion" < 0
        OR "estimatedPatientResponsibility" < 0
@@ -167,7 +189,7 @@ CREATE TABLE "PaymentOperationCase" (
   "updatedAt" TIMESTAMP(3) NOT NULL,
   CONSTRAINT "PaymentOperationCase_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "PaymentOperationCase_kind_check" CHECK ("kind" IN ('refund', 'dispute', 'provider_session_cancellation')),
-  CONSTRAINT "PaymentOperationCase_status_check" CHECK ("status" IN ('requested', 'approved', 'provider_pending', 'provider_failed', 'succeeded', 'needs_response', 'response_ready', 'submitted', 'won', 'lost', 'cancelled')),
+  CONSTRAINT "PaymentOperationCase_status_check" CHECK ("status" IN ('requested', 'approved', 'provider_dispatching', 'provider_pending', 'provider_failed', 'succeeded', 'needs_response', 'response_ready', 'submitted', 'won', 'lost', 'cancelled')),
   CONSTRAINT "PaymentOperationCase_money_check" CHECK ("amount" >= 0 AND "currency" ~ '^[A-Z]{3}$'),
   CONSTRAINT "PaymentOperationCase_provider_amount_check" CHECK ("providerTargetAmount" >= 0 AND "providerAppliedAmount" >= 0 AND "providerAppliedAmount" <= "amount"),
   CONSTRAINT "PaymentOperationCase_fanout_check" CHECK ("fanoutStatus" IN ('not_required', 'pending', 'failed', 'completed')),

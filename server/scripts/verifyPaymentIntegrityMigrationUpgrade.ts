@@ -45,14 +45,25 @@ try {
   const zeroRequest = randomUUID();
   const badCurrencyRequest = randomUUID();
   const validRequest = randomUUID();
+  const excessiveRefundRequest = randomUUID();
+  const mismatchedTransactionRequest = randomUUID();
   await owner.query(`INSERT INTO "PaymentRequest" (id,"tenantId","branchId",amount,currency,status,reason,mode,"updatedAt") VALUES
     ($1,$2,$3,0,'USD','pending','zero','mock',now()),
     ($4,$2,$3,10,'usd','pending','currency','mock',now()),
-    ($5,$2,$3,100,'USD','pending','valid','mock',now())`, [zeroRequest, tenantId, branchId, badCurrencyRequest, validRequest]);
+    ($5,$2,$3,100,'USD','pending','valid','mock',now()),
+    ($6,$2,$3,100,'USD','collected','refund over settlement','live',now()),
+    ($7,$2,$3,100,'USD','collected','transaction currency mismatch','live',now())`, [zeroRequest, tenantId, branchId, badCurrencyRequest, validRequest, excessiveRefundRequest, mismatchedTransactionRequest]);
   const zeroTxn = randomUUID();
   const badCurrencyTxn = randomUUID();
   await owner.query(`INSERT INTO "PaymentTransaction" (id,"tenantId","branchId",amount,currency,status,mode,"updatedAt") VALUES
     ($1,$2,$3,0,'USD','succeeded','mock',now()),($4,$2,$3,10,'usd','succeeded','mock',now())`, [zeroTxn, tenantId, branchId, badCurrencyTxn]);
+  const settledForRefund = randomUUID();
+  const excessiveRefund = randomUUID();
+  const mismatchedCurrencyTxn = randomUUID();
+  await owner.query(`INSERT INTO "PaymentTransaction" (id,"tenantId","branchId","paymentRequestId",amount,currency,status,mode,"updatedAt") VALUES
+    ($1,$2,$3,$4,50,'USD','succeeded','live',now()),
+    ($5,$2,$3,$4,60,'USD','refunded','live',now()),
+    ($6,$2,$3,$7,10,'EUR','succeeded','live',now())`, [settledForRefund, tenantId, branchId, excessiveRefundRequest, excessiveRefund, mismatchedCurrencyTxn, mismatchedTransactionRequest]);
   const badEstimate = randomUUID();
   await owner.query(`INSERT INTO "PatientResponsibilityEstimate" (id,"tenantId","branchId","patientId","estimatedInsurancePortion","estimatedPatientResponsibility","recommendedCollectAmount",reason) VALUES ($1,$2,$3,$4,0,10,20,'unsafe')`, [badEstimate, tenantId, branchId, patientId]);
   const badDeposit = randomUUID();
@@ -69,6 +80,8 @@ try {
     { message: 'PaymentRequest contains invalid', repair: () => owner.query('DELETE FROM "PaymentRequest" WHERE id=$1', [badCurrencyRequest]) },
     { message: 'PaymentTransaction contains non-positive', repair: () => owner.query('DELETE FROM "PaymentTransaction" WHERE id=$1', [zeroTxn]) },
     { message: 'PaymentTransaction contains invalid', repair: () => owner.query('DELETE FROM "PaymentTransaction" WHERE id=$1', [badCurrencyTxn]) },
+    { message: 'refunds exceed succeeded/paid', repair: () => owner.query('DELETE FROM "PaymentTransaction" WHERE id=$1', [excessiveRefund]) },
+    { message: 'currency mismatches its PaymentRequest', repair: () => owner.query('DELETE FROM "PaymentTransaction" WHERE id=$1', [mismatchedCurrencyTxn]) },
     { message: 'PatientResponsibilityEstimate', repair: () => owner.query('DELETE FROM "PatientResponsibilityEstimate" WHERE id=$1', [badEstimate]) },
     { message: 'DepositRequirement contains unsafe', repair: () => owner.query('DELETE FROM "DepositRequirement" WHERE id=$1', [badDeposit]) },
     { message: 'multiple DepositRequirement', repair: () => owner.query('DELETE FROM "DepositRequirement" WHERE id=$1', [duplicateDepositB]) },
