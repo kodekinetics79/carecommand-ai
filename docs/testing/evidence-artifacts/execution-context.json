@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-07-31",
+  "captureBinding": "clean_tree_content_hash",
+  "commandSchemaVersion": 1,
+  "testedTree": {
+    "algorithm": "sha256:path-nul-size-nul-content-nul:v1",
+    "sha256": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
+    "fileCount": 665
+  },
+  "commands": {
+    "catalog": [
+      "npx",
+      "tsx",
+      "server/scripts/withDisposableRlsDatabase.ts",
+      "--",
+      "npm",
+      "run",
+      "rls:verify"
+    ],
+    "behavior": [
+      "npx",
+      "tsx",
+      "server/scripts/withDisposableRlsDatabase.ts",
+      "--",
+      "npx",
+      "vitest",
+      "run",
+      "server/test/rlsBehavioralCoverage.integration.test.ts",
+      "--reporter=json",
+      "--outputFile=/tmp/carecommand-evidence-capture.sApyc1/behavior.json"
+    ],
+    "regression": [
+      "npx",
+      "tsx",
+      "server/scripts/withDisposableRlsDatabase.ts",
+      "--",
+      "npx",
+      "vitest",
+      "run",
+      "--no-file-parallelism",
+      "--reporter=json",
+      "--outputFile=/tmp/carecommand-evidence-capture.sApyc1/regression-final-pass.json"
+    ],
+    "audit": [
+      "npm",
+      "audit",
+      "--omit=dev",
+      "--audit-level=high",
+      "--json"
+    ],
+    "signatureSummary": [
+      "npm",
+      "audit",
+      "signatures"
+    ],
+    "signatureDetails": [
+      "npm",
+      "audit",
+      "signatures",
+      "--json",
+      "--verbose"
+    ],
+    "driftLifecycle": [
+      "npx",
+      "tsx",
+      "server/scripts/withDisposableRlsDatabase.ts",
+      "--",
+      "npm",
+      "run",
+      "verify:prisma-drift"
+    ]
+  },
+  "environmentSchema": {
+    "RLS_DISPOSABLE_DB_ACK": {
+      "required": true,
+      "value": "CREATE_AND_DROP_LOCAL_RLS_TEST_DATABASE",
+      "secret": false
+    },
+    "DATABASE_MIGRATION_URL": {
+      "required": true,
+      "constraint": "local/private PostgreSQL owner URL; value never recorded",
+      "secret": true
+    },
+    "REDIS_URL": {
+      "required": true,
+      "constraint": "local/private Redis URL; value never recorded",
+      "secret": true
+    },
+    "NODE_ENV": {
+      "required": false,
+      "forbiddenValue": "production",
+      "secret": false
+    }
+  },
+  "gitContextInformational": {
+    "commit": "6a7edad52e14ba3fb1eb1713da66d03458d140bc",
+    "proofOfDeployment": false
+  },
+  "operationalScope": {
+    "deploymentPerformed": false,
+    "remotePushPerformed": false,
+    "productionSystemsAccessed": false,
+    "realPhiUsed": false
+  },
+  "attestation": {
+    "kind": "repository_self_record_only",
+    "independent": false
+  }
+}

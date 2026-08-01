@@ -1,17 +1,155 @@
 {
-  "schemaVersion": 1,
-  "evidenceBaseCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
-  "capturedAt": "2026-07-31",
+  "schemaVersion": 2,
   "generator": {
     "path": "server/scripts/captureCurrentReleaseEvidence.ts",
-    "sha256": "64b09a6cb4a024811f5abc14f34a0ffb421e0d74da7651b614ff7be988b2baa2"
+    "version": "2.0.0",
+    "sha256": "a6356774f9aedff4d7a05a3839a24de0fef2f0aa669c2c280b302d7685085875"
+  },
+  "capturedAt": "2026-07-31",
+  "testedTree": {
+    "algorithm": "sha256:path-nul-size-nul-content-nul:v1",
+    "sha256": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
+    "fileCount": 665
   },
   "commands": {
-    "catalog": "RLS_DISPOSABLE_DB_ACK=<required> DATABASE_MIGRATION_URL=<local-owner-url> npx tsx server/scripts/withDisposableRlsDatabase.ts -- npm run rls:verify",
-    "behavior": "RLS_DISPOSABLE_DB_ACK=<required> DATABASE_MIGRATION_URL=<local-owner-url> npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run server/test/rlsBehavioralCoverage.integration.test.ts --reporter=json",
-    "regression": "RLS_DISPOSABLE_DB_ACK=<required> DATABASE_MIGRATION_URL=<local-owner-url> REDIS_URL=<local-url> npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run --no-file-parallelism --reporter=json",
-    "audit": "npm audit --omit=dev --audit-level=high --json",
-    "signatures": "npm audit signatures"
+    "catalog": [
+      "npx",
+      "tsx",
+      "server/scripts/withDisposableRlsDatabase.ts",
+      "--",
+      "npm",
+      "run",
+      "rls:verify"
+    ],
+    "behavior": [
+      "npx",
+      "tsx",
+      "server/scripts/withDisposableRlsDatabase.ts",
+      "--",
+      "npx",
+      "vitest",
+      "run",
+      "server/test/rlsBehavioralCoverage.integration.test.ts",
+      "--reporter=json",
+      "--outputFile=/tmp/carecommand-evidence-capture.sApyc1/behavior.json"
+    ],
+    "regression": [
+      "npx",
+      "tsx",
+      "server/scripts/withDisposableRlsDatabase.ts",
+      "--",
+      "npx",
+      "vitest",
+      "run",
+      "--no-file-parallelism",
+      "--reporter=json",
+      "--outputFile=/tmp/carecommand-evidence-capture.sApyc1/regression-final-pass.json"
+    ],
+    "audit": [
+      "npm",
+      "audit",
+      "--omit=dev",
+      "--audit-level=high",
+      "--json"
+    ],
+    "signatureSummary": [
+      "npm",
+      "audit",
+      "signatures"
+    ],
+    "signatureDetails": [
+      "npm",
+      "audit",
+      "signatures",
+      "--json",
+      "--verbose"
+    ],
+    "driftLifecycle": [
+      "npx",
+      "tsx",
+      "server/scripts/withDisposableRlsDatabase.ts",
+      "--",
+      "npm",
+      "run",
+      "verify:prisma-drift"
+    ]
+  },
+  "environmentSchema": {
+    "RLS_DISPOSABLE_DB_ACK": {
+      "required": true,
+      "value": "CREATE_AND_DROP_LOCAL_RLS_TEST_DATABASE",
+      "secret": false
+    },
+    "DATABASE_MIGRATION_URL": {
+      "required": true,
+      "constraint": "local/private PostgreSQL owner URL; value never recorded",
+      "secret": true
+    },
+    "REDIS_URL": {
+      "required": true,
+      "constraint": "local/private Redis URL; value never recorded",
+      "secret": true
+    },
+    "NODE_ENV": {
+      "required": false,
+      "forbiddenValue": "production",
+      "secret": false
+    }
+  },
+  "provenance": {
+    "kind": "repository_self_hash_consistency_only",
+    "independentAttestation": false,
+    "externalCiOidcSigstoreProvenance": "REQUIRED_FOR_RELEASE"
+  },
+  "artifacts": {
+    "executionContext": {
+      "path": "docs/testing/evidence-artifacts/execution-context.json",
+      "format": "json",
+      "bytes": 2572,
+      "sha256": "b9007067ebeee1dc87b12f2554c9af8fd86261ef4422375e515eb749514a7195"
+    },
+    "catalog": {
+      "path": "docs/testing/evidence-artifacts/rls-catalog.json",
+      "format": "json",
+      "bytes": 669,
+      "sha256": "85e2983de3af15f80fecd52abe0290a4d155cc93b46b58902e879e4883cecf32"
+    },
+    "behavior": {
+      "path": "docs/testing/evidence-artifacts/rls-behavior-vitest.json",
+      "format": "json",
+      "bytes": 376123,
+      "sha256": "fe6d120142caf1cc1f566ff3e3d84085ae01c5a7bdd6f5b8e1e2860fa3d4393d"
+    },
+    "regression": {
+      "path": "docs/testing/evidence-artifacts/regression-vitest.json",
+      "format": "json",
+      "bytes": 825619,
+      "sha256": "20388221f3427a1d71a781ca8769de97dd06718902804c8e50107c2594801a23"
+    },
+    "audit": {
+      "path": "docs/testing/evidence-artifacts/npm-audit-production.json",
+      "format": "json",
+      "bytes": 366,
+      "sha256": "7fff0530fe1caaaaaf71f202b4f440b80c1edf2acf87e12922dc2741c0fafd04"
+    },
+    "signatures": {
+      "path": "docs/testing/evidence-artifacts/npm-signatures-attestations.json",
+      "format": "json",
+      "bytes": 323,
+      "sha256": "291f2864dd43b1439e18e957c2de37e9090004d49e4a69fa4878e53ccc1191e6"
+    },
+    "signatureDetails": {
+      "path": "docs/testing/evidence-artifacts/npm-signatures-attestations-verbose.json",
+      "format": "json",
+      "bytes": 3690094,
+      "sha256": "8c2801015d8c7db07dcef91d7063615fc903dc6fa804ceca32ceb9d0c907ec8c"
+    },
+    "driftLifecycle": {
+      "path": "docs/testing/evidence-artifacts/prisma-drift-lifecycle.json",
+      "format": "json",
+      "bytes": 13614,
+      "sha256": "fa570b49b9e9d1339945a49fa60303a26191291c3a7352adeeca91993dc9e043"
+    }
   },
   "results": {
     "catalog": {
@@ -31,30 +169,26 @@
       "files": 1,
       "passedFiles": 1,
       "tests": 1052,
-      "passedTests": 1052
+      "passedTests": 1052,
+      "failedTests": 0
     },
     "regression": {
       "files": 118,
       "passedFiles": 118,
       "tests": 2165,
-      "passedTests": 2165
+      "passedTests": 2165,
+      "failedTests": 0
     },
     "supplyChain": {
       "productionVulnerabilities": 0,
       "signedPackages": 624,
       "attestations": 209
     },
-    "git": {
-      "tagsAtBase": [],
-      "remoteBranchesContainingBase": []
+    "driftLifecycle": {
+      "migrations": 88,
+      "compositeTenantForeignKeys": 123,
+      "prismaDiffManagedIndexes": 137
     }
   },
-  "rawOutputSha256": {
-    "catalog": "bcc7d8338447fa7b7d80b2f2980ba24c5d82ec244f4879521308ad1249dd309e",
-    "behavior": "fe6d120142caf1cc1f566ff3e3d84085ae01c5a7bdd6f5b8e1e2860fa3d4393d",
-    "regression": "20388221f3427a1d71a781ca8769de97dd06718902804c8e50107c2594801a23",
-    "audit": "7fff0530fe1caaaaaf71f202b4f440b80c1edf2acf87e12922dc2741c0fafd04",
-    "signatures": "086f7ce592e362220f6023acd4f3663443fcf1593efcab5277807d29faeff7e6"
-  },
-  "payloadSha256": "f7d21f66c7f9ccb25afb5ed9cd179907cde1399ce34ebb036eb8bafdaae95e02"
+  "payloadSha256": "9cf0928a5c9555474f6afb2ca013056184f6cb053be387a179af0e417561e550"
 }

@@ -1,15 +1,24 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "evidenceDate": "2026-07-31",
-  "candidateLineage": {
-    "evidenceBaseCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
-    "state": "untagged_local_candidate",
-    "tagAtCandidate": null,
-    "remotePushOrDeployment": false
+  "evidenceStatus": "REGENERATION_REQUIRED",
+  "evidenceTree": {
+    "algorithm": "sha256:path-nul-size-nul-content-nul:v1",
+    "sha256": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
+    "fileCount": 665
+  },
+  "currentTree": {
+    "algorithm": "sha256:path-nul-size-nul-content-nul:v1",
+    "sha256": "8dc48e2117a52f9371779a907ee38fdeee533a084b8d623cbe4f2e9437ec751d",
+    "fileCount": 666
+  },
+  "gitContextInformational": {
+    "commit": "6a7edad52e14ba3fb1eb1713da66d03458d140bc",
+    "proofOfDeployment": false
   },
   "verdicts": {
-    "localEngineeringCandidate": "CONDITIONAL_GO",
-    "supervisedSyntheticPilot": "CONDITIONAL_GO",
+    "localEngineeringCandidate": "NO_GO_EVIDENCE_REGENERATION_REQUIRED",
+    "supervisedSyntheticPilot": "NO_GO_EVIDENCE_REGENERATION_REQUIRED",
     "productionPhiOrUnattendedAutonomy": "NO_GO"
   },
   "database": {
@@ -42,6 +51,13 @@
   "scope": {
     "data": "synthetic_only",
     "externalProviderTransactions": false,
-    "complianceCertification": false
+    "complianceCertification": false,
+    "deploymentPerformed": false,
+    "remotePushPerformed": false
+  },
+  "provenance": {
+    "kind": "repository_self_hash_consistency_only",
+    "independentAttestation": false,
+    "externalCiOidcSigstoreProvenance": "REQUIRED_FOR_RELEASE"
   }
 }

@@ -1,17 +1,41 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const RECEIPT_SCHEMA_VERSION = 1;
+import { TESTED_TREE_ALGORITHM, type TestedTree } from './releaseEvidenceTree';
+
+export const RECEIPT_SCHEMA_VERSION = 2;
+export const RECEIPT_GENERATOR_VERSION = '2.0.0';
 export const RECEIPT_GENERATOR_PATH = 'server/scripts/captureCurrentReleaseEvidence.ts';
+export const EVIDENCE_ARTIFACT_DIRECTORY = 'docs/testing/evidence-artifacts';
+
+export const EVIDENCE_ARTIFACTS = Object.freeze({
+  executionContext: `${EVIDENCE_ARTIFACT_DIRECTORY}/execution-context.json`,
+  catalog: `${EVIDENCE_ARTIFACT_DIRECTORY}/rls-catalog.json`,
+  behavior: `${EVIDENCE_ARTIFACT_DIRECTORY}/rls-behavior-vitest.json`,
+  regression: `${EVIDENCE_ARTIFACT_DIRECTORY}/regression-vitest.json`,
+  audit: `${EVIDENCE_ARTIFACT_DIRECTORY}/npm-audit-production.json`,
+  signatures: `${EVIDENCE_ARTIFACT_DIRECTORY}/npm-signatures-attestations.json`,
+  signatureDetails: `${EVIDENCE_ARTIFACT_DIRECTORY}/npm-signatures-attestations-verbose.json`,
+  driftLifecycle: `${EVIDENCE_ARTIFACT_DIRECTORY}/prisma-drift-lifecycle.json`,
+});
+
+export const RECEIPT_ENVIRONMENT_SCHEMA = Object.freeze({
+  RLS_DISPOSABLE_DB_ACK: { required: true, value: 'CREATE_AND_DROP_LOCAL_RLS_TEST_DATABASE', secret: false },
+  DATABASE_MIGRATION_URL: { required: true, constraint: 'local/private PostgreSQL owner URL; value never recorded', secret: true },
+  REDIS_URL: { required: true, constraint: 'local/private Redis URL; value never recorded', secret: true },
+  NODE_ENV: { required: false, forbiddenValue: 'production', secret: false },
+});
+
 export const RECEIPT_COMMANDS = Object.freeze({
-  catalog: 'RLS_DISPOSABLE_DB_ACK=<required> DATABASE_MIGRATION_URL=<local-owner-url> npx tsx server/scripts/withDisposableRlsDatabase.ts -- npm run rls:verify',
-  behavior: 'RLS_DISPOSABLE_DB_ACK=<required> DATABASE_MIGRATION_URL=<local-owner-url> npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run server/test/rlsBehavioralCoverage.integration.test.ts --reporter=json',
-  regression: 'RLS_DISPOSABLE_DB_ACK=<required> DATABASE_MIGRATION_URL=<local-owner-url> REDIS_URL=<local-url> npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run --no-file-parallelism --reporter=json',
-  audit: 'npm audit --omit=dev --audit-level=high --json',
-  signatures: 'npm audit signatures',
+  catalog: ['npx', 'tsx', 'server/scripts/withDisposableRlsDatabase.ts', '--', 'npm', 'run', 'rls:verify'],
+  behavior: ['npx', 'tsx', 'server/scripts/withDisposableRlsDatabase.ts', '--', 'npx', 'vitest', 'run', 'server/test/rlsBehavioralCoverage.integration.test.ts', '--reporter=json', '--outputFile=/tmp/carecommand-evidence-capture.sApyc1/behavior.json'],
+  regression: ['npx', 'tsx', 'server/scripts/withDisposableRlsDatabase.ts', '--', 'npx', 'vitest', 'run', '--no-file-parallelism', '--reporter=json', '--outputFile=/tmp/carecommand-evidence-capture.sApyc1/regression-final-pass.json'],
+  audit: ['npm', 'audit', '--omit=dev', '--audit-level=high', '--json'],
+  signatureSummary: ['npm', 'audit', 'signatures'],
+  signatureDetails: ['npm', 'audit', 'signatures', '--json', '--verbose'],
+  driftLifecycle: ['npx', 'tsx', 'server/scripts/withDisposableRlsDatabase.ts', '--', 'npm', 'run', 'verify:prisma-drift'],
 });
 
 type JsonObject = Record<string, unknown>;
@@ -29,15 +53,16 @@ export function stableStringify(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function argument(name: string): string {
+function argument(name: string, fallback?: string): string {
   const index = process.argv.indexOf(`--${name}`);
   const value = index >= 0 ? process.argv[index + 1] : undefined;
-  if (!value) throw new Error(`Missing --${name}`);
-  return value;
+  if (!value && !fallback) throw new Error(`Missing --${name}`);
+  return value ?? fallback!;
 }
 
-function readJson(path: string): JsonObject {
-  return JSON.parse(readFileSync(resolve(path), 'utf8')) as JsonObject;
+function parseJson(raw: Buffer, label: string): JsonObject {
+  try { return JSON.parse(raw.toString('utf8')) as JsonObject; }
+  catch { throw new Error(`${label} is not valid JSON`); }
 }
 
 function numberAt(input: JsonObject, path: string[]): number {
@@ -47,43 +72,85 @@ function numberAt(input: JsonObject, path: string[]): number {
   return value;
 }
 
-export function buildReceipt(input: {
-  root: string;
-  evidenceBaseCommit: string;
-  catalogText: string;
-  behaviorJson: JsonObject;
-  regressionJson: JsonObject;
-  auditJson: JsonObject;
-  signaturesText: string;
-  raw: Record<string, string>;
-}): JsonObject {
-  const catalog = input.catalogText.match(
-    /RLS catalog: applicationTables=(\d+) metadataTables=(\d+) protected=(\d+) exemptions=(\d+) policies=(\d+) enabled=(\d+) forced=(\d+) views=(\d+)/,
-  );
-  const role = input.catalogText.match(/Runtime role: (\S+) super=(true|false) bypassrls=(true|false) ownerProtected=(\d+)/);
-  if (!catalog || !role || !input.catalogText.includes('RLS catalog guard passed.')) {
-    throw new Error('Catalog output is missing a passing structured summary');
-  }
-  const testResults = (json: JsonObject) => ({
-    files: Array.isArray(json.testResults) ? json.testResults.length : 0,
-    passedFiles: Array.isArray(json.testResults) ? json.testResults.filter(item => (item as JsonObject).status === 'passed').length : 0,
+function passingVitest(json: JsonObject, label: string) {
+  const results = Array.isArray(json.testResults) ? json.testResults as JsonObject[] : [];
+  const value = {
+    files: results.length,
+    passedFiles: results.filter(item => item.status === 'passed').length,
     tests: numberAt(json, ['numTotalTests']),
     passedTests: numberAt(json, ['numPassedTests']),
-  });
-  const generatorText = readFileSync(resolve(input.root, RECEIPT_GENERATOR_PATH));
-  const tagsAtBase = execFileSync('git', ['tag', '--points-at', input.evidenceBaseCommit], { cwd: input.root, encoding: 'utf8' })
-    .trim().split('\n').filter(Boolean);
-  const remoteBranchesContainingBase = execFileSync('git', ['branch', '-r', '--contains', input.evidenceBaseCommit], { cwd: input.root, encoding: 'utf8' })
-    .trim().split('\n').map(value => value.trim()).filter(Boolean);
-  const signedPackages = input.signaturesText.match(/(\d+) packages have verified registry signatures/);
-  const attestations = input.signaturesText.match(/(\d+) packages have verified attestations/);
-  if (!signedPackages || !attestations) throw new Error('Signature output is missing verified package/attestation counts');
+    failedTests: numberAt(json, ['numFailedTests']),
+  };
+  if (!value.files || value.files !== value.passedFiles || value.tests !== value.passedTests || value.failedTests !== 0) {
+    throw new Error(`${label} artifact is not an all-pass Vitest result`);
+  }
+  return value;
+}
+
+function passingCommandArtifact(json: JsonObject, label: string): string {
+  if (json.exitCode !== 0 || typeof json.stdout !== 'string' || typeof json.stderr !== 'string') {
+    throw new Error(`${label} artifact is not a successful captured command`);
+  }
+  return json.stdout;
+}
+
+export function buildReceipt(input: { root: string; rawArtifacts: Record<string, Buffer> }): JsonObject {
+  const artifact = (key: keyof typeof EVIDENCE_ARTIFACTS) => parseJson(input.rawArtifacts[key]!, key);
+  const context = artifact('executionContext');
+  const testedTree = context.testedTree as TestedTree;
+  if (testedTree?.algorithm !== TESTED_TREE_ALGORITHM || !/^[0-9a-f]{64}$/.test(testedTree?.sha256 ?? '')) {
+    throw new Error('Execution context has no valid tested-tree binding');
+  }
+  if (context.captureBinding !== 'clean_tree_content_hash' || context.commandSchemaVersion !== 1) {
+    throw new Error('Execution context has unsupported capture binding');
+  }
+  if (stableStringify(context.commands) !== stableStringify(RECEIPT_COMMANDS)
+    || stableStringify(context.environmentSchema) !== stableStringify(RECEIPT_ENVIRONMENT_SCHEMA)) {
+    throw new Error('Execution context command/environment schema does not match the generator');
+  }
+
+  const catalogStdout = passingCommandArtifact(artifact('catalog'), 'catalog');
+  const catalog = catalogStdout.match(
+    /RLS catalog: applicationTables=(\d+) metadataTables=(\d+) protected=(\d+) exemptions=(\d+) policies=(\d+) enabled=(\d+) forced=(\d+) views=(\d+)/,
+  );
+  const role = catalogStdout.match(/Runtime role: (\S+) super=(true|false) bypassrls=(true|false) ownerProtected=(\d+)/);
+  if (!catalog || !role || !catalogStdout.includes('RLS catalog guard passed.')) throw new Error('Catalog artifact lacks a passing structured summary');
+
+  const signatureSummary = artifact('signatures');
+  const signatureStdout = passingCommandArtifact(signatureSummary, 'signatures');
+  const signed = signatureStdout.match(/(\d+) packages have verified registry signatures/);
+  const attested = signatureStdout.match(/(\d+) packages have verified attestations/);
+  if (!signed || !attested) throw new Error('Signature artifact lacks package and attestation counts');
+  const signatureDetails = artifact('signatureDetails');
+  if (!Array.isArray(signatureDetails.invalid) || signatureDetails.invalid.length
+    || !Array.isArray(signatureDetails.missing) || signatureDetails.missing.length
+    || !Array.isArray(signatureDetails.verified)
+    || signatureDetails.verified.length !== Number(attested[1])) {
+    throw new Error('Verbose signature/attestation artifact is incomplete or inconsistent');
+  }
+
+  const driftStdout = passingCommandArtifact(artifact('driftLifecycle'), 'drift/lifecycle');
+  const migrations = driftStdout.match(/(\d+) migrations found in prisma\/migrations/);
+  const drift = driftStdout.match(/Prisma drift guard PASS: only (\d+) migration-owned composite FKs and (\d+) migration-owned indexes/);
+  if (!migrations || !drift) throw new Error('Drift/lifecycle artifact lacks passing migration and drift facts');
+
+  const audit = artifact('audit');
+  const generator = readFileSync(resolve(input.root, RECEIPT_GENERATOR_PATH));
   const payload: JsonObject = {
     schemaVersion: RECEIPT_SCHEMA_VERSION,
-    evidenceBaseCommit: input.evidenceBaseCommit,
-    capturedAt: '2026-07-31',
-    generator: { path: RECEIPT_GENERATOR_PATH, sha256: sha256(generatorText) },
+    generator: { path: RECEIPT_GENERATOR_PATH, version: RECEIPT_GENERATOR_VERSION, sha256: sha256(generator) },
+    capturedAt: context.capturedAt,
+    testedTree,
     commands: RECEIPT_COMMANDS,
+    environmentSchema: RECEIPT_ENVIRONMENT_SCHEMA,
+    provenance: {
+      kind: 'repository_self_hash_consistency_only',
+      independentAttestation: false,
+      externalCiOidcSigstoreProvenance: 'REQUIRED_FOR_RELEASE',
+    },
+    artifacts: Object.fromEntries(Object.entries(EVIDENCE_ARTIFACTS).map(([key, path]) => [key, {
+      path, format: 'json', bytes: input.rawArtifacts[key]!.length, sha256: sha256(input.rawArtifacts[key]!),
+    }])),
     results: {
       catalog: {
         applicationTables: Number(catalog[1]), metadataTables: Number(catalog[2]),
@@ -92,35 +159,26 @@ export function buildReceipt(input: {
         runtimeRole: role[1], runtimeRoleSuperuser: role[2] === 'true',
         runtimeRoleBypassesRls: role[3] === 'true', protectedTablesOwnedByRuntime: Number(role[4]),
       },
-      behavior: testResults(input.behaviorJson),
-      regression: testResults(input.regressionJson),
+      behavior: passingVitest(artifact('behavior'), 'behavior'),
+      regression: passingVitest(artifact('regression'), 'regression'),
       supplyChain: {
-        productionVulnerabilities: numberAt(input.auditJson, ['metadata', 'vulnerabilities', 'total']),
-        signedPackages: Number(signedPackages[1]),
-        attestations: Number(attestations[1]),
+        productionVulnerabilities: numberAt(audit, ['metadata', 'vulnerabilities', 'total']),
+        signedPackages: Number(signed[1]), attestations: Number(attested[1]),
       },
-      git: { tagsAtBase, remoteBranchesContainingBase },
+      driftLifecycle: {
+        migrations: Number(migrations[1]), compositeTenantForeignKeys: Number(drift[1]),
+        prismaDiffManagedIndexes: Number(drift[2]),
+      },
     },
-    rawOutputSha256: Object.fromEntries(Object.entries(input.raw).map(([key, value]) => [key, sha256(value)])),
   };
   return { ...payload, payloadSha256: sha256(stableStringify(payload)) };
 }
 
 function main(): void {
   const root = resolve(import.meta.dirname, '../..');
-  const paths = {
-    catalog: argument('catalog'), behavior: argument('behavior'), regression: argument('regression'),
-    audit: argument('audit'), signatures: argument('signatures'),
-  };
-  const raw = Object.fromEntries(Object.entries(paths).map(([key, path]) => [key, readFileSync(resolve(path), 'utf8')]));
-  const receipt = buildReceipt({
-    root,
-    evidenceBaseCommit: argument('base'),
-    catalogText: raw.catalog,
-    behaviorJson: readJson(paths.behavior), regressionJson: readJson(paths.regression),
-    auditJson: readJson(paths.audit), signaturesText: raw.signatures, raw,
-  });
-  writeFileSync(resolve(argument('output')), `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+  const rawArtifacts = Object.fromEntries(Object.entries(EVIDENCE_ARTIFACTS).map(([key, path]) => [key, readFileSync(resolve(root, path))]));
+  const receipt = buildReceipt({ root, rawArtifacts });
+  writeFileSync(resolve(argument('output', 'docs/testing/current-release-evidence-receipt.json')), `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) main();

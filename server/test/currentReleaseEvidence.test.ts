@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { stableStringify } from '../scripts/captureCurrentReleaseEvidence';
+import { computeTestedTree } from '../scripts/releaseEvidenceTree';
 import {
   buildCurrentMarker,
   loadEvidenceSnapshot,
@@ -11,36 +16,113 @@ import {
 } from '../scripts/verifyCurrentReleaseEvidence';
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
-const snapshot = () => structuredClone(loadEvidenceSnapshot());
+const baseline = loadEvidenceSnapshot();
+const snapshot = () => structuredClone(baseline);
 
-function refreshRegistry(snapshotValue: EvidenceSnapshot): void {
-  const registry = snapshotValue.documentRegistry;
+function refreshReceipt(value: EvidenceSnapshot): void {
+  const payload = Object.fromEntries(Object.entries(value.receipt).filter(([key]) => key !== 'payloadSha256'));
+  value.receipt.payloadSha256 = sha256(stableStringify(payload));
+}
+
+function refreshRegistry(value: EvidenceSnapshot): void {
+  const registry = value.documentRegistry;
   const entries = registry.documents as Array<Record<string, unknown>>;
-  for (const entry of entries) entry.contentSha256 = sha256(snapshotValue.documents[String(entry.path)]);
+  for (const entry of entries) entry.contentSha256 = sha256(value.documents[String(entry.path)]);
   const payload = Object.fromEntries(Object.entries(registry).filter(([key]) => key !== 'payloadSha256'));
   registry.payloadSha256 = sha256(stableStringify(payload));
 }
 
-function coordinatedManifestEdit(snapshotValue: EvidenceSnapshot, edit: (evidence: Evidence) => void): void {
-  const oldMarker = buildCurrentMarker(snapshotValue.evidence);
-  edit(snapshotValue.evidence);
-  const newMarker = buildCurrentMarker(snapshotValue.evidence);
-  for (const [path, content] of Object.entries(snapshotValue.documents)) {
-    snapshotValue.documents[path] = content.replace(oldMarker, newMarker);
-  }
-  refreshRegistry(snapshotValue);
+function coordinatedManifestEdit(value: EvidenceSnapshot, edit: (evidence: Evidence) => void): void {
+  const oldMarker = buildCurrentMarker(value.evidence);
+  edit(value.evidence);
+  const newMarker = buildCurrentMarker(value.evidence);
+  for (const [path, content] of Object.entries(value.documents)) value.documents[path] = content.replace(oldMarker, newMarker);
+  refreshRegistry(value);
 }
 
-function expectFailure(snapshotValue: EvidenceSnapshot, fragment: string): void {
-  expect(verifyEvidenceSnapshot(snapshotValue).join('\n')).toContain(fragment);
+function expectFailure(value: EvidenceSnapshot, fragment: string): void {
+  expect(verifyEvidenceSnapshot(value).join('\n')).toContain(fragment);
 }
 
-describe('current release evidence independent verification', () => {
-  it('accepts the checked-in derived facts, receipts, lineage, and document registry', () => {
+describe('current release evidence raw-artifact and tested-tree verification', () => {
+  it('accepts the checked-in tamper-evident blocked state', () => {
+    expect(baseline.evidence.evidenceStatus).toBe('REGENERATION_REQUIRED');
     expect(verifyEvidenceSnapshot(snapshot())).toEqual([]);
   });
 
-  it('rejects coordinated application/protected/exemption table edits using schema-derived facts', () => {
+  it('rejects coordinated manifest + receipt + marker + registry fabrication while raw artifacts remain unchanged', () => {
+    const value = snapshot();
+    coordinatedManifestEdit(value, evidence => {
+      evidence.database.policies = 548;
+      evidence.regression.tests = 9_999;
+      evidence.supplyChain.signedPackages = 9_999;
+    });
+    const results = value.receipt.results as Record<string, Record<string, unknown>>;
+    results.catalog!.policies = 548;
+    results.regression!.tests = 9_999;
+    results.regression!.passedTests = 9_999;
+    results.supplyChain!.signedPackages = 9_999;
+    refreshReceipt(value);
+    expectFailure(value, 'receipt re-derived from raw artifacts');
+    expectFailure(value, 'catalog policies');
+    expectFailure(value, 'regression tests');
+  });
+
+  it('rejects raw artifact byte tampering even when JSON semantics are unchanged', () => {
+    const value = snapshot();
+    value.rawArtifacts.regression += '\n';
+    expectFailure(value, 'receipt re-derived from raw artifacts');
+  });
+
+  it('rejects a source/test tree mutation independently of manifest and receipt claims', () => {
+    const value = snapshot();
+    value.structural.currentTestedTree.sha256 = 'a'.repeat(64);
+    expectFailure(value, 'current tree manifest');
+  });
+
+  it('hashes source/test/package content while excluding only generated evidence artifacts', () => {
+    const root = mkdtempSync(join(tmpdir(), 'release-tree-test-'));
+    try {
+      execFileSync('git', ['init', '--quiet'], { cwd: root });
+      mkdirSync(join(root, 'server/test'), { recursive: true });
+      mkdirSync(join(root, 'docs/testing/evidence-artifacts'), { recursive: true });
+      writeFileSync(join(root, 'server/app.ts'), 'export const value = 1;\n');
+      writeFileSync(join(root, 'server/test/app.test.ts'), 'test("one", () => {});\n');
+      writeFileSync(join(root, 'package-lock.json'), '{"lockfileVersion":3}\n');
+      writeFileSync(join(root, 'docs/testing/current-release-evidence.json'), '{"generated":1}\n');
+      writeFileSync(join(root, 'docs/testing/evidence-artifacts/raw.json'), '{"generated":1}\n');
+      const initial = computeTestedTree(root);
+      writeFileSync(join(root, 'server/test/app.test.ts'), 'test("two", () => {});\n');
+      const sourceChanged = computeTestedTree(root);
+      expect(sourceChanged.sha256).not.toBe(initial.sha256);
+      writeFileSync(join(root, 'docs/testing/current-release-evidence.json'), '{"generated":2}\n');
+      writeFileSync(join(root, 'docs/testing/evidence-artifacts/raw.json'), '{"generated":2}\n');
+      expect(computeTestedTree(root)).toEqual(sourceChanged);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects coordinated current-tree claims when the raw execution context remains bound to the prior tree', () => {
+    const value = snapshot();
+    value.evidence.evidenceStatus = 'CURRENT_VERIFIED';
+    value.evidence.evidenceTree = structuredClone(value.structural.currentTestedTree);
+    value.evidence.verdicts.localEngineeringCandidate = 'CONDITIONAL_GO';
+    value.evidence.verdicts.supervisedSyntheticPilot = 'CONDITIONAL_GO';
+    value.receipt.testedTree = structuredClone(value.structural.currentTestedTree);
+    (value.receipt.provenance as Record<string, unknown>).independentAttestation = false;
+    const registry = value.documentRegistry;
+    registry.testedTreeSha256 = value.structural.currentTestedTree.sha256;
+    registry.evidenceStatus = 'CURRENT_VERIFIED';
+    for (const entry of registry.documents as Array<Record<string, unknown>>) {
+      if (entry.status === 'CURRENT') entry.evidenceBinding = value.structural.currentTestedTree.sha256;
+    }
+    coordinatedManifestEdit(value, () => undefined);
+    refreshReceipt(value);
+    expectFailure(value, 'receipt re-derived from raw artifacts');
+  });
+
+  it('rejects coordinated application/protected/exemption edits using source-derived facts', () => {
     const value = snapshot();
     coordinatedManifestEdit(value, evidence => {
       evidence.database.applicationTables = 140;
@@ -51,84 +133,47 @@ describe('current release evidence independent verification', () => {
     expectFailure(value, 'protected tables');
   });
 
-  it('rejects coordinated RLS/policy/runtime posture edits using the catalog receipt', () => {
-    const value = snapshot();
-    coordinatedManifestEdit(value, evidence => {
-      evidence.database.rlsEnabled = 132;
-      evidence.database.rlsForced = 132;
-      evidence.database.policies = 548;
-      evidence.database.runtimeRole = 'schema_owner';
-      evidence.database.runtimeRoleSafe = false;
-    });
-    expectFailure(value, 'catalog policies');
-    expectFailure(value, 'runtime role');
-  });
-
-  it('rejects coordinated adapter/function/assertion edits using source facts and behavioral receipt', () => {
+  it('rejects adapter/function/FK/index/file edits using current-tree structural facts', () => {
     const value = snapshot();
     coordinatedManifestEdit(value, evidence => {
       evidence.database.directBehavioralAdapters = 129;
       evidence.database.functionOnlyProtectedTables = 2;
-      evidence.database.behavioralAssertions = 1053;
+      evidence.database.compositeTenantForeignKeys = 124;
+      evidence.database.managedIndexes = 155;
+      evidence.regression.testFiles = 119;
     });
     expectFailure(value, 'direct behavioral adapters');
-    expectFailure(value, 'behavior assertions');
-  });
-
-  it('rejects coordinated regression file/test edits using filesystem facts and execution receipt', () => {
-    const value = snapshot();
-    coordinatedManifestEdit(value, evidence => {
-      evidence.regression.testFiles += 1;
-      evidence.regression.tests += 1;
-    });
+    expectFailure(value, 'composite tenant FKs');
+    expectFailure(value, 'managed indexes');
     expectFailure(value, 'test files');
-    expectFailure(value, 'regression tests');
   });
 
-  it('rejects coordinated vulnerability/signature/attestation edits using supply-chain receipts', () => {
+  it('rejects receipt generator, version, command, environment, payload, and provenance tampering', () => {
     const value = snapshot();
-    coordinatedManifestEdit(value, evidence => {
-      evidence.supplyChain.productionVulnerabilities = 1;
-      evidence.supplyChain.signedPackages = 625;
-      evidence.supplyChain.attestations = 210;
-    });
-    expectFailure(value, 'production vulnerabilities');
-    expectFailure(value, 'signed packages');
-    expectFailure(value, 'attestations');
-  });
-
-  it('rejects lineage, tag, remote-state, verdict, and scope mutations', () => {
-    const value = snapshot();
-    coordinatedManifestEdit(value, evidence => {
-      evidence.candidateLineage.evidenceBaseCommit = '0'.repeat(40);
-      evidence.candidateLineage.tagAtCandidate = 'rc/fake';
-      evidence.candidateLineage.remotePushOrDeployment = true;
-      evidence.verdicts.productionPhiOrUnattendedAutonomy = 'GO';
-      evidence.scope.data = 'real_phi';
-      evidence.scope.externalProviderTransactions = true;
-      evidence.scope.complianceCertification = true;
-    });
-    value.git.baseIsAncestor = false;
-    expectFailure(value, 'evidence base commit is not an ancestor');
-    expectFailure(value, 'production verdict');
-    expectFailure(value, 'data scope');
-  });
-
-  it('rejects receipt payload, generator, command, schema, base, and raw-digest tampering', () => {
-    const value = snapshot();
-    value.receipt.schemaVersion = 2;
-    value.receipt.evidenceBaseCommit = 'f'.repeat(40);
-    (value.receipt.generator as Record<string, unknown>).sha256 = '0'.repeat(64);
-    value.receipt.commands = { regression: 'echo pass' };
-    value.receipt.rawOutputSha256 = { regression: 'not-a-digest' };
+    value.receipt.schemaVersion = 99;
+    (value.receipt.generator as Record<string, unknown>).version = 'forged';
+    value.receipt.commands = { regression: ['echo', 'pass'] };
+    value.receipt.environmentSchema = {};
+    value.receipt.provenance = { kind: 'independent_signature', independentAttestation: true };
     expectFailure(value, 'receipt schema');
-    expectFailure(value, 'receipt payload hash');
-    expectFailure(value, 'receipt generator hash');
+    expectFailure(value, 'receipt generator version');
     expectFailure(value, 'receipt commands');
-    expectFailure(value, 'invalid raw-output receipt digest');
+    expectFailure(value, 'receipt environment schema');
+    expectFailure(value, 'receipt provenance');
   });
 
-  it('rejects a current document omitted from the exact marker even if its registry hash is coordinated', () => {
+  it('requires the release-blocked verdict while evidence regeneration is pending', () => {
+    const value = snapshot();
+    value.evidence.verdicts.localEngineeringCandidate = 'CONDITIONAL_GO';
+    value.evidence.verdicts.supervisedSyntheticPilot = 'CONDITIONAL_GO';
+    value.evidence.scope.deploymentPerformed = true;
+    value.evidence.provenance.independentAttestation = true;
+    expectFailure(value, 'blocked local verdict');
+    expectFailure(value, 'deployment operational statement');
+    expectFailure(value, 'independent attestation claim');
+  });
+
+  it('rejects a current document omitted from the exact marker even with a coordinated registry hash', () => {
     const value = snapshot();
     const path = 'docs/KNOWN_LIMITATIONS_REGISTER.md';
     value.documents[path] = value.documents[path].replace(buildCurrentMarker(value.evidence), '<!-- marker removed -->');
@@ -136,26 +181,32 @@ describe('current release evidence independent verification', () => {
     expectFailure(value, 'is missing the exact current marker');
   });
 
-  it('rejects an unarchived stale contradiction even when the document hash is coordinated', () => {
+  it('semantically rejects stale current prose beyond a short denylist', () => {
     const value = snapshot();
-    const path = 'docs/ARCHITECTURE_ROADMAP.md';
-    value.documents[path] += '\nCurrent release has 69 migrations.\n';
+    const path = 'docs/testing/RELEASE_READINESS_REPORT.md';
+    value.documents[path] += '\nThe full repository regression currently passes 118 files and 2,154/2,154 tests.\n';
     refreshRegistry(value);
-    expectFailure(value, 'contains an unarchived stale current claim');
+    expectFailure(value, 'current regression tests claim 2154 != 2165');
   });
 
-  it('rejects newly discovered release-language documentation missing classification metadata', () => {
+  it('rejects a Git hash presented as current evidence identity', () => {
+    const value = snapshot();
+    const path = 'docs/PRODUCTION_READINESS.md';
+    value.documents[path] += '\nCurrent evidence parent is `843d083bab302447f7d0bad5bb9374276a917edb`.\n';
+    refreshRegistry(value);
+    expectFailure(value, 'current Git-hash claim');
+  });
+
+  it('rejects newly discovered release documentation missing classification metadata', () => {
     const value = snapshot();
     value.discoveredDocuments.push('docs/UNCLASSIFIED_RELEASE.md');
     value.discoveredDocuments.sort();
     expectFailure(value, 'discovered document registry');
   });
 
-  it('allows explicitly enclosed hash-bound historical evidence without treating it as current', () => {
+  it('allows explicitly enclosed hash-bound historical evidence', () => {
     const value = snapshot();
-    const path = 'docs/completion/MODULE_REGISTRY.md';
-    expect(value.documents[path]).toContain('ARCHIVED_EVIDENCE_BEGIN');
-    expect(value.documents[path]).toContain('69-migration/119-table baseline');
+    expect(value.documents['docs/completion/MODULE_REGISTRY.md']).toContain('ARCHIVED_EVIDENCE_BEGIN');
     expect(verifyEvidenceSnapshot(value)).toEqual([]);
   });
 });

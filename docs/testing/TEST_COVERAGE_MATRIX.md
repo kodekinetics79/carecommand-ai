@@ -1,6 +1,6 @@
 # Test Coverage Matrix
 
-<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=fb73854db5d7ec61c603ab656cc918f2b04bcbe8; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2165; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; evidence_status=REGENERATION_REQUIRED; binding=tested_tree_sha256_in_machine_manifest; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2165; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
 
 Evidence reflects the authoritative 2026-07-31 untagged local synthetic-data candidate. “External” means repository behavior is covered but live-provider, legal, deployed-topology, or operational evidence is outside this execution.
 
@@ -23,4 +23,4 @@ Evidence reflects the authoritative 2026-07-31 untagged local synthetic-data can
 | Migrations, drift, lifecycle | isolation loss or unrecoverable data | current 88-migration clean/upgrade/seed/teardown, 123 protected tenant FKs, 154 managed/137 Prisma-diff-visible indexes, earlier isolated dump/restore drill | Covered locally; managed production restore external |
 | External providers and operations | false connected-state claims, outage/retry failure | deterministic contract/failure adapters and truthful configured/unconfigured states | Live proof and contracts external |
 
-The post-evidence regression passes 118 files and 2,154/2,154 tests. Historical browser evidence remains 10/10; a new connected-provider or production walkthrough is not claimed.
+The preserved regression artifact passes 118 files and 2,165/2,165 tests. It is not current-tree release evidence until regenerated on the final integrated tested-tree hash. Historical browser evidence remains 10/10; a new connected-provider or production walkthrough is not claimed.

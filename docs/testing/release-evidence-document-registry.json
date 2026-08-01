@@ -1,24 +1,25 @@
 {
-  "schemaVersion": 1,
-  "evidenceBaseCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+  "schemaVersion": 2,
+  "testedTreeSha256": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
+  "evidenceStatus": "REGENERATION_REQUIRED",
   "generator": {
     "path": "server/scripts/generateReleaseEvidenceDocumentRegistry.ts",
-    "sha256": "c437d62e35ce3ea5ef7ae851b01d935da342cc9f26b5b25672e2623178bd105d"
+    "sha256": "a5a3aefdf2df67188893632da514ec56650ee7dabae448a9138323f8ba34867c"
   },
   "documents": [
     {
       "path": "docs/ARCHITECTURE_ROADMAP.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "5834c47d0c4f48206272e0ba27b559b8b125d68f4699c046eeea4e95b3552a02"
+      "contentSha256": "eb95c8ad3e46dd7d7ce9c18bf682e8d4ad683daaa11d296c6db100e5e2daa906"
     },
     {
       "path": "docs/AUTONOMOUS_AGENT_REVIEW_SUMMARY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "708c167c7799a2f8d3755a57e638d124c746aad306f3d4b9b6dd24a5b1f67aa2"
     },
@@ -26,7 +27,7 @@
       "path": "docs/BACKUP_RESTORE_ROLLBACK_RUNBOOK.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "d72add3210ab37265792074a11ca655b3e6a1cba97a1fca237d38140906f90b3"
     },
@@ -34,7 +35,7 @@
       "path": "docs/CLIENT_GO_NO_GO_SIGNOFF.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "6525b14b16123c199a8a75637ce72dfb162249dd49a997494e2854589bcc0c5d"
     },
@@ -42,7 +43,7 @@
       "path": "docs/CLINICAL_VALIDATION.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "5168f58c92432d4aac57fc2efe552f8c11eef095c6554ad7802003a4988321b0"
     },
@@ -50,7 +51,7 @@
       "path": "docs/COMPETITIVE_INTELLIGENCE.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "a16b43e7e286bc200b8466553c9e4488bb0b483c363c5b326c18609f821c0bf5"
     },
@@ -58,7 +59,7 @@
       "path": "docs/CONNECTED_CARE_SANDBOX.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "90af5f0c314ee40cd899c0dd50dc7f01d93a43dad1570680dba3e39e24118470"
     },
@@ -66,7 +67,7 @@
       "path": "docs/DEPLOY_RAILWAY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "99a14ff1ac13e050bdcb26e4d860801febece5b6d5a5e36796dcbec041e47fc9"
     },
@@ -74,7 +75,7 @@
       "path": "docs/DEPLOY_VERCEL.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "5bf79c3f03eccd480693f211e1353db55ae5343079b5b0c4862dbe909655ca70"
     },
@@ -82,7 +83,7 @@
       "path": "docs/ENTERPRISE_CLIENT_VALIDATION_RUNBOOK.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "36ccea4524e90388b44df9840ffe178ec8e294c295937d2e1485bb8324944d75"
     },
@@ -90,7 +91,7 @@
       "path": "docs/EVIDENCE_LEDGER.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "4e3c868bc7e896b745d3a34bbc36997715e4aa71d47e843e780d7df226b4a047"
     },
@@ -98,7 +99,7 @@
       "path": "docs/INCIDENT_AND_INTEGRATION_FAILURE_RUNBOOK.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "56ad4246c3424286e9de5b15f2bb892b00522116db8195e372a6da1aefff785e"
     },
@@ -106,7 +107,7 @@
       "path": "docs/INTEGRATION_MODE_REGISTER.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "4d07d6958be0c4ae6def216476a926725ff123f813bb17417fdac448257dec9f"
     },
@@ -114,15 +115,15 @@
       "path": "docs/KNOWN_LIMITATIONS_REGISTER.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "afd0a1110ea46fce4456c10cc7bc6cbf0b4b414c470e607f5a15b56326265bdc"
+      "contentSha256": "1be3a0e49c91305921ba5b5dfcbbcb45f0952096fb5afb35678bee2090792171"
     },
     {
       "path": "docs/OBSERVABILITY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "eb3e12cacb9673a2b8bc168f2b161066fa782495fa6cdfd4d4272b26c04950c8"
     },
@@ -130,15 +131,15 @@
       "path": "docs/P0_COMPLIANCE_CONTROL_MATRIX.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "07478b05cc10b6402d8c29994a085462e1a1e3e6fa2bdb57b43fae28b30644af"
+      "contentSha256": "5c74268dd81353d75669666d2e155ed121422402140e54e9c294714374fdf63f"
     },
     {
       "path": "docs/PATIENT_EXPERIENCE_TEST_MATRIX.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "ea08f2adfb8b5645c5567f6564c8492dd6bcd23ff1fd2d18add7a0a0fa4d8ac9"
     },
@@ -146,7 +147,7 @@
       "path": "docs/PILOT_ENVIRONMENT_CHECKLIST.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "a6b0a5ee72df8aaa54a41821bfbb6ea25d94b5e1637b1c08befbde6268dd331f"
     },
@@ -154,7 +155,7 @@
       "path": "docs/PILOT_HANDOVER_CHECKLIST.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "a17c805df4fc04a7e28e3701d7d832870d1734137c0f5719cb578419743de350"
     },
@@ -162,7 +163,7 @@
       "path": "docs/PILOT_READINESS_AND_BACKLOG.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "3afacd5873a8ca59156678985712cf5f11451e618267a5d6128239019e626212"
     },
@@ -170,7 +171,7 @@
       "path": "docs/PILOT_READINESS_AUDIT.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "2135f992d4ecea505b065156c83a87f860718fb4ea18f24c56045b863ee20f70"
     },
@@ -178,7 +179,7 @@
       "path": "docs/PILOT_RUNBOOK.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "554358f468e12c06e1429ee6c0399b53e24f8cca4ea389ddbb09850f0cdfda06"
     },
@@ -186,7 +187,7 @@
       "path": "docs/PILOT_SUCCESS_METRICS.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "584e57576ca1e8a4eb107b99e95a7a51e2942d9a96b76cb3ff925cdfa9d5889f"
     },
@@ -194,7 +195,7 @@
       "path": "docs/PILOT_WORKSHEET.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "4416c15a42670f6fe383f0a3de47a2219f012fc176c3ac57b80aaedd9ff3c129"
     },
@@ -202,15 +203,15 @@
       "path": "docs/PRODUCTION_READINESS.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "1f304b05ab66141b6d2a49a4fe181acc2759f4f92c53ae733b1ea0ae0224893c"
+      "contentSha256": "7efd1c70af7dcc022196a28a61f6c01782e1812db5dea3189bfb1feb0cde07a1"
     },
     {
       "path": "docs/RLS.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "e174d659768be70114932ca5090a4cd0a6305a31fec3e5c1b7f97cc22442a244"
     },
@@ -218,7 +219,7 @@
       "path": "docs/ROLE_ACCESS_TEST_MATRIX.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "6e16c81529f9455b709e45b47168258eb0dc0c2d7afc3587971cd4100c617d66"
     },
@@ -226,7 +227,7 @@
       "path": "docs/SECURITY_ABUSE_TEST_MATRIX.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "dbf141dbf06a9aac48dfc0116141183e3eb05b8b196cd8fc56b166a27cf3581c"
     },
@@ -234,7 +235,7 @@
       "path": "docs/backend-architecture.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "cc7f6513d534abe98eff4990c2393c6c48c12fb0a06941b8d97da094abce72b5"
     },
@@ -242,7 +243,7 @@
       "path": "docs/completion/CONSULTANT_REVIEW_LEDGER.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "b91f3b2a5af2095fed57de254341eabbfb6f20c988e31e7b8ac57ac8521b87fb"
     },
@@ -250,15 +251,15 @@
       "path": "docs/completion/CROSS_MODULE_CONTRACT_MATRIX.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "370e6c01f3c6ab99b361aa7d8fc51b5659cc7ee46fa975482d038ad2fe6b5170"
+      "contentSha256": "8e01eb35b6ed0ba57961f947d145a8b824951a124b9344966dd645c67be9f8aa"
     },
     {
       "path": "docs/completion/FEATURE_RESULT_LOG.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "831a9993addba892eb8757833a5c1f6c0d2ee22cdb30f5a7d6373fceaf47e606"
     },
@@ -266,7 +267,7 @@
       "path": "docs/completion/MASTER_COMPLETION_LEDGER.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "06a03e43e120eeece5d84f8cef878d8ef99e934dac712ea462b461aa4a06f98b"
     },
@@ -274,23 +275,23 @@
       "path": "docs/completion/MODULE_REGISTRY.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "9c5bd0d93aebd894f28edfa4a52e6cc55c2a3f97d708a187ae8d7d570a548154"
+      "contentSha256": "4adf4ac4a1e128fbe01648cef69f55a3285aa79337e8af9447b23c5f64348552"
     },
     {
       "path": "docs/completion/MODULE_RESULT_LOG.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "0b75c7ba5558c016ce4f7bfb6718c278809ea20b35cb9f8a8b5c2c6433c61414"
+      "contentSha256": "194e28511023293785a496388183245a4b37f939f61fa32bae2c32bc4fa4a543"
     },
     {
       "path": "docs/completion/modules/ai-advisory-autopilot/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "8317ffd7e1f9c8f2c13ebb08b8f62b7064b5919217e3938e5cd0a1a2c957986b"
     },
@@ -298,7 +299,7 @@
       "path": "docs/completion/modules/ai-receptionist-telephony/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "489af626efbf877cfa09a3db14f05b24c44a56ee250d2123e5deedc0626e8638"
     },
@@ -306,7 +307,7 @@
       "path": "docs/completion/modules/audit-privacy-compliance/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "91518b11b5f21b956c309b03beec8533344da40bd60c39434756df05486e4361"
     },
@@ -314,7 +315,7 @@
       "path": "docs/completion/modules/auth-identity-sessions/FEATURE_EVIDENCE.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "94755d35b6526cee7b0456ed5b7589565fdb747623078bb32a725b959c57bcbe"
     },
@@ -322,7 +323,7 @@
       "path": "docs/completion/modules/auth-identity-sessions/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "8a73357a46d7d7323ac5cd32728d016b19c728f8fff79740e8dc3a9b7017000b"
     },
@@ -330,7 +331,7 @@
       "path": "docs/completion/modules/connected-care-rpm/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "e7b6502f423adc8de85ae0113c4ea64dfb98f29aa2aa4d16f715ee8d72da6b10"
     },
@@ -338,7 +339,7 @@
       "path": "docs/completion/modules/crm-campaigns-messaging/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "dbb1d9dfd0f8abfc09e77923edf0757ec431f2872b6dfbbd4a931b29671e764b"
     },
@@ -346,15 +347,15 @@
       "path": "docs/completion/modules/database-prisma-rls/FEATURE_INVENTORY.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "0ab54a358e035536ed8b6089980bdf62c306539f00347f0fbe0f0ad2a46f1de9"
+      "contentSha256": "f41eb99ea493b5bdc36853c1eedc710a8602f77c960374e1eeeb4d4bd9ac9a91"
     },
     {
       "path": "docs/completion/modules/inventory-partners-integrations/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "319196b4b0c306ba97867a7709dac3a86b666fa3e206f4ee4982e385c08d19cd"
     },
@@ -362,7 +363,7 @@
       "path": "docs/completion/modules/observability-workers-queues/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "986ce693e8d6dcf544d58e3b1e0a5f5c075d9464467667203c3bda0b0f425fe8"
     },
@@ -370,7 +371,7 @@
       "path": "docs/completion/modules/patient-consent-intake/FEATURE_EVIDENCE.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "e4e7086d7a62aaa9baedb6d361997ddfb14602ccb3f412c2fa8b3ec936168cfb"
     },
@@ -378,7 +379,7 @@
       "path": "docs/completion/modules/patient-portal/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "4b385013916050486f59e3651706f8254afab69b37d45f81a8b57bb629ce9fbc"
     },
@@ -386,7 +387,7 @@
       "path": "docs/completion/modules/platform-administration/FEATURE_EVIDENCE.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "357c1d3fadbe311dc29b34c0d3b5c1548390574267dc312d56544f29db926440"
     },
@@ -394,7 +395,7 @@
       "path": "docs/completion/modules/release-infrastructure-dr/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "03ebe31ec7e56f010a53e19c3923ad158fd7835837c9328e21c25b5dcc24fa75"
     },
@@ -402,7 +403,7 @@
       "path": "docs/completion/modules/reputation-competitive/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "43ac7af00822680c0b20ec34237ca855525afd914a79dd5c0be579905e822452"
     },
@@ -410,7 +411,7 @@
       "path": "docs/completion/modules/revenue-billing-payments/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "5165183ca9f4596cae5dd1fb232cf501ab10a750e1a9b29f16ab46dd5ca0c51d"
     },
@@ -418,7 +419,7 @@
       "path": "docs/completion/modules/shared-foundation/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "1bec8b3b714281b0ff550bda417a8aad25d0ebe912b05744493b98928e1fef11"
     },
@@ -426,7 +427,7 @@
       "path": "docs/completion/modules/subscription-entitlements/FEATURE_INVENTORY.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "132c36eb823a90915890ff8d19d66de48dcc79bb2072f6c1ae7c7e2b6e3b9134"
     },
@@ -434,7 +435,7 @@
       "path": "docs/completion/modules/tenant-clinic-location/FEATURE_EVIDENCE.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "d131a18e8233ff21abb1a7c7ec9c8fe8c07a1317ca69b0b523123ad248b9b85e"
     },
@@ -442,7 +443,7 @@
       "path": "docs/completion/modules/workforce-roles-providers/FEATURE_EVIDENCE.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "7db031c814238bcafc9a0a3e523404637b7cce2177f257e9400b9d061a1b0181"
     },
@@ -450,7 +451,7 @@
       "path": "docs/product/MARKET_COMPETITIVENESS_REVIEW.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "3106afe4aa2807cb9ffd1ac8a62821231f107ead93e5979f3d73b3b5ecd52eab"
     },
@@ -458,7 +459,7 @@
       "path": "docs/production/CLEAN_CLONE_REPRODUCTION.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "d94e06a4c0f274aa5dd7a47cac69c4965304e1c2c11f5881375794a4f4bbfe8f"
     },
@@ -466,7 +467,7 @@
       "path": "docs/production/DEPLOYMENT_AND_ROLLBACK.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "3cd4345551f68a01f72e25413e095a61450e2e317a328733f7b343a0e44316cc"
     },
@@ -474,7 +475,7 @@
       "path": "docs/production/EXTERNAL_ACTIVATION_PACKET.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "5858ee5d6ea7ec44abd9733472860a078b7a402d4b1a79a2fd2fbdee3e8d02d4"
     },
@@ -482,7 +483,7 @@
       "path": "docs/security/PHI_DATA_FLOW_REGISTER.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "1e9e1852a1d7dd8158b060afb1111befdbd000c9e6e0412e7bd1d0d2db0d9b79"
     },
@@ -490,7 +491,7 @@
       "path": "docs/security/PLATFORM_DATABASE_PLANE.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "96f3233e765b5c7fc407ecd5cbe1296309dccfc895cf1f932688a9225ff9a82a"
     },
@@ -498,31 +499,31 @@
       "path": "docs/security/PRISMA_DRIFT_GUARD.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "2e757bda2c261fb9657ac3fd3d6d1d1f693ba6692fb0ca20493387e14c466bb4"
+      "contentSha256": "c514b78dae442146befd1da39c334ad938c7bb758984b796f77d395acc7581ff"
     },
     {
       "path": "docs/security/RLS_BEHAVIORAL_EVIDENCE.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "3f1b5c1d7b451cf89993fc9a4da175f9a260e63749b396448dcd3dd8d250e638"
+      "contentSha256": "3f4f973d72259643da87942ea36e2c2b386bfe6d0a759686965b6942b1315a36"
     },
     {
       "path": "docs/security/RLS_COVERAGE_MATRIX.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "9957230910ae8b3cb32b125862010b3665bc29a0d186d569bfe5a51a396c96b2"
+      "contentSha256": "a5cc8ae5ea82d43a139c364d96a5b79bfbb5aca5e82d3068946d632260138756"
     },
     {
       "path": "docs/security/RLS_POLICY_DESIGN.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "868c33d71dbec5f25614046efbdde6498cdfb579139938b146065764982f1bf5"
     },
@@ -530,23 +531,23 @@
       "path": "docs/security/SECURITY_FINDINGS_LEDGER.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "df0062814c8ab3ddd2428bdb562bffbceceff47268a02e209134b52e8a0ba46d"
+      "contentSha256": "091ec7c94b40927de1ffabb8cc284e49c4db4291835fa73be86029d1717a029d"
     },
     {
       "path": "docs/security/TENANT_CONTEXT_ENTRY_POINTS.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "1fe5192682c39124b14cc8a7cf63c1fba68d253c6a749ed9fb42891d262e11af"
+      "contentSha256": "fe4275cf81ab69c0157548c4526923d92544cc6470ce9b62b79094f068b38d65"
     },
     {
       "path": "docs/testing/CHANGE_ATTRIBUTION.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "9d6d6f3497616a04eb7038e3a13ebb4228c1020616e895d7d6599007972483c3"
     },
@@ -554,7 +555,7 @@
       "path": "docs/testing/CLINICAL_WORKFLOW_EVIDENCE.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "f0365f4d190e09efbaa6d0623d94c16f043e7b6ddb99fe164efb1fd3160ae4f6"
     },
@@ -562,7 +563,7 @@
       "path": "docs/testing/COMPLETION_LEDGER.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "68fe6479966d18b56556e23e87ccb62b25a54b7a4c6f07dde58dc1b6b8a5da35"
     },
@@ -570,7 +571,7 @@
       "path": "docs/testing/DEAD_LINK_ACTION_MATRIX.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "62e41db7e259d3b6034586a0017bcd69ee380bfce601a52a57ed0602d1979db7"
     },
@@ -578,15 +579,15 @@
       "path": "docs/testing/FINDINGS_LEDGER.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "03c42469ec12b7be65b254aeae2e3e82ead0e678caf09183be4a444cf9665b7d"
+      "contentSha256": "cf4591040f4c8c2ed0cdbcd5dc6540ece72be77bd5c6b3dc2252372b64b41365"
     },
     {
       "path": "docs/testing/REALISTIC_SCENARIO_MATRIX.md",
       "status": "SUPERSEDED_FOR_RELEASE_EVIDENCE",
       "asOf": "2026-07-31",
-      "evidenceCommit": "document-specific historical/reference content",
+      "evidenceBinding": "document-specific historical/reference content",
       "reason": "Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.",
       "contentSha256": "73315520ce405f7926dfa707fde019256c1d72087f274d6335866880556b1348"
     },
@@ -594,34 +595,34 @@
       "path": "docs/testing/RELEASE_READINESS_REPORT.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "b0a99bd6c98291d03cd882874a4dbcd971d36a34d608d9504b6c4a7f69963eec"
+      "contentSha256": "9fe850c81401ac35d500f21933fa70ee92aac26ee211b1cc1ee4a21a1a752970"
     },
     {
       "path": "docs/testing/RLS_TEST_EXECUTION_EVIDENCE.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "1198a07ea6184548115cb0aa2575b02871ac1e8a827d22e7937c116253f3f844"
+      "contentSha256": "f87e783f92b078f0290c92beef93ba3352c1eb567f37333f738d547cea6fb94c"
     },
     {
       "path": "docs/testing/TEST_COVERAGE_MATRIX.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "eb31e1b178f8a635a8b09990ffd30b2b70f7d619c84900f9e2bed73acf9d1c86"
+      "contentSha256": "4c030cc0578bca85af35ddfde09cfe1296ffb8afa4cf5c8c265c4e1a9e0be70f"
     },
     {
       "path": "docs/testing/TEST_EXECUTION_EVIDENCE.md",
       "status": "CURRENT",
       "asOf": "2026-07-31",
-      "evidenceCommit": "fb73854db5d7ec61c603ab656cc918f2b04bcbe8",
+      "evidenceBinding": "4fcaaefa688f5aea88b5b1917b46aa79c9a0ecb496420d7b9b3828906f21911d",
       "reason": "Authoritative current release/compliance evidence; exact canonical marker required.",
-      "contentSha256": "0c2e97582cb0f39a7a8d29b196873a13a836303782163924565676f0854ac0ba"
+      "contentSha256": "3ca8958d22827ce38530531fb269cdb3b56ab2a981fcf203d792224f1f4aff7d"
     }
   ],
-  "payloadSha256": "49bfc33d2e9a413ceb86b42fdf16f4a9adc826f76f57d4f8e81a52fdfe5be7c1"
+  "payloadSha256": "a6bec69a8a5654ceef4fda178adf9a94cca77fb526c9ec42d8b6207a13371fd0"
 }

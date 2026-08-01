@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "command": [
+    "npx",
+    "tsx",
+    "server/scripts/withDisposableRlsDatabase.ts",
+    "--",
+    "npm",
+    "run",
+    "rls:verify"
+  ],
+  "environment": {
+    "RLS_DISPOSABLE_DB_ACK": "CREATE_AND_DROP_LOCAL_RLS_TEST_DATABASE",
+    "DATABASE_MIGRATION_URL": "required_local_owner_url"
+  },
+  "exitCode": 0,
+  "stdout": "\n> carecommand-ai@0.0.0 rls:verify\n> tsx server/scripts/verifyRlsCatalog.ts\n\nRLS catalog: applicationTables=139 metadataTables=1 protected=131 exemptions=8 policies=544 enabled=131 forced=131 views=0\nRuntime role: app_rls super=false bypassrls=false ownerProtected=0\nRLS catalog guard passed.\n",
+  "stderr": ""
+}

@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -42,20 +41,20 @@ export function discoverReleaseDocuments(root: string): string[] {
     .map(path => relative(root, path)).sort();
 }
 
-export function buildDocumentRegistry(root: string, evidenceBaseCommit: string): Record<string, unknown> {
+export function buildDocumentRegistry(root: string, testedTreeSha256: string, evidenceStatus: string): Record<string, unknown> {
   const generator = readFileSync(resolve(root, DOCUMENT_REGISTRY_GENERATOR));
   const documents = discoverReleaseDocuments(root).map(path => ({
     path,
     status: CURRENT_DOCUMENTS.has(path) ? 'CURRENT' : 'SUPERSEDED_FOR_RELEASE_EVIDENCE',
     asOf: '2026-07-31',
-    evidenceCommit: CURRENT_DOCUMENTS.has(path) ? evidenceBaseCommit : 'document-specific historical/reference content',
+    evidenceBinding: CURRENT_DOCUMENTS.has(path) ? testedTreeSha256 : 'document-specific historical/reference content',
     reason: CURRENT_DOCUMENTS.has(path)
       ? 'Authoritative current release/compliance evidence; exact canonical marker required.'
       : 'Not authoritative for current release numbers or verdicts; defer to current-release-evidence.json.',
     contentSha256: sha256(readFileSync(resolve(root, path))),
   }));
   const payload = {
-    schemaVersion: 1, evidenceBaseCommit,
+    schemaVersion: 2, testedTreeSha256, evidenceStatus,
     generator: { path: DOCUMENT_REGISTRY_GENERATOR, sha256: sha256(generator) },
     documents,
   };
@@ -64,13 +63,19 @@ export function buildDocumentRegistry(root: string, evidenceBaseCommit: string):
 
 function main(): void {
   const root = resolve(import.meta.dirname, '../..');
-  const baseIndex = process.argv.indexOf('--base');
+  const treeIndex = process.argv.indexOf('--tree');
+  const statusIndex = process.argv.indexOf('--status');
   const outputIndex = process.argv.indexOf('--output');
-  const base = baseIndex >= 0 ? process.argv[baseIndex + 1] : undefined;
-  const output = outputIndex >= 0 ? process.argv[outputIndex + 1] : undefined;
-  if (!base || !output || !/^[0-9a-f]{40}$/.test(base)) throw new Error('Usage: --base <40-char commit> --output <path>');
-  execFileSync('git', ['cat-file', '-e', `${base}^{commit}`], { cwd: root });
-  writeFileSync(resolve(root, output), `${JSON.stringify(buildDocumentRegistry(root, base), null, 2)}\n`, 'utf8');
+  const manifest = JSON.parse(readFileSync(resolve(root, 'docs/testing/current-release-evidence.json'), 'utf8')) as {
+    evidenceTree?: { sha256?: string }; evidenceStatus?: string;
+  };
+  const tree = treeIndex >= 0 ? process.argv[treeIndex + 1] : manifest.evidenceTree?.sha256;
+  const status = statusIndex >= 0 ? process.argv[statusIndex + 1] : manifest.evidenceStatus;
+  const output = outputIndex >= 0 ? process.argv[outputIndex + 1] : 'docs/testing/release-evidence-document-registry.json';
+  if (!tree || !status || !output || !/^[0-9a-f]{64}$/.test(tree)) {
+    throw new Error('Usage: --tree <64-char tested-tree hash> --status <status> --output <path>');
+  }
+  writeFileSync(resolve(root, output), `${JSON.stringify(buildDocumentRegistry(root, tree, status), null, 2)}\n`, 'utf8');
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) main();

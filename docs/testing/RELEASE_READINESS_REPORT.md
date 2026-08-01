@@ -3,20 +3,21 @@
 Date: 2026-07-31
 Scope: local repository and disposable local databases using synthetic data only.
 
-<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; lineage=fb73854db5d7ec61c603ab656cc918f2b04bcbe8; state=untagged_local_candidate; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2165; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
+<!-- CURRENT_RELEASE_EVIDENCE date=2026-07-31; evidence_status=REGENERATION_REQUIRED; binding=tested_tree_sha256_in_machine_manifest; migrations=88; application_tables=139; metadata_tables=1; protected=131; exemptions=8; rls_enabled=131; rls_forced=131; policies=544; direct_adapters=130; function_only=1; behavior=1052; tenant_fks=123; indexes=154; prisma_diff_indexes=137; test_files=118; tests=2165; prod_vulnerabilities=0; signed_packages=624; attestations=209 -->
 
 This is the authoritative current checkpoint. Its machine-readable source is
-`current-release-evidence.json`. The evidence parent is `843d083bab302447f7d0bad5bb9374276a917edb`;
-the documentation commit descends from that implementation baseline. The candidate is local,
-untagged, unpushed, and undeployed. The historical tag
-`rc/pilot-convergence-2026-07-30` points to an older checkpoint, not this candidate.
+`current-release-evidence.json`. The preserved raw execution artifacts are bound to a
+tested-tree SHA-256, but the current tree differs and therefore requires regeneration.
+Repository self-hashes provide tamper-evident consistency only; they are not independent
+attestation. CI/OIDC/Sigstore provenance remains an external release gate. No deployment
+or remote push was performed in this work scope; this is not inferred from Git refs.
 
 ## Separate verdicts
 
 | Decision | Current verdict | Basis |
 |---|---|---|
-| Local engineering candidate | CONDITIONAL GO | Repository gates pass for the recorded synthetic scope; final independent review and a clean committed-state rerun remain release controls |
-| Supervised synthetic-data pilot | CONDITIONAL GO | Synthetic data only, accountable human supervision, rehearsed stop path, and no live external transaction |
+| Local engineering candidate | NO-GO — EVIDENCE REGENERATION REQUIRED | Raw artifacts describe the preserved tested tree, not the current integrated tree |
+| Supervised synthetic-data pilot | NO-GO — EVIDENCE REGENERATION REQUIRED | Regenerate all raw artifacts on the final integrated tested tree before reconsidering this gate |
 | Production PHI or unattended autonomous receptionist | NO-GO | Deployed topology, provider, legal, clinical, privacy, security-operations, backup/restore, and organizational compliance evidence remain external activation prerequisites |
 
 No repository document is a HIPAA, SOC 2, GDPR, or WCAG certification or legal opinion.
@@ -33,7 +34,7 @@ No repository document is a HIPAA, SOC 2, GDPR, or WCAG certification or legal o
   ingress, relationship, callback-tenant, and pool-reuse behavior.
 - Drift/lifecycle evidence recognizes 123 composite tenant foreign keys, 154 managed
   indexes in the repository manifest, and 137 Prisma-diff-visible managed indexes.
-- The full post-evidence regression passes 118 files and 2,154 tests.
+- The preserved full regression artifact passes 118 files and 2,165 tests; it must be regenerated for the current tree.
 - Production dependency audit reports zero vulnerabilities; signature evidence reproduced
   624 signed packages and 209 attestations.
 
@@ -45,7 +46,7 @@ No repository document is a HIPAA, SOC 2, GDPR, or WCAG certification or legal o
 | RLS catalog/runtime posture | PASS: 131/131 ENABLE+FORCE; 544 policies |
 | Restricted-role behavior | PASS: 1,052/1,052 assertions |
 | Drift and lifecycle | PASS: 88 migrations; 123 tenant FKs; 154 managed/137 diff-visible indexes |
-| Full repository regression | PASS: 118 files; 2,154 tests |
+| Full repository regression | REGENERATION REQUIRED: preserved artifact is 118 files; 2,165 tests |
 | Production dependency audit/signatures | PASS: zero vulnerabilities; 624 packages; 209 attestations |
 | Immutable current tag | NOT MET: candidate is intentionally reported as untagged |
 | Production/PHI activation | NO-GO: external gates remain |

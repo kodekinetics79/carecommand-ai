@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "command": [
+    "npm",
+    "audit",
+    "signatures"
+  ],
+  "exitCode": 0,
+  "stdout": "audited 624 packages in 5s\n\n624 packages have verified registry signatures\n\n209 packages have verified attestations\n(use --json --include-attestations to view attestation details)\n\n",
+  "stderr": ""
+}
