@@ -1328,14 +1328,20 @@ model NotificationTemplate {
 }
 
 model AiGuardrail {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @db.Uuid
-  rule      String
-  active    Boolean  @default(true)
-  sortOrder Int      @default(0)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @db.Uuid
+  rule            String
+  // INSTRUCTION is appended to the immutable platform system policy. A
+  // BLOCK_CONTAINS rule additionally blocks a matching question before any
+  // provider call. The separate match value keeps enforcement deterministic;
+  // prose is never interpreted as an executable regular expression.
+  enforcementMode String   @default("INSTRUCTION")
+  matchValue      String?
+  active          Boolean  @default(true)
+  sortOrder       Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, sortOrder])
 }
@@ -3637,7 +3643,7 @@ model AIUsageLog {
   model            String
   operation        String // recommendation | morning_briefing | evaluation | health_check
   promptVersion    String?
-  status           String // ok | error | blocked
+  status           String // reserved | ok | error | blocked
   phiIncluded      Boolean  @default(false)
   promptTokens     Int?
   completionTokens Int?

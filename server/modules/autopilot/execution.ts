@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client';
 import { runWithJobTenantContext, type TenantTxClient } from '../../lib/tenantContext';
+import { resolvePermissionsWithClient } from '../../lib/permissions';
 
 const AUTOPILOT_IDEMPOTENCY_SCOPE = 'autopilot.approved-action';
 
@@ -16,6 +17,20 @@ const staffTaskActionSchema = z.object({
 });
 
 export type StaffTaskAction = z.infer<typeof staffTaskActionSchema>;
+
+/** Global lock order for every approval decision and worker execution.
+ * User role/active mutations take tenant.admin.guard; clinic membership
+ * mutations take clinic-access. Taking both before the approval lock makes the
+ * authorization facts immutable through the protected transition. */
+export async function lockAutopilotAuthority(
+  tx: TenantTxClient,
+  tenantId: string,
+  approvalId: string,
+) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`tenant.admin.guard:${tenantId}`}, 0))`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`clinic-access:${tenantId}`}, 0))`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`autopilot:${approvalId}`}, 0))`;
+}
 
 export function parseAutopilotStaffTaskAction(payload: unknown): StaffTaskAction | null {
   const parsed = staffTaskActionSchema.safeParse(payload);
@@ -50,7 +65,10 @@ export async function authorizeAutopilotStaffTask(
     where: { id: input.reviewerId, tenantId: input.tenantId, active: true },
     select: { role: true, branchId: true },
   });
-  if (!reviewer || !['OWNER', 'ADMIN', 'MANAGER'].includes(reviewer.role)) {
+  const permissions = reviewer
+    ? await resolvePermissionsWithClient(tx, input.tenantId, reviewer.role)
+    : new Set<string>();
+  if (!reviewer || !permissions.has('autopilot:approve')) {
     return { ok: false, code: 'reviewer_not_authorized', reason: 'The reviewer is no longer authorized to approve this action.' };
   }
 
@@ -95,6 +113,20 @@ export async function authorizeAutopilotStaffTask(
     }
   }
   return { ok: true };
+}
+
+export async function authorizeAutopilotReviewer(
+  tx: TenantTxClient,
+  input: { tenantId: string; reviewerId: string | null },
+) {
+  if (!input.reviewerId) return false;
+  const reviewer = await tx.user.findFirst({
+    where: { id: input.reviewerId, tenantId: input.tenantId, active: true },
+    select: { role: true },
+  });
+  if (!reviewer) return false;
+  const permissions = await resolvePermissionsWithClient(tx, input.tenantId, reviewer.role);
+  return permissions.has('autopilot:approve');
 }
 
 export type AutopilotExecutionCapability = {
@@ -171,7 +203,7 @@ export async function executeAutopilotApproval(input: {
   return runWithJobTenantContext(input.tenantId, async tx => {
     // BullMQ job IDs are deterministic, but the database lock is the final
     // concurrency guard when duplicate/retried jobs reach separate workers.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'autopilot:' + input.approvalId}, 0))`;
+    await lockAutopilotAuthority(tx, input.tenantId, input.approvalId);
     const approval = await tx.autopilotApproval.findFirst({
       where: { id: input.approvalId, tenantId: input.tenantId },
       include: { playbook: { select: { key: true } } },

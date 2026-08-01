@@ -33,6 +33,12 @@ export interface AdvisorResponse {
   actions: AdvisoryAction[];
   question?: string;
   clinicId?: string | null;
+  guardrails: {
+    active: number;
+    instruction: number;
+    blocking: number;
+    blocked: boolean;
+  };
   generatedAt: string;
 }
 
@@ -68,4 +74,3 @@ export interface AdvisoryRequestInput {
   clinicId?: string;
   dateRange?: AdvisoryDateRange;
 }
-

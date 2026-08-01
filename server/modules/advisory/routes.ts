@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { askAdvisor, getAdvisoryBrief } from './service';
+import { requirePermission } from '../../lib/permissions';
 
 const advisorTypeSchema = z.enum(['revenue', 'growth', 'front-desk', 'competitor', 'operations']);
 const dateRangeSchema = z.object({
@@ -22,6 +23,8 @@ const askSchema = z.object({
 });
 
 export const advisoryRoutes: FastifyPluginAsync = async app => {
+  app.addHook('preHandler', requirePermission('advisory:read'));
+
   app.get('/brief', async request => {
     const query = briefQuerySchema.parse(request.query);
     return getAdvisoryBrief(request, query.clinicId, { from: query.from, to: query.to });

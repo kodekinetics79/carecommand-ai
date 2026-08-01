@@ -1208,12 +1208,31 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
 
   app.patch('/recommendations/:id', { preHandler: [operationsWrite, requireTenantWideOperationsScope] }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const input = z.object({ status: z.enum(['pending', 'accepted', 'rejected', 'executed', 'dismissed']) }).parse(request.body);
-    const existing = await db.aIRecommendation.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Recommendation not found');
-    const row = await db.aIRecommendation.update({ where: { id }, data: { status: input.status } });
-    await audit(request, { action: 'aiRecommendation.statusChanged', resource: 'aiRecommendation', resourceId: id, metadata: { status: input.status } });
-    return row;
+    // This endpoint records a human triage decision only. It must never mint an
+    // "executed" outcome: execution requires a separate allowlisted domain
+    // handler with its own immutable evidence (Autopilot uses that contract).
+    const input = z.object({ status: z.enum(['accepted', 'rejected', 'dismissed']) }).parse(request.body);
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`ai-recommendation:${id}`}, 0))`;
+      const existing = await tx.aIRecommendation.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Recommendation not found');
+      if (existing.status === input.status) return existing;
+      if (existing.status !== 'pending') {
+        throw app.httpErrors.conflict('Recommendation has already received a terminal triage decision');
+      }
+      const updated = await tx.aIRecommendation.updateMany({
+        where: { id, tenantId: request.auth.tenantId, status: 'pending' },
+        data: { status: input.status },
+      });
+      if (updated.count !== 1) throw app.httpErrors.conflict('Recommendation changed while it was being reviewed');
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'aiRecommendation.statusChanged', resource: 'aiRecommendation', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { fromStatus: existing.status, toStatus: input.status, executionClaimed: false },
+      } });
+      return tx.aIRecommendation.findUniqueOrThrow({ where: { id } });
+    });
   });
 
   app.patch('/signals/:id', { preHandler: [operationsWrite, requireTenantWideOperationsScope] }, async request => {

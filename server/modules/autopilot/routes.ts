@@ -3,15 +3,20 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
-import { audit } from '../../lib/audit';
-import { requireRoles } from '../../plugins/roles';
+import { requirePermission } from '../../lib/permissions';
 import { enqueueAutopilotExecution } from '../../workers/queues';
 import {
   getAutopilotDispatchCapability,
   reconcileAutopilotDispatchFailure,
   recordAutopilotDispatchQueued,
 } from './dispatch';
-import { authorizeAutopilotStaffTask, inspectAutopilotAction, parseAutopilotStaffTaskAction } from './execution';
+import {
+  authorizeAutopilotReviewer,
+  authorizeAutopilotStaffTask,
+  inspectAutopilotAction,
+  lockAutopilotAuthority,
+  parseAutopilotStaffTaskAction,
+} from './execution';
 
 function payloadRecord(payload: Prisma.JsonValue): Record<string, Prisma.JsonValue> {
   return payload && typeof payload === 'object' && !Array.isArray(payload)
@@ -112,14 +117,17 @@ async function dispatchApprovedAction(approval: { id: string; tenantId: string; 
 }
 
 export const autopilotRoutes: FastifyPluginAsync = async app => {
-  app.get('/playbooks', async request => {
+  const readAccess = requirePermission('autopilot:read');
+  const approvalAccess = requirePermission('autopilot:approve');
+
+  app.get('/playbooks', { preHandler: readAccess }, async request => {
     return db.autopilotPlaybook.findMany({
       where: { tenantId: request.auth.tenantId },
       orderBy: { name: 'asc' },
     });
   });
 
-  app.get('/approvals', async request => {
+  app.get('/approvals', { preHandler: readAccess }, async request => {
     const query = z.object({
       status: z.enum(['PENDING', 'APPROVED', 'DISMISSED', 'EXECUTED', 'FAILED']).default('PENDING'),
     }).parse(request.query);
@@ -134,10 +142,11 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
     }));
   });
 
-  app.post('/approvals/:id/approve', { preHandler: requireRoles('OWNER', 'ADMIN', 'MANAGER') }, async (request, reply) => {
+  app.post('/approvals/:id/approve', { preHandler: approvalAccess }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const dispatchAttemptId = randomUUID();
     const approval = await db.$transaction(async transaction => {
+      await lockAutopilotAuthority(transaction, request.auth.tenantId, id);
       const existing = await transaction.autopilotApproval.findFirst({
         where: { id, tenantId: request.auth.tenantId, status: 'PENDING' },
         include: { playbook: { select: { key: true } } },
@@ -198,11 +207,11 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
     });
   });
 
-  app.post('/approvals/:id/dispatch', { preHandler: requireRoles('OWNER', 'ADMIN', 'MANAGER') }, async (request, reply) => {
+  app.post('/approvals/:id/dispatch', { preHandler: approvalAccess }, async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const requestedDispatchAttemptId = randomUUID();
     const approval = await db.$transaction(async transaction => {
-      await transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'autopilot:' + id}, 0))`;
+      await lockAutopilotAuthority(transaction, request.auth.tenantId, id);
       const existing = await transaction.autopilotApproval.findFirst({
         where: { id, tenantId: request.auth.tenantId, status: 'APPROVED' },
         include: { playbook: { select: { key: true } } },
@@ -281,14 +290,30 @@ export const autopilotRoutes: FastifyPluginAsync = async app => {
     });
   });
 
-  app.post('/approvals/:id/dismiss', { preHandler: requireRoles('OWNER', 'ADMIN', 'MANAGER') }, async request => {
+  app.post('/approvals/:id/dismiss', { preHandler: approvalAccess }, async request => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const approval = await db.autopilotApproval.updateMany({
-      where: { id, tenantId: request.auth.tenantId, status: 'PENDING' },
-      data: { status: 'DISMISSED', reviewedById: request.auth.userId, reviewedAt: new Date() },
+    return db.$transaction(async transaction => {
+      await lockAutopilotAuthority(transaction, request.auth.tenantId, id);
+      if (!await authorizeAutopilotReviewer(transaction, {
+        tenantId: request.auth.tenantId,
+        reviewerId: request.auth.userId,
+      })) throw app.httpErrors.forbidden('The reviewer is no longer authorized to dismiss this action.');
+      const approval = await transaction.autopilotApproval.updateMany({
+        where: { id, tenantId: request.auth.tenantId, status: 'PENDING' },
+        data: { status: 'DISMISSED', reviewedById: request.auth.userId, reviewedAt: new Date() },
+      });
+      if (approval.count === 0) throw app.httpErrors.conflict('Approval is no longer pending');
+      await transaction.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId,
+        actorUserId: request.auth.userId,
+        action: 'autopilot.approval.dismissed',
+        resource: 'autopilotApproval',
+        resourceId: id,
+        requestId: request.id,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+      } });
+      return { id, status: 'DISMISSED' };
     });
-    if (approval.count === 0) throw app.httpErrors.conflict('Approval is no longer pending');
-    await audit(request, { action: 'autopilot.approval.dismissed', resource: 'autopilotApproval', resourceId: id });
-    return { id, status: 'DISMISSED' };
   });
 };

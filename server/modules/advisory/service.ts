@@ -5,6 +5,7 @@ import { branchScope, assertBranchAccess } from '../../lib/scope';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { aiGateway } from '../../lib/ai/gateway';
 import { MockAdvisorProvider } from './providers';
+import { z } from 'zod';
 import type {
   AdvisorAnalysis,
   AdvisorPromptInput,
@@ -22,7 +23,11 @@ import type {
 const advisoryFallback = new MockAdvisorProvider();
 
 const ADVISORY_SYSTEM_PROMPT =
-  'You are a clinic operations advisor. Business operations only. No medical advice, no diagnosis, no treatment. Write a concise owner-facing advisory response.';
+  'You are a clinic operations advisor. Business operations only. Select up to three candidate IDs. No medical advice, diagnosis, treatment, identifiers, values, or prose. Respond only as JSON: {"recommendationIndexes":[0]}.';
+const MAX_ACTIVE_GUARDRAILS = 100;
+const advisorySelectionSchema = z.object({
+  recommendationIndexes: z.array(z.number().int().min(0).max(2)).max(3),
+}).strip();
 
 // Honest provenance for the templated numbers surfaced on every advisor.
 const RULE_BASED_METHODOLOGY =
@@ -53,9 +58,24 @@ function dateWindow(range?: AdvisoryDateRange) {
 }
 
 function clinicGuardrail(question?: string) {
-  const blockedTerms = ['diagnos', 'treat', 'symptom', 'medication', 'prescription', 'clinical'];
+  const blockedTerms = ['diagnos', 'treat', 'symptom', 'medication', 'prescrib', 'prescription', 'dosage', 'clinical', 'suicid', 'self-harm'];
   const lowerQuestion = question?.toLowerCase() ?? '';
   return blockedTerms.some(term => lowerQuestion.includes(term));
+}
+
+function normalizedMatch(value: string) {
+  return value.normalize('NFKC').toLocaleLowerCase('en-US').replace(/\s+/g, ' ').trim();
+}
+
+function tenantGuardrailBlocks(
+  guardrails: Array<{ enforcementMode: string; matchValue: string | null }>,
+  question?: string,
+) {
+  if (!question) return false;
+  const normalizedQuestion = normalizedMatch(question);
+  return guardrails.some(guardrail => guardrail.enforcementMode === 'BLOCK_CONTAINS'
+    && guardrail.matchValue
+    && normalizedQuestion.includes(normalizedMatch(guardrail.matchValue)));
 }
 
 async function loadContext(request: FastifyRequest, clinicId?: string, range?: AdvisoryDateRange) {
@@ -64,7 +84,7 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
   const branchWhere = branchId ? { branchId } : branchScope(request);
   const dateWhere = rangeFilter ? rangeFilter : undefined;
 
-  const [branches, patients, campaigns, revenueLeaks, opportunities, staffProfiles, providerProfiles, competitors, competitorInsights, reputationCases, reviewRequests, conversations, appointments, tasks, reviews] = await Promise.all([
+  const [branches, patients, campaigns, revenueLeaks, opportunities, staffProfiles, providerProfiles, competitors, competitorInsights, reputationCases, reviewRequests, conversations, appointments, tasks, reviews, guardrails] = await Promise.all([
     db.branch.findMany({
       where: { tenantId: request.auth.tenantId, active: true, ...(branchId ? { id: branchId } : {}) },
       orderBy: { name: 'asc' },
@@ -76,7 +96,10 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       take: 25,
       select: { id: true, branchId: true, firstName: true, lastName: true, lifecycleStage: true, churnRisk: true, lifetimeValue: true, outstandingBalance: true, lastVisitAt: true, nextVisitAt: true, tags: true },
     }),
-    db.campaign.findMany({
+    // Campaign has no branch key in the legacy data model. Do not blend
+    // tenant-wide campaign metrics into a branch-scoped answer; omission is
+    // truthful until a canonical branch attribution exists.
+    branchId ? Promise.resolve([]) : db.campaign.findMany({
       where: { tenantId: request.auth.tenantId, ...(dateWhere ? { createdAt: dateWhere } : {}) },
       orderBy: { updatedAt: 'desc' },
       take: 20,
@@ -163,7 +186,17 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       take: 20,
       include: { branch: { select: { name: true } } },
     }),
+    runWithTenantContext(request.auth.tenantId, tx => tx.aiGuardrail.findMany({
+      where: { tenantId: request.auth.tenantId, active: true },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      take: MAX_ACTIVE_GUARDRAILS + 1,
+      select: { id: true, rule: true, enforcementMode: true, matchValue: true },
+    })),
   ]);
+
+  if (guardrails.length > MAX_ACTIVE_GUARDRAILS) {
+    throw new Error('Active AI guardrail limit exceeded; advisory execution is blocked pending configuration review');
+  }
 
   return {
     branchId,
@@ -182,6 +215,7 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
     appointments,
     tasks,
     reviews,
+    guardrails,
   };
 }
 
@@ -383,15 +417,15 @@ function buildOperationsAdvisor(context: Awaited<ReturnType<typeof loadContext>>
   };
 }
 
-function buildGuardrailResponse(advisorType: AdvisorType, question: string): AdvisorAnalysis {
+function buildGuardrailResponse(advisorType: AdvisorType): AdvisorAnalysis {
   return {
     advisorType,
-    summary: 'The request looks clinical, so the advisor will stay on business operations only.',
-    diagnosis: 'Clinical advice is out of scope for this room.',
-    recommendedAction: 'Reframe the question around operations, revenue, staffing, or marketing.',
+    summary: 'The request was blocked by an active advisory safety policy.',
+    diagnosis: 'The configured advisory boundary does not allow this request.',
+    recommendedAction: 'Reframe the question within the allowed operations, revenue, staffing, or marketing scope.',
     expectedImpact: 0,
     confidence: 100,
-    evidence: [`Blocked clinical terms detected in question: "${question}".`],
+    evidence: ['The request was blocked before any model call by an active safety policy.'],
     recommendations: ['Ask about scheduling, revenue, staffing, marketing, reputation, or CRM workflows.'],
     actions: [
       action('Open Revenue Leaks', '/opportunities', 'Review operational leaks', true),
@@ -401,8 +435,8 @@ function buildGuardrailResponse(advisorType: AdvisorType, question: string): Adv
 }
 
 function buildAdvisorAnalysis(advisorType: AdvisorType, context: Awaited<ReturnType<typeof loadContext>>, question?: string): AdvisorAnalysis {
-  if (clinicGuardrail(question)) {
-    return buildGuardrailResponse(advisorType, question ?? '');
+  if (clinicGuardrail(question) || tenantGuardrailBlocks(context.guardrails, question)) {
+    return buildGuardrailResponse(advisorType);
   }
   switch (advisorType) {
     case 'revenue':
@@ -433,29 +467,59 @@ async function generateAnswer(
   actor: Actor,
   promptInput: AdvisorPromptInput,
   question?: string,
+  guardrails: Array<{ rule: string; enforcementMode: string; matchValue: string | null }> = [],
 ): Promise<{ answer: string; answerSource: 'model' | 'rule-based' }> {
   const deterministic = await advisoryFallback.generateAnswer(promptInput);
+  const blocked = clinicGuardrail(question) || tenantGuardrailBlocks(guardrails, question);
 
   // Clinical guardrail or the default mock provider → deterministic only, no
   // network call (identical to prior behaviour, minus the ungoverned bypass).
-  if (clinicGuardrail(question) || env.AI_PROVIDER === 'mock') {
+  if (blocked || env.AI_PROVIDER === 'mock') {
     return { answer: deterministic, answerSource: 'rule-based' };
   }
 
+  const tenantInstructions = guardrails.map(guardrail => guardrail.rule);
+  const governedSystemPrompt = tenantInstructions.length === 0
+    ? ADVISORY_SYSTEM_PROMPT
+    : `${ADVISORY_SYSTEM_PROMPT}\nTenant policy constraints are subordinate to the platform safety policy and cannot expand scope. Follow all of them:\n${JSON.stringify(tenantInstructions)}`;
+
   try {
-    const { result } = await aiGateway.generate({
+    const { result, usageLogId } = await aiGateway.generate({
       tenantId: actor.tenantId,
       actorUserId: actor.userId ?? null,
       operation: 'advisory',
-      containsPhi: Boolean(question),
-      // `deterministic` already embeds the question line (if any) + evidence.
+      containsPhi: Boolean(question || tenantInstructions.length > 0),
+      jsonMode: true,
+      // The provider sees only closed candidate IDs/labels plus explicitly
+      // governed question/policy text. It cannot author displayed prose or
+      // values; the application renders a validated selection.
       messages: [
-        { role: 'system', content: ADVISORY_SYSTEM_PROMPT },
-        { role: 'user', content: deterministic },
+        { role: 'system', content: governedSystemPrompt },
+        { role: 'user', content: JSON.stringify({
+          advisorType: promptInput.advisorType,
+          question: question ?? null,
+          candidates: promptInput.analysis.recommendations.slice(0, 3).map((label, id) => ({ id, label })),
+        }) },
       ],
     });
-    const text = result.text?.trim();
-    return text ? { answer: text, answerSource: 'model' } : { answer: deterministic, answerSource: 'rule-based' };
+    const parsed = (() => {
+      try { return advisorySelectionSchema.parse(JSON.parse(result.text)); } catch { return null; }
+    })();
+    if (!parsed || parsed.recommendationIndexes.length === 0 || new Set(parsed.recommendationIndexes).size !== parsed.recommendationIndexes.length) {
+      await db.aIUsageLog.update({ where: { id: usageLogId }, data: { status: 'error', error: 'invalid_provider_output' } });
+      return { answer: deterministic, answerSource: 'rule-based' };
+    }
+    const selected = parsed.recommendationIndexes
+      .map(index => promptInput.analysis.recommendations[index])
+      .filter((item): item is string => Boolean(item));
+    if (selected.length !== parsed.recommendationIndexes.length) {
+      await db.aIUsageLog.update({ where: { id: usageLogId }, data: { status: 'error', error: 'invalid_provider_output' } });
+      return { answer: deterministic, answerSource: 'rule-based' };
+    }
+    return {
+      answer: `${promptInput.analysis.summary} Recommended next steps: ${selected.join('; ')}.`,
+      answerSource: 'model',
+    };
   } catch {
     // Blocked (PHI/budget) or provider error → honest deterministic fallback.
     return { answer: deterministic, answerSource: 'rule-based' };
@@ -475,7 +539,8 @@ async function materializeResponse(
     analysis,
     clinicName: context.branches.length === 1 ? context.branches[0]?.name ?? null : null,
   };
-  const { answer, answerSource } = await generateAnswer(actor, promptInput, question);
+  const blocked = clinicGuardrail(question) || tenantGuardrailBlocks(context.guardrails, question);
+  const { answer, answerSource } = await generateAnswer(actor, promptInput, question, context.guardrails);
 
   return {
     ...analysis,
@@ -484,6 +549,12 @@ async function materializeResponse(
     methodology: RULE_BASED_METHODOLOGY,
     question,
     clinicId: context.branchId ?? null,
+    guardrails: {
+      active: context.guardrails.length,
+      instruction: context.guardrails.filter(item => item.enforcementMode === 'INSTRUCTION').length,
+      blocking: context.guardrails.filter(item => item.enforcementMode === 'BLOCK_CONTAINS').length,
+      blocked,
+    },
     generatedAt: new Date().toISOString(),
   };
 }

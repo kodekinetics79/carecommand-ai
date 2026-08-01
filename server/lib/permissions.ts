@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { UserRole } from '../generated/prisma/enums';
+import type { Prisma } from '../generated/prisma/client';
 import { db } from './db';
 
 // ===========================================================================
@@ -55,6 +56,14 @@ export const PERMISSIONS = [
   // counts, so it is not a fallback for any narrower data-class permission.
   'operations:read',
   'operations:write',
+  // AI surfaces are deliberately separated: advisory answers can expose
+  // cross-module operational aggregates, usage/evaluation data is narrower,
+  // and approving an Autopilot action is a mutation authority of its own.
+  'advisory:read',
+  'ai:read',
+  'ai:manage',
+  'autopilot:read',
+  'autopilot:approve',
   'crm:read',
   'crm:write',
   'campaign:read',
@@ -115,6 +124,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     'staff:read', 'staff:write', 'staff:task-status',
     'settings:read', 'settings:write',
     'operations:read', 'operations:write',
+    'advisory:read', 'ai:read', 'ai:manage', 'autopilot:read', 'autopilot:approve',
     'crm:read', 'crm:write',
     'campaign:read', 'campaign:manage',
     'revenue:read', 'revenue:write',
@@ -129,17 +139,19 @@ export const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
   ],
   PROVIDER: [
     'patient:read', 'intake:read', 'appointment:read', 'appointment:write', 'schedule:manage', 'staff:read', 'settings:read',
+    'advisory:read',
     'partner-report:read', 'partner-report:review',
   ],
   FRONT_DESK: [
     'patient:read', 'patient:write', 'intake:read', 'intake:write', 'appointment:read', 'appointment:write', 'billing:read', 'staff:read', 'staff:task-status',
     'crm:read', 'crm:write', 'campaign:read', 'inventory:read', 'inventory:write', 'partner-report:write',
+    'advisory:read', 'autopilot:read',
     'receptionist:call-artifacts:read',
     'receptionist:booking-review',
   ],
   ANALYST: [
     'patient:read', 'appointment:read', 'billing:read', 'staff:read', 'settings:read', 'audit:read',
-    'operations:read', 'crm:read', 'campaign:read', 'revenue:read', 'inventory:read',
+    'operations:read', 'advisory:read', 'ai:read', 'autopilot:read', 'crm:read', 'campaign:read', 'revenue:read', 'inventory:read',
   ],
   COMPLIANCE_OFFICER: [
     'compliance:read', 'compliance:manage', 'audit:read', 'patient:export',
@@ -192,6 +204,24 @@ export async function resolvePermissions(tenantId: string, role: UserRole): Prom
     return new Set(sanitizePermissions(definition.permissions));
   }
   return new Set(defaults);
+}
+
+/** Transaction-bound resolver for security decisions that must remain stable
+ * with the protected mutation and its audit receipt. Callers are responsible
+ * for taking the matching role-permission authority lock first. */
+export async function resolvePermissionsWithClient(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  role: UserRole,
+): Promise<Set<Permission>> {
+  const definition = await tx.roleDefinition.findUnique({
+    where: { tenantId_roleKey: { tenantId, roleKey: role } },
+    select: { permissions: true },
+  });
+  if (definition?.permissions !== null && definition?.permissions !== undefined) {
+    return new Set(sanitizePermissions(definition.permissions));
+  }
+  return new Set(ROLE_PERMISSIONS[role] ?? []);
 }
 
 /** Effective permissions for the current request, memoised on the request. */

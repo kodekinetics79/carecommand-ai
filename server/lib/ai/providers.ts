@@ -17,7 +17,7 @@ export interface AiGenerateResult {
   usage: AiTokenUsage;
   latencyMs: number;
 }
-export interface AiHealth { healthy: boolean; message: string; model?: string }
+export interface AiHealth { healthy: boolean; message: string; model?: string; verification: 'live' | 'configuration_only' }
 export interface AiProviderClient {
   readonly provider: string;
   readonly mode?: string;
@@ -64,7 +64,7 @@ export class OllamaProviderClient implements AiProviderClient {
     const res = await fetchWithTimeout(`${this.apiBase}/chat`, {
       method: 'POST',
       headers: this.headers(),
-      body: JSON.stringify({ model, messages: req.messages, stream: false, ...(req.jsonMode ? { format: 'json' } : {}) }),
+      body: JSON.stringify({ model, messages: req.messages, stream: false, options: { num_predict: 1024 }, ...(req.jsonMode ? { format: 'json' } : {}) }),
     });
     const latencyMs = Date.now() - started;
     if (!res.ok) throw new Error(`Ollama ${this.mode} returned ${res.status}`);
@@ -82,10 +82,10 @@ export class OllamaProviderClient implements AiProviderClient {
   async healthCheck(): Promise<AiHealth> {
     try {
       const res = await fetchWithTimeout(`${this.apiBase}/tags`, { method: 'GET', headers: this.headers() }, 6_000);
-      if (!res.ok) return { healthy: false, message: `Ollama ${this.mode} unreachable (HTTP ${res.status})`, model: this.model };
-      return { healthy: true, message: `Ollama ${this.mode} reachable`, model: this.model };
-    } catch (e) {
-      return { healthy: false, message: `Ollama ${this.mode} unreachable: ${(e as Error).message}`, model: this.model };
+      if (!res.ok) return { healthy: false, message: `Ollama ${this.mode} unreachable (HTTP ${res.status})`, model: this.model, verification: 'live' };
+      return { healthy: true, message: `Ollama ${this.mode} reachable`, model: this.model, verification: 'live' };
+    } catch {
+      return { healthy: false, message: `Ollama ${this.mode} unreachable`, model: this.model, verification: 'live' };
     }
   }
 }
@@ -111,7 +111,7 @@ export class OpenAIProviderClient implements AiProviderClient {
     const res = await fetchWithTimeout(`${this.base}/chat/completions`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${env.OPENAI_API_KEY}` },
-      body: JSON.stringify({ model, temperature: 0.2, messages: req.messages, ...(req.jsonMode ? { response_format: { type: 'json_object' } } : {}) }),
+      body: JSON.stringify({ model, temperature: 0.2, max_tokens: 1024, messages: req.messages, ...(req.jsonMode ? { response_format: { type: 'json_object' } } : {}) }),
     });
     const latencyMs = Date.now() - started;
     if (!res.ok) throw new Error(`OpenAI returned ${res.status}`);
@@ -125,13 +125,13 @@ export class OpenAIProviderClient implements AiProviderClient {
   }
 
   async healthCheck(): Promise<AiHealth> {
-    if (!env.OPENAI_API_KEY) return { healthy: false, message: 'OPENAI_API_KEY not set', model: this.model };
+    if (!env.OPENAI_API_KEY) return { healthy: false, message: 'OPENAI_API_KEY not set', model: this.model, verification: 'configuration_only' };
     try {
       const res = await fetchWithTimeout(`${this.base}/models`, { method: 'GET', headers: { authorization: `Bearer ${env.OPENAI_API_KEY}` } }, 6_000);
-      if (!res.ok) return { healthy: false, message: `OpenAI unreachable (HTTP ${res.status})`, model: this.model };
-      return { healthy: true, message: 'OpenAI reachable', model: this.model };
-    } catch (e) {
-      return { healthy: false, message: `OpenAI unreachable: ${(e as Error).message}`, model: this.model };
+      if (!res.ok) return { healthy: false, message: `OpenAI unreachable (HTTP ${res.status})`, model: this.model, verification: 'live' };
+      return { healthy: true, message: 'OpenAI reachable', model: this.model, verification: 'live' };
+    } catch {
+      return { healthy: false, message: 'OpenAI unreachable', model: this.model, verification: 'live' };
     }
   }
 }
@@ -179,8 +179,8 @@ export class ClaudeProviderClient implements AiProviderClient {
     // Anthropic has no free/cheap ping endpoint; a real call would spend budget.
     // Report configuration truthfully (key present) without a live token spend.
     return env.CLAUDE_API_KEY
-      ? { healthy: true, message: 'Claude API key configured (config check only, no live ping)', model: this.model }
-      : { healthy: false, message: 'CLAUDE_API_KEY not set', model: this.model };
+      ? { healthy: false, message: 'Claude API key configured; live health is unverified', model: this.model, verification: 'configuration_only' }
+      : { healthy: false, message: 'CLAUDE_API_KEY not set', model: this.model, verification: 'configuration_only' };
   }
 }
 
@@ -207,12 +207,13 @@ export class MockProviderClient implements AiProviderClient {
       }));
       text = JSON.stringify({ recommendations: recs.length ? recs : [] });
     } else if (req.operation === 'morning_briefing') {
-      text = 'Operational summary: review open critical alerts, clear missed readings, and reconnect offline devices. All figures are evidence-backed by the attached snapshot.';
+      const matches = [...last.matchAll(/"metric":\s*"([a-z_]+)",\s*"value":\s*(\d+)/g)].slice(0, 5);
+      text = JSON.stringify({ evidenceMetrics: matches.filter(m => Number(m[2]) > 0).map(m => m[1]) });
     } else {
       text = 'ok';
     }
     const totalTokens = Math.ceil((last.length + text.length) / 4);
     return { text, model: 'mock-1', provider: this.provider, usage: { totalTokens, promptTokens: Math.ceil(last.length / 4), completionTokens: Math.ceil(text.length / 4) }, latencyMs: Date.now() - started };
   }
-  async healthCheck(): Promise<AiHealth> { return { healthy: true, message: 'Mock provider always available', model: 'mock-1' }; }
+  async healthCheck(): Promise<AiHealth> { return { healthy: true, message: 'Mock provider available (synthetic only)', model: 'mock-1', verification: 'configuration_only' }; }
 }

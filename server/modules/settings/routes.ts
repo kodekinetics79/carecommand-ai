@@ -436,12 +436,28 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
   });
 
   // ---- AI guardrails --------------------------------------------------------
-  const guardrailCreate = z.object({
+  const guardrailState = z.object({
     rule: z.string().trim().min(4).max(500),
+    enforcementMode: z.enum(['INSTRUCTION', 'BLOCK_CONTAINS']).default('INSTRUCTION'),
+    matchValue: z.string().trim().min(2).max(160).nullable().optional(),
     active: z.boolean().default(true),
     sortOrder: z.number().int().min(0).default(0),
+  }).superRefine((value, context) => {
+    if (value.enforcementMode === 'BLOCK_CONTAINS' && !value.matchValue) {
+      context.addIssue({ code: 'custom', path: ['matchValue'], message: 'A deterministic match value is required for blocking guardrails' });
+    }
+    if (value.enforcementMode === 'INSTRUCTION' && value.matchValue != null) {
+      context.addIssue({ code: 'custom', path: ['matchValue'], message: 'Instruction-only guardrails cannot define a blocking match value' });
+    }
   });
-  const guardrailUpdate = guardrailCreate.partial();
+  const guardrailCreate = guardrailState;
+  const guardrailUpdate = z.object({
+    rule: z.string().trim().min(4).max(500).optional(),
+    enforcementMode: z.enum(['INSTRUCTION', 'BLOCK_CONTAINS']).optional(),
+    matchValue: z.string().trim().min(2).max(160).nullable().optional(),
+    active: z.boolean().optional(),
+    sortOrder: z.number().int().min(0).optional(),
+  });
 
   // RLS pilot: AiGuardrail is tenant-isolated at the DB.
   app.get('/guardrails', async request => {
@@ -454,9 +470,18 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
 
   app.post('/guardrails', { preHandler: writeRoles }, async (request, reply) => {
     const input = guardrailCreate.parse(request.body);
-    const row = await runWithTenantContext(request.auth.tenantId, tx =>
-      tx.aiGuardrail.create({ data: { tenantId: request.auth.tenantId, ...input } }));
-    await audit(request, { action: 'guardrail.created', resource: 'aiGuardrail', resourceId: row.id });
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const created = await tx.aiGuardrail.create({
+        data: { tenantId: request.auth.tenantId, ...input, matchValue: input.matchValue ?? null },
+      });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'guardrail.created', resource: 'aiGuardrail', resourceId: created.id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { enforcementMode: created.enforcementMode, active: created.active },
+      } });
+      return created;
+    });
     return reply.code(201).send(row);
   });
 
@@ -466,9 +491,24 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
       const existing = await tx.aiGuardrail.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Guardrail not found');
-      return tx.aiGuardrail.update({ where: { id }, data: input });
+      const next = guardrailState.parse({
+        rule: input.rule ?? existing.rule,
+        enforcementMode: input.enforcementMode ?? existing.enforcementMode,
+        matchValue: input.matchValue === undefined ? existing.matchValue : input.matchValue,
+        active: input.active ?? existing.active,
+        sortOrder: input.sortOrder ?? existing.sortOrder,
+      });
+      const updated = await tx.aiGuardrail.update({
+        where: { id }, data: { ...next, matchValue: next.matchValue ?? null },
+      });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'guardrail.updated', resource: 'aiGuardrail', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { enforcementMode: updated.enforcementMode, active: updated.active },
+      } });
+      return updated;
     });
-    await audit(request, { action: 'guardrail.updated', resource: 'aiGuardrail', resourceId: id });
     return row;
   });
 
@@ -478,8 +518,13 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
       const existing = await tx.aiGuardrail.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Guardrail not found');
       await tx.aiGuardrail.delete({ where: { id } });
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+        action: 'guardrail.deleted', resource: 'aiGuardrail', resourceId: id,
+        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
+        metadata: { enforcementMode: existing.enforcementMode, active: existing.active },
+      } });
     });
-    await audit(request, { action: 'guardrail.deleted', resource: 'aiGuardrail', resourceId: id });
     return reply.code(204).send();
   });
 
@@ -583,6 +628,8 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
     let row;
     try {
       row = await db.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`tenant.admin.guard:${request.auth.tenantId}`}, 0))`;
+        if (roleKey) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`role-permissions:${request.auth.tenantId}:${roleKey}`}, 0))`;
         const created = await tx.roleDefinition.create({
           data: {
             tenantId: request.auth.tenantId,
@@ -610,8 +657,10 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
     const { id } = idParam.parse(request.params);
     const { permissions, ...input } = roleUpdate.parse(request.body);
     const row = await db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`tenant.admin.guard:${request.auth.tenantId}`}, 0))`;
       const existing = await tx.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Role not found');
+      if (existing.roleKey) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`role-permissions:${request.auth.tenantId}:${existing.roleKey}`}, 0))`;
       const updated = await tx.roleDefinition.update({
         where: { id },
         data: {
@@ -631,8 +680,10 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
   app.delete('/roles/:id', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
     await db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`tenant.admin.guard:${request.auth.tenantId}`}, 0))`;
       const existing = await tx.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Role not found');
+      if (existing.roleKey) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`role-permissions:${request.auth.tenantId}:${existing.roleKey}`}, 0))`;
       if (existing.roleKey) throw app.httpErrors.conflict('A role bound to an active UserRole cannot be deleted; set an explicit permission override instead.');
       await tx.roleDefinition.delete({ where: { id } });
       await writeSecurityAudit(tx, request, { action: 'role.deleted', resource: 'roleDefinition', resourceId: id });

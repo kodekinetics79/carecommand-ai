@@ -1,13 +1,12 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
-import { audit } from '../../lib/audit';
-import { requireRoles } from '../../plugins/roles';
+import { requirePermission } from '../../lib/permissions';
 import { aiGateway, AiGatewayBlockedError } from '../../lib/ai/gateway';
 import { aiRecommendationService, aiUsageCostService } from '../../lib/ai/services';
 
-const readRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER', 'PROVIDER');
-const manageRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER');
+const readRoles = requirePermission('ai:read');
+const manageRoles = requirePermission('ai:manage');
 
 export const aiRoutes: FastifyPluginAsync = async app => {
   app.addHook('preHandler', readRoles);
@@ -15,8 +14,11 @@ export const aiRoutes: FastifyPluginAsync = async app => {
   // Generate evidence-backed AI recommendations (rate-limited; calls the model).
   app.post('/recommendations/generate', { preHandler: manageRoles, config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
     try {
-      const out = await aiRecommendationService.generate(request.auth.tenantId, request.auth.userId);
-      await audit(request, { action: 'ai.recommendation.generated', resource: 'aiUsageLog', resourceId: out.usageLogId, metadata: { provider: out.provider, model: out.model, count: out.recommendations.length } });
+      const out = await aiRecommendationService.generate(request.auth.tenantId, request.auth.userId, {
+        requestId: request.id,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+      });
       return reply.code(201).send(out);
     } catch (e) {
       if (e instanceof AiGatewayBlockedError) return reply.code(e.reason === 'budget_exceeded' ? 402 : 400).send({ error: e.message, reason: e.reason });
@@ -46,8 +48,11 @@ export const aiRoutes: FastifyPluginAsync = async app => {
 
   // Health-check the configured provider (rate-limited).
   app.post('/providers/health-check', { preHandler: manageRoles, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async request => {
-    const result = await aiGateway.healthCheck(request.auth.tenantId, request.auth.userId);
-    await audit(request, { action: 'ai.provider.health_check', resource: 'aiProvider', resourceId: result.provider, metadata: { healthy: result.healthy, mode: result.mode } });
+    const result = await aiGateway.healthCheck(request.auth.tenantId, request.auth.userId, {
+      requestId: request.id,
+      ipAddress: request.ip,
+      userAgent: request.headers['user-agent'],
+    });
     return result;
   });
 };

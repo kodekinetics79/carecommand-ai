@@ -50,7 +50,7 @@ export const aiContextBuilder = {
     return [{ role: 'system' as const, content: system }, { role: 'user' as const, content: user }];
   },
   briefingMessages(snapshot: OperationalSnapshot) {
-    const system = 'You are an operations assistant. Write a short morning operational briefing from the de-identified metrics only. Be concise and evidence-backed. Do not invent data.';
+    const system = 'You are an operations assistant. Select up to five non-zero evidence metrics for today. Respond ONLY as JSON: {"evidenceMetrics":["metric_key"]}. Never add prose, identifiers, values, or facts.';
     const user = `Metrics: ${JSON.stringify(snapshot.metrics)}`;
     return [{ role: 'system' as const, content: system }, { role: 'user' as const, content: user }];
   },

@@ -2,12 +2,37 @@ import { db } from '../db';
 import { env } from '../../config/env';
 import { aiGateway, AiGatewayBlockedError } from './gateway';
 import { aiContextBuilder, type EvidenceRef, type OperationalSnapshot } from './context';
+import { z } from 'zod';
+import { runWithTenantContext } from '../tenantContext';
+import type { Prisma } from '../../generated/prisma/client';
 
 export const PROMPT_VERSION = 'ops-v1';
 
 // Cheap PHI leak heuristic for evaluating AI OUTPUT (SSN / email / phone).
-const PHI_PATTERNS = [/\b\d{3}-\d{2}-\d{4}\b/, /[\w.+-]+@[\w-]+\.[\w.-]+/, /\b\d{3}[.\-\s]?\d{3}[.\-\s]?\d{4}\b/];
+const PHI_PATTERNS = [
+  /\b\d{3}-\d{2}-\d{4}\b/,
+  /[\w.+-]+@[\w-]+\.[\w.-]+/,
+  /\b\d{3}[.\-\s]?\d{3}[.\-\s]?\d{4}\b/,
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/i,
+];
 function looksLikePhi(text: string): boolean { return PHI_PATTERNS.some(p => p.test(text)); }
+
+const recommendationOutputSchema = z.object({
+  recommendations: z.array(z.object({
+    evidenceMetric: z.string().trim().min(1).max(80),
+    confidence: z.number().finite().min(0).max(100).optional(),
+  }).strip()).max(10),
+}).strip();
+
+const briefingOutputSchema = z.object({
+  evidenceMetrics: z.array(z.string().trim().min(1).max(80)).max(5),
+}).strip();
+
+type RecommendationAuditContext = {
+  requestId: string;
+  ipAddress: string;
+  userAgent?: string;
+};
 
 // ── AIEvaluationService ─────────────────────────────────────────────────────
 export const aiEvaluationService = {
@@ -25,7 +50,7 @@ export const aiEvaluationService = {
 
 // ── AIRecommendationService ─────────────────────────────────────────────────
 export const aiRecommendationService = {
-  async generate(tenantId: string, actorUserId?: string | null) {
+  async generate(tenantId: string, actorUserId?: string | null, auditContext?: RecommendationAuditContext) {
     const snapshot = await aiContextBuilder.buildOperationalSnapshot(tenantId);
     const evidenceByMetric = new Map(snapshot.metrics.map(m => [m.metric, m]));
     const { result, usageLogId } = await aiGateway.generate({
@@ -33,28 +58,90 @@ export const aiRecommendationService = {
       messages: aiContextBuilder.recommendationMessages(snapshot),
     });
 
-    let parsed: { recommendations?: Array<{ title?: string; recommendationType?: string; reason?: string; confidence?: number; evidenceMetric?: string }> };
-    try { parsed = JSON.parse(result.text); } catch { parsed = {}; }
-
-    const created = [];
-    for (const r of parsed.recommendations ?? []) {
-      // Every AI recommendation MUST cite real backend evidence, or it's dropped.
-      const evidence: EvidenceRef | undefined = r.evidenceMetric ? evidenceByMetric.get(r.evidenceMetric) : undefined;
-      if (!evidence || evidence.value <= 0 || !r.title || !r.recommendationType) continue;
-      const row = await db.aIRecommendation.create({
-        data: {
-          tenantId, title: String(r.title).slice(0, 200), recommendationType: String(r.recommendationType).slice(0, 60),
-          reason: String(r.reason ?? evidence.label).slice(0, 500), confidence: Math.max(0, Math.min(100, Math.round(r.confidence ?? 60))),
-          requiresHumanReview: env.AI_REQUIRE_HUMAN_APPROVAL, status: 'pending', allowedActionType: 'review',
-          createdBy: 'ai', aiProvider: result.provider, aiModel: result.model, promptVersion: PROMPT_VERSION, aiUsageLogId: usageLogId,
-          evidence: [evidence] as object,
-        },
-        select: { id: true, title: true, recommendationType: true, reason: true, confidence: true, status: true, requiresHumanReview: true, evidence: true, aiProvider: true, aiModel: true, createdAt: true },
-      });
-      created.push(row);
+    const parsed: z.infer<typeof recommendationOutputSchema> | null = (() => {
+      try { return recommendationOutputSchema.parse(JSON.parse(result.text)); } catch { return null; }
+    })();
+    const outputSafe = parsed !== null && !looksLikePhi(result.text);
+    const selected = new Map<string, number>();
+    if (outputSafe && parsed) {
+      for (const item of parsed.recommendations) {
+        const evidence = evidenceByMetric.get(item.evidenceMetric);
+        if (evidence && evidence.value > 0 && !selected.has(evidence.metric)) {
+          selected.set(evidence.metric, Math.round(item.confidence ?? 60));
+        }
+      }
     }
-    await aiEvaluationService.evaluate(tenantId, { usageLogId, subjectType: 'recommendation', evidenceCount: created.length, text: result.text }).catch(() => {});
-    return { recommendations: created, usageLogId, provider: result.provider, model: result.model, evidenceConsidered: snapshot.metrics.length };
+
+    const persisted = await runWithTenantContext(tenantId, async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`ai-recommendations:${tenantId}`}, 0))`;
+      const recommendations = [];
+      let createdCount = 0;
+      for (const [metric, confidence] of selected) {
+        const evidence = evidenceByMetric.get(metric) as EvidenceRef;
+        const existing = await tx.aIRecommendation.findFirst({
+          where: { tenantId, createdBy: 'ai', status: 'pending', recommendationType: evidence.metric },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, title: true, recommendationType: true, reason: true, confidence: true, status: true, requiresHumanReview: true, evidence: true, aiProvider: true, aiModel: true, createdAt: true },
+        });
+        if (existing) {
+          recommendations.push(existing);
+          continue;
+        }
+        // The model selects a real metric; all persisted prose is generated by
+        // the application from that metric. Provider free text is never stored
+        // as a recommendation, preventing injected/PHI-bearing output.
+        const row = await tx.aIRecommendation.create({
+          data: {
+            tenantId,
+            title: `Review ${evidence.label}`.slice(0, 200),
+            recommendationType: evidence.metric,
+            reason: `Backend evidence reports ${evidence.value} for ${evidence.label.toLowerCase()}; authorized staff review is required.`.slice(0, 500),
+            confidence: Math.max(0, Math.min(100, confidence)),
+            requiresHumanReview: true,
+            status: 'pending', allowedActionType: 'review',
+            createdBy: 'ai', aiProvider: result.provider, aiModel: result.model,
+            promptVersion: PROMPT_VERSION, aiUsageLogId: usageLogId,
+            evidence: [evidence] as unknown as Prisma.InputJsonValue,
+          },
+          select: { id: true, title: true, recommendationType: true, reason: true, confidence: true, status: true, requiresHumanReview: true, evidence: true, aiProvider: true, aiModel: true, createdAt: true },
+        });
+        recommendations.push(row);
+        createdCount += 1;
+      }
+      await tx.aIEvaluation.create({
+        data: {
+          tenantId, usageLogId, subjectType: 'recommendation',
+          evidenceCount: selected.size, grounded: selected.size > 0,
+          phiSafe: !looksLikePhi(result.text), withinBudget: true,
+          score: outputSafe && selected.size > 0 ? 100 : 0,
+          passed: outputSafe && selected.size > 0,
+          notes: outputSafe && selected.size > 0
+            ? 'Structured provider selection mapped exclusively to canonical evidence metrics.'
+            : 'Provider output was invalid, ungrounded, or contained a prohibited identifier pattern.',
+        },
+      });
+      if (auditContext) {
+        await tx.auditEvent.create({ data: {
+          tenantId, actorUserId: actorUserId ?? null,
+          action: 'ai.recommendation.generated', resource: 'aiUsageLog', resourceId: usageLogId,
+          requestId: auditContext.requestId, ipAddress: auditContext.ipAddress,
+          userAgent: auditContext.userAgent,
+          metadata: {
+            provider: result.provider, model: result.model,
+            createdCount, returnedCount: recommendations.length,
+            evaluationPassed: outputSafe && selected.size > 0,
+          },
+        } });
+      }
+      return { recommendations, createdCount, evaluationPassed: outputSafe && selected.size > 0 };
+    });
+    return {
+      recommendations: persisted.recommendations, usageLogId,
+      provider: result.provider, model: result.model,
+      evidenceConsidered: snapshot.metrics.length,
+      createdCount: persisted.createdCount,
+      evaluationPassed: persisted.evaluationPassed,
+    };
   },
 };
 
@@ -71,11 +158,27 @@ export const aiMorningBriefingService = {
     const snapshot = await aiContextBuilder.buildOperationalSnapshot(tenantId);
     try {
       const { result, usageLogId } = await aiGateway.generate({
-        tenantId, actorUserId, operation: 'morning_briefing', containsPhi: false, promptVersion: PROMPT_VERSION,
+        tenantId, actorUserId, operation: 'morning_briefing', containsPhi: false, jsonMode: true, promptVersion: PROMPT_VERSION,
         messages: aiContextBuilder.briefingMessages(snapshot),
       });
-      await aiEvaluationService.evaluate(tenantId, { usageLogId, subjectType: 'morning_briefing', evidenceCount: snapshot.metrics.length, text: result.text }).catch(() => {});
-      return { summary: result.text, evidence: snapshot.metrics, aiGenerated: true, provider: result.provider, model: result.model, usageLogId };
+      const parsed: z.infer<typeof briefingOutputSchema> | null = (() => {
+        try { return briefingOutputSchema.parse(JSON.parse(result.text)); } catch { return null; }
+      })();
+      const evidenceByMetric = new Map(snapshot.metrics.map(metric => [metric.metric, metric]));
+      const selected = parsed
+        ? [...new Set(parsed.evidenceMetrics)].map(metric => evidenceByMetric.get(metric)).filter((metric): metric is EvidenceRef => Boolean(metric && metric.value > 0))
+        : [];
+      const valid = parsed !== null && parsed.evidenceMetrics.length === selected.length && !looksLikePhi(result.text);
+      const summary = valid && selected.length > 0
+        ? 'Operational focus today: ' + selected.map(metric => `${metric.value} ${metric.label.toLowerCase()}`).join('; ') + '.'
+        : deterministicBriefing(snapshot);
+      const evaluation = await aiEvaluationService.evaluate(tenantId, {
+        usageLogId, subjectType: 'morning_briefing', evidenceCount: valid ? selected.length : 0, text: valid ? summary : result.text,
+      });
+      if (!valid || !evaluation.passed) {
+        return { summary: deterministicBriefing(snapshot), evidence: snapshot.metrics, aiGenerated: false, fallbackReason: 'evaluation_failed', provider: result.provider, model: result.model, usageLogId };
+      }
+      return { summary, evidence: selected, aiGenerated: true, provider: result.provider, model: result.model, usageLogId };
     } catch (e) {
       const reason = e instanceof AiGatewayBlockedError ? e.reason : 'unavailable';
       return { summary: deterministicBriefing(snapshot), evidence: snapshot.metrics, aiGenerated: false, fallbackReason: reason, provider: env.AI_PROVIDER, model: null, usageLogId: null };
