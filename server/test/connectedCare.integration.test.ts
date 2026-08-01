@@ -548,6 +548,36 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     }
   });
 
+  it('canonicalizes enrollment authority so NFD and NFC webhook references resolve identically without cross-patient mapping', async () => {
+    const t = await makeTenant('enterprise');
+    const secret = `whsec-${randomUUID()}`;
+    const originalNfd = `Cafe\u0301-${randomUUID()}`;
+    const canonicalNfc = originalNfd.normalize('NFC');
+    const admin = auth(tok(t.id, t.adminUserId));
+    const url = `/v1/connected-care/${t.id}/providers/withings/webhook`;
+    await configureDeviceProviderSecret(t.id, 'withings', secret);
+    const enrollment = await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: admin, payload: { patientId: t.patientId, providerKey: 'withings', externalRef: originalNfd } });
+    expect(enrollment.statusCode).toBe(201);
+    expect((await db.patientDeviceEnrollment.findFirstOrThrow({ where: { tenantId: t.id, patientId: t.patientId, providerKey: 'withings' } })).externalRef).toBe(canonicalNfc);
+
+    const externalId = randomUUID();
+    const reading = { externalId, readingType: 'glucose', value: '126', numericValue: 126, unit: 'mg/dL', capturedAt: '2026-07-18T10:00:00Z' };
+    const originalSigned = signWebhook(secret, { readings: [{ ...reading, patientExternalRef: originalNfd }] });
+    const originalResponse = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': originalSigned.sig }, payload: originalSigned.raw });
+    expect(originalResponse.json()).toMatchObject({ ingested: 1, duplicates: 0, invalid: 0 });
+    const equivalentSigned = signWebhook(secret, { readings: [{ ...reading, patientExternalRef: canonicalNfc }] });
+    const equivalentResponse = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': equivalentSigned.sig }, payload: equivalentSigned.raw });
+    expect(equivalentResponse.json()).toMatchObject({ ingested: 0, duplicates: 1, invalid: 0 });
+    expect(await db.deviceReading.count({ where: { tenantId: t.id, patientId: t.patientId } })).toBe(1);
+
+    const otherPatient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Canonical', lastName: 'Collision', tags: [] }, select: { id: true } });
+    const collision = await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: admin, payload: { patientId: otherPatient.id, providerKey: 'withings', externalRef: canonicalNfc } });
+    expect(collision.statusCode).toBe(409);
+    const control = await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: admin, payload: { patientId: otherPatient.id, providerKey: 'withings', externalRef: `unsafe\u200D-${randomUUID()}` } });
+    expect(control.statusCode).toBe(400);
+    expect(await db.patientDeviceEnrollment.count({ where: { tenantId: t.id, patientId: otherPatient.id } })).toBe(0);
+  });
+
   it('deterministically rejects timestamp-less retries and idempotently replays the same valid timestamp', async () => {
     const t = await makeTenant('enterprise');
     const secret = `whsec-${randomUUID()}`;

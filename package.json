@@ -33,6 +33,7 @@
     "verify:insurance-migration-upgrade": "tsx server/scripts/verifyInsuranceNullableBenefitsMigration.ts",
     "verify:partner-report-migration-upgrade": "tsx server/scripts/verifyPartnerReportLifecycleMigration.ts",
     "verify:intake-migration-upgrade": "tsx server/scripts/verifyIntakeLifecycleMigration.ts",
+    "verify:device-enrollment-migration-upgrade": "tsx server/scripts/verifyDeviceEnrollmentExternalRefMigration.ts",
     "verify:clean-clone": "bash scripts/verify-clean-clone.sh",
     "verify:production-engineering": "vitest run server/test/productionEngineering.test.ts server/test/envSchema.test.ts",
     "verify:release-integrity": "tsx server/scripts/verifyCurrentReleaseEvidence.ts --mode=integrity",

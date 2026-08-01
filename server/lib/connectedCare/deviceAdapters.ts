@@ -185,7 +185,7 @@ const RFC3339_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.
  * Unicode control/format characters (General_Category Cc/Cf) are rejected.
  * The 120-character bound applies to Unicode code points after normalization.
  */
-function normalizeExternalIdentifier(value: unknown): { valid: boolean; value?: string } {
+export function canonicalizeExternalIdentifier(value: unknown): { valid: boolean; value?: string } {
   if (value === undefined || value === null) return { valid: true };
   if (typeof value === 'number') {
     return Number.isSafeInteger(value) && value >= 0
@@ -333,8 +333,8 @@ export function normalizeWebhook(providerKey: string, body: unknown): WebhookPar
       fail(itemIndex, 'invalid_patient_id');
       continue;
     }
-    const externalRefAliases = [it.patientExternalRef, it.patient_id, it.userId].map(normalizeExternalIdentifier);
-    const externalIdAliases = [it.externalId, it.readingId, it.id].map(normalizeExternalIdentifier);
+    const externalRefAliases = [it.patientExternalRef, it.patient_id, it.userId].map(canonicalizeExternalIdentifier);
+    const externalIdAliases = [it.externalId, it.readingId, it.id].map(canonicalizeExternalIdentifier);
     if ([...externalRefAliases, ...externalIdAliases].some(identifier => !identifier.valid)) {
       fail(itemIndex, 'invalid_external_identifier');
       continue;

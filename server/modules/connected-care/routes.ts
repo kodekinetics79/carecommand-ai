@@ -15,6 +15,7 @@ import {
   readingDedupeKey,
   readingIngestIdentityKey,
   isPlausibleNormalizedReading,
+  canonicalizeExternalIdentifier,
 } from '../../lib/connectedCare/deviceAdapters';
 import { resolveRule, evaluateSeverity, weightBaselines, type Severity } from '../../lib/monitoring';
 import { computeRpmReadiness, RPM_MIN_READING_DAYS } from '../../lib/connectedCare/rpmReadiness';
@@ -139,7 +140,10 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
   });
 
   app.post('/enrollments', { preHandler: manageRoles }, async (request, reply) => {
-    const input = z.object({ patientId: uuid, providerKey: deviceKey, programType: z.enum(['rpm', 'ccm', 'general']).default('rpm'), externalRef: z.string().trim().max(120).optional(), deviceId: uuid.optional() }).parse(request.body);
+    const input = z.object({ patientId: uuid, providerKey: deviceKey, programType: z.enum(['rpm', 'ccm', 'general']).default('rpm'), externalRef: z.unknown().optional(), deviceId: uuid.optional() }).parse(request.body);
+    const externalRefResult = canonicalizeExternalIdentifier(input.externalRef);
+    if (!externalRefResult.valid) throw app.httpErrors.badRequest('Provider patient reference is invalid');
+    const externalRef = externalRefResult.value;
     const tenantId = request.auth.tenantId;
     const patient = await db.patient.findFirst({ where: { id: input.patientId, tenantId, deletedAt: null }, select: { id: true, branchId: true } });
     if (!patient) throw app.httpErrors.notFound('Patient not found');
@@ -152,15 +156,15 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     const period = rpmPeriodBounds(referenceTime);
     const row = await db.$transaction(async tx => {
       await lockRpmEvidence(tx, tenantId, input.patientId, period.start, patient.branchId);
-      if (input.externalRef) {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`device-enrollment:${tenantId}:${input.providerKey}:${input.externalRef}`})::bigint)`;
-        const collision = await tx.patientDeviceEnrollment.findFirst({ where: { tenantId, providerKey: input.providerKey, externalRef: input.externalRef, patientId: { not: input.patientId }, status: { not: 'ended' } }, select: { id: true } });
+      if (externalRef) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`device-enrollment:${tenantId}:${input.providerKey}:${externalRef}`})::bigint)`;
+        const collision = await tx.patientDeviceEnrollment.findFirst({ where: { tenantId, providerKey: input.providerKey, externalRef, patientId: { not: input.patientId }, status: { not: 'ended' } }, select: { id: true } });
         if (collision) throw app.httpErrors.conflict('Provider patient reference is already assigned to another active enrollment');
       }
       const enrollment = await tx.patientDeviceEnrollment.upsert({
         where: { tenantId_patientId_providerKey: { tenantId, patientId: input.patientId, providerKey: input.providerKey } },
-        create: { tenantId, patientId: input.patientId, branchId: patient.branchId, providerKey: input.providerKey, programType: input.programType, externalRef: input.externalRef, deviceId: input.deviceId, status: 'active', enrolledAt: referenceTime },
-        update: { branchId: patient.branchId, status: 'active', programType: input.programType, externalRef: input.externalRef ?? undefined, deviceId: input.deviceId ?? undefined, endedAt: null },
+        create: { tenantId, patientId: input.patientId, branchId: patient.branchId, providerKey: input.providerKey, programType: input.programType, externalRef, deviceId: input.deviceId, status: 'active', enrolledAt: referenceTime },
+        update: { branchId: patient.branchId, status: 'active', programType: input.programType, externalRef: externalRef ?? undefined, deviceId: input.deviceId ?? undefined, endedAt: null },
         select: { id: true, status: true },
       });
       await invalidateRpmProviderSignoff(tx, {
