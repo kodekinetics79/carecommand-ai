@@ -25,9 +25,15 @@ export const receptionistBackendControlNetworkEvidence = {
   mockedProviderFetches: 0,
 };
 
-if (receptionistBackendControlNetworkEvidence.forbiddenEnvironmentKeys.length) {
-  throw new Error(`Sanitized rehearsal process received forbidden secret environment keys: ${receptionistBackendControlNetworkEvidence.forbiddenEnvironmentKeys.join(',')}`);
+export function assertReceptionistBackendControlEnvironmentSanitized(stage: string): void {
+  const forbidden = Object.keys(process.env)
+    .filter(key => FORBIDDEN_ENV_KEY.test(key) && !ALLOWED_LOCAL_SECRET_KEYS.has(key))
+    .sort();
+  if (forbidden.length) {
+    throw new Error(`Sanitized rehearsal process received forbidden secret environment keys after ${stage}: ${forbidden.join(',')}`);
+  }
 }
+assertReceptionistBackendControlEnvironmentSanitized('network-fence preload');
 
 function hostnameFromTarget(target: unknown): string {
   if (target instanceof URL) return target.hostname;

@@ -1,7 +1,13 @@
-import 'dotenv/config';
 import { z } from 'zod';
 import { isIP } from 'node:net';
 import { booleanString } from '../lib/booleanString';
+
+// Security-sensitive subprocesses receive a deliberately small environment.
+// A dynamic import is required here: a static side-effect import would hydrate
+// provider credentials from .env before the disable flag could be observed.
+if (process.env.CARECOMMAND_DISABLE_DOTENV !== 'true') {
+  await import('dotenv/config');
+}
 
 // Integrations that have a mock mode and therefore need explicit
 // acknowledgement outside the demo profile (see superRefine below and

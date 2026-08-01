@@ -5,6 +5,7 @@ import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { signRetell } from './helpers/retellSignature';
 import {
+  assertReceptionistBackendControlEnvironmentSanitized,
   proveReceptionistBackendControlNetworkFence,
   receptionistBackendControlNetworkEvidence,
   setReceptionistBackendControlProviderFetchHandler,
@@ -29,7 +30,13 @@ vi.setSystemTime(new Date(RECEPTIONIST_BACKEND_CONTROL_REHEARSAL_CLOCK));
 
 const { buildApp } = await import('../app');
 const { env } = await import('../config/env');
+assertReceptionistBackendControlEnvironmentSanitized('server/config/env import');
+if (process.env.CARECOMMAND_DISABLE_DOTENV !== 'true') throw new Error('Backend control rehearsal must disable dotenv hydration');
+if (process.env.RECEPTIONIST_MIGRATION_NETWORK_GUARD_PROVEN !== 'dns,http,https,net,tls') {
+  throw new Error('Backend control rehearsal requires migration network guard proof');
+}
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
+const { issuePortalSession } = await import('../lib/portalAuth');
 const { compileIntakeContract, fingerprintJson, intakeFieldKey } = await import('../modules/receptionist/intakeContract');
 const { generateSystemPrompt } = await import('../modules/receptionist/promptService');
 const { disclosureEvidenceHash, renderRecordingDisclosure } = await import('../lib/receptionist/privacyLifecycle');
@@ -45,6 +52,15 @@ const {
   buildReceptionistBackendRehearsalReceipt,
   writeReceptionistBackendRehearsalReceipt,
 } = await import('../scripts/receptionistBackendControlRehearsalReceipt');
+const {
+  buildReceptionistBackendRehearsalEvidenceManifest,
+  evidenceBindingKeySha256,
+  evidenceCategoryBinding,
+  evidenceCategoryTokens,
+  evidenceToken,
+  RECEPTIONIST_REHEARSAL_EVIDENCE_SCHEMA,
+  writeReceptionistBackendRehearsalEvidenceManifest,
+} = await import('../scripts/receptionistBackendControlRehearsalEvidence');
 
 const PROVIDER_SIGNATURE_SECRET = 'mock-synthetic-receptionist-signature';
 const ADVERSARIAL_SYNTHETIC_NOTE = 'Contact +12125550199, person@example.invalid, 1980-01-01, https://example.invalid, secret_token_probe';
@@ -471,6 +487,17 @@ describe('synthetic backend receptionist control rehearsal', () => {
     expect(json(handoff)).toMatchObject({ handoff_recorded: true, transfer_completed: false });
     expect(json(handoffReplay)).toMatchObject({ duplicate: true });
     expectStatus(await finishCall(fixture, emergencyCall, 'ESCALATED'), 200, 'emergency terminal');
+    const emergencyLog = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: fixture.tenantId, retellCallId: emergencyId } });
+    const emergencyTaskId = String(json(emergency).task_id);
+    const handoffTaskId = String(json(handoff).task_id);
+    expect(String(json(handoffReplay).task_id)).toBe(handoffTaskId);
+    const emergencySignal = await db.operationalSignal.findFirstOrThrow({
+      where: { tenantId: fixture.tenantId, entityType: 'staffTask', entityId: emergencyTaskId, signalType: 'receptionist_emergency_mention' },
+    });
+    expect(await db.staffTask.findUniqueOrThrow({ where: { id: handoffTaskId } })).toMatchObject({
+      tenantId: fixture.tenantId,
+      metadata: expect.objectContaining({ workflow: 'human_handoff' }),
+    });
     safetyControls.add('EMERGENCY_AND_HUMAN_ESCALATION');
 
     const collisionDate = futureDate(14);
@@ -491,6 +518,22 @@ describe('synthetic backend receptionist control rehearsal', () => {
     expect(collisionResults.filter(response => json(response).booked === false)).toHaveLength(1);
     for (const response of collisionResults) expectStatus(response, 200, 'collision result');
     for (const call of collisionCalls) expectStatus(await finishCall(fixture, call, 'ESCALATED'), 200, 'collision terminal');
+    const collisionBookedIndex = collisionResults.findIndex(response => json(response).booked === true);
+    const collisionReviewIndex = collisionResults.findIndex(response => json(response).needs_review === true);
+    const collisionAppointmentId = String(json(collisionResults[collisionBookedIndex]!).appointment_id);
+    const collisionReviewRequestId = String(json(collisionResults[collisionReviewIndex]!).appointment_request_id);
+    const collisionBookedLog = await db.receptionistCallLog.findFirstOrThrow({
+      where: { tenantId: fixture.tenantId, retellCallId: collisionCalls[collisionBookedIndex]!.call_id },
+    });
+    const collisionReviewLog = await db.receptionistCallLog.findFirstOrThrow({
+      where: { tenantId: fixture.tenantId, retellCallId: collisionCalls[collisionReviewIndex]!.call_id },
+    });
+    expect(await db.appointment.findUniqueOrThrow({ where: { id: collisionAppointmentId } })).toMatchObject({
+      tenantId: fixture.tenantId, receptionistCallLogId: collisionBookedLog.id,
+    });
+    expect(await db.appointmentRequest.findUniqueOrThrow({ where: { id: collisionReviewRequestId } })).toMatchObject({
+      tenantId: fixture.tenantId, callLogId: collisionReviewLog.id, status: 'MISSING_INFO',
+    });
     safetyControls.add('CANONICAL_SLOT_COLLISION');
 
     const outboundCampaignId = await createOutboundCampaign(fixture, { name: 'Synthetic Governed Outbound', quiet: minuteWindow(60) });
@@ -530,6 +573,7 @@ describe('synthetic backend receptionist control rehearsal', () => {
     const outboundSlot = (outboundAvailability.slots as Array<{ time: string }>)[0]!.time;
     const outboundBooking = await tool(fixture, outboundCall, 'book_appointment', bookingArgs(fixture, outboundDate, outboundSlot, 'Outbound'));
     expect(json(outboundBooking).booked, outboundBooking.body).toBe(true);
+    const outboundAppointmentId = String(json(outboundBooking).appointment_id);
     expectStatus(await finishCall(fixture, outboundCall, 'BOOKED', 62_000), 200, 'outbound terminal callback');
     expectStatus(await finishCall(fixture, outboundCall, 'BOOKED', 62_000), 200, 'outbound terminal callback replay');
     const outboundLog = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: fixture.tenantId, retellCallId: outboundCallId } });
@@ -537,7 +581,13 @@ describe('synthetic backend receptionist control rehearsal', () => {
     const providerIntent = await db.receptionistOutboundProviderIntent.findFirstOrThrow({ where: { tenantId: fixture.tenantId, callLogId: outboundLog.id } });
     expect(providerIntent).toMatchObject({ targetId: outboundTarget.id, purpose: 'PATIENT_REACTIVATION', policyVersion: 'SYNTHETIC-BACKEND-CONTROL-1' });
     expect(providerIntent.correlationNonceHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(await db.receptionistOutboundProviderSubmission.count({ where: { tenantId: fixture.tenantId, callLogId: outboundLog.id } })).toBe(1);
+    const outboundProviderSubmission = await db.receptionistOutboundProviderSubmission.findUniqueOrThrow({ where: { intentId: providerIntent.id } });
+    expect(outboundProviderSubmission).toMatchObject({ tenantId: fixture.tenantId, callLogId: outboundLog.id });
+    const outboundAppointment = await db.appointment.findUniqueOrThrow({ where: { id: outboundAppointmentId } });
+    expect(outboundAppointment).toMatchObject({ tenantId: fixture.tenantId, receptionistCallLogId: outboundLog.id });
+    const outboundBookingRequest = await db.appointmentRequest.findFirstOrThrow({
+      where: { tenantId: fixture.tenantId, callLogId: outboundLog.id, bookedAppointmentId: outboundAppointmentId },
+    });
     expect(await db.receptionistCallTarget.findUniqueOrThrow({ where: { id: outboundTarget.id } })).toMatchObject({ status: 'COMPLETED', lastOutcome: 'BOOKED' });
     safetyControls.add('PROVIDER_INTENT_SUBMISSION_CALLBACK_CORRELATION');
 
@@ -554,12 +604,33 @@ describe('synthetic backend receptionist control rehearsal', () => {
     safetyControls.add('OUTBOUND_OPT_OUT_REPLAY');
 
     const concurrentDncPhone = '+12125550920';
+    const concurrentPortalPatient = await db.patient.create({ data: {
+      tenantId: fixture.tenantId,
+      branchId: fixture.branch.id,
+      firstName: 'Synthetic',
+      lastName: 'PortalDnc',
+      phone: concurrentDncPhone,
+      lifecycleStage: 'ACTIVE',
+      tags: [],
+    } });
+    const concurrentPortalAccount = await db.patientPortalAccount.create({ data: {
+      tenantId: fixture.tenantId,
+      patientId: concurrentPortalPatient.id,
+      phone: concurrentDncPhone,
+      status: 'active',
+    } });
+    const concurrentPortalToken = await issuePortalSession(app, concurrentPortalAccount, db);
     const concurrentDncCalls = [
       providerCall(fixture, { id: `dnc-tool-${randomUUID()}`, direction: 'inbound', participant: concurrentDncPhone }),
       providerCall(fixture, { id: `dnc-callback-${randomUUID()}`, direction: 'inbound', participant: concurrentDncPhone }),
     ];
     for (const call of concurrentDncCalls) expectStatus(await startCall(fixture, call), 200, 'concurrent DNC start');
-    const [manualDnc, toolDnc, callbackDnc] = await Promise.all([
+    const [portalDnc, manualDnc, toolDnc, callbackDnc] = await Promise.all([
+      app.inject({
+        method: 'PATCH', url: '/v1/portal/preferences',
+        headers: { authorization: `Bearer ${concurrentPortalToken}` },
+        payload: { voice: false },
+      }),
       app.inject({
         method: 'POST', url: '/v1/receptionist/opt-outs', headers: auth(fixture.tenantId, fixture.admin.id),
         payload: { clinicId: fixture.clinic.id, contactPhone: concurrentDncPhone, channel: 'VOICE', reason: 'Synthetic concurrent global DNC request' },
@@ -567,6 +638,7 @@ describe('synthetic backend receptionist control rehearsal', () => {
       tool(fixture, concurrentDncCalls[0]!, 'record_do_not_call', {}),
       finishCall(fixture, concurrentDncCalls[1]!, 'OPTED_OUT'),
     ]);
+    expectStatus(portalDnc, 200, 'concurrent portal DNC');
     expectStatus(manualDnc, 201, 'concurrent manual DNC');
     expectStatus(toolDnc, 200, 'concurrent tool DNC');
     expectStatus(callbackDnc, 200, 'concurrent callback DNC');
@@ -578,7 +650,7 @@ describe('synthetic backend receptionist control rehearsal', () => {
     });
     expect(concurrentDncRows).toHaveLength(1);
     expect(concurrentDncRows[0]).toMatchObject({ channel: 'ALL' });
-    for (const source of ['manual_api', 'retell_live_tool', 'retell_webhook']) {
+    for (const source of ['manual_api', 'patient_portal', 'retell_live_tool', 'retell_webhook']) {
       expect(await db.auditEvent.count({ where: {
         tenantId: fixture.tenantId,
         resourceId: concurrentDncRows[0]!.id,
@@ -632,12 +704,14 @@ describe('synthetic backend receptionist control rehearsal', () => {
     await db.receptionistCallLog.updateMany({ where: { id: { in: capacityCalls.map(call => call.id) } }, data: { outcome: 'FAILED', endedAt: new Date() } });
     safetyControls.add('CONCURRENCY_GATE');
 
-    await db.tenantUsageLimit.upsert({
+    const voiceUsageLimit = await db.tenantUsageLimit.upsert({
       where: { tenantId_key: { tenantId: fixture.tenantId, key: 'voice_minutes' } },
       create: { tenantId: fixture.tenantId, key: 'voice_minutes', used: 0, limitValue: 0 },
       update: { used: 0, limitValue: 0 },
     });
-    await db.tenantAiUsage.upsert({ where: { tenantId: fixture.tenantId }, create: { tenantId: fixture.tenantId, overageAllowed: false }, update: { overageAllowed: false } });
+    const tenantAiUsage = await db.tenantAiUsage.upsert({ where: { tenantId: fixture.tenantId }, create: { tenantId: fixture.tenantId, overageAllowed: false }, update: { overageAllowed: false } });
+    expect(voiceUsageLimit).toMatchObject({ tenantId: fixture.tenantId, key: 'voice_minutes', limitValue: 0 });
+    expect(tenantAiUsage).toMatchObject({ tenantId: fixture.tenantId, overageAllowed: false });
     const spendBlocked = await launch(fixture, outboundCampaignId, capacityTarget);
     expectStatus(spendBlocked, 402, 'spend gate');
     expect(json(spendBlocked)).toMatchObject({ status: 'blocked', reason: 'voice_minutes_limit_reached' });
@@ -681,11 +755,29 @@ describe('synthetic backend receptionist control rehearsal', () => {
     setReceptionistBackendControlProviderFetchHandler(providerFetch);
     const uncertain = await launch(fixture, outboundCampaignId, uncertaintyTarget);
     expectStatus(uncertain, 202, 'provider uncertainty');
-    expect(json(uncertain)).toMatchObject({ status: 'reconciliation_required', error: 'retell_error_503', reviewRecorded: true });
+    expect(json(uncertain)).toMatchObject({
+      status: 'reconciliation_required', error: 'retell_error_503', reviewRecorded: true, signalRecorded: true,
+    });
     expect(providerFetch).toHaveBeenCalledTimes(1);
     const uncertainLog = await db.receptionistCallLog.findUniqueOrThrow({ where: { id: String(json(uncertain).callLogId) } });
-    expect(uncertainLog).toMatchObject({ outcome: 'ESCALATED', providerReconciliationStatus: 'REQUIRED', retellCallId: null });
-    expect(await db.staffTask.count({ where: { tenantId: fixture.tenantId, metadata: { path: ['workflow'], equals: 'receptionist_outbound_reconciliation' } } })).toBeGreaterThanOrEqual(1);
+    expect(uncertainLog).toMatchObject({
+      outcome: 'ESCALATED', providerReconciliationStatus: 'REQUIRED', retellCallId: null,
+      targetId: uncertaintyTarget.id,
+    });
+    const uncertainReviewTask = await db.staffTask.findUniqueOrThrow({ where: { id: String(json(uncertain).reviewTaskId) } });
+    expect(uncertainReviewTask).toMatchObject({
+      tenantId: fixture.tenantId,
+      metadata: expect.objectContaining({ workflow: 'receptionist_outbound_reconciliation', callLogId: uncertainLog.id }),
+    });
+    const uncertainSignal = await db.operationalSignal.findUniqueOrThrow({ where: { id: String(json(uncertain).signalId) } });
+    expect(uncertainSignal).toMatchObject({
+      tenantId: fixture.tenantId, entityType: 'receptionistCallLog', entityId: uncertainLog.id,
+    });
+    const uncertainIntent = await db.receptionistOutboundProviderIntent.findFirstOrThrow({
+      where: { tenantId: fixture.tenantId, callLogId: uncertainLog.id, targetId: uncertaintyTarget.id },
+    });
+    const uncertainSubmission = await db.receptionistOutboundProviderSubmission.findUniqueOrThrow({ where: { intentId: uncertainIntent.id } });
+    expect(uncertainSubmission).toMatchObject({ tenantId: fixture.tenantId, callLogId: uncertainLog.id });
     env.RETELL_API_KEY = PROVIDER_SIGNATURE_SECRET;
     setReceptionistBackendControlProviderFetchHandler(null);
     safetyControls.add('PROVIDER_ACCEPTANCE_UNCERTAINTY');
@@ -720,27 +812,37 @@ describe('synthetic backend receptionist control rehearsal', () => {
     expect(evidenceCounts.callbackClaims).toBeGreaterThanOrEqual(2);
     expect([...safetyControls].sort()).toEqual([...BACKEND_REHEARSAL_CONTROLS].sort());
 
-    const evidenceBindingSalt = randomUUID();
-    const bindIds = (ids: string[]) => sha256(canonicalJson(ids.map(id => sha256(`${evidenceBindingSalt}:${id}`)).sort()));
+    const runNonce = process.env.RECEPTIONIST_BACKEND_REHEARSAL_RUN_NONCE ?? 'direct-vitest-backend-rehearsal';
+    const evidenceCategories = Object.fromEntries(Object.entries(evidenceRows).map(([category, identifiers]) => [
+      category,
+      evidenceCategoryTokens(runNonce, category, identifiers),
+    ])) as { [K in keyof typeof evidenceRows]: string[] };
+    const bindCategory = (category: keyof typeof evidenceRows) => evidenceCategoryBinding(evidenceCategories[category]);
     const evidenceBindings = {
-      callLogsSha256: bindIds(evidenceRows.callLogs),
-      canonicalAppointmentsSha256: bindIds(evidenceRows.canonicalAppointments),
-      bookingRequestsSha256: bindIds(evidenceRows.bookingRequests),
-      recordingConsentEventsSha256: bindIds(evidenceRows.recordingConsentEvents),
-      voiceConsentEventsSha256: bindIds(evidenceRows.voiceConsentEvents),
-      providerIntentsSha256: bindIds(evidenceRows.providerIntents),
-      providerSubmissionsSha256: bindIds(evidenceRows.providerSubmissions),
-      callbackClaimsSha256: bindIds(evidenceRows.callbackClaims),
-      auditEventsSha256: bindIds(evidenceRows.auditEvents),
-      businessEventsSha256: bindIds(evidenceRows.businessEvents),
-      staffTasksSha256: bindIds(evidenceRows.staffTasks),
-      operationalSignalsSha256: bindIds(evidenceRows.operationalSignals),
-      usageRecordsSha256: bindIds(evidenceRows.usageRecords),
-      suppressionRecordsSha256: bindIds(evidenceRows.suppressionRecords),
+      callLogsSha256: bindCategory('callLogs'),
+      canonicalAppointmentsSha256: bindCategory('canonicalAppointments'),
+      bookingRequestsSha256: bindCategory('bookingRequests'),
+      recordingConsentEventsSha256: bindCategory('recordingConsentEvents'),
+      voiceConsentEventsSha256: bindCategory('voiceConsentEvents'),
+      providerIntentsSha256: bindCategory('providerIntents'),
+      providerSubmissionsSha256: bindCategory('providerSubmissions'),
+      callbackClaimsSha256: bindCategory('callbackClaims'),
+      auditEventsSha256: bindCategory('auditEvents'),
+      businessEventsSha256: bindCategory('businessEvents'),
+      staffTasksSha256: bindCategory('staffTasks'),
+      operationalSignalsSha256: bindCategory('operationalSignals'),
+      usageRecordsSha256: bindCategory('usageRecords'),
+      suppressionRecordsSha256: bindCategory('suppressionRecords'),
     };
 
     const git = (args: string[]) => execFileSync('git', args, { cwd: resolve('.'), encoding: 'utf8' }).trim();
-    const runNonce = process.env.RECEPTIONIST_BACKEND_REHEARSAL_RUN_NONCE ?? 'direct-vitest-backend-rehearsal';
+    const source = {
+      gitCommit: git(['rev-parse', 'HEAD']),
+      gitTree: git(['rev-parse', 'HEAD^{tree}']),
+      scenarioInputSha256: sha256(canonicalJson(RECEPTIONIST_BACKEND_CONTROL_REHEARSAL_SCENARIO)),
+      runNonceSha256: sha256(runNonce),
+      evidenceBindingSaltSha256: evidenceBindingKeySha256(runNonce),
+    };
     const receipt = buildReceptionistBackendRehearsalReceipt({
       schema: RECEPTIONIST_BACKEND_REHEARSAL_SCHEMA,
       scenarioVersion: RECEPTIONIST_BACKEND_REHEARSAL_VERSION,
@@ -749,13 +851,7 @@ describe('synthetic backend receptionist control rehearsal', () => {
         provider: 'MOCKED_PROVIDER_SEAM', data: 'SYNTHETIC_ONLY',
         network: 'EXTERNAL_BLOCKED_LOOPBACK_DATABASE_ONLY', externalWrites: false,
       },
-      source: {
-        gitCommit: git(['rev-parse', 'HEAD']),
-        gitTree: git(['rev-parse', 'HEAD^{tree}']),
-        scenarioInputSha256: sha256(canonicalJson(RECEPTIONIST_BACKEND_CONTROL_REHEARSAL_SCENARIO)),
-        runNonceSha256: sha256(runNonce),
-        evidenceBindingSaltSha256: sha256(evidenceBindingSalt),
-      },
+      source,
       verdict: 'BACKEND_CONTROL_REHEARSAL_PASSED',
       autonomousPilotReady: false,
       checksumMeaning: 'INTEGRITY_CHECKSUM_NOT_INDEPENDENT_ATTESTATION',
@@ -777,11 +873,67 @@ describe('synthetic backend receptionist control rehearsal', () => {
     });
     const receiptPath = resolve(process.env.RECEPTIONIST_BACKEND_REHEARSAL_RECEIPT_PATH
       ?? '.rehearsal/receptionist-backend-control-rehearsal-receipt.json');
+    const manifestPath = resolve(process.env.RECEPTIONIST_BACKEND_REHEARSAL_MANIFEST_PATH
+      ?? '.rehearsal/receptionist-backend-control-rehearsal-evidence.json');
+    const token = (domain: string, identifier: string) => evidenceToken(runNonce, domain, identifier);
+    const manifest = buildReceptionistBackendRehearsalEvidenceManifest({
+      schema: RECEPTIONIST_REHEARSAL_EVIDENCE_SCHEMA,
+      source: {
+        gitCommit: source.gitCommit,
+        gitTree: source.gitTree,
+        scenarioInputSha256: source.scenarioInputSha256,
+        runNonceSha256: source.runNonceSha256,
+        evidenceBindingKeySha256: source.evidenceBindingSaltSha256,
+      },
+      categories: evidenceCategories,
+      relations: {
+        handoff: {
+          callLog: token('relation.handoff.callLog', emergencyLog.id),
+          emergencyTask: token('relation.handoff.emergencyTask', emergencyTaskId),
+          emergencySignal: token('relation.handoff.emergencySignal', emergencySignal.id),
+          handoffTask: token('relation.handoff.handoffTask', handoffTaskId),
+        },
+        collision: {
+          bookedCallLog: token('relation.collision.bookedCallLog', collisionBookedLog.id),
+          appointment: token('relation.collision.appointment', collisionAppointmentId),
+          reviewCallLog: token('relation.collision.reviewCallLog', collisionReviewLog.id),
+          reviewRequest: token('relation.collision.reviewRequest', collisionReviewRequestId),
+        },
+        outbound: {
+          target: token('relation.outbound.target', outboundTarget.id),
+          callLog: token('relation.outbound.callLog', outboundLog.id),
+          providerIntent: token('relation.outbound.providerIntent', providerIntent.id),
+          providerSubmission: token('relation.outbound.providerSubmission', outboundProviderSubmission.intentId),
+          providerCallback: token('relation.outbound.providerCallback', outboundCallId),
+          appointment: token('relation.outbound.appointment', outboundAppointment.id),
+          bookingRequest: token('relation.outbound.bookingRequest', outboundBookingRequest.id),
+        },
+        uncertainty: {
+          target: token('relation.uncertainty.target', uncertaintyTarget.id),
+          callLog: token('relation.uncertainty.callLog', uncertainLog.id),
+          providerIntent: token('relation.uncertainty.providerIntent', uncertainIntent.id),
+          providerSubmission: token('relation.uncertainty.providerSubmission', uncertainSubmission.intentId),
+          reviewTask: token('relation.uncertainty.reviewTask', uncertainReviewTask.id),
+          operationalSignal: token('relation.uncertainty.operationalSignal', uncertainSignal.id),
+        },
+        usage: {
+          voiceLimit: token('relation.usage.voiceLimit', voiceUsageLimit.id),
+          tenantAiUsage: token('relation.usage.tenantAiUsage', tenantAiUsage.id),
+        },
+      },
+    });
+    await writeReceptionistBackendRehearsalEvidenceManifest(manifestPath, manifest);
     await writeReceptionistBackendRehearsalReceipt(receiptPath, receipt);
-    const renderedReceipt = JSON.stringify(receipt);
+    const renderedReceipt = JSON.stringify({ receipt, manifest });
     for (const prohibited of ['+12125550199', 'person@example.invalid', '1980-01-01', 'https://example.invalid', 'secret_token_probe']) {
       expect(renderedReceipt).not.toContain(prohibited);
     }
+    for (const rawIdentifier of [
+      emergencyLog.id, emergencyTaskId, emergencySignal.id, handoffTaskId,
+      collisionBookedLog.id, collisionAppointmentId, collisionReviewLog.id, collisionReviewRequestId,
+      outboundTarget.id, outboundLog.id, providerIntent.id, outboundCallId, outboundAppointment.id,
+      outboundBookingRequest.id, uncertainLog.id, uncertainReviewTask.id, uncertainSignal.id,
+    ]) expect(renderedReceipt).not.toContain(rawIdentifier);
     console.log(`[synthetic-backend-receptionist-control-rehearsal] ${JSON.stringify({
       verdict: receipt.verdict,
       autonomousPilotReady: receipt.autonomousPilotReady,

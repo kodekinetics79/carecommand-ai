@@ -1,5 +1,10 @@
-import 'dotenv/config';
 import { defineConfig, env } from 'prisma/config';
+
+if (process.env.CARECOMMAND_DISABLE_DOTENV !== 'true') {
+  await import('dotenv/config');
+} else if (process.env.RECEPTIONIST_MIGRATION_NETWORK_GUARD_PROVEN !== 'dns,http,https,net,tls') {
+  throw new Error('Disabled-dotenv Prisma execution requires the preloaded receptionist migration network guard');
+}
 
 export default defineConfig({
   schema: 'prisma/schema.prisma',
