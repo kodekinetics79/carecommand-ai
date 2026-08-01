@@ -36,12 +36,16 @@ import { validateProviderTerminalAttestation } from '../../lib/receptionist/prov
 import { stopTenantOutboundEmergency } from '../../lib/receptionist/outboundEmergencyStop';
 import { resolveReceptionistProviderCallOwner } from '../../lib/tenantIngressResolvers';
 import { promoteProviderIntentUncertainty } from '../../lib/receptionist/providerReconciliationFence';
-import { branchScope } from '../../lib/scope';
 import {
   assertBookingRequestBranchAccess,
+  bookingRequestEvidenceSummary,
   bookingRequestBranchEvidenceInclude,
+  denyBookingRequestAccess,
+  hydrateBookingRequestEvidence,
   lockBookingRequestLifecycle,
+  normalizeBookingRequestMutationError,
   resolveBookingRequestBranch,
+  type BookingRequestBranchEvidence,
 } from '../../lib/receptionist/bookingRequestBranch';
 
 const uuid = z.string().uuid();
@@ -2278,27 +2282,45 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   app.get('/booking-requests', { preHandler: callArtifactRead }, async request => {
     const query = z.object({ status: z.enum(['PENDING_REVIEW', 'BOOKED', 'REJECTED', 'MISSING_INFO', 'DUPLICATE']).optional() }).parse(request.query);
     return runWithTenantContext(request.auth.tenantId, async tx => {
-      const rows = await tx.appointmentRequest.findMany({
-        where: {
-          tenantId: request.auth.tenantId,
-          ...branchScope(request),
-          ...(query.status ? { status: query.status } : {}),
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 200,
-        include: bookingRequestBranchEvidenceInclude,
-      });
-      const visible = request.auth.branchId
-        ? (await Promise.all(rows.map(async row => ({
-          row,
-          resolution: await resolveBookingRequestBranch(tx, request.auth.tenantId, row),
-        })))).filter(({ resolution }) => resolution.ok && resolution.branchId === request.auth.branchId).map(({ row }) => row)
-        : rows;
+      const visible: BookingRequestBranchEvidence[] = [];
+      let cursor: string | undefined;
+      do {
+        const batch = await tx.appointmentRequest.findMany({
+          where: {
+            tenantId: request.auth.tenantId,
+            ...(request.auth.branchId ? { OR: [{ branchId: request.auth.branchId }, { branchId: null }] } : {}),
+            ...(query.status ? { status: query.status } : {}),
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: request.auth.branchId ? 200 : 200 - visible.length,
+          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+          include: bookingRequestBranchEvidenceInclude,
+        });
+        for (const baseRow of batch) {
+          const row = await hydrateBookingRequestEvidence(tx, request.auth.tenantId, baseRow);
+          if (!request.auth.branchId) {
+            visible.push(row);
+          } else {
+            const resolution = await resolveBookingRequestBranch(tx, request.auth.tenantId, row);
+            if (resolution.ok && resolution.branchId === request.auth.branchId) visible.push(row);
+          }
+          if (visible.length === 200) break;
+        }
+        cursor = batch.at(-1)?.id;
+        if (batch.length < 200 || !request.auth.branchId || visible.length === 200) break;
+      } while (cursor);
 
       return visible.map(row => {
-        const { patient: _patient, callLog: _callLog, bookedAppointment, ...requestRow } = row;
+        const {
+          patient: _patient,
+          callLog: _callLog,
+          requestOutboundCampaign: _requestOutboundCampaign,
+          bookedAppointment,
+          ...requestRow
+        } = row;
         void _patient;
         void _callLog;
+        void _requestOutboundCampaign;
         if (!bookedAppointment) return { ...requestRow, bookedAppointment: null };
         const {
           branchId: _appointmentBranchId,
@@ -2331,35 +2353,108 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       status: z.literal('REJECTED'),
       outcomeReason: z.string().trim().min(1).max(1000).optional(),
     }).strict().parse(request.body);
-    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
-      const existing = await lockBookingRequestLifecycle(tx, request.auth.tenantId, id);
-      if (!existing) throw app.httpErrors.notFound('Request not found');
-      assertBookingRequestBranchAccess(
-        request,
-        await resolveBookingRequestBranch(tx, request.auth.tenantId, existing),
-      );
-      if (existing.status === 'REJECTED') {
-        if (input.outcomeReason && input.outcomeReason !== existing.outcomeReason) {
-          throw app.httpErrors.conflict('A terminal appointment request decision cannot be changed');
+    try {
+      return await runWithTenantContext(request.auth.tenantId, async tx => {
+        const existing = await lockBookingRequestLifecycle(tx, request.auth.tenantId, id);
+        if (!existing) denyBookingRequestAccess('request_not_found');
+        assertBookingRequestBranchAccess(
+          request,
+          await resolveBookingRequestBranch(tx, request.auth.tenantId, existing),
+        );
+        if (existing.status === 'REJECTED') {
+          if (input.outcomeReason && input.outcomeReason !== existing.outcomeReason) {
+            throw app.httpErrors.conflict('A terminal appointment request decision cannot be changed');
+          }
+          return existing;
         }
-        return existing;
-      }
-      if (!['PENDING_REVIEW', 'MISSING_INFO'].includes(existing.status)) {
-        throw app.httpErrors.conflict('A terminal appointment request cannot be reopened or changed through the review endpoint');
-      }
-      const updated = await tx.appointmentRequest.update({ where: { id }, data: input });
-      await tx.auditEvent.create({ data: {
-        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
-        action: 'receptionist.appointmentRequest.reviewTransitioned', resource: 'appointmentRequest', resourceId: id,
-        metadata: { fromStatus: existing.status, toStatus: updated.status },
-      } });
-      await tx.businessEvent.create({ data: {
-        tenantId: request.auth.tenantId, eventType: 'receptionist.appointmentRequest.reviewTransitioned',
-        entityType: 'appointmentRequest', entityId: id, sourceModule: 'receptionist',
-        payload: { fromStatus: existing.status, toStatus: updated.status },
-      } });
-      return updated;
-    });
-    return row;
+        if (!['PENDING_REVIEW', 'MISSING_INFO'].includes(existing.status)) {
+          throw app.httpErrors.conflict('A terminal appointment request cannot be reopened or changed through the review endpoint');
+        }
+        const updated = await tx.appointmentRequest.update({ where: { id }, data: input });
+        await tx.auditEvent.create({ data: {
+          tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
+          action: 'receptionist.appointmentRequest.reviewTransitioned', resource: 'appointmentRequest', resourceId: id,
+          metadata: { fromStatus: existing.status, toStatus: updated.status },
+        } });
+        await tx.businessEvent.create({ data: {
+          tenantId: request.auth.tenantId, eventType: 'receptionist.appointmentRequest.reviewTransitioned',
+          entityType: 'appointmentRequest', entityId: id, sourceModule: 'receptionist',
+          payload: { fromStatus: existing.status, toStatus: updated.status },
+        } });
+        return updated;
+      });
+    } catch (error) {
+      return normalizeBookingRequestMutationError(request, id, error);
+    }
+  });
+
+  app.post('/booking-requests/:id/branch-remediation', { preHandler: ownerAdminRoles }, async request => {
+    const { id } = idParam.parse(request.params);
+    const input = z.object({
+      branchId: uuid,
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(10).max(500),
+    }).strict().parse(request.body);
+    try {
+      return await runWithTenantContext(request.auth.tenantId, async tx => {
+        const existing = await lockBookingRequestLifecycle(tx, request.auth.tenantId, id);
+        if (!existing) denyBookingRequestAccess('request_not_found');
+        if (existing.branchId) throw app.httpErrors.conflict('Booking request branch is already established.');
+        if (existing.updatedAt.toISOString() !== new Date(input.expectedUpdatedAt).toISOString()) {
+          throw app.httpErrors.conflict('Booking request changed; refresh before retrying remediation.');
+        }
+        if (request.auth.branchId && request.auth.branchId !== input.branchId) {
+          denyBookingRequestAccess('branch_access_denied');
+        }
+
+        await tx.$queryRaw`SELECT id FROM "Branch" WHERE id = ${input.branchId}::uuid AND "tenantId" = ${request.auth.tenantId}::uuid AND active = TRUE FOR SHARE`;
+        const branch = await tx.branch.findFirst({
+          where: { id: input.branchId, tenantId: request.auth.tenantId, active: true },
+          select: { id: true },
+        });
+        if (!branch) denyBookingRequestAccess('branch_access_denied');
+
+        const repairedResolution = await resolveBookingRequestBranch(tx, request.auth.tenantId, {
+          ...existing,
+          branchId: branch.id,
+        });
+        if (!repairedResolution.ok || repairedResolution.branchId !== branch.id) {
+          denyBookingRequestAccess(repairedResolution.ok ? 'branch_access_denied' : repairedResolution.reason);
+        }
+
+        const changed = await tx.appointmentRequest.updateMany({
+          where: { id, tenantId: request.auth.tenantId, branchId: null, updatedAt: existing.updatedAt },
+          data: { branchId: branch.id },
+        });
+        if (changed.count !== 1) throw app.httpErrors.conflict('Booking request changed; refresh before retrying remediation.');
+        const updated = await tx.appointmentRequest.findUniqueOrThrow({ where: { id } });
+        const evidenceSummary = bookingRequestEvidenceSummary(existing);
+        await tx.auditEvent.create({ data: {
+          tenantId: request.auth.tenantId,
+          actorUserId: request.auth.userId,
+          action: 'receptionist.appointmentRequest.branchRemediated',
+          resource: 'appointmentRequest',
+          resourceId: id,
+          requestId: request.id,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+          metadata: {
+            branchId: branch.id,
+            reasonRecorded: Boolean(input.reason),
+            reasonHash: fingerprintJson({ reason: input.reason }),
+            evidenceSummary,
+          },
+        } });
+        return {
+          status: 'BRANCH_BOUND' as const,
+          requestId: id,
+          branchId: branch.id,
+          updatedAt: updated.updatedAt,
+          evidenceSummary,
+        };
+      });
+    } catch (error) {
+      return normalizeBookingRequestMutationError(request, id, error);
+    }
   });
 };

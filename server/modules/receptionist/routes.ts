@@ -57,10 +57,11 @@ import {
   type IntakeContractSnapshot,
   type IntakeFieldConfiguration,
 } from './intakeContract';
-import { assertBranchAccess } from '../../lib/scope';
 import {
   assertBookingRequestBranchAccess,
+  denyBookingRequestAccess,
   lockBookingRequestLifecycle,
+  normalizeBookingRequestMutationError,
   resolveBookingRequestBranch,
 } from '../../lib/receptionist/bookingRequestBranch';
 
@@ -1337,15 +1338,17 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       acknowledgeRequestDifferences: z.literal(true),
     }).strict().parse(request.body);
 
-    return runWithTenantContext(request.auth.tenantId, async tx => {
-      const existing = await lockBookingRequestLifecycle(tx, request.auth.tenantId, id);
-      if (!existing) throw app.httpErrors.notFound('Request not found');
+    try {
+      return await runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await lockBookingRequestLifecycle(tx, request.auth.tenantId, id, {
+        selectedAppointmentId: input.appointmentId,
+      });
+      if (!existing) denyBookingRequestAccess('request_not_found');
       const requestBranchId = assertBookingRequestBranchAccess(
         request,
         await resolveBookingRequestBranch(tx, request.auth.tenantId, existing),
       );
 
-      await tx.$queryRaw`SELECT id FROM "Appointment" WHERE id = ${input.appointmentId}::uuid AND "tenantId" = ${request.auth.tenantId}::uuid FOR UPDATE`;
       const appointment = await tx.appointment.findFirst({
         where: {
           id: input.appointmentId, tenantId: request.auth.tenantId, deletedAt: null,
@@ -1364,14 +1367,16 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
           },
         },
       });
-      if (!appointment) throw app.httpErrors.badRequest('Select an active canonical appointment.');
-      assertBranchAccess(request, appointment.branchId);
+      if (!appointment) denyBookingRequestAccess('appointment_unavailable');
+      if (request.auth.branchId && request.auth.branchId !== appointment.branchId) {
+        denyBookingRequestAccess('branch_access_denied');
+      }
       if (appointment.branchId !== requestBranchId) {
-        throw app.httpErrors.conflict('The appointment belongs to a different branch than the request.');
+        denyBookingRequestAccess('appointment_branch_mismatch');
       }
       if (appointment.patient.branchId !== appointment.branchId
         || (appointment.providerProfile && appointment.providerProfile.branchId !== appointment.branchId)) {
-        throw app.httpErrors.conflict('The appointment has inconsistent branch ownership and cannot reconcile this request.');
+        denyBookingRequestAccess('appointment_evidence_mismatch');
       }
 
       if (existing.status === 'BOOKED') {
@@ -1380,7 +1385,7 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
         }
         if (existing.patientId !== appointment.patientId
           || (existing.callLogId && appointment.receptionistCallLogId !== existing.callLogId)) {
-          throw app.httpErrors.conflict('The linked canonical appointment evidence is inconsistent.');
+          denyBookingRequestAccess('appointment_evidence_mismatch');
         }
         return {
           status: 'BOOKED' as const, requestId: existing.id, appointmentId: appointment.id, duplicate: true,
@@ -1404,12 +1409,16 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       let identityProof: 'request_patient' | 'verified_call_identity' | 'appointment_source_call' | null = null;
       if (existing.patientId) {
         if (appointment.patientId !== existing.patientId) {
-          throw app.httpErrors.conflict('The appointment belongs to a different patient than the request.');
+          denyBookingRequestAccess('patient_identity_mismatch');
         }
         identityProof = 'request_patient';
       } else if (existing.callLogId && appointment.receptionistCallLogId === existing.callLogId) {
         identityProof = 'appointment_source_call';
       } else if (existing.callLogId && existing.callLog?.retellCallId) {
+        await tx.$queryRaw`SELECT id FROM "IdempotencyKey"
+          WHERE scope = 'receptionist.voice-identity'
+            AND "key" = ${`${request.auth.tenantId}:${existing.callLog.retellCallId}`}
+          FOR SHARE`;
         const verifiedIdentity = await tx.idempotencyKey.findUnique({
           where: { scope_key: {
             scope: 'receptionist.voice-identity',
@@ -1420,10 +1429,10 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
         if (verifiedIdentity?.resultId === appointment.patientId) identityProof = 'verified_call_identity';
       }
       if (!identityProof) {
-        throw app.httpErrors.conflict('This request has no durable patient identity proof for the selected appointment. Verify identity or bind the canonical appointment to the exact source call before reconciling.');
+        denyBookingRequestAccess('patient_identity_mismatch');
       }
       if (appointment.receptionistCallLogId && appointment.receptionistCallLogId !== existing.callLogId) {
-        throw app.httpErrors.conflict('The appointment is already bound to another receptionist call.');
+        denyBookingRequestAccess('source_call_mismatch');
       }
       const alreadyLinked = await tx.appointmentRequest.findFirst({
         where: { tenantId: request.auth.tenantId, bookedAppointmentId: appointment.id, id: { not: existing.id } },
@@ -1472,7 +1481,10 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
           providerName: appointment.providerProfile.user.displayName,
         },
       };
-    });
+      });
+    } catch (error) {
+      return normalizeBookingRequestMutationError(request, id, error);
+    }
   });
 
   // Delivery state is operational evidence, not a cosmetic "sent" flag. Staff

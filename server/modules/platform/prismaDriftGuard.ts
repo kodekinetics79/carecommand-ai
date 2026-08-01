@@ -10,7 +10,9 @@ export const TENANT_INTEGRITY_MANIFEST = Object.freeze({
   // corresponding RLS/restore verification.
   releaseMigrations: 87,
   forcedRlsTables: 131,
-  compositeForeignKeys: 123,
+  // One generated branch companion was promoted to the stable Prisma-owned
+  // AppointmentRequest_branchId_fkey in 20260731071000.
+  compositeForeignKeys: 122,
   childSupportingIndexes: 123,
   parentUniqueIndexes: 31,
   totalManagedIndexes: 154,

@@ -2547,7 +2547,7 @@ model AppointmentRequest {
   createdAt           DateTime                 @default(now())
   updatedAt           DateTime                 @updatedAt
   tenant              Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  branch              Branch?                  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  branch              Branch?                  @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict, map: "AppointmentRequest_branchId_fkey")
   patient             Patient?                 @relation(fields: [tenantId, branchId, patientId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "AppointmentRequest_patientId_fkey")
   lead                Lead?                    @relation(fields: [leadId], references: [id], onDelete: SetNull)
   callLog             ReceptionistCallLog?     @relation("AppointmentRequestSourceCall", fields: [tenantId, callLogId], references: [tenantId, id], onDelete: Restrict)

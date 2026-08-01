@@ -609,8 +609,8 @@ describe('receptionist /fn booking — real availability + booking', () => {
         acknowledgeRequestDifferences: true,
       },
     });
-    expect(unboundUnrelated.statusCode).toBe(409);
-    expect(unboundUnrelated.json().message).toMatch(/durable patient identity proof/i);
+    expect(unboundUnrelated.statusCode).toBe(404);
+    expect(unboundUnrelated.json().message).toBe('Booking request unavailable');
     const requestedDateTime = new Date(startsAt.getTime() - 24 * 60 * 60_000);
     await db.appointmentRequest.update({
       where: { id: requestId },
@@ -645,13 +645,15 @@ describe('receptionist /fn booking — real availability + booking', () => {
       method: 'POST', url: `/v1/receptionist/booking-requests/${requestId}/reconcile`, headers: adminAuth(t),
       payload: { ...payload, appointmentId: foreignAppointment.id },
     });
-    expect(foreign.statusCode).toBe(400);
+    expect(foreign.statusCode).toBe(404);
+    expect(foreign.json().message).toBe('Booking request unavailable');
     for (const candidateId of [patientMismatch.id, branchMismatch.id, sourceMismatch.id]) {
       const mismatch = await app.inject({
         method: 'POST', url: `/v1/receptionist/booking-requests/${requestId}/reconcile`, headers: adminAuth(t),
         payload: { ...payload, appointmentId: candidateId },
       });
-      expect(mismatch.statusCode).toBe(409);
+      expect(mismatch.statusCode).toBe(404);
+      expect(mismatch.json().message).toBe('Booking request unavailable');
     }
 
     const roleUsers = await Promise.all((['FRONT_DESK', 'BILLING', 'AUDITOR'] as const).map(role => db.user.create({ data: {

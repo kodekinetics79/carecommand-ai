@@ -82,7 +82,7 @@ describe('dedicated platform database plane', () => {
   });
 
   it('preserves the SQL-owned tenant-integrity manifest', async () => {
-    expect(TENANT_INTEGRITY_MANIFEST.compositeForeignKeys).toBe(123);
+    expect(TENANT_INTEGRITY_MANIFEST.compositeForeignKeys).toBe(122);
     expect(TENANT_INTEGRITY_MANIFEST.totalManagedIndexes).toBe(154);
     await expect(inspectTenantIntegrityManifest(fixtureDb)).resolves.toEqual([]);
   });
