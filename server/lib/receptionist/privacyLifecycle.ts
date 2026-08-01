@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { db } from '../db';
 import { deleteCallData } from '../retell';
 import type { Prisma } from '../../generated/prisma/client';
+import { acquireReceptionistCallLifecycleLock } from './callLifecycleLock';
 
 export const RECORDING_DISCLOSURE_POLICY_VERSION = '2026-07-28.1';
 export const RECORDING_DISCLOSURE_EVIDENCE_TEMPLATE =
@@ -55,7 +56,11 @@ export async function recordRecordingConsent(input: {
     // or withdrawal wins, booking subsequently reads the terminal status and
     // fails closed; if booking wins, its transaction is already committed
     // before the later consent transition proceeds.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-call-lifecycle:${input.tenantId}:${callIdentity.retellCallId ?? input.callLogId}`})::bigint)`;
+    await acquireReceptionistCallLifecycleLock(tx, {
+      tenantId: input.tenantId,
+      providerCallId: callIdentity.retellCallId ?? input.callLogId,
+      participant: 'privacy_consent',
+    });
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`recording-consent:${input.tenantId}:${input.callLogId}`})::bigint)`;
     const call = await tx.receptionistCallLog.findFirst({ where: { id: input.callLogId, tenantId: input.tenantId }, select: { id: true, recordingConsentStatus: true } });
     if (!call) throw new Error('call_log_not_found');
@@ -123,7 +128,11 @@ export async function ingestCallArtifacts(input: {
     if (!callIdentity) throw new Error('call_log_not_found');
     // Preserve the same lifecycle -> consent lock order used by booking and
     // consent mutation, then read/write artifacts on this transaction.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-call-lifecycle:${input.tenantId}:${callIdentity.retellCallId ?? input.callLogId}`})::bigint)`;
+    await acquireReceptionistCallLifecycleLock(tx, {
+      tenantId: input.tenantId,
+      providerCallId: callIdentity.retellCallId ?? input.callLogId,
+      participant: 'privacy_artifacts',
+    });
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`recording-consent:${input.tenantId}:${input.callLogId}`})::bigint)`;
     const call = await tx.receptionistCallLog.findFirst({
       where: { id: input.callLogId, tenantId: input.tenantId },

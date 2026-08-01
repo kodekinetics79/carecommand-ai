@@ -2,7 +2,8 @@ import 'dotenv/config';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 
 vi.mock('../workers/queues', () => ({
@@ -21,6 +22,10 @@ const {
   BOOKING_REQUEST_LOCK_TIMEOUT_MS,
   setBookingRequestLockTestHookForTests,
 } = await import('../lib/receptionist/bookingRequestBranch');
+const {
+  acquireReceptionistCallLifecycleLock,
+  receptionistCallLifecycleLockKey,
+} = await import('../lib/receptionist/callLifecycleLock');
 const branchScopeMigrationSql = readFileSync(new URL(
   '../../prisma/migrations/20260731071000_receptionist_booking_request_branch_scope/migration.sql',
   import.meta.url,
@@ -198,6 +203,44 @@ afterAll(async () => {
 afterEach(() => setBookingRequestLockTestHookForTests(null));
 
 describe('receptionist booking-request branch authorization', () => {
+  it('keeps the provider-call lifecycle namespace and SQL semantics in the sole shared helper', () => {
+    const serverRoot = new URL('../', import.meta.url).pathname;
+    const helperPath = join(serverRoot, 'lib/receptionist/callLifecycleLock.ts');
+    const thisTestPath = new URL(import.meta.url).pathname;
+    const sourceFiles: string[] = [];
+    const visit = (directory: string) => {
+      for (const entry of readdirSync(directory)) {
+        const path = join(directory, entry);
+        if (statSync(path).isDirectory()) visit(path);
+        else if (path.endsWith('.ts')) sourceFiles.push(path);
+      }
+    };
+    visit(serverRoot);
+    const namespace = ['receptionist', 'call', 'lifecycle'].join('-');
+    const duplicates = sourceFiles
+      .filter(path => path !== helperPath && path !== thisTestPath)
+      .filter(path => readFileSync(path, 'utf8').includes(namespace));
+    expect(duplicates).toEqual([]);
+
+    const helper = readFileSync(helperPath, 'utf8');
+    expect(helper.match(new RegExp(namespace, 'g'))).toHaveLength(1);
+    expect(helper).toContain('pg_advisory_xact_lock(hashtextextended(${key}::text, 0))');
+    for (const [relativePath, participant] of [
+      ['lib/receptionist/liveTools.ts', 'autonomous_booking'],
+      ['lib/receptionist/bookingRequestBranch.ts', 'staff_booking_review'],
+      ['lib/receptionist/privacyLifecycle.ts', 'privacy_consent'],
+      ['lib/receptionist/privacyLifecycle.ts', 'privacy_artifacts'],
+      ['lib/receptionist/providerIntentRecovery.ts', 'provider_intent_recovery'],
+      ['modules/receptionist/routes.ts', 'webhook_persistence'],
+      ['modules/receptionist/routes.ts', 'webhook_review'],
+      ['modules/receptionist/routes.ts', 'webhook_bootstrap'],
+    ] as const) {
+      const source = readFileSync(join(serverRoot, relativePath), 'utf8');
+      expect(source).toContain('acquireReceptionistCallLifecycleLock');
+      expect(source).toContain(`participant: '${participant}'`);
+    }
+  });
+
   it('scopes queue reads, permits same-branch rejection, and denies cross-branch rejection with zero side effects', async () => {
     const t = await fixture();
     const [listA, listB, tenantWide] = await Promise.all([
@@ -570,6 +613,126 @@ describe('receptionist booking-request branch authorization', () => {
       where: { tenantId: t.tenantId, resourceId: t.requestAReject.request.id, action: 'receptionist.appointmentRequest.lockTimedOut' },
     })).toBe(1);
   });
+
+  it('bounds staff reject and reconcile behind the autonomous booking lock, then retries idempotently', async () => {
+    const t = await fixture();
+    const held = deferred();
+    const release = deferred();
+    const holder = db.$transaction(async tx => {
+      await acquireReceptionistCallLifecycleLock(tx, {
+        tenantId: t.tenantId,
+        providerCallId: t.requestAReject.call.retellCallId!,
+        participant: 'autonomous_booking',
+      });
+      await acquireReceptionistCallLifecycleLock(tx, {
+        tenantId: t.tenantId,
+        providerCallId: t.requestA.call.retellCallId!,
+        participant: 'autonomous_booking',
+      });
+      held.resolve();
+      await release.promise;
+    }, { timeout: 10_000 });
+    await held.promise;
+
+    const rejectPayload = { status: 'REJECTED' as const, outcomeReason: 'Retry after autonomous booking contention.' };
+    const started = Date.now();
+    const [blockedReject, blockedReconcile] = await Promise.all([
+      app.inject({
+        method: 'PATCH', url: `/v1/receptionist/booking-requests/${t.requestAReject.request.id}`,
+        headers: t.headersA, payload: rejectPayload,
+      }),
+      app.inject({
+        method: 'POST', url: `/v1/receptionist/booking-requests/${t.requestA.request.id}/reconcile`,
+        headers: t.headersA, payload: reconcilePayload(t.appointmentA.id),
+      }),
+    ]);
+    const elapsed = Date.now() - started;
+    expect([blockedReject.statusCode, blockedReconcile.statusCode]).toEqual([409, 409]);
+    expect(elapsed).toBeGreaterThanOrEqual(BOOKING_REQUEST_LOCK_TIMEOUT_MS - 250);
+    expect(elapsed).toBeLessThan(BOOKING_REQUEST_LOCK_TIMEOUT_MS + 2_500);
+    expect((await db.appointmentRequest.findUniqueOrThrow({ where: { id: t.requestAReject.request.id } })).status).toBe('PENDING_REVIEW');
+    expect((await db.appointmentRequest.findUniqueOrThrow({ where: { id: t.requestA.request.id } })).status).toBe('PENDING_REVIEW');
+
+    release.resolve();
+    await holder;
+    const [rejectRetry, reconcileRetry] = await Promise.all([
+      app.inject({
+        method: 'PATCH', url: `/v1/receptionist/booking-requests/${t.requestAReject.request.id}`,
+        headers: t.headersA, payload: rejectPayload,
+      }),
+      app.inject({
+        method: 'POST', url: `/v1/receptionist/booking-requests/${t.requestA.request.id}/reconcile`,
+        headers: t.headersA, payload: reconcilePayload(t.appointmentA.id),
+      }),
+    ]);
+    expect(rejectRetry.statusCode).toBe(200);
+    expect(reconcileRetry.statusCode).toBe(200);
+    expect(reconcileRetry.json()).toMatchObject({ duplicate: false, status: 'BOOKED', appointmentId: t.appointmentA.id });
+
+    const [rejectReplay, reconcileReplay] = await Promise.all([
+      app.inject({
+        method: 'PATCH', url: `/v1/receptionist/booking-requests/${t.requestAReject.request.id}`,
+        headers: t.headersA, payload: rejectPayload,
+      }),
+      app.inject({
+        method: 'POST', url: `/v1/receptionist/booking-requests/${t.requestA.request.id}/reconcile`,
+        headers: t.headersA, payload: reconcilePayload(t.appointmentA.id),
+      }),
+    ]);
+    expect(rejectReplay.statusCode).toBe(200);
+    expect(reconcileReplay.statusCode).toBe(200);
+    expect(reconcileReplay.json()).toMatchObject({ duplicate: true, status: 'BOOKED', appointmentId: t.appointmentA.id });
+    expect(await db.auditEvent.count({
+      where: {
+        tenantId: t.tenantId,
+        resourceId: t.requestAReject.request.id,
+        action: 'receptionist.appointmentRequest.reviewTransitioned',
+      },
+    })).toBe(1);
+    expect(await db.auditEvent.count({
+      where: {
+        tenantId: t.tenantId,
+        resourceId: t.requestA.request.id,
+        action: 'receptionist.appointmentRequest.reconciledToCanonicalAppointment',
+      },
+    })).toBe(1);
+  }, 20_000);
+
+  it('maps privacy, webhook, and provider recovery participants to the same PostgreSQL numeric lock', async () => {
+    const tenantId = randomUUID();
+    const providerCallId = `numeric-key-${randomUUID()}`;
+    const key = receptionistCallLifecycleLockKey(tenantId, providerCallId);
+    const numeric = await db.$queryRaw<Array<{ lock_id: string }>>`
+      SELECT hashtextextended(${key}::text, 0)::text AS lock_id
+    `;
+    expect(numeric).toHaveLength(1);
+    expect(numeric[0]?.lock_id).toMatch(/^-?\d+$/);
+
+    const held = deferred();
+    const release = deferred();
+    const holder = db.$transaction(async tx => {
+      await acquireReceptionistCallLifecycleLock(tx, {
+        tenantId, providerCallId, participant: 'privacy_consent', timeoutMs: 500,
+      });
+      held.resolve();
+      await release.promise;
+    }, { timeout: 10_000 });
+    await held.promise;
+    try {
+      const contenders = await Promise.allSettled([
+        db.$transaction(tx => acquireReceptionistCallLifecycleLock(tx, {
+          tenantId, providerCallId, participant: 'webhook_persistence', timeoutMs: 100,
+        })),
+        db.$transaction(tx => acquireReceptionistCallLifecycleLock(tx, {
+          tenantId, providerCallId, participant: 'provider_intent_recovery', timeoutMs: 100,
+        })),
+      ]);
+      expect(contenders.map(result => result.status)).toEqual(['rejected', 'rejected']);
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  }, 10_000);
 
   it('quarantines a legacy cross-tenant branch during a dirty forward upgrade and restores tuple enforcement', async () => {
     const local = await fixture();

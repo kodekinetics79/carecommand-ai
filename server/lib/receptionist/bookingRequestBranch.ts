@@ -2,6 +2,7 @@ import type { FastifyRequest } from 'fastify';
 import { Prisma } from '../../generated/prisma/client';
 import { env } from '../../config/env';
 import { audit } from '../audit';
+import { acquireReceptionistCallLifecycleLock } from './callLifecycleLock';
 
 export const BOOKING_REQUEST_LOCK_TIMEOUT_MS = 1_500;
 
@@ -391,7 +392,12 @@ export async function lockBookingRequestLifecycle(
     select: { callLogId: true, callLog: { select: { retellCallId: true } } },
   });
   if (preflight?.callLog?.retellCallId) {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-call-lifecycle:${tenantId}:${preflight.callLog.retellCallId}`}, 0))`;
+    await acquireReceptionistCallLifecycleLock(tx, {
+      tenantId,
+      providerCallId: preflight.callLog.retellCallId,
+      participant: 'staff_booking_review',
+      timeoutMs: BOOKING_REQUEST_LOCK_TIMEOUT_MS,
+    });
   }
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-appointment-request:${tenantId}:${requestId}`}, 0))`;
   await tx.$queryRaw`SELECT id FROM "AppointmentRequest" WHERE id = ${requestId}::uuid AND "tenantId" = ${tenantId}::uuid FOR UPDATE`;

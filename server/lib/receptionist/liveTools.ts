@@ -20,6 +20,7 @@ import {
 import { restrictCallToBasicAttributes } from '../retell';
 import { CONFIRMATION_OUTBOX_SOURCE, processAppointmentConfirmations } from './confirmationOutbox';
 import { lockDncDestinationFence } from './dncFence';
+import { acquireReceptionistCallLifecycleLock } from './callLifecycleLock';
 
 // Real-time tools the AI receptionist invokes DURING a call (Retell custom
 // functions). Each returns a JSON result with a `message` the agent can speak.
@@ -764,7 +765,11 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
 
   const execute = async (forcedReviewReason?: string): Promise<BookingTransactionResult> => db.$transaction(async tx => {
     // Lock ordering is an invariant: the source call always precedes any slot.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-call-lifecycle:${ctx.tenantId}:${ctx.callId}`})::bigint)`;
+    await acquireReceptionistCallLifecycleLock(tx, {
+      tenantId: ctx.tenantId,
+      providerCallId: ctx.callId!,
+      participant: 'autonomous_booking',
+    });
     const call = await tx.receptionistCallLog.findFirst({
       where: { id: trusted.callLogId, tenantId: ctx.tenantId },
       select: {

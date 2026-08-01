@@ -5,6 +5,7 @@ import {
   verifyProviderIntentCorrelation,
   verifyProviderIntentEnvelopeSignature,
 } from './providerIntentCorrelation';
+import { acquireReceptionistCallLifecycleLock } from './callLifecycleLock';
 
 type RecoveryReason =
   | 'metadata_missing_or_invalid'
@@ -73,7 +74,11 @@ export async function recoverOutboundProviderIntent(input: {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-config:${resolution.tenantId}`}::text, 0))::text AS locked`;
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-outbound-dispatch:${resolution.tenantId}`}::text, 0))::text AS locked`;
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-provider-call:${input.providerCallId}`}::text, 0))::text AS locked`;
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-call-lifecycle:${resolution.tenantId}:${input.providerCallId}`}::text, 0))::text AS locked`;
+    await acquireReceptionistCallLifecycleLock(tx, {
+      tenantId: resolution.tenantId,
+      providerCallId: input.providerCallId,
+      participant: 'provider_intent_recovery',
+    });
     const providerOwners = await tx.$queryRaw<Array<{ tenant_id: string; resource_id: string }>>`
       SELECT tenant_id, resource_id FROM app_receptionist_provider_call_owner(${input.providerCallId}::text)
     `;

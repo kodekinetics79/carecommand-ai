@@ -64,6 +64,7 @@ import {
   normalizeBookingRequestMutationError,
   resolveBookingRequestBranch,
 } from '../../lib/receptionist/bookingRequestBranch';
+import { acquireReceptionistCallLifecycleLock } from '../../lib/receptionist/callLifecycleLock';
 
 const uuid = z.string().uuid();
 const RECEPTIONIST_CALL_LEASE_MS = 4 * 60 * 60 * 1_000;
@@ -2151,8 +2152,11 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
     // the positive billable-minute delta is charged, so replay cannot inflate
     // tenant usage or bypass the outbound spend gate.
     const persistedCall = await db.$transaction(async tx => {
-      const lifecycleKey = `receptionist-call-lifecycle:${tenantId}:${providerCallId}`;
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lifecycleKey})::bigint)`;
+      await acquireReceptionistCallLifecycleLock(tx, {
+        tenantId,
+        providerCallId,
+        participant: 'webhook_persistence',
+      });
       const current = await tx.receptionistCallLog.findFirst({ where: { retellCallId: providerCallId, tenantId } });
       // Canonical booking evidence wins. Otherwise the first terminal outcome
       // is immutable under later provider analysis/redelivery.
@@ -2348,7 +2352,11 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
         }).filter(([, value]) => value !== null))
         : { issue_codes: ['provider_claimed_booking_without_canonical_evidence', 'consent_not_granted_phi_omitted'] };
       await db.$transaction(async tx => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-call-lifecycle:${tenantId}:${providerCallId}`})::bigint)`;
+        await acquireReceptionistCallLifecycleLock(tx, {
+          tenantId,
+          providerCallId,
+          participant: 'webhook_review',
+        });
         const existing = await tx.appointmentRequest.findFirst({ where: { tenantId, callLogId: persistedCall.id }, select: { id: true } });
         if (existing) return existing;
         const requestRow = await tx.appointmentRequest.create({
@@ -2555,8 +2563,11 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
     // The tool webhook may arrive before the lifecycle event. Serialize the
     // bootstrap so event/tool races create one persisted opaque call mapping.
     const activeCall = await db.$transaction(async tx => {
-      const lifecycleKey = `receptionist-call-lifecycle:${tenantId}:${providerCallId}`;
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lifecycleKey})::bigint)`;
+      await acquireReceptionistCallLifecycleLock(tx, {
+        tenantId,
+        providerCallId,
+        participant: 'webhook_bootstrap',
+      });
       let existing = await tx.receptionistCallLog.findFirst({ where: { tenantId, retellCallId: providerCallId } });
       trustedClinicId ??= existing?.clinicId ?? undefined;
       let trustedCampaignId = existing?.campaignId ?? undefined;
