@@ -77,6 +77,22 @@ afterAll(async () => {
 });
 
 describe('portal self-service — patient cancels/reschedules only their own appointment', () => {
+  it('returns canonical branch-local appointment fields on dashboard, list, and detail', async () => {
+    const t = await makeTenant();
+    const appt = await makeAppt(t, t.patientId, at('09:00'));
+    const list = await app.inject({ method: 'GET', url: '/v1/portal/appointments', headers: phdr(t) });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().upcoming).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: appt.id, branchTimezone: 'UTC', startsAtLocal: expect.objectContaining({ date: MONDAY, time: '09:00', timezone: 'UTC' }) }),
+    ]));
+    const detail = await app.inject({ method: 'GET', url: `/v1/portal/appointments/${appt.id}`, headers: phdr(t) });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json()).toMatchObject({ branch: { id: t.branchId, name: 'b' }, branchTimezone: 'UTC', startsAtLocal: { date: MONDAY, time: '09:00', timezone: 'UTC' } });
+    const dashboard = await app.inject({ method: 'GET', url: '/v1/portal/dashboard', headers: phdr(t) });
+    expect(dashboard.statusCode).toBe(200);
+    expect(dashboard.json().cards.nextAppointment).toMatchObject({ id: appt.id, startsAtLocal: { date: MONDAY, time: '09:00', timezone: 'UTC' }, branchTimezone: 'UTC' });
+  });
+
   it('cancels the session patient\'s own appointment and writes a critical audit', async () => {
     const t = await makeTenant();
     const appt = await makeAppt(t, t.patientId, at('09:00'));
@@ -110,7 +126,7 @@ describe('portal self-service — patient cancels/reschedules only their own app
     const t = await makeTenant();
     const other = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Other', lastName: 'Person', lifecycleStage: 'ACTIVE' } });
     const otherAppt = await makeAppt(t, other.id, at('10:00'));
-    const res = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${otherAppt.id}/reschedule`, headers: phdr(t), payload: { startsAt: at('11:00').toISOString() } });
+    const res = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${otherAppt.id}/reschedule`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '11:00', timezone: 'UTC' } });
     expect(res.statusCode).toBe(404);
     const row = await db.appointment.findUnique({ where: { id: otherAppt.id } });
     expect(row?.startsAt.toISOString()).toBe(at('10:00').toISOString()); // untouched
@@ -119,13 +135,23 @@ describe('portal self-service — patient cancels/reschedules only their own app
   it('reschedules own appointment to an open slot (200) and audits', async () => {
     const t = await makeTenant();
     const appt = await makeAppt(t, t.patientId, at('09:00'));
-    const res = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/reschedule`, headers: phdr(t), payload: { startsAt: at('11:00').toISOString(), durationMin: 30 } });
+    const res = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/reschedule`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '11:00', timezone: 'UTC', durationMin: 30 } });
     expect(res.statusCode).toBe(200);
     expect(res.json().startsAt).toBe(at('11:00').toISOString());
     const row = await db.appointment.findUnique({ where: { id: appt.id } });
     expect(row?.startsAt.toISOString()).toBe(at('11:00').toISOString());
     const audited = await db.auditEvent.findFirst({ where: { tenantId: t.id, action: 'portal.appointment.rescheduled', resourceId: appt.id, actorUserId: null } });
     expect(audited).not.toBeNull();
+  });
+
+  it('rejects missing and stale timezone context on portal reschedule', async () => {
+    const t = await makeTenant();
+    const appt = await makeAppt(t, t.patientId, at('09:00'));
+    const missing = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/reschedule`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '11:00' } });
+    expect(missing.statusCode).toBe(400);
+    const stale = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/reschedule`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '11:00', timezone: 'America/New_York' } });
+    expect(stale.statusCode).toBe(409);
+    expect((await db.appointment.findUniqueOrThrow({ where: { id: appt.id } })).startsAt.toISOString()).toBe(at('09:00').toISOString());
   });
 
   it('reschedule onto a slot occupied by another appointment → 409', async () => {
@@ -135,12 +161,37 @@ describe('portal self-service — patient cancels/reschedules only their own app
     const other = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Occ', lastName: 'Upied', lifecycleStage: 'ACTIVE' } });
     await makeAppt(t, other.id, at('10:00'));
 
-    const res = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${mine.id}/reschedule`, headers: phdr(t), payload: { startsAt: at('10:00').toISOString(), durationMin: 30 } });
+    const res = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${mine.id}/reschedule`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '10:00', timezone: 'UTC', durationMin: 30 } });
     expect(res.statusCode).toBe(409);
     expect(res.json().reason).toBe('already_booked');
     // mine is unchanged
     const row = await db.appointment.findUnique({ where: { id: mine.id } });
     expect(row?.startsAt.toISOString()).toBe(at('09:00').toISOString());
+  });
+
+  it('creates a staff-review request instead of mutating a providerless appointment', async () => {
+    const t = await makeTenant();
+    const original = at('09:00');
+    const appt = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId, service: 'Unassigned review',
+      startsAt: original, endsAt: new Date(original.getTime() + 30 * 60_000), status: 'WAITLIST', channel: 'EMAIL',
+    } });
+    const response = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/reschedule`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '11:00', timezone: 'UTC' } });
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({ status: 'PENDING_REVIEW', reviewRequest: { id: expect.any(String), status: 'PENDING_REVIEW', deduped: false } });
+    expect((await db.appointment.findUniqueOrThrow({ where: { id: appt.id } })).startsAt.toISOString()).toBe(original.toISOString());
+    const review = await db.appointmentRequest.findFirstOrThrow({ where: { tenantId: t.id, patientId: t.patientId, source: 'patient_portal_reschedule' } });
+    expect(review).toMatchObject({ branchId: t.branchId, requestedService: 'Unassigned review', status: 'PENDING_REVIEW' });
+    expect(review.requestedDateTime?.toISOString()).toBe(at('11:00').toISOString());
+  });
+
+  it('fails closed when the appointment branch becomes inactive', async () => {
+    const t = await makeTenant();
+    const appt = await makeAppt(t, t.patientId, at('09:00'));
+    await db.branch.update({ where: { id: t.branchId }, data: { active: false } });
+    const response = await app.inject({ method: 'POST', url: `/v1/portal/appointments/${appt.id}/reschedule`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '11:00', timezone: 'UTC' } });
+    expect(response.statusCode).toBe(409);
+    expect((await db.appointment.findUniqueOrThrow({ where: { id: appt.id } })).startsAt.toISOString()).toBe(at('09:00').toISOString());
   });
 
   it('blocks a too-late cancel inside the clinic min-notice window (422)', async () => {

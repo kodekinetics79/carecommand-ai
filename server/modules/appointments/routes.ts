@@ -28,6 +28,8 @@ const STATUS_TRANSITIONS: Record<'ARRIVED' | 'NO_SHOW' | 'COMPLETED', ReadonlyAr
 };
 const STAFF_CANCELLABLE_STATUSES = ['CONFIRMED', 'RISKY', 'WAITLIST', 'ARRIVED'] as const;
 const STAFF_RESCHEDULABLE_STATUSES = ['CONFIRMED', 'RISKY', 'WAITLIST', 'NO_SHOW'] as const;
+const offsetDateTime = z.string().datetime({ offset: true }).transform(value => new Date(value));
+const timezoneName = z.string().trim().min(1).max(80);
 
 const appointmentQuery = paginationSchema.extend({
   branchId: z.string().uuid().optional(),
@@ -60,8 +62,9 @@ const appointmentInput = z.object({
   providerRef: z.string().trim().max(120).optional(),
   serviceCatalogItemId: z.string().uuid().optional(),
   service: z.string().trim().min(2).max(160),
-  startsAt: z.coerce.date(),
-  endsAt: z.coerce.date(),
+  startsAt: offsetDateTime,
+  endsAt: offsetDateTime,
+  timezone: timezoneName,
   // Historical/terminal states must be reached through explicit lifecycle
   // transitions, never injected while creating a new appointment.
   status: z.enum(['CONFIRMED', 'WAITLIST']).default('CONFIRMED'),
@@ -173,53 +176,52 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
   app.post('/', { preHandler: canWriteAppointments }, async (request, reply) => {
     const input = appointmentInput.parse(request.body);
     assertBranchAccess(request, input.branchId);
-    const patient = await runWithTenantContext(request.auth.tenantId, tx => tx.patient.findFirst({
-      where: { id: input.patientId, branchId: input.branchId, tenantId: request.auth.tenantId, deletedAt: null },
-    }));
-    if (!patient) throw app.httpErrors.badRequest('Patient and branch must belong to this tenant');
-
-    const appointmentBranch = await runWithTenantContext(request.auth.tenantId, tx => tx.branch.findFirst({
-      where: { id: input.branchId, tenantId: request.auth.tenantId },
-      select: { id: true, name: true, timezone: true, active: true },
-    }));
-    if (!appointmentBranch || !appointmentBranch.active) throw app.httpErrors.conflict('Appointment branch is inactive or unavailable');
-    try { validateIanaTimezone(appointmentBranch.timezone); }
-    catch { throw app.httpErrors.conflict('Appointment branch timezone is missing or invalid; booking is blocked'); }
-
-    const service = await resolveSchedulingService({
-      tenantId: request.auth.tenantId,
-      serviceCatalogItemId: input.serviceCatalogItemId,
-      service: input.service,
-      fallbackDurationMin: Math.round((input.endsAt.getTime() - input.startsAt.getTime()) / 60_000),
-    });
-    if (!service) throw app.httpErrors.badRequest('Select an active service before booking');
-
-    // Guard the provider FK against cross-tenant references (IDOR).
-    if (input.providerProfileId) {
-      const provider = await runWithTenantContext(request.auth.tenantId, tx => tx.providerProfile.findFirst({ where: { id: input.providerProfileId, tenantId: request.auth.tenantId, branchId: input.branchId }, select: { id: true, branch: { select: { timezone: true, active: true } } } }));
-      if (!provider) throw app.httpErrors.badRequest('Provider does not belong to this tenant and branch');
-      if (!provider.branch.active) throw app.httpErrors.conflict('Provider branch is inactive');
-      try { validateIanaTimezone(provider.branch.timezone); }
-      catch { throw app.httpErrors.conflict('Provider branch timezone is missing or invalid; booking is blocked'); }
-    }
-
-    // When a provider is linked, this create participates in cross-path conflict
-    // detection: the DB-level exclusion constraint (see migration) is the final
-    // guard against a race, and a pre-check gives a clean 409 in the common case.
-    let appointment: Awaited<ReturnType<typeof db.appointment.create>>;
+    const { timezone: submittedTimezone, ...appointmentData } = input;
+    let creation: {
+      appointment: Awaited<ReturnType<typeof db.appointment.create>>;
+      branch: { id: string; name: string; timezone: string };
+    } | { conflict: Awaited<ReturnType<typeof findSlotConflict>> };
     try {
-      if (input.providerProfileId) {
-        const conflict = await runWithTenantContext(request.auth.tenantId, tx => findSlotConflict({ tenantId: request.auth.tenantId, providerProfileId: input.providerProfileId!, startsAt: input.startsAt, durationMin: service.durationMin }, tx));
-        if (conflict) return reply.code(409).send({ error: conflict, message: `Slot unavailable: ${conflict}` });
-      }
-      appointment = await runWithTenantContext(request.auth.tenantId, tx => tx.appointment.create({
-        data: { tenantId: request.auth.tenantId, ...input, service: service.name, serviceCatalogItemId: service.id, endsAt: new Date(input.startsAt.getTime() + service.durationMin * 60_000) },
-      }));
+      creation = await runWithTenantContext(request.auth.tenantId, async tx => {
+        const branch = await tx.branch.findFirst({
+          where: { id: input.branchId, tenantId: request.auth.tenantId, active: true },
+          select: { id: true, name: true, timezone: true },
+        });
+        if (!branch) throw app.httpErrors.conflict('Appointment branch is inactive or unavailable');
+        let branchTimezone: string;
+        try { branchTimezone = validateIanaTimezone(branch.timezone); }
+        catch { throw app.httpErrors.conflict('Appointment branch timezone is missing or invalid; booking is blocked'); }
+        if (submittedTimezone !== branchTimezone) throw app.httpErrors.conflict('Submitted timezone does not match the authoritative branch timezone');
+
+        const patient = await tx.patient.findFirst({ where: { id: input.patientId, branchId: input.branchId, tenantId: request.auth.tenantId, deletedAt: null }, select: { id: true } });
+        if (!patient) throw app.httpErrors.badRequest('Patient and branch must belong to this tenant');
+        if (input.providerProfileId) {
+          const provider = await tx.providerProfile.findFirst({ where: { id: input.providerProfileId, tenantId: request.auth.tenantId, branchId: input.branchId }, select: { id: true } });
+          if (!provider) throw app.httpErrors.badRequest('Provider does not belong to this tenant and branch');
+        }
+        const service = await resolveSchedulingService({
+          tenantId: request.auth.tenantId,
+          serviceCatalogItemId: input.serviceCatalogItemId,
+          service: input.service,
+          fallbackDurationMin: Math.round((input.endsAt.getTime() - input.startsAt.getTime()) / 60_000),
+        }, tx);
+        if (!service) throw app.httpErrors.badRequest('Select an active service before booking');
+        if (input.providerProfileId) {
+          const conflict = await findSlotConflict({ tenantId: request.auth.tenantId, providerProfileId: input.providerProfileId, startsAt: input.startsAt, durationMin: service.durationMin }, tx);
+          if (conflict) return { conflict } as const;
+        }
+        const appointment = await tx.appointment.create({
+          data: { tenantId: request.auth.tenantId, ...appointmentData, service: service.name, serviceCatalogItemId: service.id, endsAt: new Date(input.startsAt.getTime() + service.durationMin * 60_000) },
+        });
+        return { appointment, branch } as const;
+      });
     } catch (error) {
       // Lost the race to a concurrent booking → the exclusion constraint fires.
       if (isDoubleBookConflictError(error)) return reply.code(409).send({ error: 'already_booked', message: 'Provider is already booked for this time' });
       throw error;
     }
+    if ('conflict' in creation) return reply.code(409).send({ error: creation.conflict, message: `Slot unavailable: ${creation.conflict}` });
+    const { appointment, branch: appointmentBranch } = creation;
     await audit(request, { action: 'appointment.created', resource: 'appointment', resourceId: appointment.id });
 
     // Appointment Checkout: evaluate deposit rules and link a requirement if one
@@ -264,74 +266,69 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
   // ----- Reschedule: preserve / idempotently re-evaluate the deposit -------
   app.patch('/:id/reschedule', { preHandler: canWriteAppointments }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const body = z.object({
-      startsAt: z.coerce.date().optional(),
-      endsAt: z.coerce.date().optional(),
-      localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      localTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-      timezone: z.string().trim().min(1).max(80).optional(),
-    }).superRefine((value, ctx) => {
-      const hasLocal = value.localDate !== undefined || value.localTime !== undefined || value.timezone !== undefined;
-      if (hasLocal && (!value.localDate || !value.localTime || !value.timezone)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'localDate, localTime, and timezone are required together', path: ['localDate'] });
-      if (!hasLocal && (!value.startsAt || !value.endsAt)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide an explicit branch-local time or startsAt/endsAt instants', path: ['startsAt'] });
-      if (value.startsAt && value.endsAt && value.endsAt <= value.startsAt) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'endsAt must be after startsAt', path: ['endsAt'] });
-    }).parse(request.body);
-    const appointment = await runWithTenantContext(request.auth.tenantId, tx => tx.appointment.findFirst({ where: { id, tenantId: request.auth.tenantId, deletedAt: null } }));
-    if (!appointment) throw app.httpErrors.notFound('Appointment not found');
-    assertBranchAccess(request, appointment.branchId);
-    if (!STAFF_RESCHEDULABLE_STATUSES.includes(appointment.status as (typeof STAFF_RESCHEDULABLE_STATUSES)[number])) {
-      throw app.httpErrors.conflict(`An appointment in ${appointment.status} status cannot be rescheduled`);
-    }
+    const body = z.union([
+      z.object({ localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), localTime: z.string().regex(/^\d{2}:\d{2}$/), timezone: timezoneName }).strict(),
+      z.object({ startsAt: offsetDateTime, endsAt: offsetDateTime, timezone: timezoneName }).strict()
+        .refine(value => value.endsAt > value.startsAt, { message: 'endsAt must be after startsAt', path: ['endsAt'] }),
+    ]).parse(request.body);
 
-    const branch = await runWithTenantContext(request.auth.tenantId, tx => tx.branch.findFirst({
-      where: { id: appointment.branchId, tenantId: request.auth.tenantId },
-      select: { timezone: true },
-    }));
-    if (!branch) throw app.httpErrors.conflict('Appointment branch is unavailable');
-    let branchTimezone: string;
-    try { branchTimezone = validateIanaTimezone(branch.timezone); }
-    catch { throw app.httpErrors.conflict('Appointment branch timezone is missing or invalid; rescheduling is blocked'); }
-
-    let startsAt = body.startsAt;
-    let endsAt = body.endsAt;
-    if (body.localDate && body.localTime && body.timezone) {
-      if (body.timezone !== branchTimezone) throw app.httpErrors.conflict('Submitted timezone does not match the authoritative branch timezone');
-      const resolution = resolveClinicLocalDateTime(body.localDate, body.localTime, branchTimezone);
-      if (resolution.kind === 'ambiguous') throw app.httpErrors.conflict('This local time occurs twice during the daylight-saving transition; choose another time');
-      if (resolution.kind === 'nonexistent') throw app.httpErrors.conflict('This local time does not exist in the branch timezone; choose another time');
-      startsAt = resolution.instant;
-      if (!endsAt) endsAt = new Date(startsAt.getTime() + (appointment.endsAt.getTime() - appointment.startsAt.getTime()));
-    }
-    if (!startsAt) throw app.httpErrors.badRequest('A reschedule start time is required');
-
-    // Don't drop this appointment onto another for the same provider. Pre-check
-    // (excluding self) for a clean 409; the DB exclusion constraint is the final
-    // guard against a concurrent move. Provider-less appointments keep their prior
-    // unconstrained behavior.
-    const nextStatus = appointment.status === 'NO_SHOW' ? 'CONFIRMED' : appointment.status;
-    if (appointment.providerProfileId) {
-      const service = await resolveSchedulingService({ tenantId: request.auth.tenantId, serviceCatalogItemId: appointment.serviceCatalogItemId, service: appointment.service, fallbackDurationMin: endsAt ? Math.round((endsAt.getTime() - startsAt.getTime()) / 60_000) : Math.round((appointment.endsAt.getTime() - appointment.startsAt.getTime()) / 60_000) });
-      if (!service) throw app.httpErrors.conflict('Appointment service requires staff review');
-      const conflict = await runWithTenantContext(request.auth.tenantId, tx => findSlotConflict({ tenantId: request.auth.tenantId, providerProfileId: appointment.providerProfileId!, startsAt, durationMin: service.durationMin, excludeAppointmentId: appointment.id }, tx));
-      if (conflict) return reply.code(409).send({ error: conflict, message: `Slot unavailable: ${conflict}` });
-      endsAt = new Date(startsAt.getTime() + service.durationMin * 60_000);
-    }
-    if (!endsAt || endsAt <= startsAt) throw app.httpErrors.badRequest('A valid reschedule end time is required');
-
-    let updated: Awaited<ReturnType<typeof db.appointment.update>>;
+    let result: {
+      updated: Awaited<ReturnType<typeof db.appointment.update>>;
+      startsAt: Date;
+      branchTimezone: string;
+    } | { conflict: Awaited<ReturnType<typeof findSlotConflict>> };
     try {
-      updated = await runWithTenantContext(request.auth.tenantId, async tx => {
+      result = await runWithTenantContext(request.auth.tenantId, async tx => {
+        const appointment = await tx.appointment.findFirst({
+          where: { id, tenantId: request.auth.tenantId, deletedAt: null },
+          include: { branch: { select: { active: true, timezone: true } } },
+        });
+        if (!appointment) throw app.httpErrors.notFound('Appointment not found');
+        assertBranchAccess(request, appointment.branchId);
+        if (!STAFF_RESCHEDULABLE_STATUSES.includes(appointment.status as (typeof STAFF_RESCHEDULABLE_STATUSES)[number])) {
+          throw app.httpErrors.conflict(`An appointment in ${appointment.status} status cannot be rescheduled`);
+        }
+        if (!appointment.branch.active) throw app.httpErrors.conflict('Appointment branch is inactive; rescheduling is blocked');
+        let branchTimezone: string;
+        try { branchTimezone = validateIanaTimezone(appointment.branch.timezone); }
+        catch { throw app.httpErrors.conflict('Appointment branch timezone is missing or invalid; rescheduling is blocked'); }
+        if (body.timezone !== branchTimezone) throw app.httpErrors.conflict('Submitted timezone does not match the authoritative branch timezone');
+
+        let startsAt: Date;
+        let endsAt: Date;
+        if ('localDate' in body) {
+          const resolution = resolveClinicLocalDateTime(body.localDate, body.localTime, branchTimezone);
+          if (resolution.kind === 'ambiguous') throw app.httpErrors.conflict('This local time occurs twice during the daylight-saving transition; choose another time');
+          if (resolution.kind === 'nonexistent') throw app.httpErrors.conflict('This local time does not exist in the branch timezone; choose another time');
+          startsAt = resolution.instant;
+          endsAt = new Date(startsAt.getTime() + (appointment.endsAt.getTime() - appointment.startsAt.getTime()));
+        } else {
+          startsAt = body.startsAt;
+          endsAt = body.endsAt;
+        }
+
+        const nextStatus = appointment.status === 'NO_SHOW' ? 'CONFIRMED' : appointment.status;
+        if (appointment.providerProfileId) {
+          const service = await resolveSchedulingService({ tenantId: request.auth.tenantId, serviceCatalogItemId: appointment.serviceCatalogItemId, service: appointment.service, fallbackDurationMin: Math.round((endsAt.getTime() - startsAt.getTime()) / 60_000) }, tx);
+          if (!service) throw app.httpErrors.conflict('Appointment service requires staff review');
+          const conflict = await findSlotConflict({ tenantId: request.auth.tenantId, providerProfileId: appointment.providerProfileId, startsAt, durationMin: service.durationMin, excludeAppointmentId: appointment.id }, tx);
+          if (conflict) return { conflict } as const;
+          endsAt = new Date(startsAt.getTime() + service.durationMin * 60_000);
+        }
         const changed = await tx.appointment.updateMany({
           where: { id, tenantId: request.auth.tenantId, status: appointment.status, deletedAt: null },
           data: { startsAt, endsAt, status: nextStatus },
         });
         if (changed.count !== 1) throw app.httpErrors.conflict('Appointment changed concurrently; refresh and retry');
-        return tx.appointment.findUniqueOrThrow({ where: { id } });
+        const updated = await tx.appointment.findUniqueOrThrow({ where: { id } });
+        return { updated, startsAt, branchTimezone } as const;
       });
     } catch (error) {
       if (isDoubleBookConflictError(error)) throw app.httpErrors.conflict('Provider is already booked for this time');
       throw error;
     }
+    if ('conflict' in result) return reply.code(409).send({ error: result.conflict, message: `Slot unavailable: ${result.conflict}` });
+    const { updated, startsAt, branchTimezone } = result;
     // Idempotent: an existing requirement is preserved (never duplicated).
     let depositEvaluation = null;
     try {

@@ -286,7 +286,7 @@ interface ProviderDayContext {
   timezone: string;
 }
 
-async function loadProviderDay(client: Client, tenantId: string, providerProfileId: string, dateISO: string): Promise<ProviderDayContext> {
+async function loadProviderDay(client: Client, tenantId: string, providerProfileId: string, dateISO: string, excludeAppointmentId?: string): Promise<ProviderDayContext> {
   const { dayOfWeek } = parseDateISO(dateISO);
   const provider = await resolveProviderSchedulingContext(tenantId, providerProfileId, undefined, client);
   if (!provider) throw new Error('Provider does not belong to an active branch in this tenant');
@@ -303,7 +303,7 @@ async function loadProviderDay(client: Client, tenantId: string, providerProfile
       select: { startsAt: true, endsAt: true },
     }),
     client.appointment.findMany({
-      where: { tenantId, providerProfileId, deletedAt: null, status: { in: [...BLOCKING_STATUSES] }, startsAt: { lt: rangeEnd }, endsAt: { gt: rangeStart } },
+      where: { tenantId, providerProfileId, deletedAt: null, id: excludeAppointmentId ? { not: excludeAppointmentId } : undefined, status: { in: [...BLOCKING_STATUSES] }, startsAt: { lt: rangeEnd }, endsAt: { gt: rangeStart } },
       select: { startsAt: true, endsAt: true },
     }),
   ]);
@@ -311,11 +311,11 @@ async function loadProviderDay(client: Client, tenantId: string, providerProfile
 }
 
 export async function computeProviderSlots(
-  args: { tenantId: string; providerProfileId: string; dateISO: string; durationMin?: number; now?: Date },
+  args: { tenantId: string; providerProfileId: string; dateISO: string; durationMin?: number; now?: Date; excludeAppointmentId?: string },
   client: Client = db,
 ): Promise<Slot[]> {
-  const { tenantId, providerProfileId, dateISO, durationMin, now = new Date() } = args;
-  const { windows, timeOff, appts, timezone } = await loadProviderDay(client, tenantId, providerProfileId, dateISO);
+  const { tenantId, providerProfileId, dateISO, durationMin, now = new Date(), excludeAppointmentId } = args;
+  const { windows, timeOff, appts, timezone } = await loadProviderDay(client, tenantId, providerProfileId, dateISO, excludeAppointmentId);
   const slots: Slot[] = [];
   for (const window of windows) {
     const duration = durationMin ?? window.slotMinutes;

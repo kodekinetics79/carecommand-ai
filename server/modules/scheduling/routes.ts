@@ -5,7 +5,7 @@ import { audit } from '../../lib/audit';
 import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess } from '../../lib/scope';
 import { recordWorkflowEvent } from '../../lib/intelligence';
-import { computeProviderSlots, findSlotConflict, formatClinicInstant, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, validateIanaTimezone } from '../../lib/scheduling';
+import { computeProviderSlots, findSlotConflict, formatClinicInstant, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, validateIanaTimezone } from '../../lib/scheduling';
 
 // ===========================================================================
 // Provider scheduling — recurring availability, one-off time-off, open-slot
@@ -128,22 +128,27 @@ export const schedulingRoutes: FastifyPluginAsync = async app => {
     const { providerId } = providerParam.parse(request.params);
     const body = z.object({
       patientId: uuid,
-      startsAt: z.coerce.date(),
-      timezone: z.string().trim().min(1).max(80).optional(),
+      localDate: dateISO,
+      localTime: z.string().regex(/^\d{2}:\d{2}$/, 'localTime must be HH:mm'),
+      timezone: z.string().trim().min(1).max(80),
       durationMin: z.number().int().min(5).max(240).optional(),
       serviceCatalogItemId: uuid.optional(),
       service: z.string().trim().min(1).max(160),
       channel: z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']).default('EMAIL'),
     }).parse(request.body);
     const provider = await loadProvider(request, providerId);
-    if (body.timezone && body.timezone !== provider.timezone) throw app.httpErrors.conflict('Submitted timezone does not match the authoritative branch timezone');
+    if (body.timezone !== provider.timezone) throw app.httpErrors.conflict('Submitted timezone does not match the authoritative branch timezone');
+    const resolution = resolveClinicLocalDateTime(body.localDate, body.localTime, provider.timezone);
+    if (resolution.kind === 'ambiguous') throw app.httpErrors.conflict('This local time occurs twice during the daylight-saving transition; refresh available times');
+    if (resolution.kind === 'nonexistent') throw app.httpErrors.conflict('This local time does not exist in the branch timezone; refresh available times');
+    const startsAt = resolution.instant;
     const service = await resolveSchedulingService({ tenantId: request.auth.tenantId, serviceCatalogItemId: body.serviceCatalogItemId, service: body.service, fallbackDurationMin: body.durationMin });
     if (!service) throw app.httpErrors.badRequest('Select an active service before booking');
 
     const patient = await db.patient.findFirst({ where: { id: body.patientId, tenantId: request.auth.tenantId, branchId: provider.branchId, deletedAt: null }, select: { id: true } });
     if (!patient) throw app.httpErrors.badRequest('Patient not found in this provider\'s clinic');
 
-    const endsAt = new Date(body.startsAt.getTime() + service.durationMin * 60_000);
+    const endsAt = new Date(startsAt.getTime() + service.durationMin * 60_000);
 
     // Conflict check + create in one transaction so the slot can't be double-booked
     // between check and insert. The DB exclusion constraint is the final guard if a
@@ -151,12 +156,23 @@ export const schedulingRoutes: FastifyPluginAsync = async app => {
     let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> } | { appointment: Awaited<ReturnType<typeof db.appointment.create>> };
     try {
       result = await db.$transaction(async tx => {
-        const conflict = await findSlotConflict({ tenantId: request.auth.tenantId, providerProfileId: providerId, startsAt: body.startsAt, durationMin: service.durationMin }, tx);
+        const currentProvider = await tx.providerProfile.findFirst({
+          where: { id: providerId, tenantId: request.auth.tenantId, branchId: provider.branchId },
+          select: { branch: { select: { active: true, timezone: true } } },
+        });
+        if (!currentProvider?.branch.active) throw app.httpErrors.conflict('Provider branch is inactive');
+        let currentTimezone: string;
+        try { currentTimezone = validateIanaTimezone(currentProvider.branch.timezone); }
+        catch { throw app.httpErrors.conflict('Provider branch timezone is missing or invalid; scheduling is blocked'); }
+        if (body.timezone !== currentTimezone) throw app.httpErrors.conflict('Submitted timezone does not match the authoritative branch timezone');
+        const conflict = await findSlotConflict({ tenantId: request.auth.tenantId, providerProfileId: providerId, startsAt, durationMin: service.durationMin }, tx);
         if (conflict) return { conflict } as const;
+        const exactSlots = await computeProviderSlots({ tenantId: request.auth.tenantId, providerProfileId: providerId, dateISO: body.localDate, durationMin: service.durationMin }, tx);
+        if (!exactSlots.some(slot => slot.startsAt.getTime() === startsAt.getTime())) return { conflict: 'outside_availability' as const };
         const appointment = await tx.appointment.create({
           data: {
             tenantId: request.auth.tenantId, branchId: provider.branchId, patientId: body.patientId,
-            providerProfileId: providerId, providerRef: providerId, service: service.name, serviceCatalogItemId: service.id, startsAt: body.startsAt, endsAt,
+            providerProfileId: providerId, providerRef: providerId, service: service.name, serviceCatalogItemId: service.id, startsAt, endsAt,
             status: 'CONFIRMED', channel: body.channel,
           },
         });
@@ -171,7 +187,7 @@ export const schedulingRoutes: FastifyPluginAsync = async app => {
       return reply.code(409).send({ error: 'slot_unavailable', reason: result.conflict });
     }
 
-    await audit(request, { action: 'appointment.booked', resource: 'appointment', resourceId: result.appointment.id, metadata: { providerId, startsAt: body.startsAt.toISOString(), branchTimezone: provider.timezone } });
+    await audit(request, { action: 'appointment.booked', resource: 'appointment', resourceId: result.appointment.id, metadata: { providerId, startsAt: startsAt.toISOString(), branchTimezone: provider.timezone } });
     await recordWorkflowEvent(request.auth.tenantId, { eventType: 'appointment.created', entityType: 'appointment', entityId: result.appointment.id, sourceModule: 'scheduling', payload: { providerId, branchId: provider.branchId } });
     return reply.code(201).send({
       ...result.appointment,

@@ -4,7 +4,7 @@ import type { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
 import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
 import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore, SECTION_TYPES, IntakeSectionValidationError } from '../../lib/intake';
-import { computeProviderSlots, findSlotConflict, formatClinicInstant, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
+import { computeProviderSlots, findSlotConflict, formatClinicInstant, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
 import { evaluateDepositForAppointment } from '../../lib/deposits';
 import { canonicalDncDestination } from '../../lib/receptionist/dncFence';
 
@@ -55,13 +55,13 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   });
 
   // ===== Dashboard (patient-safe summary) =================================
-  app.get('/dashboard', async request => {
+  app.get('/dashboard', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
     const now = new Date();
     const [patient, tenant, upcoming, requests, packet, payments, policy, estimate, account] = await Promise.all([
       db.patient.findUnique({ where: { id: patientId }, select: { firstName: true, lastName: true, branchId: true } }),
       db.tenant.findUnique({ where: { id: tenantId }, select: { name: true } }),
-      db.appointment.findMany({ where: { tenantId, patientId, startsAt: { gte: now }, status: { notIn: ['CANCELED', 'NO_SHOW'] } }, orderBy: { startsAt: 'asc' }, take: 3, select: { id: true, service: true, startsAt: true, status: true } }),
+      db.appointment.findMany({ where: { tenantId, patientId, startsAt: { gte: now }, status: { notIn: ['CANCELED', 'NO_SHOW'] } }, orderBy: { startsAt: 'asc' }, take: 3, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerRef: true, branch: { select: { id: true, name: true, timezone: true } } } }),
       db.appointmentRequest.count({ where: { tenantId, patientId, status: 'PENDING_REVIEW' } }),
       db.patientIntakePacket.findFirst({ where: { tenantId, patientId }, orderBy: { createdAt: 'desc' }, select: { id: true, status: true, readinessScore: true } }),
       db.paymentRequest.findMany({ where: { tenantId, patientId, status: { in: ['pending', 'requires_action', 'unpaid', 'requested'] } }, select: { amount: true, currency: true } }),
@@ -73,8 +73,11 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const branchName = patient?.branchId ? (await db.branch.findUnique({ where: { id: patient.branchId }, select: { name: true } }))?.name ?? null : null;
     const unpaidTotal = payments.reduce((s, p) => s + n(p.amount), 0);
     const insuranceStatus = safeInsuranceStatus(policy);
+    let nextAppointment: ReturnType<typeof safeAppt> | null;
+    try { nextAppointment = upcoming[0] ? safeAppt(upcoming[0]) : null; }
+    catch { return reply.code(409).send({ error: 'timezone_invalid', message: 'This clinic location needs staff timezone configuration before appointments can be displayed.' }); }
     const cards = {
-      nextAppointment: upcoming[0] ? { service: upcoming[0].service, startsAt: upcoming[0].startsAt.toISOString(), state: 'scheduled' } : { state: 'unavailable' },
+      nextAppointment: nextAppointment ? { ...nextAppointment, state: 'scheduled' } : { state: 'unavailable' },
       intake: packet ? { state: intakeLabel(packet.status) } : { state: 'unavailable' },
       insurance: { state: insuranceCardState(insuranceStatus), detail: insuranceStatus },
       payment: unpaidTotal > 0 ? { state: 'payment_required', amount: unpaidTotal, currency: payments[0]?.currency ?? 'USD' } : { state: 'completed' },
@@ -93,21 +96,26 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   });
 
   // ===== Appointments =====================================================
-  app.get('/appointments', async request => {
+  app.get('/appointments', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
     const now = new Date();
-    const rows = await db.appointment.findMany({ where: { tenantId, patientId }, orderBy: { startsAt: 'desc' }, take: 50, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerRef: true } });
-    return {
-      upcoming: rows.filter(r => r.startsAt >= now && !['CANCELED', 'NO_SHOW'].includes(r.status)).map(safeAppt),
-      past: rows.filter(r => r.startsAt < now || ['CANCELED', 'NO_SHOW'].includes(r.status)).slice(0, 20).map(safeAppt),
-    };
+    const rows = await db.appointment.findMany({ where: { tenantId, patientId }, orderBy: { startsAt: 'desc' }, take: 50, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerRef: true, branch: { select: { id: true, name: true, timezone: true } } } });
+    try {
+      return {
+        upcoming: rows.filter(r => r.startsAt >= now && !['CANCELED', 'NO_SHOW'].includes(r.status)).map(safeAppt),
+        past: rows.filter(r => r.startsAt < now || ['CANCELED', 'NO_SHOW'].includes(r.status)).slice(0, 20).map(safeAppt),
+      };
+    } catch {
+      return reply.code(409).send({ error: 'timezone_invalid', message: 'This clinic location needs staff timezone configuration before appointments can be displayed.' });
+    }
   });
   app.get('/appointments/:id', async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const { tenantId, patientId } = request.portal!;
-    const a = await db.appointment.findFirst({ where: { id, tenantId, patientId }, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerRef: true } });
+    const a = await db.appointment.findFirst({ where: { id, tenantId, patientId }, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerRef: true, branch: { select: { id: true, name: true, timezone: true } } } });
     if (!a) return reply.code(404).send({ error: 'not_found' });
-    return safeAppt(a);
+    try { return safeAppt(a); }
+    catch { return reply.code(409).send({ error: 'timezone_invalid', message: 'This clinic location needs staff timezone configuration before this appointment can be displayed.' }); }
   });
 
   // ===== Appointment requests (submit for staff review; idempotent) ======
@@ -186,8 +194,9 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const { tenantId, patientId } = request.portal!;
     const { providerId } = z.object({ providerId: z.string().uuid() }).parse(request.params);
     const body = z.object({
-      startsAt: z.coerce.date(),
-      timezone: z.string().trim().min(1).max(80).optional(),
+      localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      localTime: z.string().regex(/^\d{2}:\d{2}$/),
+      timezone: z.string().trim().min(1).max(80),
       durationMin: z.number().int().min(5).max(240).optional(),
       serviceCatalogItemId: z.string().uuid().optional(),
       reason: z.string().trim().min(2).max(160),
@@ -198,7 +207,10 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     if (!provider.branch.active) return reply.code(409).send({ error: 'branch_inactive', message: 'Online scheduling is unavailable for this clinic location.' });
     try { validateIanaTimezone(provider.branch.timezone); }
     catch { return reply.code(409).send({ error: 'timezone_invalid', message: 'This clinic location needs staff timezone configuration before online scheduling can continue.' }); }
-    if (body.timezone && body.timezone !== provider.branch.timezone) return reply.code(409).send({ error: 'timezone_mismatch', message: 'The selected slot timezone no longer matches this clinic location. Refresh available times.' });
+    if (body.timezone !== provider.branch.timezone) return reply.code(409).send({ error: 'timezone_mismatch', message: 'The selected slot timezone no longer matches this clinic location. Refresh available times.' });
+    const resolution = resolveClinicLocalDateTime(body.localDate, body.localTime, provider.branch.timezone);
+    if (resolution.kind !== 'valid') return reply.code(409).send({ error: `local_time_${resolution.kind}`, message: 'The selected local time is not uniquely valid in this clinic timezone. Refresh available times.' });
+    const startsAt = resolution.instant;
     const service = await resolveSchedulingService({ tenantId, serviceCatalogItemId: body.serviceCatalogItemId, service: body.reason, fallbackDurationMin: body.durationMin });
     if (!service) return reply.code(400).send({ error: 'invalid_service', message: 'Select an active service before booking.' });
 
@@ -208,10 +220,10 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     if (!policy.selfBookEnabled) return reply.code(403).send({ error: 'self_book_disabled', message: 'Online self-booking is not available at this clinic.' });
 
     const now = Date.now();
-    if (body.startsAt.getTime() < now + policy.minNoticeHours * 3600_000) {
+    if (startsAt.getTime() < now + policy.minNoticeHours * 3600_000) {
       return reply.code(400).send({ error: 'too_soon', message: `Bookings require at least ${policy.minNoticeHours} hours notice.` });
     }
-    if (body.startsAt > new Date(now + policy.maxHorizonDays * 86400000)) {
+    if (startsAt > new Date(now + policy.maxHorizonDays * 86400000)) {
       return reply.code(400).send({ error: 'too_far_out', message: `Bookings are limited to the next ${policy.maxHorizonDays} days.` });
     }
 
@@ -222,17 +234,28 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       return reply.code(422).send({ error: 'pre_visit_requirements_unmet', unmet, message: 'Please complete the required pre-visit steps before booking.' });
     }
 
-    const endsAt = new Date(body.startsAt.getTime() + service.durationMin * 60_000);
+    const endsAt = new Date(startsAt.getTime() + service.durationMin * 60_000);
 
     // DB exclusion constraint is the final guard if a concurrent booking races
     // past the in-transaction conflict check.
     let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> } | { appointment: Awaited<ReturnType<typeof db.appointment.create>> };
     try {
       result = await db.$transaction(async tx => {
-        const conflict = await findSlotConflict({ tenantId, providerProfileId: providerId, startsAt: body.startsAt, durationMin: service.durationMin }, tx);
+        const currentProvider = await tx.providerProfile.findFirst({
+          where: { id: providerId, tenantId, branchId: provider.branchId },
+          select: { branch: { select: { active: true, timezone: true } } },
+        });
+        if (!currentProvider?.branch.active) throw app.httpErrors.conflict('Online scheduling is unavailable for this clinic location.');
+        let currentTimezone: string;
+        try { currentTimezone = validateIanaTimezone(currentProvider.branch.timezone); }
+        catch { throw app.httpErrors.conflict('This clinic location needs staff timezone configuration before online scheduling can continue.'); }
+        if (body.timezone !== currentTimezone) throw app.httpErrors.conflict('The selected slot timezone no longer matches this clinic location. Refresh available times.');
+        const conflict = await findSlotConflict({ tenantId, providerProfileId: providerId, startsAt, durationMin: service.durationMin }, tx);
         if (conflict) return { conflict } as const;
+        const exactSlots = await computeProviderSlots({ tenantId, providerProfileId: providerId, dateISO: body.localDate, durationMin: service.durationMin }, tx);
+        if (!exactSlots.some(slot => slot.startsAt.getTime() === startsAt.getTime())) return { conflict: 'outside_availability' as const };
         const appointment = await tx.appointment.create({
-          data: { tenantId, branchId: provider.branchId, patientId, providerProfileId: providerId, providerRef: providerId, service: service.name, serviceCatalogItemId: service.id, startsAt: body.startsAt, endsAt, status: 'CONFIRMED', channel: body.channel },
+          data: { tenantId, branchId: provider.branchId, patientId, providerProfileId: providerId, providerRef: providerId, service: service.name, serviceCatalogItemId: service.id, startsAt, endsAt, status: 'CONFIRMED', channel: body.channel },
         });
         await portalAudit(tenantId, 'portal.appointment.booked', appointment.id, request, { providerId }, { critical: true, tx });
         return { appointment } as const;
@@ -243,7 +266,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     }
     if ('conflict' in result) return reply.code(409).send({ error: 'slot_unavailable', reason: result.conflict });
 
-    return reply.code(201).send(safeAppt(result.appointment));
+    return reply.code(201).send(safeAppt({ ...result.appointment, branch: { id: provider.branchId, name: provider.branch.name, timezone: provider.branch.timezone } }));
   });
 
   // ===== Self cancel / reschedule =========================================
@@ -295,9 +318,14 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.post('/appointments/:id/reschedule', async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const { tenantId, patientId } = request.portal!;
-    const body = z.object({ startsAt: z.coerce.date(), durationMin: z.number().int().min(5).max(240).optional() }).parse(request.body);
+    const body = z.object({
+      localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      localTime: z.string().regex(/^\d{2}:\d{2}$/),
+      timezone: z.string().trim().min(1).max(80),
+      durationMin: z.number().int().min(5).max(240).optional(),
+    }).strict().parse(request.body);
     // STRICT ownership: must belong to this patient AND tenant, or 404.
-    const appt = await db.appointment.findFirst({ where: { id, tenantId, patientId, deletedAt: null } });
+    const appt = await db.appointment.findFirst({ where: { id, tenantId, patientId, deletedAt: null }, include: { branch: { select: { active: true, timezone: true } } } });
     if (!appt) return reply.code(404).send({ error: 'not_found' });
     if (appt.status === 'CANCELED') return reply.code(409).send({ error: 'not_reschedulable', message: 'A cancelled appointment cannot be rescheduled. Please book a new time.' });
     if (!PATIENT_MUTABLE_STATUSES.includes(appt.status as (typeof PATIENT_MUTABLE_STATUSES)[number])) {
@@ -306,6 +334,14 @@ export const portalRoutes: FastifyPluginAsync = async app => {
 
     const policy = await getSchedulingPolicy(tenantId);
     if (!policy.selfBookEnabled) return reply.code(403).send({ error: 'self_book_disabled', message: 'Online self-scheduling is not available at this clinic.' });
+    if (!appt.branch.active) return reply.code(409).send({ error: 'branch_inactive', message: 'Online scheduling is unavailable for this clinic location.' });
+    let initialTimezone: string;
+    try { initialTimezone = validateIanaTimezone(appt.branch.timezone); }
+    catch { return reply.code(409).send({ error: 'timezone_invalid', message: 'This clinic location needs staff timezone configuration before online scheduling can continue.' }); }
+    if (body.timezone !== initialTimezone) return reply.code(409).send({ error: 'timezone_mismatch', message: 'The appointment timezone changed. Refresh before choosing another time.' });
+    const initialResolution = resolveClinicLocalDateTime(body.localDate, body.localTime, initialTimezone);
+    if (initialResolution.kind !== 'valid') return reply.code(409).send({ error: `local_time_${initialResolution.kind}`, message: 'The selected local time is not uniquely valid in this clinic timezone. Choose another time.' });
+    const requestedStartsAt = initialResolution.instant;
 
     const now = Date.now();
     // Moving an imminent appointment inside the notice window is a staff action.
@@ -313,35 +349,69 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       return reply.code(422).send({ error: 'too_late_to_reschedule', message: `Changes require at least ${policy.minNoticeHours} hours notice. Please contact the clinic.` });
     }
     // The NEW time respects the same notice/horizon gates as a fresh booking.
-    if (body.startsAt.getTime() < now + policy.minNoticeHours * 3600_000) {
+    if (requestedStartsAt.getTime() < now + policy.minNoticeHours * 3600_000) {
       return reply.code(400).send({ error: 'too_soon', message: `Bookings require at least ${policy.minNoticeHours} hours notice.` });
     }
-    if (body.startsAt > new Date(now + policy.maxHorizonDays * 86400000)) {
+    if (requestedStartsAt > new Date(now + policy.maxHorizonDays * 86400000)) {
       return reply.code(400).send({ error: 'too_far_out', message: `Bookings are limited to the next ${policy.maxHorizonDays} days.` });
     }
 
-    const service = await resolveSchedulingService({ tenantId, serviceCatalogItemId: appt.serviceCatalogItemId, service: appt.service, fallbackDurationMin: body.durationMin ?? Math.max(5, Math.round((appt.endsAt.getTime() - appt.startsAt.getTime()) / 60_000)) });
-    if (!service) return reply.code(409).send({ error: 'invalid_service', message: 'This service must be reviewed by staff before rescheduling.' });
-    const durationMin = service.durationMin;
-    const endsAt = new Date(body.startsAt.getTime() + durationMin * 60_000);
-
     // Conflict-safe move: in-transaction check excludes self; the DB exclusion
     // constraint is the final guard against a concurrent booking racing in.
-    let result: { conflict: Awaited<ReturnType<typeof findSlotConflict>> } | { appointment: Awaited<ReturnType<typeof db.appointment.update>> };
+    let result:
+      | { conflict: Awaited<ReturnType<typeof findSlotConflict>> }
+      | { appointment: Awaited<ReturnType<typeof db.appointment.update>>; branch: { id: string; name: string; timezone: string } }
+      | { reviewRequest: { id: string; status: string; deduped: boolean } };
     try {
       result = await db.$transaction(async tx => {
-        if (appt.providerProfileId) {
-          const conflict = await findSlotConflict({ tenantId, providerProfileId: appt.providerProfileId, startsAt: body.startsAt, durationMin, excludeAppointmentId: appt.id }, tx);
-          if (conflict) return { conflict } as const;
+        const current = await tx.appointment.findFirst({
+          where: { id, tenantId, patientId, deletedAt: null },
+          include: { branch: { select: { id: true, name: true, active: true, timezone: true } } },
+        });
+        if (!current) throw app.httpErrors.notFound('Appointment not found');
+        if (!PATIENT_MUTABLE_STATUSES.includes(current.status as (typeof PATIENT_MUTABLE_STATUSES)[number])) throw app.httpErrors.conflict('This appointment can no longer be changed online.');
+        if (!current.branch.active) throw app.httpErrors.conflict('Online scheduling is unavailable for this clinic location.');
+        let branchTimezone: string;
+        try { branchTimezone = validateIanaTimezone(current.branch.timezone); }
+        catch { throw app.httpErrors.conflict('This clinic location needs staff timezone configuration before online scheduling can continue.'); }
+        if (body.timezone !== branchTimezone) throw app.httpErrors.conflict('The appointment timezone changed. Refresh before choosing another time.');
+        const resolution = resolveClinicLocalDateTime(body.localDate, body.localTime, branchTimezone);
+        if (resolution.kind !== 'valid') throw app.httpErrors.conflict('The selected local time is not uniquely valid in this clinic timezone. Choose another time.');
+        const startsAt = resolution.instant;
+
+        if (!current.providerProfileId) {
+          const existing = await tx.appointmentRequest.findFirst({
+            where: { tenantId, patientId, branchId: current.branchId, status: 'PENDING_REVIEW', source: 'patient_portal_reschedule', requestedService: current.service, requestedDateTime: startsAt },
+            select: { id: true, status: true },
+          });
+          if (existing) return { reviewRequest: { ...existing, deduped: true } } as const;
+          const patient = await tx.patient.findFirst({ where: { id: patientId, tenantId, deletedAt: null }, select: { firstName: true, lastName: true, email: true, phone: true } });
+          if (!patient) throw app.httpErrors.notFound('Patient not found');
+          const review = await tx.appointmentRequest.create({ data: {
+            tenantId, branchId: current.branchId, patientId, requestedService: current.service, requestedDateTime: startsAt,
+            collectedName: `${patient.firstName} ${patient.lastName}`.trim(), collectedEmail: patient.email, collectedPhone: patient.phone,
+            source: 'patient_portal_reschedule', status: 'PENDING_REVIEW',
+            rawCollectedFields: { sourceAppointmentId: current.id, requestedLocalDate: body.localDate, requestedLocalTime: body.localTime, timezone: branchTimezone },
+          }, select: { id: true, status: true } });
+          await portalAudit(tenantId, 'portal.appointment.reschedule_review_requested', id, request, { requestId: review.id, startsAt: startsAt.toISOString(), branchTimezone }, { critical: true, tx });
+          return { reviewRequest: { ...review, deduped: false } } as const;
         }
+
+        const service = await resolveSchedulingService({ tenantId, serviceCatalogItemId: current.serviceCatalogItemId, service: current.service, fallbackDurationMin: body.durationMin ?? Math.max(5, Math.round((current.endsAt.getTime() - current.startsAt.getTime()) / 60_000)) }, tx);
+        if (!service) throw app.httpErrors.conflict('This service must be reviewed by staff before rescheduling.');
+        const conflict = await findSlotConflict({ tenantId, providerProfileId: current.providerProfileId, startsAt, durationMin: service.durationMin, excludeAppointmentId: current.id }, tx);
+        if (conflict) return { conflict } as const;
+        const exactSlots = await computeProviderSlots({ tenantId, providerProfileId: current.providerProfileId, dateISO: body.localDate, durationMin: service.durationMin, excludeAppointmentId: current.id }, tx);
+        if (!exactSlots.some(slot => slot.startsAt.getTime() === startsAt.getTime())) return { conflict: 'outside_availability' as const };
+        const endsAt = new Date(startsAt.getTime() + service.durationMin * 60_000);
         const changed = await tx.appointment.updateMany({
-          where: { id, tenantId, patientId, status: appt.status, deletedAt: null },
-          data: { startsAt: body.startsAt, endsAt, service: service.name, serviceCatalogItemId: service.id },
+          where: { id, tenantId, patientId, status: current.status, deletedAt: null },
+          data: { startsAt, endsAt, service: service.name, serviceCatalogItemId: service.id },
         });
         if (changed.count !== 1) return { conflict: 'already_booked' as const };
         const appointment = await tx.appointment.findUniqueOrThrow({ where: { id } });
-        await portalAudit(tenantId, 'portal.appointment.rescheduled', id, request, { startsAt: body.startsAt.toISOString() }, { critical: true, tx });
-        return { appointment } as const;
+        await portalAudit(tenantId, 'portal.appointment.rescheduled', id, request, { startsAt: startsAt.toISOString(), branchTimezone }, { critical: true, tx });
+        return { appointment, branch: { id: current.branch.id, name: current.branch.name, timezone: branchTimezone } } as const;
       });
     } catch (error) {
       if (isDoubleBookConflictError(error)) return reply.code(409).send({ error: 'slot_unavailable', reason: 'already_booked', message: 'That time is no longer available. Please pick another.' });
@@ -353,11 +423,14 @@ export const portalRoutes: FastifyPluginAsync = async app => {
         : 'That time is no longer available. Please pick another.';
       return reply.code(409).send({ error: 'slot_unavailable', reason: result.conflict, message });
     }
+    if ('reviewRequest' in result) {
+      return reply.code(202).send({ status: 'PENDING_REVIEW', reviewRequest: result.reviewRequest, message: 'Your preferred time was sent to clinic staff for review. The existing appointment was not changed.' });
+    }
 
     // Idempotently re-evaluate the deposit (never duplicated) — best-effort.
     try { await evaluateDepositForAppointment(tenantId, id, { actorUserId: null }); }
     catch (err) { request.log.error({ err }, 'portal reschedule deposit re-eval failed'); }
-    return safeAppt(result.appointment);
+    return safeAppt({ ...result.appointment, branch: result.branch });
   });
 
   // ===== Intake (reuse the Patient Intake engine) ========================
@@ -584,8 +657,20 @@ export const portalRoutes: FastifyPluginAsync = async app => {
 };
 
 // ---- helpers ---------------------------------------------------------------
-function safeAppt(a: { id: string; service: string; startsAt: Date; endsAt: Date; status: string; providerRef: string | null }) {
-  return { id: a.id, service: a.service, startsAt: a.startsAt.toISOString(), endsAt: a.endsAt.toISOString(), status: a.status, provider: a.providerRef };
+function safeAppt(a: { id: string; service: string; startsAt: Date; endsAt: Date; status: string; providerRef: string | null; branch: { id: string; name: string; timezone: string } }) {
+  const timezone = validateIanaTimezone(a.branch.timezone);
+  return {
+    id: a.id,
+    service: a.service,
+    startsAt: a.startsAt.toISOString(),
+    endsAt: a.endsAt.toISOString(),
+    startsAtLocal: formatClinicInstant(a.startsAt, timezone),
+    endsAtLocal: formatClinicInstant(a.endsAt, timezone),
+    branch: { id: a.branch.id, name: a.branch.name },
+    branchTimezone: timezone,
+    status: a.status,
+    provider: a.providerRef,
+  };
 }
 function safePaymentUrl(value: string | null): string | null {
   if (!value) return null;

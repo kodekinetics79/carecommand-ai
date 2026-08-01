@@ -442,7 +442,8 @@ export default function RevenueProtection() {
                             <p className="text-xs text-t3">{row.branchName}</p>
                           </td>
                           <td className="px-4 py-3 text-t2">
-                            <p className="font-semibold">{new Date(row.appointmentTime).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</p>
+                            <p className="font-semibold">{row.appointmentTimeLocal ? `${row.appointmentTimeLocal.time} ${row.appointmentTimeLocal.timezoneLabel}` : 'Timezone unavailable'}</p>
+                            <p className="text-xs text-t3">{row.appointmentTimeLocal?.date ?? 'Date unavailable'} · {row.branchTimezone ?? 'Zone unavailable'}</p>
                             <p className="text-xs text-t3">{row.serviceType}</p>
                           </td>
                           <td className="px-4 py-3 text-t2">{row.payerName}</td>

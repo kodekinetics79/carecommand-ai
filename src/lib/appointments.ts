@@ -66,7 +66,7 @@ export const schedulingApi = {
 
   // Conflict-safe booking — sets providerProfileId and is guarded by the DB
   // exclusion constraint. A taken slot returns 409 { error:'slot_unavailable' }.
-  book: (providerId: string, body: { patientId: string; startsAt: string; timezone: string; durationMin?: number; service: string; channel?: string }) =>
+  book: (providerId: string, body: { patientId: string; localDate: string; localTime: string; timezone: string; durationMin?: number; service: string; channel?: string }) =>
     apiRequest<{ id: string }>(`${schedulingBase}/providers/${providerId}/book`, {
       method: 'POST',
       body: JSON.stringify(body),

@@ -127,7 +127,7 @@ export function ClientDashboard() {
               <div className="min-w-0">
                 <p className="text-[13px] font-bold text-t1">{c.label}</p>
                 <p className="text-[12px] text-t3 mt-0.5">
-                  {c.key === 'nextAppointment' && card.service ? `${card.service} · ${card.startsAt ? new Date(card.startsAt).toLocaleDateString() : ''}` :
+                  {c.key === 'nextAppointment' && card.service ? `${card.service} · ${card.startsAtLocal ? `${card.startsAtLocal.date} ${card.startsAtLocal.time} ${card.startsAtLocal.timezoneLabel}` : 'Time unavailable'}` :
                    c.key === 'payment' && card.amount ? `${formatCurrency(card.amount)} due` :
                    c.key === 'appointmentRequests' && card.count ? `${card.count} awaiting review` : ' '}
                 </p>
@@ -155,7 +155,7 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
   const [err, setErr] = useState<string | null>(null);
   const providerId = appt.provider && UUID_RE.test(appt.provider) ? appt.provider : null;
   const durationMin = Math.max(5, Math.round((new Date(appt.endsAt).getTime() - new Date(appt.startsAt).getTime()) / 60000));
-  const [date, setDate] = useState(() => new Date(appt.startsAt).toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => appt.startsAtLocal.date);
   const [slots, setSlots] = useState<PortalBookingSlot[]>([]);
   const [selectedSlot, setSelectedSlot] = useState('');
   const [dt, setDt] = useState(''); // free datetime-local fallback
@@ -178,10 +178,18 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
     catch (e) { setErr(e instanceof Error ? e.message : 'Could not cancel'); setBusy(false); }
   }
   async function doReschedule() {
-    const startsAt = providerId ? selectedSlot : (dt ? new Date(dt).toISOString() : '');
-    if (!startsAt) { setErr('Please choose a new time.'); return; }
+    const selected = providerId ? slots.find(slot => slot.startsAt === selectedSlot) : null;
+    const [requestedDate, requestedTime] = providerId
+      ? [selected?.startsAtLocal.date, selected?.startsAtLocal.time]
+      : dt.split('T');
+    const timezone = providerId ? selected?.startsAtLocal.timezone : appt.branchTimezone;
+    if (!requestedDate || !requestedTime || !timezone) { setErr('Please choose a new time.'); return; }
     setBusy(true); setErr(null); setMsg(null);
-    try { await portalClient.rescheduleAppointment(appt.id, { startsAt, durationMin }); setMsg('Appointment updated.'); await onChanged(); }
+    try {
+      const response = await portalClient.rescheduleAppointment(appt.id, { localDate: requestedDate, localTime: requestedTime, timezone, durationMin });
+      setMsg('reviewRequest' in response ? response.message : `Appointment updated for ${response.startsAtLocal.date} ${response.startsAtLocal.time} ${response.startsAtLocal.timezoneLabel}.`);
+      await onChanged();
+    }
     catch (e) { setErr(e instanceof Error ? e.message : 'Could not reschedule'); setBusy(false); }
   }
 
@@ -189,7 +197,7 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5">
       <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0"><p className="text-[13px] font-bold text-t1">{appt.service}</p><p className="text-[12px] text-t3">{new Date(appt.startsAt).toLocaleString()}{appt.provider && !UUID_RE.test(appt.provider) ? ` · ${appt.provider}` : ''}</p></div>
+        <div className="min-w-0"><p className="text-[13px] font-bold text-t1">{appt.service}</p><p className="text-[12px] text-t3">{appt.startsAtLocal.date} {appt.startsAtLocal.time} {appt.startsAtLocal.timezoneLabel}{appt.provider && !UUID_RE.test(appt.provider) ? ` · ${appt.provider}` : ''}</p><p className="text-[11px] text-t3">{appt.branch.name} · {appt.branchTimezone}</p></div>
         <span className="badge badge-blue capitalize shrink-0">{appt.status.toLowerCase().replace('_', ' ')}</span>
       </div>
       {mode === 'idle' && (
@@ -254,7 +262,7 @@ export function ClientAppointments() {
   if (!data) return <Skel />;
   const PastRow = (a: PortalAppt) => (
     <div key={a.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5 flex items-center justify-between gap-3">
-      <div><p className="text-[13px] font-bold text-t1">{a.service}</p><p className="text-[12px] text-t3">{new Date(a.startsAt).toLocaleString()}{a.provider && !UUID_RE.test(a.provider) ? ` · ${a.provider}` : ''}</p></div>
+      <div><p className="text-[13px] font-bold text-t1">{a.service}</p><p className="text-[12px] text-t3">{a.startsAtLocal.date} {a.startsAtLocal.time} {a.startsAtLocal.timezoneLabel}{a.provider && !UUID_RE.test(a.provider) ? ` · ${a.provider}` : ''}</p><p className="text-[11px] text-t3">{a.branch.name} · {a.branchTimezone}</p></div>
       <span className="badge badge-blue capitalize">{a.status.toLowerCase().replace('_', ' ')}</span>
     </div>
   );
@@ -339,7 +347,7 @@ export function ClientRequests() {
     try {
       const selected = slots.find(slot => slot.startsAt === selectedSlot);
       if (!selected || !bookingTimezone) throw new Error('Refresh available times before booking.');
-      const appt = await portalClient.bookSlot(providerId, { startsAt: selectedSlot, timezone: bookingTimezone, durationMin: 30, reason: bookingReason.trim(), channel: 'EMAIL' });
+      const appt = await portalClient.bookSlot(providerId, { localDate: selected.startsAtLocal.date, localTime: selected.startsAtLocal.time, timezone: bookingTimezone, durationMin: 30, reason: bookingReason.trim(), channel: 'EMAIL' });
       setBookingMsg(`Booked ${appt.service} for ${selected.startsAtLocal.date} ${selected.startsAtLocal.time} ${selected.startsAtLocal.timezoneLabel}.`);
       setBookingReason('');
       await loadSlots(providerId, bookingDate);

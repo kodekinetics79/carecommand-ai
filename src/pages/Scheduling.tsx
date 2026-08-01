@@ -17,16 +17,9 @@ import { appointmentsApi, schedulingApi, type LifecycleStatus, type ProviderSlot
 import { intakeApi } from '../lib/intake';
 import { useSession } from '../hooks/useSession';
 import { checkEligibility, ELIGIBILITY_SERVICE_TYPE_OPTIONS, fetchAppointmentVerificationQueue, type AppointmentVerificationQueueRow } from '../lib/revenueProtection';
+import { civilDateInTimezone, clinicCivilDateOptions } from '../lib/clinicTime';
 
-const isoDate = (offsetDays: number) => {
-  const d = new Date(Date.now() + offsetDays * 86_400_000);
-  return d.toISOString().slice(0, 10);
-};
-const dateOptions = [0, 1, 2].map(offset => ({
-  value: isoDate(offset),
-  label: offset === 0 ? 'Today' : offset === 1 ? 'Tomorrow' : new Date(isoDate(offset)).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' }),
-}));
-const todayDate = dateOptions[0].value;
+const todayDate = clinicCivilDateOptions(new Date(), null)[0]!.value;
 const emptyBooking = { patientId: '', providerId: '', service: '', date: todayDate, channel: 'EMAIL', slotStart: '', slotEnd: '' };
 
 export interface AppointmentCreationReceipt {
@@ -125,6 +118,19 @@ export default function Scheduling() {
   const { data: providerRecords, error: providerError } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
   const { data: patientRecords, error: patientError } = useApiResource<ApiPatient, ReturnType<typeof mapPatient>>('/v1/patients?limit=100', [], mapPatient);
   const { data: branchRecords, error: branchError } = useApiResource<ApiBranchOption, ApiBranchOption>('/v1/branches?limit=100', [], row => row);
+  const calendarTimezone = useMemo(() => {
+    if (selectedBranch !== 'all') return branchRecords.find(branch => branch.id === selectedBranch)?.timezone ?? null;
+    const zones = new Set(branchRecords.map(branch => branch.timezone));
+    return zones.size === 1 ? [...zones][0]! : null;
+  }, [branchRecords, selectedBranch]);
+  const dateOptions = useMemo(() => clinicCivilDateOptions(new Date(), calendarTimezone), [calendarTimezone]);
+  function chooseBranch(branchId: string) {
+    const nextTimezone = branchId === 'all'
+      ? (new Set(branchRecords.map(branch => branch.timezone)).size === 1 ? branchRecords[0]?.timezone ?? null : null)
+      : branchRecords.find(branch => branch.id === branchId)?.timezone ?? null;
+    setSelectedBranch(branchId);
+    setSelectedDate(clinicCivilDateOptions(new Date(), nextTimezone)[0]!.value);
+  }
 
   const [showBooking, setShowBooking] = useState(false);
   const [paymentApptId, setPaymentApptId] = useState<string | null>(null);
@@ -144,6 +150,8 @@ export default function Scheduling() {
   const [rescheduleForm, setRescheduleForm] = useState({ date: todayDate, time: '10:00' });
   const [intakeBusy, setIntakeBusy] = useState<string | null>(null);
   const bookingDialogRef = useRef<HTMLDivElement>(null);
+  const bookingOverlayRef = useRef<HTMLDivElement>(null);
+  const bookingOpenerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -188,18 +196,40 @@ export default function Scheduling() {
   useEffect(() => {
     if (!showBooking) return;
     const dialog = bookingDialogRef.current;
-    dialog?.focus();
+    const overlay = bookingOverlayRef.current;
+    const opener = bookingOpenerRef.current;
+    const inertState = new Map<HTMLElement, boolean>();
+    if (overlay?.parentElement) {
+      for (const sibling of Array.from(overlay.parentElement.children)) {
+        if (sibling === overlay || !(sibling instanceof HTMLElement)) continue;
+        inertState.set(sibling, sibling.inert);
+        sibling.inert = true;
+      }
+    }
+    const focusable = () => dialog ? Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')) : [];
+    const initialControl = focusable()[0];
+    if (initialControl) initialControl.focus();
+    else dialog?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setBooking(emptyBooking);
-        setShowBooking(false);
-        setSlots([]);
-        setSlotTimezone(null);
-        setSlotsError(null);
+        closeBooking();
+        return;
+      }
+      if (event.key === 'Tab') {
+        const controls = focusable();
+        if (controls.length === 0) { event.preventDefault(); dialog?.focus(); return; }
+        const first = controls[0]!;
+        const last = controls[controls.length - 1]!;
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       }
     };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      for (const [element, wasInert] of inertState) element.inert = wasInert;
+      opener?.focus();
+    };
   }, [showBooking]);
 
   // Providers bookable for the chosen patient (same branch — the book route
@@ -282,7 +312,8 @@ export default function Scheduling() {
         : 30;
       const created = await schedulingApi.book(booking.providerId, {
         patientId: patient.id,
-        startsAt: booking.slotStart,
+        localDate: selectedSlot.startsAtLocal.date,
+        localTime: selectedSlot.startsAtLocal.time,
         timezone: slotTimezone,
         durationMin,
         service: booking.service.trim(),
@@ -411,7 +442,7 @@ export default function Scheduling() {
         badgeColor={loadError ? 'red' : source === 'live' ? 'emerald' : 'blue'}
         actions={
           <div className="flex gap-2">
-            <button type="button" onClick={() => setShowBooking(true)} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
+            <button ref={bookingOpenerRef} type="button" onClick={() => setShowBooking(true)} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
               <CalendarDays className="w-4 h-4" /> Book Appointment
             </button>
           </div>
@@ -421,16 +452,20 @@ export default function Scheduling() {
       {creationReceipt && <CanonicalAppointmentReceipt receipt={creationReceipt} onDismiss={() => setCreationReceipt(null)} />}
 
       {showBooking && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={closeBooking}>
+        <div ref={bookingOverlayRef} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={closeBooking}>
           <div ref={bookingDialogRef} role="dialog" aria-modal="true" aria-labelledby="book-appointment-title" tabIndex={-1} className="w-full max-w-md rounded-2xl bg-[var(--s1)] border border-[var(--b2)] p-5 shadow-xl max-h-[90vh] overflow-y-auto outline-none" onClick={e => e.stopPropagation()}>
             <p id="book-appointment-title" className="text-sm font-bold text-t1 mb-3">Book Appointment</p>
             {bookingError && <p role="alert" className="text-[11px] text-red-v mb-2">{bookingError}</p>}
             <div className="space-y-2.5">
-              <select aria-label="Customer" title="Customer" value={booking.patientId} onChange={e => setBooking(b => ({ ...b, patientId: e.target.value, providerId: '', slotStart: '', slotEnd: '' }))} className="w-full px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]">
+              <select aria-label="Customer" title="Customer" value={booking.patientId} onChange={e => {
+                const patient = patientRecords.find(row => row.id === e.target.value);
+                const timezone = branchRecords.find(branch => branch.id === patient?.branchId)?.timezone;
+                setBooking(b => ({ ...b, patientId: e.target.value, providerId: '', slotStart: '', slotEnd: '', date: timezone ? civilDateInTimezone(new Date(), timezone) : b.date }));
+              }} className="w-full px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]">
                 <option value="">Select customer…</option>
                 {patientRecords.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
-              <input value={booking.service} onChange={e => { setBooking(b => ({ ...b, service: e.target.value, slotStart: '', slotEnd: '' })); setSlots([]); }} placeholder="Service (e.g. Dermatology Review)" className="w-full px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
+              <label className="block space-y-1"><span className="text-[10px] font-bold uppercase tracking-widest text-t3">Service</span><input aria-label="Service" value={booking.service} onChange={e => { setBooking(b => ({ ...b, service: e.target.value, slotStart: '', slotEnd: '' })); setSlots([]); }} placeholder="e.g. Dermatology Review" className="w-full px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]" /></label>
               <div className="grid grid-cols-2 gap-2.5">
                 <select aria-label="Provider" title="Provider" disabled={!booking.patientId} value={booking.providerId} onChange={e => setBooking(b => ({ ...b, providerId: e.target.value, slotStart: '', slotEnd: '' }))} className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)] disabled:opacity-40">
                   <option value="">{booking.patientId ? 'Select provider…' : 'Pick customer first'}</option>
@@ -455,7 +490,7 @@ export default function Scheduling() {
                         const label = `${s.startsAtLocal.time} ${s.startsAtLocal.timezoneLabel}`;
                         const active = booking.slotStart === s.startsAt;
                         return (
-                          <button key={s.startsAt} type="button" onClick={() => setBooking(b => ({ ...b, slotStart: s.startsAt, slotEnd: s.endsAt }))} className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${active ? 'bg-[var(--indigo)] text-white' : 'bg-[var(--s3)] text-t2 hover:bg-[var(--b1)]'}`}>{label}</button>
+                          <button key={s.startsAt} type="button" aria-pressed={active} aria-label={`Select ${booking.service} at ${label}`} onClick={() => setBooking(b => ({ ...b, slotStart: s.startsAt, slotEnd: s.endsAt }))} className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${active ? 'bg-[var(--indigo)] text-white' : 'bg-[var(--s3)] text-t2 hover:bg-[var(--b1)]'}`}>{label}</button>
                         );
                       })}
                     </div>
@@ -479,7 +514,7 @@ export default function Scheduling() {
         <StatCard title="Appointments on Date" value={todayAppts.length} subtitle={selectedBranch === 'all' ? 'Each branch local day' : branchRecords.find(branch => branch.id === selectedBranch)?.timezone ?? 'Branch local day'} icon={<CalendarDays className="w-4 h-4" />} accent="blue" />
         <StatCard title="Confirmed / Arrived" value={confirmedCount} subtitle="On track" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
         <StatCard title="No-Show Risk" value={riskyCount} subtitle="AI flagged today" icon={<AlertCircle className="w-4 h-4" />} accent="red" />
-        <StatCard title="Today's Value" value={formatCurrency(totalValue)} subtitle="Appointment revenue" icon={<DollarSign className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Selected Date Value" value={formatCurrency(totalValue)} subtitle="Appointment revenue" icon={<DollarSign className="w-4 h-4" />} accent="violet" />
       </div>
 
       {loadError && (
@@ -501,12 +536,12 @@ export default function Scheduling() {
             <button key={opt.value} type="button" onClick={() => setSelectedDate(opt.value)} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedDate === opt.value ? 'bg-[var(--indigo)] text-white' : 'text-t3 hover:text-t1'}`}>{opt.label}</button>
           ))}
           {/* Pick any day server-side (not just Today/Tomorrow/+2). */}
-          <input type="date" aria-label="Pick a date" value={selectedDate} onChange={e => setSelectedDate(e.target.value || todayDate)} className={`px-2 py-1.5 rounded-lg text-xs font-semibold bg-transparent outline-none ${dateOptions.some(o => o.value === selectedDate) ? 'text-t3' : 'bg-[var(--indigo)] text-white'}`} />
+          <input type="date" aria-label="Pick a date" value={selectedDate} onChange={e => setSelectedDate(e.target.value || dateOptions[0]!.value)} className={`px-2 py-1.5 rounded-lg text-xs font-semibold bg-transparent outline-none ${dateOptions.some(o => o.value === selectedDate) ? 'text-t3' : 'bg-[var(--indigo)] text-white'}`} />
         </div>
         <div className="flex items-center gap-1 bg-[var(--s2)] border border-[var(--b1)] p-1 rounded-xl">
-          <button type="button" onClick={() => setSelectedBranch('all')} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedBranch === 'all' ? 'bg-[var(--s3)] text-t1' : 'text-t3 hover:text-t1'}`}>All Branches</button>
+          <button type="button" onClick={() => chooseBranch('all')} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedBranch === 'all' ? 'bg-[var(--s3)] text-t1' : 'text-t3 hover:text-t1'}`}>All Branches</button>
           {branchRecords.map(b => (
-            <button key={b.id} type="button" onClick={() => setSelectedBranch(b.id)} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all truncate max-w-[120px] ${selectedBranch === b.id ? 'bg-[var(--s3)] text-t1' : 'text-t3 hover:text-t1'}`}>
+            <button key={b.id} type="button" onClick={() => chooseBranch(b.id)} className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all truncate max-w-[120px] ${selectedBranch === b.id ? 'bg-[var(--s3)] text-t1' : 'text-t3 hover:text-t1'}`}>
               {b.name.split(' ')[0]}
             </button>
           ))}
@@ -590,7 +625,7 @@ export default function Scheduling() {
             )}
           </BentoCard>
 
-          <BentoCard title="Appointment Timeline" subtitle={`${selectedDate === todayDate ? "Today's" : ""} schedule`} headerRight={
+          <BentoCard title="Appointment Timeline" subtitle={`${calendarTimezone && selectedDate === dateOptions[0]?.value ? "Today's " : ''}schedule`} headerRight={
             <span className="text-xs font-semibold text-t3">{todayAppts.length} appointments · {formatCurrency(totalValue)}</span>
           }>
             <div className="space-y-2">

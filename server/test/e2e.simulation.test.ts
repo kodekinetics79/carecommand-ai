@@ -43,7 +43,6 @@ function nextMondayISO(): string {
   return d.toISOString().slice(0, 10);
 }
 const MONDAY = nextMondayISO();
-const at = (hhmm: string) => `${MONDAY}T${hhmm}:00.000Z`;
 
 const staffTok = (tenantId: string, userId: string) => app.jwt.sign({ userId, tenantId, role: 'OWNER', type: 'access' });
 const bearer = (t: string, ip: string) => ({ authorization: `Bearer ${t}`, 'x-forwarded-for': ip });
@@ -99,7 +98,7 @@ async function runJourney(c: Clinic): Promise<Record<string, StepResult>> {
 
   // 4) Portal self-book: patient views slots and books 09:00 for themselves.
   const slots = await app.inject({ method: 'GET', url: `/v1/portal/booking/providers/${c.providerId}/slots?date=${MONDAY}`, headers: portal });
-  const book = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${c.providerId}/book`, headers: portal, payload: { startsAt: at('09:00'), durationMin: 30, reason: 'Annual physical' } });
+  const book = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${c.providerId}/book`, headers: portal, payload: { localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, reason: 'Annual physical' } });
   const appointmentId = book.statusCode === 201 ? (book.json().id as string) : null;
   steps.selfBook = ok(Boolean(appointmentId) && (slots.json().slots ?? []).length === 6, `slots=${(slots.json().slots ?? []).length} book=${book.statusCode}`);
 

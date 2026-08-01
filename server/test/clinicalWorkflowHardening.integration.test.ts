@@ -113,7 +113,7 @@ describe('clinical workflow integrity', () => {
     const headers = staff(t);
     const startsAt = new Date(Date.now() + 3_600_000);
     const appointment = await app.inject({ method: 'POST', url: '/v1/appointments', headers, payload: {
-      branchId: t.branchA.id, patientId: t.patientA.id, service: 'Review', startsAt, endsAt: new Date(startsAt.getTime() + 1_800_000), channel: 'EMAIL', status: 'COMPLETED',
+      branchId: t.branchA.id, patientId: t.patientA.id, service: 'Review', startsAt, endsAt: new Date(startsAt.getTime() + 1_800_000), timezone: t.branchA.timezone, channel: 'EMAIL', status: 'COMPLETED',
     } });
     const futureDob = await app.inject({ method: 'POST', url: '/v1/patients', headers, payload: {
       branchId: t.branchA.id, firstName: 'Future', lastName: 'Patient', dateOfBirth: '2999-01-01',

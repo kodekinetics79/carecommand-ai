@@ -394,7 +394,7 @@ describe('receptionist /fn booking — real availability + booking', () => {
     // Booked via the canonical scheduling/staff API (with the provider FK).
     const staff = await app.inject({
       method: 'POST', url: '/v1/appointments', headers: adminAuth(t),
-      payload: { branchId: t.branchId, patientId: t.patientId, providerProfileId: t.providerId, service: 'Checkup', startsAt, endsAt, channel: 'EMAIL' },
+      payload: { branchId: t.branchId, patientId: t.patientId, providerProfileId: t.providerId, service: 'Checkup', startsAt, endsAt, timezone: 'UTC', channel: 'EMAIL' },
     });
     expect(staff.statusCode).toBe(201);
 
@@ -549,7 +549,7 @@ describe('receptionist /fn booking — real availability + booking', () => {
 
     const booked = await app.inject({
       method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers,
-      payload: { patientId: t.patientId, startsAt: startsAt.toISOString(), durationMin: 30, service: t.appointmentType, channel: 'EMAIL' },
+      payload: { patientId: t.patientId, localDate: startsAt.toISOString().slice(0, 10), localTime: '14:00', timezone: 'UTC', durationMin: 30, service: t.appointmentType, channel: 'EMAIL' },
     });
     expect(booked.statusCode).toBe(201);
     expect(booked.json()).toMatchObject({

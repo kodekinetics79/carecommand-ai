@@ -131,6 +131,23 @@ describe('scheduling calendar — authoritative branch-local presentation', () =
 });
 
 describe('staff reschedule — explicit branch timezone and DST validation', () => {
+  it('requires strict offset-bearing instants plus the authoritative timezone on generic and legacy writes', async () => {
+    const t = await fixture();
+    const base = { branchId: t.east.id, patientId: t.eastPatient.id, providerProfileId: t.provider.id, service: 'Timezone review', channel: 'EMAIL' };
+    const missingZone = await app.inject({ method: 'POST', url: '/v1/appointments', headers: t.ownerHeaders, payload: { ...base, startsAt: '2030-07-01T13:00:00.000Z', endsAt: '2030-07-01T13:30:00.000Z' } });
+    expect(missingZone.statusCode).toBe(400);
+    const zoneLess = await app.inject({ method: 'POST', url: '/v1/appointments', headers: t.ownerHeaders, payload: { ...base, startsAt: '2030-07-01T09:00:00', endsAt: '2030-07-01T09:30:00', timezone: 'America/New_York' } });
+    expect(zoneLess.statusCode).toBe(400);
+    const staleZone = await app.inject({ method: 'POST', url: '/v1/appointments', headers: t.ownerHeaders, payload: { ...base, startsAt: '2030-07-01T13:00:00.000Z', endsAt: '2030-07-01T13:30:00.000Z', timezone: 'UTC' } });
+    expect(staleZone.statusCode).toBe(409);
+    const created = await app.inject({ method: 'POST', url: '/v1/appointments', headers: t.ownerHeaders, payload: { ...base, startsAt: '2030-07-01T13:00:00.000Z', endsAt: '2030-07-01T13:30:00.000Z', timezone: 'America/New_York' } });
+    expect(created.statusCode).toBe(201);
+    const legacyMissingZone = await app.inject({ method: 'PATCH', url: `/v1/appointments/${created.json().id}/reschedule`, headers: t.ownerHeaders, payload: { startsAt: '2030-07-01T14:00:00.000Z', endsAt: '2030-07-01T14:30:00.000Z' } });
+    expect(legacyMissingZone.statusCode).toBe(400);
+    const legacyZoneLess = await app.inject({ method: 'PATCH', url: `/v1/appointments/${created.json().id}/reschedule`, headers: t.ownerHeaders, payload: { startsAt: '2030-07-01T10:00:00', endsAt: '2030-07-01T10:30:00', timezone: 'America/New_York' } });
+    expect(legacyZoneLess.statusCode).toBe(400);
+  });
+
   it('maps an exact branch-local reschedule to the canonical UTC instant', async () => {
     const t = await fixture();
     const row = await appointment({ tenantId: t.tenantId, branchId: t.east.id, patientId: t.eastPatient.id, providerProfileId: t.provider.id, startsAt: '2030-07-01T14:00:00.000Z' });
@@ -159,5 +176,15 @@ describe('staff reschedule — explicit branch timezone and DST validation', () 
     const response = await app.inject({ method: 'PATCH', url: `/v1/appointments/${row.id}/reschedule`, headers: t.ownerHeaders, payload: { localDate: '2030-07-01', localTime: '09:00', timezone: 'UTC' } });
     expect(response.statusCode).toBe(409);
     expect(response.json().message).toMatch(/authoritative branch timezone/);
+  });
+
+  it('rechecks active branch state inside the reschedule transaction', async () => {
+    const t = await fixture();
+    const row = await appointment({ tenantId: t.tenantId, branchId: t.east.id, patientId: t.eastPatient.id, providerProfileId: t.provider.id, startsAt: '2030-07-01T14:00:00.000Z' });
+    await db.branch.update({ where: { id: t.east.id }, data: { active: false } });
+    const response = await app.inject({ method: 'PATCH', url: `/v1/appointments/${row.id}/reschedule`, headers: t.ownerHeaders, payload: { localDate: '2030-07-01', localTime: '09:00', timezone: 'America/New_York' } });
+    expect(response.statusCode).toBe(409);
+    expect(response.json().message).toMatch(/inactive/);
+    expect((await db.appointment.findUniqueOrThrow({ where: { id: row.id } })).startsAt.toISOString()).toBe('2030-07-01T14:00:00.000Z');
   });
 });

@@ -63,6 +63,19 @@ const slotsUrl = (pid: string) => `/v1/scheduling/providers/${pid}/slots?date=${
 const startTimes = (json: { slots: Array<{ startsAt: string }> }) => json.slots.map(s => s.startsAt);
 
 describe('scheduling — availability, slots, conflict-safe booking', () => {
+  it('requires an exact authoritative timezone and branch-local slot payload', async () => {
+    const t = await makeTenant();
+    await app.inject({ method: 'PUT', url: `/v1/scheduling/providers/${t.providerId}/availability`, headers: hdr(t, t.adminId), payload: MON_9_12 });
+    const missingZone = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, localDate: MONDAY, localTime: '09:00', durationMin: 30, service: 'Checkup' } });
+    expect(missingZone.statusCode).toBe(400);
+    const staleZone = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, localDate: MONDAY, localTime: '09:00', timezone: 'America/New_York', durationMin: 30, service: 'Checkup' } });
+    expect(staleZone.statusCode).toBe(409);
+    await db.branch.update({ where: { id: t.branchId }, data: { active: false } });
+    const inactive = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, service: 'Checkup' } });
+    expect(inactive.statusCode).toBe(409);
+    expect(await db.appointment.count({ where: { tenantId: t.id } })).toBe(0);
+  });
+
   it('computes open slots from availability, excludes booked + time-off', async () => {
     const t = await makeTenant();
     const set = await app.inject({ method: 'PUT', url: `/v1/scheduling/providers/${t.providerId}/availability`, headers: hdr(t, t.adminId), payload: MON_9_12 });
@@ -73,7 +86,7 @@ describe('scheduling — availability, slots, conflict-safe booking', () => {
     expect(startTimes(slots1.json())).toEqual([at('09:00'), at('09:30'), at('10:00'), at('10:30'), at('11:00'), at('11:30')]);
 
     // Book 09:00 → excluded next time.
-    const booked = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, startsAt: at('09:00'), durationMin: 30, service: 'Checkup' } });
+    const booked = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, service: 'Checkup' } });
     expect(booked.statusCode).toBe(201);
     expect(booked.json().providerRef).toBe(t.providerId);
 
@@ -93,12 +106,12 @@ describe('scheduling — availability, slots, conflict-safe booking', () => {
   it('rejects a double-book (409 already_booked) and a slot outside availability (409 outside_availability)', async () => {
     const t = await makeTenant();
     await app.inject({ method: 'PUT', url: `/v1/scheduling/providers/${t.providerId}/availability`, headers: hdr(t, t.adminId), payload: MON_9_12 });
-    const first = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, startsAt: at('09:00'), durationMin: 30, service: 'A' } });
+    const first = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, service: 'A' } });
     expect(first.statusCode).toBe(201);
-    const dbl = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, startsAt: at('09:00'), durationMin: 30, service: 'B' } });
+    const dbl = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, service: 'B' } });
     expect(dbl.statusCode).toBe(409);
     expect(dbl.json().reason).toBe('already_booked');
-    const outside = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, startsAt: at('13:00'), durationMin: 30, service: 'C' } });
+    const outside = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.adminId), payload: { patientId: t.patientId, localDate: MONDAY, localTime: '13:00', timezone: 'UTC', durationMin: 30, service: 'C' } });
     expect(outside.statusCode).toBe(409);
     expect(outside.json().reason).toBe('outside_availability');
   });
@@ -108,7 +121,7 @@ describe('scheduling — availability, slots, conflict-safe booking', () => {
     const manage = await app.inject({ method: 'PUT', url: `/v1/scheduling/providers/${t.providerId}/availability`, headers: hdr(t, t.analystId), payload: MON_9_12 });
     expect(manage.statusCode).toBe(403);
     expect(manage.json().permission).toBe('schedule:manage');
-    const book = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.analystId), payload: { patientId: t.patientId, startsAt: at('09:00'), durationMin: 30, service: 'X' } });
+    const book = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: hdr(t, t.analystId), payload: { patientId: t.patientId, localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, service: 'X' } });
     expect(book.statusCode).toBe(403);
     expect(book.json().permission).toBe('appointment:write');
   });
@@ -117,7 +130,7 @@ describe('scheduling — availability, slots, conflict-safe booking', () => {
     const [a, b] = [await makeTenant(), await makeTenant()];
     const manage = await app.inject({ method: 'PUT', url: `/v1/scheduling/providers/${b.providerId}/availability`, headers: hdr(a, a.adminId), payload: MON_9_12 });
     expect(manage.statusCode).toBe(404);
-    const book = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${b.providerId}/book`, headers: hdr(a, a.adminId), payload: { patientId: b.patientId, startsAt: at('09:00'), durationMin: 30, service: 'X' } });
+    const book = await app.inject({ method: 'POST', url: `/v1/scheduling/providers/${b.providerId}/book`, headers: hdr(a, a.adminId), payload: { patientId: b.patientId, localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, service: 'X' } });
     expect(book.statusCode).toBe(404);
   });
 

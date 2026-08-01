@@ -42,7 +42,7 @@ async function makeTenant() {
   const plan = await db.subscriptionPlan.findUnique({ where: { key: 'enterprise' } });
   await db.tenantSubscription.create({ data: { tenantId: id, planId: plan!.id, status: 'ACTIVE', startedAt: new Date() } });
   await recomputeEntitlements(id, db); // enables patient_crm (portal feature gate)
-  const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
+  const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x', timezone: 'UTC' } });
   const provUser = await db.user.create({ data: { tenantId: id, role: 'PROVIDER', active: true, email: `pv-${id.slice(0, 8)}@pb.test`, displayName: 'Dr Who' } });
   const provider = await db.providerProfile.create({ data: { tenantId: id, branchId: branch.id, userId: provUser.id, specialty: 'Primary Care', rating: 4.8, reviewCount: 12 } });
   // Mon 09:00–12:00, 30-min slots
@@ -65,6 +65,15 @@ afterAll(async () => {
 });
 
 describe('portal self-scheduling — patient books real availability for themselves', () => {
+  it('requires the exact authoritative timezone for a local slot booking', async () => {
+    const t = await makeTenant();
+    const missingZone = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '09:00', durationMin: 30, reason: 'Visit' } });
+    expect(missingZone.statusCode).toBe(400);
+    const staleZone = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '09:00', timezone: 'America/New_York', durationMin: 30, reason: 'Visit' } });
+    expect(staleZone.statusCode).toBe(409);
+    expect(await db.appointment.count({ where: { tenantId: t.id } })).toBe(0);
+  });
+
   it('lists bookable providers with patient-safe fields only', async () => {
     const t = await makeTenant();
     const res = await app.inject({ method: 'GET', url: '/v1/portal/booking/providers', headers: phdr(t) });
@@ -83,7 +92,7 @@ describe('portal self-scheduling — patient books real availability for themsel
     expect(slots.statusCode).toBe(200);
     expect(slots.json().slots.map((s: { startsAt: string }) => s.startsAt)).toContain(at('09:00'));
 
-    const book = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: phdr(t), payload: { startsAt: at('09:00'), durationMin: 30, reason: 'Annual physical' } });
+    const book = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, reason: 'Annual physical' } });
     expect(book.statusCode).toBe(201);
     // appointment is tied to the session patient, not anything client-supplied
     const appt = await db.appointment.findFirst({ where: { tenantId: t.id, providerRef: t.providerId } });
@@ -91,7 +100,7 @@ describe('portal self-scheduling — patient books real availability for themsel
     expect(appt?.status).toBe('CONFIRMED');
 
     // double-book the same slot → 409
-    const dbl = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: phdr(t), payload: { startsAt: at('09:00'), durationMin: 30, reason: 'again' } });
+    const dbl = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${t.providerId}/book`, headers: phdr(t), payload: { localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, reason: 'again' } });
     expect(dbl.statusCode).toBe(409);
     expect(dbl.json().reason).toBe('already_booked');
 
@@ -102,7 +111,7 @@ describe('portal self-scheduling — patient books real availability for themsel
 
   it('rejects booking a provider outside the patient\'s clinic/tenant (404)', async () => {
     const [a, b] = [await makeTenant(), await makeTenant()];
-    const res = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${b.providerId}/book`, headers: phdr(a), payload: { startsAt: at('09:00'), durationMin: 30, reason: 'Visit' } });
+    const res = await app.inject({ method: 'POST', url: `/v1/portal/booking/providers/${b.providerId}/book`, headers: phdr(a), payload: { localDate: MONDAY, localTime: '09:00', timezone: 'UTC', durationMin: 30, reason: 'Visit' } });
     expect(res.statusCode).toBe(404);
   });
 

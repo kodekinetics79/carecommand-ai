@@ -56,7 +56,7 @@ type T = Awaited<ReturnType<typeof makeTenant>>;
 const staff = (t: T) => ({ authorization: `Bearer ${app.jwt.sign({ userId: t.adminId, tenantId: t.id, role: 'OWNER', type: 'access' })}` });
 
 const staffBook = (t: T, providerProfileId: string | undefined, start = '09:00', end = '09:30') =>
-  app.inject({ method: 'POST', url: '/v1/appointments', headers: staff(t), payload: { branchId: t.branchId, patientId: t.patientId, providerProfileId, service: 'Checkup', startsAt: at(start), endsAt: at(end), channel: 'EMAIL' } });
+  app.inject({ method: 'POST', url: '/v1/appointments', headers: staff(t), payload: { branchId: t.branchId, patientId: t.patientId, providerProfileId, service: 'Checkup', startsAt: at(start), endsAt: at(end), timezone: 'UTC', channel: 'EMAIL' } });
 
 beforeAll(async () => { app = await buildApp(); }, 60_000);
 afterAll(async () => {
@@ -105,10 +105,10 @@ describe('appointment correctness — name, double-book, reschedule, DOB', () =>
     expect(b.statusCode).toBe(201);
     const bId = b.json().id;
     // Move B onto A's 09:00 slot → conflict.
-    const clash = await app.inject({ method: 'PATCH', url: `/v1/appointments/${bId}/reschedule`, headers: staff(t), payload: { startsAt: at('09:00'), endsAt: at('09:30') } });
+    const clash = await app.inject({ method: 'PATCH', url: `/v1/appointments/${bId}/reschedule`, headers: staff(t), payload: { startsAt: at('09:00'), endsAt: at('09:30'), timezone: 'UTC' } });
     expect(clash.statusCode).toBe(409);
     // A free slot still reschedules fine.
-    const ok = await app.inject({ method: 'PATCH', url: `/v1/appointments/${bId}/reschedule`, headers: staff(t), payload: { startsAt: at('11:00'), endsAt: at('11:30') } });
+    const ok = await app.inject({ method: 'PATCH', url: `/v1/appointments/${bId}/reschedule`, headers: staff(t), payload: { startsAt: at('11:00'), endsAt: at('11:30'), timezone: 'UTC' } });
     expect(ok.statusCode).toBe(200);
   });
 

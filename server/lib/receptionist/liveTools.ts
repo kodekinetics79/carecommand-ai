@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Prisma } from '../../generated/prisma/client';
 import { toE164, isValidE164 } from '../campaigns';
 import { getOpenSlots, parseSlot, speakTime, SLOT_MIN } from './availability';
-import { findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements } from '../scheduling';
+import { computeProviderSlots, findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../scheduling';
 import { evaluateDepositForAppointment } from '../deposits';
 import {
   bookAppointmentToolFingerprint,
@@ -499,6 +499,7 @@ type PendingAppointmentChange = {
   appointmentId: string;
   appointmentDate?: string;
   appointmentTime?: string;
+  timezone?: string;
 };
 
 function pendingChangeKey(ctx: ToolContext, token: string) {
@@ -535,9 +536,12 @@ export async function prepareAppointmentChange(ctx: ToolContext, args: Record<st
   }
   const appt = await db.appointment.findFirst({
     where: { id: appointmentId, tenantId: ctx.tenantId, patientId, deletedAt: null, status: { in: [...VOICE_MUTABLE_STATUSES] } },
-    include: { branch: { select: { timezone: true } } },
+    include: { branch: { select: { timezone: true, active: true } } },
   });
   if (!appt) return { prepared: false, needs_human: true, message: 'That appointment cannot be changed automatically. I can connect you with the front desk.' };
+  if (!appt.branch.active) return { prepared: false, needs_human: true, message: 'That clinic location is inactive. I can connect you with the front desk.' };
+  try { validateIanaTimezone(appt.branch.timezone); }
+  catch { return { prepared: false, needs_human: true, message: 'That clinic location needs timezone configuration. I can connect you with the front desk.' }; }
   const policy = await getSchedulingPolicy(ctx.tenantId);
   if (policy.minNoticeHours > 0 && Date.now() > appt.startsAt.getTime() - policy.minNoticeHours * 3_600_000) {
     return { prepared: false, needs_human: true, message: `Changes require at least ${policy.minNoticeHours} hours notice. I can connect you with the front desk.` };
@@ -553,8 +557,11 @@ export async function prepareAppointmentChange(ctx: ToolContext, args: Record<st
     const durationMin = Math.max(5, Math.round((appt.endsAt.getTime() - appt.startsAt.getTime()) / 60_000));
     const conflict = await findSlotConflict({ tenantId: ctx.tenantId, providerProfileId: appt.providerProfileId, startsAt, durationMin, excludeAppointmentId: appointmentId });
     if (conflict) return { prepared: false, message: 'That time is no longer available. Please choose another.' };
+    const exactSlots = await computeProviderSlots({ tenantId: ctx.tenantId, providerProfileId: appt.providerProfileId, dateISO: appointmentDate, durationMin, excludeAppointmentId: appointmentId });
+    if (!exactSlots.some(slot => slot.startsAt.getTime() === startsAt.getTime())) return { prepared: false, message: 'That time is not an available appointment slot. Please choose another.' };
     change.appointmentDate = appointmentDate;
     change.appointmentTime = appointmentTime;
+    change.timezone = appt.branch.timezone;
     spokenChange = `reschedule it to ${localAppointmentLabel(startsAt, appt.branch.timezone)}`;
   }
 
@@ -613,12 +620,12 @@ export async function rescheduleAppointment(ctx: ToolContext, args: Record<strin
   const patientId = await verifiedPatientForCall(ctx);
   const appointmentId = str(args.appointment_id, 40);
   if (!patientId || !appointmentId || !UUID_RE.test(appointmentId)) return { rescheduled: false, needs_human: true, message: 'I cannot securely identify that appointment. I can connect you with the front desk.' };
-  const appt = await db.appointment.findFirst({ where: { id: appointmentId, tenantId: ctx.tenantId, patientId, deletedAt: null }, include: { branch: { select: { timezone: true } } } });
+  const appt = await db.appointment.findFirst({ where: { id: appointmentId, tenantId: ctx.tenantId, patientId, deletedAt: null }, include: { branch: { select: { timezone: true, active: true } } } });
   if (!appt || !VOICE_MUTABLE_STATUSES.includes(appt.status as (typeof VOICE_MUTABLE_STATUSES)[number])) return { rescheduled: false, needs_human: true, message: 'That appointment cannot be changed automatically. I can connect you with the front desk.' };
   const date = str(args.appointment_date) ?? '';
   const time = str(args.appointment_time) ?? '';
   const pending = await loadPendingAppointmentChange(ctx, args, 'reschedule');
-  if (!pending || pending.change.patientId !== patientId || pending.change.appointmentId !== appointmentId || pending.change.appointmentDate !== date || pending.change.appointmentTime !== time) {
+  if (!pending || pending.change.patientId !== patientId || pending.change.appointmentId !== appointmentId || pending.change.appointmentDate !== date || pending.change.appointmentTime !== time || pending.change.timezone !== appt.branch.timezone) {
     return { rescheduled: false, confirmation_required: true, message: 'I need to prepare this exact new time and receive your explicit confirmation before I can make the change.' };
   }
   const startsAt = parseSlot(date, time, appt.branch.timezone);
@@ -629,13 +636,27 @@ export async function rescheduleAppointment(ctx: ToolContext, args: Record<strin
   if (startsAt.getTime() < now + policy.minNoticeHours * 3_600_000 || startsAt.getTime() > now + policy.maxHorizonDays * 86_400_000) return { rescheduled: false, message: 'That time is outside the clinic scheduling window. Please choose another.' };
   const service = await resolveSchedulingService({ tenantId: ctx.tenantId, serviceCatalogItemId: appt.serviceCatalogItemId, service: appt.service, fallbackDurationMin: Math.max(5, Math.round((appt.endsAt.getTime() - appt.startsAt.getTime()) / 60_000)) });
   if (!service || !appt.providerProfileId) return { rescheduled: false, needs_human: true, message: 'A staff member needs to confirm the service or provider for this change.' };
-  const endsAt = new Date(startsAt.getTime() + service.durationMin * 60_000);
   try {
     const moved = await db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-reschedule:${ctx.tenantId}:${appointmentId}`})::bigint)`;
-      const conflict = await findSlotConflict({ tenantId: ctx.tenantId, providerProfileId: appt.providerProfileId!, startsAt, durationMin: service.durationMin, excludeAppointmentId: appointmentId }, tx);
+      const current = await tx.appointment.findFirst({
+        where: { id: appointmentId, tenantId: ctx.tenantId, patientId, deletedAt: null },
+        include: { branch: { select: { active: true, timezone: true } } },
+      });
+      if (!current || !VOICE_MUTABLE_STATUSES.includes(current.status as (typeof VOICE_MUTABLE_STATUSES)[number]) || !current.providerProfileId) return { conflict: 'configuration_changed' as const };
+      if (!current.branch.active || current.branch.timezone !== pending.change.timezone) return { conflict: 'configuration_changed' as const };
+      try { validateIanaTimezone(current.branch.timezone); }
+      catch { return { conflict: 'configuration_changed' as const }; }
+      const transactionStartsAt = parseSlot(date, time, current.branch.timezone);
+      if (!transactionStartsAt || transactionStartsAt.getTime() !== startsAt.getTime()) return { conflict: 'configuration_changed' as const };
+      const currentService = await resolveSchedulingService({ tenantId: ctx.tenantId, serviceCatalogItemId: current.serviceCatalogItemId, service: current.service, fallbackDurationMin: Math.max(5, Math.round((current.endsAt.getTime() - current.startsAt.getTime()) / 60_000)) }, tx);
+      if (!currentService) return { conflict: 'configuration_changed' as const };
+      const conflict = await findSlotConflict({ tenantId: ctx.tenantId, providerProfileId: current.providerProfileId, startsAt: transactionStartsAt, durationMin: currentService.durationMin, excludeAppointmentId: appointmentId }, tx);
       if (conflict) return { conflict } as const;
-      const changed = await tx.appointment.updateMany({ where: { id: appointmentId, tenantId: ctx.tenantId, patientId, status: appt.status, deletedAt: null }, data: { startsAt, endsAt, service: service.name, serviceCatalogItemId: service.id } });
+      const exactSlots = await computeProviderSlots({ tenantId: ctx.tenantId, providerProfileId: current.providerProfileId, dateISO: date, durationMin: currentService.durationMin, excludeAppointmentId: appointmentId }, tx);
+      if (!exactSlots.some(slot => slot.startsAt.getTime() === transactionStartsAt.getTime())) return { conflict: 'outside_availability' as const };
+      const transactionEndsAt = new Date(transactionStartsAt.getTime() + currentService.durationMin * 60_000);
+      const changed = await tx.appointment.updateMany({ where: { id: appointmentId, tenantId: ctx.tenantId, patientId, status: current.status, deletedAt: null }, data: { startsAt: transactionStartsAt, endsAt: transactionEndsAt, service: currentService.name, serviceCatalogItemId: currentService.id } });
       if (changed.count !== 1) return { conflict: 'already_booked' as const };
       await tx.auditEvent.create({ data: { tenantId: ctx.tenantId, actorUserId: null, action: 'receptionist.appointment.rescheduled', resource: 'appointment', resourceId: appointmentId, userAgent: 'retell-webhook', metadata: { startsAt: startsAt.toISOString(), via: 'verified_live_call' } } });
       await tx.businessEvent.create({ data: { tenantId: ctx.tenantId, eventType: 'appointment.rescheduled', entityType: 'appointment', entityId: appointmentId, sourceModule: 'receptionist', payload: { startsAt: startsAt.toISOString() } } });

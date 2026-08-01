@@ -64,7 +64,7 @@ async function main() {
   // --- Appointment booking + deposit linkage + event ---------------------
   const book = async (t: string, branchId: string, patientId: string) => {
     const startsAt = new Date(Date.now() + 4 * 86400000);
-    return call('POST', '/v1/appointments', t, { branchId, patientId, service: 'Cleaning', startsAt: startsAt.toISOString(), endsAt: new Date(startsAt.getTime() + 45 * 60000).toISOString(), channel: 'CALL', value: 150 });
+    return call('POST', '/v1/appointments', t, { branchId, patientId, service: 'Cleaning', startsAt: startsAt.toISOString(), endsAt: new Date(startsAt.getTime() + 45 * 60000).toISOString(), timezone: 'Europe/London', channel: 'CALL', value: 150 });
   };
   const appt = JSON.parse((await book(aTok, tA.branchId, tA.patientId)).body);
   check('Appointment booking links deposit requirement', appt.depositEvaluation?.created === true);
@@ -85,7 +85,7 @@ async function main() {
   const appt2 = JSON.parse((await book(aTok, tA.branchId, tA.patientId)).body);
   const reqCountBefore = await ownerDb.depositRequirement.count({ where: { tenantId: tA.id, appointmentId: appt2.id } });
   const newStart = new Date(Date.now() + 6 * 86400000);
-  const reschedRes = await call('PATCH', `/v1/appointments/${appt2.id}/reschedule`, aTok, { startsAt: newStart.toISOString(), endsAt: new Date(newStart.getTime() + 45 * 60000).toISOString() });
+  const reschedRes = await call('PATCH', `/v1/appointments/${appt2.id}/reschedule`, aTok, { startsAt: newStart.toISOString(), endsAt: new Date(newStart.getTime() + 45 * 60000).toISOString(), timezone: 'Europe/London' });
   const reqCountAfter = await ownerDb.depositRequirement.count({ where: { tenantId: tA.id, appointmentId: appt2.id } });
   const reschedBody = JSON.parse(reschedRes.body);
   check('Reschedule: deposit preserved, not duplicated (idempotent)', reschedRes.statusCode === 200 && reqCountBefore === 1 && reqCountAfter === 1 && reschedBody.depositEvaluation?.created === false);
