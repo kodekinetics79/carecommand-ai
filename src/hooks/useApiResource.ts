@@ -17,6 +17,7 @@ export function useApiResource<TApi, TView extends { id: string }>(
   const [error, setError] = useState<string | null>(null);
   const [metadata, setMetadata] = useState<Record<string, unknown> | null>(null);
   const [reloadIndex, setReloadIndex] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -45,12 +46,40 @@ export function useApiResource<TApi, TView extends { id: string }>(
     return () => { active = false; };
   }, [mapRow, path, reloadIndex]);
 
+  async function loadMore() {
+    const cursor = metadata?.nextCursor;
+    if (typeof cursor !== 'string' || loadingMore) return;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const separator = path.includes('?') ? '&' : '?';
+      const response = await apiRequest<TApi[] | { data: TApi[] }>(`${path}${separator}cursor=${encodeURIComponent(cursor)}`);
+      const rows = Array.isArray(response) ? response : response.data;
+      const mapped = rows.map(mapRow);
+      setData(current => {
+        const ids = new Set(current.map(row => row.id));
+        return [...current, ...mapped.filter(row => !ids.has(row.id))];
+      });
+      setSource('live');
+      setMetadata(Array.isArray(response)
+        ? null
+        : Object.fromEntries(Object.entries(response as Record<string, unknown>).filter(([key]) => key !== 'data')));
+    } catch {
+      setError('Unable to load additional live data');
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
   return {
     data,
     source,
     loading,
     error,
     metadata,
+    loadingMore,
+    hasMore: typeof metadata?.nextCursor === 'string',
+    loadMore,
     reload: () => {
       setLoading(true);
       setError(null);

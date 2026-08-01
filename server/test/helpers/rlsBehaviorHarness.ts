@@ -85,6 +85,10 @@ const READ_ONLY_EVIDENCE = new Set([
   'CampaignLegacyIntegrityEvent',
   'CampaignLegacyApprovalSnapshot',
   'CampaignDeliveryCallbackEvent',
+  // Runtime PartnerReport writes are function-only so each workflow mutation
+  // and its AuditEvent commit atomically. Direct table DML is intentionally
+  // read-only even though the registry remains tenant-visible through RLS.
+  'PartnerReport',
 ]);
 export const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
 const MUTABLE_NO_DELETE = new Set([

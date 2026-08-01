@@ -19,7 +19,7 @@ const statusConfig: Record<ApiTelehealthSession['status'], { label: string; dot:
 
 export default function Telehealth() {
   const navigate = useNavigate();
-  const { data: sessions, error: loadError, metadata } = useApiResource<ApiTelehealthSession, TelehealthSession>(
+  const { data: sessions, error: loadError, metadata, hasMore, loadingMore, loadMore } = useApiResource<ApiTelehealthSession, TelehealthSession>(
     '/v1/telehealth/sessions?limit=100',
     [],
     mapTelehealthSession,
@@ -109,6 +109,11 @@ export default function Telehealth() {
               );
             })}
             </div>
+            {hasMore && (
+              <button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="mt-4 w-full rounded-xl border border-[var(--b1)] px-4 py-2 text-xs font-bold text-indigo hover:bg-[var(--s3)] disabled:opacity-50">
+                {loadingMore ? 'Loading more appointments…' : 'Load more appointments'}
+              </button>
+            )}
           </BentoCard>
 
         <div className="space-y-4">

@@ -721,29 +721,18 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     }).strict().parse(request.body);
     await requireTenantBranch(request, input.branchId);
     if (input.patientId) await requireTenantPatient(request, input.patientId, input.branchId);
-    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
-      const created = await tx.partnerReport.create({ data: { tenantId: request.auth.tenantId, ...input } });
-      await tx.auditEvent.create({
-        data: {
-          tenantId: request.auth.tenantId,
-          actorUserId: request.auth.userId,
-          action: 'partnerReport.created',
-          resource: 'partnerReport',
-          resourceId: created.id,
-          requestId: request.id,
-          ipAddress: request.ip,
-          userAgent: request.headers['user-agent'],
-          metadata: {
-            branchId: created.branchId,
-            status: created.status,
-            urgency: created.urgency,
-            patientLinked: Boolean(created.patientId),
-            providerReferenceRecorded: Boolean(created.providerRef),
-          },
-        },
-      });
-      return created;
-    });
+    const result = await db.$queryRaw<Array<{ id: string }>>`
+      SELECT app_create_partner_report(
+        ${request.auth.tenantId}::uuid, ${request.auth.userId}::uuid,
+        ${input.branchId}::uuid, ${input.patientId ?? null}::uuid,
+        ${input.providerRef ?? null}::text, ${input.reportType}, ${input.partner},
+        ${input.urgency}, ${input.summary ?? null}::text, ${request.id},
+        ${request.ip}, ${request.headers['user-agent'] ?? null}::text
+      ) AS id
+    `;
+    const createdId = result[0]?.id;
+    if (!createdId) throw request.server.httpErrors.internalServerError('Partner report registration did not complete.');
+    const row = await db.partnerReport.findUniqueOrThrow({ where: { id: createdId } });
     return reply.code(201).send(row);
   });
 
@@ -775,53 +764,27 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       });
     }
     const expectedUpdatedAt = new Date(body.expectedUpdatedAt);
-    const occurredAt = new Date();
-    const updated = await db.$transaction(async tx => {
-      const changed = await tx.partnerReport.updateMany({
-        where: {
-          id: row.id,
-          tenantId: request.auth.tenantId,
-          branchId: row.branchId,
-          status: row.status,
-          reviewedAt: null,
-          updatedAt: expectedUpdatedAt,
-        },
-        data: { status: body.status },
-      });
-      if (changed.count !== 1) throw request.server.httpErrors.conflict('Partner report changed; reload before updating its status.');
-      await tx.auditEvent.create({
-        data: {
-          tenantId: request.auth.tenantId,
-          actorUserId: request.auth.userId,
-          action: 'partnerReport.statusChanged',
-          resource: 'partnerReport',
-          resourceId: row.id,
-          requestId: request.id,
-          ipAddress: request.ip,
-          userAgent: request.headers['user-agent'],
-          occurredAt,
-          metadata: {
-            branchId: row.branchId,
-            fromStatus: row.status,
-            toStatus: body.status,
-            expectedUpdatedAt: body.expectedUpdatedAt,
-            evidenceSource: body.evidence.source,
-            // References can contain filenames or external identifiers. Keep
-            // the append-only audit useful without copying potential PHI.
-            evidenceReferenceHmac: createHmac('sha256', env.JWT_SECRET)
-              .update(`partner-report-evidence:${request.auth.tenantId}:${body.evidence.reference}`)
-              .digest('hex'),
-          },
-        },
-      });
-      return tx.partnerReport.findUniqueOrThrow({
-        where: { id: row.id },
-        include: {
-          branch: { select: { name: true, timezone: true } },
-          patient: { select: { firstName: true, lastName: true } },
-          reviewedByUser: { select: { displayName: true } },
-        },
-      });
+    // References can contain filenames or external identifiers. Only a
+    // tenant-bound HMAC reaches the append-only database audit.
+    const evidenceReferenceHmac = createHmac('sha256', env.JWT_SECRET)
+      .update(`partner-report-evidence:${request.auth.tenantId}:${body.evidence.reference}`)
+      .digest('hex');
+    const result = await db.$queryRaw<Array<{ id: string | null }>>`
+      SELECT app_transition_partner_report_status(
+        ${request.auth.tenantId}::uuid, ${request.auth.userId}::uuid, ${row.id}::uuid,
+        ${expectedUpdatedAt}::timestamp(3), ${body.status}, ${body.evidence.source},
+        ${evidenceReferenceHmac}, ${request.id}, ${request.ip},
+        ${request.headers['user-agent'] ?? null}::text
+      ) AS id
+    `;
+    if (!result[0]?.id) throw request.server.httpErrors.conflict('Partner report changed; reload before updating its status.');
+    const updated = await db.partnerReport.findUniqueOrThrow({
+      where: { id: row.id },
+      include: {
+        branch: { select: { name: true, timezone: true } },
+        patient: { select: { firstName: true, lastName: true } },
+        reviewedByUser: { select: { displayName: true } },
+      },
     });
     return updated;
   });
@@ -849,58 +812,22 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       });
     }
     const expectedUpdatedAt = new Date(body.expectedUpdatedAt);
-    const reviewedAt = new Date();
-    const updated = await db.$transaction(async tx => {
-      const changed = await tx.partnerReport.updateMany({
-        where: {
-          id: row.id,
-          tenantId: request.auth.tenantId,
-          branchId: row.branchId,
-          status: 'result-received',
-          reviewedAt: null,
-          updatedAt: expectedUpdatedAt,
-        },
-        data: {
-          status: 'doctor-reviewed',
-          reviewedAt,
-          reviewedByUserId: request.auth.userId,
-          summary: body.summary ?? row.summary,
-        },
-      });
-      if (changed.count !== 1) throw request.server.httpErrors.conflict('Partner report changed or was already reviewed; reload before retrying.');
-      await tx.auditEvent.create({
-        data: {
-          tenantId: request.auth.tenantId,
-          actorUserId: request.auth.userId,
-          action: 'partnerReport.reviewed',
-          resource: 'partnerReport',
-          resourceId: row.id,
-          requestId: request.id,
-          ipAddress: request.ip,
-          userAgent: request.headers['user-agent'],
-          occurredAt: reviewedAt,
-          metadata: {
-            branchId: row.branchId,
-            fromStatus: row.status,
-            toStatus: 'doctor-reviewed',
-            expectedUpdatedAt: body.expectedUpdatedAt,
-            patientLinked: Boolean(row.patientId),
-            providerReferenceRecorded: Boolean(row.providerRef),
-            summaryUpdated: body.summary !== undefined,
-            attestationVersion: 'partner-report-review-v1',
-            sourceDocumentReviewed: body.attestation.sourceDocumentReviewed,
-            finalityAcknowledged: body.attestation.finalityAcknowledged,
-          },
-        },
-      });
-      return tx.partnerReport.findUniqueOrThrow({
-        where: { id: row.id },
-        include: {
-          branch: { select: { name: true, timezone: true } },
-          patient: { select: { firstName: true, lastName: true } },
-          reviewedByUser: { select: { displayName: true } },
-        },
-      });
+    const result = await db.$queryRaw<Array<{ id: string | null }>>`
+      SELECT app_review_partner_report(
+        ${request.auth.tenantId}::uuid, ${request.auth.userId}::uuid, ${row.id}::uuid,
+        ${expectedUpdatedAt}::timestamp(3), ${body.summary ?? null}::text,
+        ${body.attestation.sourceDocumentReviewed}, ${body.attestation.finalityAcknowledged},
+        ${request.id}, ${request.ip}, ${request.headers['user-agent'] ?? null}::text
+      ) AS id
+    `;
+    if (!result[0]?.id) throw request.server.httpErrors.conflict('Partner report changed or was already reviewed; reload before retrying.');
+    const updated = await db.partnerReport.findUniqueOrThrow({
+      where: { id: row.id },
+      include: {
+        branch: { select: { name: true, timezone: true } },
+        patient: { select: { firstName: true, lastName: true } },
+        reviewedByUser: { select: { displayName: true } },
+      },
     });
     return updated;
   });
@@ -923,34 +850,16 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       return reply.code(409).send({ error: 'report_not_quarantined', message: 'Only a quarantined legacy report can be reconciled.' });
     }
     const expectedUpdatedAt = new Date(body.expectedUpdatedAt);
-    const reconciledAt = new Date();
-    const updated = await db.$transaction(async tx => {
-      await tx.$queryRaw`SELECT set_config('app.partner_report_reconciliation', 'allowed', true)`;
-      const changed = await tx.partnerReport.updateMany({
-        where: { id, tenantId: request.auth.tenantId, branchId: existing.branchId, status: 'legacy-quarantined', updatedAt: expectedUpdatedAt },
-        data: { status: body.status, urgency: body.urgency },
-      });
-      if (changed.count !== 1) throw request.server.httpErrors.conflict('Partner report changed; reload before reconciling.');
-      await tx.auditEvent.create({ data: {
-        tenantId: request.auth.tenantId,
-        actorUserId: request.auth.userId,
-        action: 'partnerReport.legacyReconciled',
-        resource: 'partnerReport',
-        resourceId: id,
-        requestId: request.id,
-        ipAddress: request.ip,
-        userAgent: request.headers['user-agent'],
-        occurredAt: reconciledAt,
-        metadata: {
-          branchId: existing.branchId,
-          toStatus: body.status,
-          toUrgency: body.urgency,
-          sourceRecordChecked: body.evidence.sourceRecordChecked,
-          reasonCode: body.evidence.reasonCode,
-        },
-      } });
-      return tx.partnerReport.findUniqueOrThrow({ where: { id } });
-    });
+    const result = await db.$queryRaw<Array<{ id: string | null }>>`
+      SELECT app_reconcile_partner_report_legacy(
+        ${request.auth.tenantId}::uuid, ${request.auth.userId}::uuid, ${id}::uuid,
+        ${expectedUpdatedAt}::timestamp(3), ${body.urgency}, ${body.evidence.sourceRecordChecked},
+        ${body.evidence.reasonCode}, ${request.id}, ${request.ip},
+        ${request.headers['user-agent'] ?? null}::text
+      ) AS id
+    `;
+    if (!result[0]?.id) throw request.server.httpErrors.conflict('Partner report changed; reload before reconciling.');
+    const updated = await db.partnerReport.findUniqueOrThrow({ where: { id } });
     return updated;
   });
 

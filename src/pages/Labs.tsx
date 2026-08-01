@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FileText, Clock, CheckCircle2, Archive, AlertCircle } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
@@ -22,21 +22,64 @@ export default function Labs() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [sourceAttested, setSourceAttested] = useState(false);
-  const { data: reportRecords, source, error, reload, metadata } = useApiResource<ApiPartnerReport, ReturnType<typeof mapPartnerReport>>('/v1/partner-reports?limit=100', [], mapPartnerReport);
+  const [reconcilingId, setReconcilingId] = useState<string | null>(null);
+  const [reconciliationAttested, setReconciliationAttested] = useState(false);
+  const [reconciliationUrgency, setReconciliationUrgency] = useState<'routine' | 'urgent' | 'stat'>('routine');
+  const [reconciliationReason, setReconciliationReason] = useState<'source_record_verified' | 'partner_confirmed' | 'administrative_correction'>('source_record_verified');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const firstDialogControlRef = useRef<HTMLInputElement | null>(null);
+  const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+  const { data: reportRecords, source, error, reload, metadata, hasMore, loadingMore, loadMore } = useApiResource<ApiPartnerReport, ReturnType<typeof mapPartnerReport>>('/v1/partner-reports?limit=100', [], mapPartnerReport);
   const loadError = error;
   const totals = metadata?.totals as { all?: number; open?: number; urgent?: number; received?: number; reviewed?: number } | undefined;
-  const capabilities = metadata?.capabilities as { canReview?: boolean; reviewIsFinal?: boolean; reviewRequiresSourceDocumentAttestation?: boolean } | undefined;
+  const capabilities = metadata?.capabilities as { canReview?: boolean; canReconcileLegacy?: boolean; reviewIsFinal?: boolean; reviewRequiresSourceDocumentAttestation?: boolean } | undefined;
   const totalCount = totals?.all ?? reportRecords.length;
   const openCount = totals?.open ?? reportRecords.filter(order => order.status !== 'doctor-reviewed').length;
   const urgentCount = totals?.urgent ?? reportRecords.filter(order => order.urgency === 'urgent' || order.urgency === 'stat').length;
   const receivedCount = totals?.received ?? reportRecords.filter(order => order.status === 'result-received').length;
   const reviewedCount = totals?.reviewed ?? reportRecords.filter(order => order.status === 'doctor-reviewed').length;
   const canReview = capabilities?.canReview === true;
+  const canReconcileLegacy = capabilities?.canReconcileLegacy === true;
+  const activeDialogId = confirmingId ?? reconcilingId;
   const actionNotes = [
     urgentCount > 0 ? { title: `${urgentCount} high-priority report${urgentCount === 1 ? '' : 's'} need routing`, desc: 'Priority is staff-recorded workflow metadata, not a clinical interpretation.', urgency: 'high' } : null,
     receivedCount > 0 ? { title: `${receivedCount} document${receivedCount === 1 ? '' : 's'} recorded as received`, desc: 'An authorized clinician may attest review after checking the source document.', urgency: 'medium' } : null,
     openCount > 0 ? { title: `${openCount} open report${openCount === 1 ? '' : 's'} in the workflow`, desc: 'Monitor pending documents and follow up with the responsible provider.', urgency: 'medium' } : null,
   ].filter((note): note is { title: string; desc: string; urgency: string } => note !== null);
+
+  function closeDialog() {
+    setConfirmingId(null);
+    setReconcilingId(null);
+    setSourceAttested(false);
+    setReconciliationAttested(false);
+    window.setTimeout(() => returnFocusRef.current?.focus(), 0);
+  }
+
+  useEffect(() => {
+    if (!activeDialogId) return;
+    firstDialogControlRef.current?.focus();
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape' && busyId === null) {
+        event.preventDefault();
+        closeDialog();
+        return;
+      }
+      if (event.key !== 'Tab' || !dialogRef.current) return;
+      const focusable = [...dialogRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+      if (focusable.length === 0) return;
+      const first = focusable[0]!;
+      const last = focusable.at(-1)!;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [activeDialogId, busyId]);
 
   async function markReviewed(orderId: string, summary?: string) {
     setBusyId(orderId);
@@ -54,10 +97,33 @@ export default function Labs() {
       });
       await reload();
       setSuccessMessage('Review attestation saved. The reviewed record is now final.');
-      setConfirmingId(null);
-      setSourceAttested(false);
+      closeDialog();
     } catch (error) {
       setMutationError(error instanceof Error ? error.message : 'The review was not saved. Reload and try again.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function reconcileLegacy(orderId: string) {
+    setBusyId(orderId);
+    setMutationError(null);
+    setSuccessMessage(null);
+    try {
+      const record = reportRecords.find(report => report.id === orderId);
+      if (!record) throw new Error('Report is no longer in the loaded list. Reload and try again.');
+      await apiRequest(`/v1/partner-reports/${orderId}/reconcile-legacy`, {
+        method: 'POST',
+        body: JSON.stringify({
+          status: 'ordered', urgency: reconciliationUrgency, expectedUpdatedAt: record.updatedAt,
+          evidence: { sourceRecordChecked: true, reasonCode: reconciliationReason },
+        }),
+      });
+      await reload();
+      setSuccessMessage('Legacy record reconciled from verified source evidence and returned to the ordered workflow.');
+      closeDialog();
+    } catch (error) {
+      setMutationError(error instanceof Error ? error.message : 'The reconciliation was not saved. Reload and try again.');
     } finally {
       setBusyId(null);
     }
@@ -79,7 +145,7 @@ export default function Labs() {
       )}
       {mutationError && (
         <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          Review was not saved: {mutationError}
+          Change was not saved: {mutationError}
         </div>
       )}
       {successMessage && <div role="status" aria-live="polite" className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{successMessage}</div>}
@@ -135,27 +201,64 @@ export default function Labs() {
                         canReview ? <button
                           type="button"
                           disabled={busyId === order.id}
-                          onClick={() => { setConfirmingId(order.id); setSourceAttested(false); setMutationError(null); setSuccessMessage(null); }}
+                          onClick={(event) => { returnFocusRef.current = event.currentTarget; setReconcilingId(null); setConfirmingId(order.id); setSourceAttested(false); setMutationError(null); setSuccessMessage(null); }}
                           className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo bg-[var(--indigo-soft)] px-2.5 py-1 rounded-lg hover:bg-[var(--s3)] transition-colors disabled:opacity-60"
                         ><CheckCircle2 className="w-3 h-3" /> Attest review</button>
                         : <span className="text-[10px] font-semibold text-t3">Read-only · clinical review permission required</span>
+                      )}
+                      {order.status === 'legacy-quarantined' && (
+                        canReconcileLegacy ? <button
+                          type="button"
+                          disabled={busyId === order.id}
+                          onClick={(event) => { returnFocusRef.current = event.currentTarget; setConfirmingId(null); setReconcilingId(order.id); setReconciliationAttested(false); setMutationError(null); setSuccessMessage(null); }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--red-soft)] px-2.5 py-1 text-[10px] font-semibold text-red-v hover:bg-[var(--s3)] disabled:opacity-60"
+                        ><AlertCircle className="w-3 h-3" /> Reconcile legacy evidence</button>
+                        : <span className="text-[10px] font-semibold text-t3">Read-only · owner/admin reconciliation required</span>
                       )}
                     </div>
                   </div>
                 </div>
                 {confirmingId === order.id && (
-                  <div role="dialog" aria-modal="true" aria-labelledby={`review-title-${order.id}`} className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4">
+                  <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={`review-title-${order.id}`} aria-describedby={`review-description-${order.id}`} className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4">
                     <h3 id={`review-title-${order.id}`} className="text-sm font-bold text-slate-900">Final review attestation</h3>
-                    <p className="mt-1 text-xs text-slate-700">This action is irreversible. It records your identity and freezes the reviewed report evidence.</p>
+                    <p id={`review-description-${order.id}`} className="mt-1 text-xs text-slate-700">This action is irreversible. It records your identity and freezes the reviewed report evidence.</p>
                     <label className="mt-3 flex items-start gap-2 text-xs font-semibold text-slate-800">
-                      <input type="checkbox" checked={sourceAttested} onChange={event => setSourceAttested(event.target.checked)} className="mt-0.5" />
+                      <input ref={firstDialogControlRef} type="checkbox" checked={sourceAttested} onChange={event => setSourceAttested(event.target.checked)} className="mt-0.5" />
                       <span>I attest that I opened and reviewed the source document and understand this review record becomes final.</span>
                     </label>
                     <div className="mt-3 flex gap-2">
                       <button type="button" disabled={!sourceAttested || busyId === order.id} onClick={() => void markReviewed(order.id, order.resultSummary)} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40">
                         {busyId === order.id ? 'Saving attestation…' : 'Confirm final review'}
                       </button>
-                      <button type="button" disabled={busyId === order.id} onClick={() => { setConfirmingId(null); setSourceAttested(false); }} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40">Cancel</button>
+                      <button type="button" disabled={busyId === order.id} onClick={closeDialog} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40">Cancel</button>
+                    </div>
+                  </div>
+                )}
+                {reconcilingId === order.id && (
+                  <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={`reconcile-title-${order.id}`} aria-describedby={`reconcile-description-${order.id}`} className="rounded-2xl border-2 border-red-300 bg-red-50 p-4">
+                    <h3 id={`reconcile-title-${order.id}`} className="text-sm font-bold text-slate-900">Reconcile quarantined legacy evidence</h3>
+                    <p id={`reconcile-description-${order.id}`} className="mt-1 text-xs text-slate-700">Use the original source record. This administrative action is audited and must not infer missing clinical meaning.</p>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                      <label className="text-xs font-semibold text-slate-800">Verified urgency
+                        <select value={reconciliationUrgency} onChange={event => setReconciliationUrgency(event.target.value as typeof reconciliationUrgency)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                          <option value="routine">Routine</option><option value="urgent">Urgent</option><option value="stat">Stat</option>
+                        </select>
+                      </label>
+                      <label className="text-xs font-semibold text-slate-800">Evidence reason
+                        <select value={reconciliationReason} onChange={event => setReconciliationReason(event.target.value as typeof reconciliationReason)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">
+                          <option value="source_record_verified">Source record verified</option><option value="partner_confirmed">Partner confirmed</option><option value="administrative_correction">Administrative correction</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className="mt-3 flex items-start gap-2 text-xs font-semibold text-slate-800">
+                      <input ref={firstDialogControlRef} type="checkbox" checked={reconciliationAttested} onChange={event => setReconciliationAttested(event.target.checked)} className="mt-0.5" />
+                      <span>I checked the original source record and confirm the selected workflow metadata is supported by that evidence.</span>
+                    </label>
+                    <div className="mt-3 flex gap-2">
+                      <button type="button" disabled={!reconciliationAttested || busyId === order.id} onClick={() => void reconcileLegacy(order.id)} className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40">
+                        {busyId === order.id ? 'Saving reconciliation…' : 'Confirm audited reconciliation'}
+                      </button>
+                      <button type="button" disabled={busyId === order.id} onClick={closeDialog} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40">Cancel</button>
                     </div>
                   </div>
                 )}
@@ -163,6 +266,11 @@ export default function Labs() {
               );
             })}
           </div>
+          {hasMore && (
+            <button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="mt-4 w-full rounded-xl border border-[var(--b1)] px-4 py-2 text-xs font-bold text-indigo hover:bg-[var(--s3)] disabled:opacity-50">
+              {loadingMore ? 'Loading more reports…' : 'Load more reports'}
+            </button>
+          )}
         </BentoCard>
 
         {/* Right sidebar */}
