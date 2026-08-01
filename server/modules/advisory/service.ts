@@ -118,7 +118,12 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       },
     })),
     db.opportunity.findMany({
-      where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { createdAt: dateWhere } : {}) },
+      where: {
+        tenantId: request.auth.tenantId,
+        ...branchWhere,
+        ...(dateWhere ? { createdAt: dateWhere } : {}),
+        status: { notIn: ['dismissed', 'deferred', 'snoozed', 'completed', 'closed', 'converted', 'executed'] },
+      },
       orderBy: [{ confidence: 'desc' }, { expectedRevenue: 'desc' }],
       take: 20,
       include: {

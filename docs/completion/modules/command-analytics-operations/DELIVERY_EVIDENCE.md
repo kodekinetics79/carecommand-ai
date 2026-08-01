@@ -8,14 +8,15 @@ Candidate scope: M16-F01 through M16-F06, M16-F08, and M16-F09. M16-F07 remains 
 - Dashboard opportunity value is the sum of stored `Opportunity.expectedRevenue` for active records in the authenticated scope. The approval indicator counts only active `Opportunity` rows whose stored `ownerApprovalRequired` flag is true; its UI says exactly that rather than implying approval workflow evidence.
 - `RevenueSnapshot`, `Opportunity`, `RevenueLeak`, campaign, and appointment-value analytics do not persist currency. M16 now renders those numbers—including compact chart ticks—as `currency unspecified` and does not apply the former client preference, which relabeled values without conversion.
 - Dashboard call values are labeled as AI-handled and unread call records. The UI no longer calls `aiHandled` records “recovered calls.” Provider/branch health, staff load, severity, and confidence are not inferred when source fields are absent.
-- ClinicRadar renders stored competitor and reputation records with their stored timestamps and disclosed display rules. Selected-clinic counts, groups, rankings, competitor cards, and timeline all use the selected clinic and refetch branch-scoped API data. Missing/legacy-zero competitor ratings are stored as `NULL`, display as unavailable with absent provenance, and do not contribute rating-based priority. It makes no generated revenue, confidence, health, compliance, “real-time,” or provenance-verification claim. The `/benchmarking` alias does not implement statistically governed benchmarking.
-- Opportunity Center uses only stored record values. Category-derived cost, patient-impact, compliance-risk, automation-eligibility, and fake approval/assignment/send transitions were removed.
+- ClinicRadar renders stored competitor and reputation records with their stored timestamps and disclosed display rules. Selected-clinic counts, groups, rankings, competitor cards, and timeline all use the selected clinic and refetch branch-scoped API data. Missing/legacy-zero competitor ratings are stored as `NULL`, display as unavailable with absent provenance, and do not contribute rating-based priority. A failed competitor request renders the source unavailable and cannot fall through to a stored-empty claim. It makes no generated revenue, confidence, health, compliance, “real-time,” or provenance-verification claim. The `/benchmarking` alias does not implement statistically governed benchmarking.
+- Opportunity Center uses only stored record values. Category-derived cost, patient-impact, compliance-risk, automation-eligibility, and fake approval/assignment/send transitions were removed. The UI exposes `ownerApprovalRequired` only as the exact stored `true`/`false` flag and explicitly does not infer workflow state.
 - Opportunity defer/dismiss is branch-bound, active-queue-only, reason-required, optimistic-concurrency protected, and writes the disposition plus audit event in one tenant-context transaction. Deferred/dismissed/terminal rows are excluded from the default active list, explicit disposition filters are available, and terminal records cannot be dispositioned again. “Defer” makes no timed-resume promise because no resume field exists. It cannot approve a campaign, alter recorded revenue, or claim execution.
 - Operational-signal triage is tenant-wide-permission gated, reason-required, optimistic-concurrency protected, terminal-state aware, and atomically audited.
 - AI recommendation review is pending-only and can record acceptance, rejection, or dismissal. It cannot write `executed`; every successful response and audit record explicitly says `executionPerformed: false`.
 - The briefing identifies itself as deterministic rules, not AI execution. Its rolling appointment interval is named `appointments24To48HoursMissingIntake`; completed and no-show appointment counts no longer imply that outreach or review requests are authorized.
 - `BusinessEvent` remains best-effort internal telemetry. It is not treated as an authoritative audit/compliance record, and M16-F07 remains incomplete pending catalog-wide schemas, delivery/replay guarantees, and consumer contracts.
-- Each multi-source page names partial source failure and preserves successful data rather than displaying an error as an empty/zero result. Dashboard branch, provider, campaign, and revenue panels retain separate availability state and render `unavailable` when their own source fails.
+- Advisory opportunity facts exclude deferred, dismissed, snoozed and terminal opportunity states, so inactive records cannot become a top opportunity, opportunity value, or recommended action.
+- Each multi-source page names partial source failure and preserves successful data rather than displaying an error as an empty/zero result. Dashboard branch, provider, campaign, revenue, and priority-action surfaces retain separate availability state and render `unavailable` when their own source fails.
 
 ## Executed evidence
 
@@ -24,9 +25,12 @@ All values below were produced in the isolated M16 worktree with synthetic recor
 | Evidence | Result |
 |---|---|
 | Prisma migrations on fresh disposable PostgreSQL | 106/106 applied |
+| Dirty legacy competitor-rating upgrade (`0`, `0.5`, `4.25`, `6`) | passed; invalid values became `NULL`, `4.25` survived, nullable/default/check contract verified |
 | Prisma drift guard on fresh disposable PostgreSQL | passed; only 122 migration-owned composite FKs and 136 migration-owned indexes differ |
-| `endpointAuthorization.integration.test.ts` on fresh disposable DB | 31/31 passed |
-| Dashboard service/UI + ClinicRadar + Opportunity Center focused tests | 14/14 passed |
+| Advisory governance + endpoint authorization on fresh disposable DB | 34/34 passed |
+| Dashboard service/UI + ClinicRadar + Opportunity Center focused tests | 16/16 passed |
+| Forced-RLS behavioral coverage on fresh disposable DB | 1052/1052 passed |
+| Core operations verification on fresh disposable DB | 18/18 checks passed, including forced-RLS fixture visibility |
 | API TypeScript check + application TypeScript check | passed |
 | Full ESLint | passed |
 | Production TypeScript/Vite build | passed |
@@ -36,7 +40,10 @@ Focused command manifest:
 
 ```text
 npx vitest run server/test/dashboardClinicalTruth.unit.test.ts server/test/dashboardClinicalTruth.ui.test.tsx server/test/dashboardPartialSources.ui.test.tsx server/test/clinicRadarTruthfulness.unit.test.tsx server/test/opportunityCenterGovernance.unit.test.tsx
-npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run server/test/endpointAuthorization.integration.test.ts
+npm run verify:competitor-rating-migration-upgrade
+npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run server/test/advisoryGovernance.test.ts server/test/endpointAuthorization.integration.test.ts
+npm run test:rls:behavior
+npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx tsx server/modules/operations/operations.verify.ts
 npx tsx server/scripts/withDisposableRlsDatabase.ts -- npm run verify:prisma-drift
 npm run api:typecheck
 npx tsc -p tsconfig.app.json --noEmit

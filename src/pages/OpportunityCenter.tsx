@@ -42,8 +42,8 @@ export default function OpportunityCenter() {
     const leakEstimate = leaks.reduce((s, l) => s + l.estimatedValue, 0);
     const confidences = opportunities.map(o => o.confidence).filter(value => Number.isFinite(value));
     const confidenceRecords = confidences.length;
-    const pendingApproval = opportunities.filter(o => o.approval === 'pending_approval').length;
-    return { leakEstimate, confidenceRecords, openLeaks: leaks.filter(l => l.status === 'open').length, ranked: opportunities.length, pendingApproval };
+    const storedApprovalFlags = opportunities.filter(o => o.approval === 'flag_present').length;
+    return { leakEstimate, confidenceRecords, openLeaks: leaks.filter(l => l.status === 'open').length, ranked: opportunities.length, storedApprovalFlags };
   }, [leaks, opportunities]);
 
   // Reduce duplication: selecting a leak filters the ranked actions to its category.
@@ -79,7 +79,7 @@ export default function OpportunityCenter() {
       {loadedSources === 2 && <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
         <OpportunityMetricCard primary label="Leak estimate sum" value={metrics.leakEstimate} format={formatRecordedAmount} subtitle="Loaded leak estimates; source currency is not stored" icon={<CircleDollarSign className="w-4 h-4" />} accent="emerald" />
         <OpportunityMetricCard label="Detected leaks" value={metrics.openLeaks} subtitle="Open problems" icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
-        <OpportunityMetricCard label="Ranked opportunities" value={metrics.ranked} subtitle={`${metrics.pendingApproval} need approval`} icon={<Target className="w-4 h-4" />} accent="violet" />
+        <OpportunityMetricCard label="Ranked opportunities" value={metrics.ranked} subtitle={`${metrics.storedApprovalFlags} records have stored ownerApprovalRequired=true; workflow state not inferred`} icon={<Target className="w-4 h-4" />} accent="violet" />
         <OpportunityMetricCard label="Confidence records" value={metrics.confidenceRecords} subtitle="Opportunities with a recorded value" icon={<Gauge className="w-4 h-4" />} accent="cyan" />
       </div>}
 

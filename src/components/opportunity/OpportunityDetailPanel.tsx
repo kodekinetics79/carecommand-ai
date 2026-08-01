@@ -13,7 +13,7 @@ export default function OpportunityDetailPanel({ opportunity }: { opportunity: O
         <Field label="Expected amount (currency not stored)" value={formatRecordedAmount(o.expectedRevenue)} strong />
         <Field label="ROI" value={`${o.roi}×`} />
         <FieldNode label="Confidence"><ConfidenceBadge value={o.confidence} size="xs" /></FieldNode>
-        <FieldNode label="Approval"><ApprovalStatusBadge state={o.approval} /></FieldNode>
+        <FieldNode label="Stored owner approval flag"><ApprovalStatusBadge state={o.approval} /></FieldNode>
         <Field label="Owner" value={o.owner} />
         <Field label="Category" value={o.category.replace(/-/g, ' ')} />
         <Field label="Urgency (stored)" value={o.urgency} />

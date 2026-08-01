@@ -51,6 +51,18 @@ describe('ClinicRadar source truth and partial failures', () => {
     expect(advisory).not.toContain('Number(topCompetitor.googleRating).toFixed(1)} rating across');
   });
 
+  it('renders competitor-source failure as unavailable and never as a stored-empty result', async () => {
+    apiMock.mockImplementation(async (url: string) => {
+      if (url === '/v1/branches?limit=100') return { data: [{ id: 'branch-1', name: 'North Clinic' }] };
+      if (url === '/v1/reputation?limit=10') return { summary: { unresolvedCases: 0, avgBadReviewRisk: 0, avgNpsScore: 0, pendingReviewRequests: 0 }, cases: [], reviewRequests: [] };
+      if (url === '/v1/competitors/radar?limit=10') throw new Error('competitor source offline');
+      throw new Error(`unexpected request ${url}`);
+    });
+    render(<MemoryRouter><ClinicRadar /></MemoryRouter>);
+    expect(await screen.findByText(/Competitor records are unavailable; an empty stored result is not inferred/i)).toBeTruthy();
+    expect(screen.queryByText(/No stored competitor rows returned/i)).toBeNull();
+  });
+
   it('does not prioritize a missing/default rating and scopes counts, groups, and timeline when a clinic is selected', async () => {
     apiMock.mockImplementation(async (url: string) => {
       if (url === '/v1/branches?limit=100') return { data: [

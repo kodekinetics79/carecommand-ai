@@ -51,4 +51,24 @@ describe('dashboard per-source failure propagation', () => {
     expect(screen.getByText(/Campaign metrics are unavailable; an empty campaign panel is not inferred/i)).toBeTruthy();
     expect(screen.getByText(/Revenue chart unavailable: Unable to load live data/i)).toBeTruthy();
   });
+
+  it('propagates failed priority sources into the rendered rail instead of an empty-state claim', async () => {
+    serviceMocks.getSummary.mockResolvedValueOnce({
+      generatedAt: '2026-08-01T12:00:00.000Z', scope: 'tenant', todayDefinition: 'clinic_local_by_active_branch',
+      networkRevenue: null, revenueRecovered: null, activeCustomers: 0, todaysAppointments: 0,
+      riskOrNoShowAppointments: 0, aiHandledCallRecords: 0, unreadCallRecords: 0,
+      recordedOpportunityEstimate: null, openOpportunityApprovalFlags: null,
+      capabilities: { revenueVisible: false, opportunityEstimateVisible: false, opportunityApprovalFlagsVisible: false },
+    });
+    serviceMocks.getBranchHealth.mockResolvedValueOnce([]);
+    serviceMocks.getProviderUtilization.mockResolvedValueOnce([]);
+    serviceMocks.getCampaignROI.mockResolvedValueOnce([]);
+    serviceMocks.getPriorityActions.mockResolvedValueOnce({
+      actions: [], sourceErrors: ['Opportunity source unavailable', 'Revenue-leak source unavailable'],
+    });
+
+    render(<MemoryRouter><Dashboard /></MemoryRouter>);
+    expect(await screen.findByText(/Priority queue source unavailable: Opportunity source unavailable · Revenue-leak source unavailable/i)).toBeTruthy();
+    expect(screen.queryByText('No open priorities here')).toBeNull();
+  });
 });

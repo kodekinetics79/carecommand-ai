@@ -30,7 +30,7 @@ async function makeTenant() {
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
   await db.patient.create({ data: { tenantId: id, branchId: branch.id, firstName: 'Adv', lastName: 'Patient', lifecycleStage: 'AT_RISK' } });
   const admin = await db.user.create({ data: { tenantId: id, role: 'ADMIN', active: true, email: `a-${id.slice(0, 8)}@adv.test`, displayName: 'Admin' } });
-  return { id, adminId: admin.id };
+  return { id, adminId: admin.id, branchId: branch.id };
 }
 
 const tok = (tenantId: string, userId: string) => app.jwt.sign({ userId, tenantId, role: 'OWNER', type: 'access' });
@@ -79,5 +79,25 @@ describe('Advisory — honest framing + governed AI path', () => {
       expect(advisor.answerSource).toBe('rule-based');
       expect(advisor.methodology).toMatch(/rule-based/i);
     }
+  });
+
+  it('excludes deferred and terminal opportunities from revenue advice, action, and value', async () => {
+    const t = await makeTenant();
+    const base = {
+      tenantId: t.id, branchId: t.branchId, source: 'synthetic', category: 'revenue', trigger: 'synthetic',
+      automationSteps: {}, confidence: 90, effortLevel: 'low', urgency: 'high', recommendedAction: 'Review',
+    };
+    await db.opportunity.create({ data: { ...base, title: 'Active candidate', status: 'open', expectedRevenue: 100 } });
+    await db.opportunity.create({ data: { ...base, title: 'Deferred excluded', status: 'deferred', expectedRevenue: 999999 } });
+    await db.opportunity.create({ data: { ...base, title: 'Dismissed excluded', status: 'dismissed', expectedRevenue: 888888 } });
+
+    const res = await app.inject({
+      method: 'POST', url: '/v1/advisory/ask', headers: auth(tok(t.id, t.adminId)),
+      payload: { advisorType: 'revenue', question: 'What is the active opportunity?' },
+    });
+    expect(res.statusCode).toBe(200);
+    const serialized = JSON.stringify(res.json());
+    expect(serialized).toContain('Active candidate');
+    expect(serialized).not.toMatch(/Deferred excluded|Dismissed excluded|999999|888888/);
   });
 });

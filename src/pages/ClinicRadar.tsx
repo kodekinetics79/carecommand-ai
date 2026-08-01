@@ -402,7 +402,10 @@ export default function ClinicRadar() {
             <span className={`badge ${competitorLoading ? 'badge-blue' : 'badge-emerald'}`}>{competitorLoading ? 'Loading' : 'Stored records'}</span>
           }>
             <div className="space-y-3">
-              {!competitorLoading && visibleCompetitors.length === 0 && (
+              {!competitorLoading && competitorError && (
+                <p className="text-xs text-red-700">Competitor records are unavailable; an empty stored result is not inferred.</p>
+              )}
+              {!competitorLoading && !competitorError && visibleCompetitors.length === 0 && (
                 <p className="text-xs text-t3">No stored competitor rows returned for the selected clinic.</p>
               )}
               {visibleCompetitors.map((competitor) => (

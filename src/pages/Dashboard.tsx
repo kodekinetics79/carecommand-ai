@@ -175,6 +175,7 @@ export default function Dashboard() {
         <PriorityActionRail
           actions={actions}
           loading={actionsLoading}
+          sourceErrors={actionSourceErrors}
           onOpen={setDrawerAction}
           onCta={openCta}
           onCreateCampaign={() => navigate('/campaigner')}

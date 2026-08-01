@@ -23,9 +23,9 @@ const UNCLASSIFIED = { ring: '', dot: 'text-t3', label: 'Unclassified', icon: Ci
  * and filters; the queue itself scrolls internally so the page never does.
  */
 export default function PriorityActionRail({
-  actions, loading, onOpen, onCta, onCreateCampaign,
+  actions, loading, sourceErrors, onOpen, onCta, onCreateCampaign,
 }: {
-  actions: PriorityAction[]; loading?: boolean;
+  actions: PriorityAction[]; loading?: boolean; sourceErrors: string[];
   onOpen: (a: PriorityAction) => void; onCta: (a: PriorityAction) => void; onCreateCampaign: () => void;
 }) {
   const [filter, setFilter] = useState<'all' | ActionCategory>('all');
@@ -68,9 +68,14 @@ export default function PriorityActionRail({
       </div>
 
       <div className="flex-auto min-h-0 overflow-y-auto px-3.5 py-2.5 space-y-2.5">
+        {!loading && sourceErrors.length > 0 && (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+            Priority queue source unavailable: {sourceErrors.join(' · ')}. Missing records are not treated as an empty queue.
+          </div>
+        )}
         {loading ? (
           <div className="space-y-2">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton-line h-20 rounded-xl" />)}</div>
-        ) : rows.length === 0 ? (
+        ) : rows.length === 0 && sourceErrors.length > 0 ? null : rows.length === 0 ? (
           <EmptyStatePremium icon={<Zap className="w-5 h-5" />} title="No open priorities here"
             description="No loaded priority records match this category. You can open the campaign workspace to prepare a governed draft."
             cta={{ label: 'Open campaign workspace', onClick: onCreateCampaign }} />

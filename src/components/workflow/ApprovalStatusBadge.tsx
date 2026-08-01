@@ -4,8 +4,8 @@ import type { ApprovalState } from '../../lib/opportunityService';
 // This badge reflects only the stored ownerApprovalRequired flag. It does not
 // infer that another campaign, communication, or clinical workflow was approved.
 const MAP: Record<ApprovalState, { label: string; cls: string; icon: typeof Clock3 }> = {
-  pending_approval: { label: 'Approval flag present', cls: 'badge-amber', icon: Clock3 },
-  not_required: { label: 'No approval flag', cls: 'badge-blue', icon: Minus },
+  flag_present: { label: 'Stored ownerApprovalRequired: true', cls: 'badge-amber', icon: Clock3 },
+  flag_absent: { label: 'Stored ownerApprovalRequired: false', cls: 'badge-blue', icon: Minus },
 };
 
 export default function ApprovalStatusBadge({ state }: { state: ApprovalState }) {

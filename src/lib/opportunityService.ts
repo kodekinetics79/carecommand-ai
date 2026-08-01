@@ -10,7 +10,7 @@ import { apiRequest } from './api';
 
 const num = (v: unknown): number => typeof v === 'string' ? Number(v) || 0 : typeof v === 'number' ? v : 0;
 
-export type ApprovalState = 'pending_approval' | 'not_required';
+export type ApprovalState = 'flag_present' | 'flag_absent';
 export type Urgency = 'high' | 'medium' | 'low';
 export type Effort = 'high' | 'medium' | 'low';
 
@@ -30,7 +30,7 @@ export interface Opportunity {
   steps: string[];
 }
 
-const approvalState = (required: boolean): ApprovalState => required ? 'pending_approval' : 'not_required';
+const approvalState = (required: boolean): ApprovalState => required ? 'flag_present' : 'flag_absent';
 
 function mapOpportunity(o: Record<string, unknown>): Opportunity {
   const category = String(o.category ?? 'revenue');

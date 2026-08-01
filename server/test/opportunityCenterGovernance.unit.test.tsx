@@ -28,7 +28,7 @@ describe('opportunity center governance and partial source truth', () => {
     opportunityMocks.listOpportunities.mockResolvedValueOnce([{
       id: 'opportunity-1', title: 'Stored opportunity', source: 'stored', category: 'scheduling', trigger: 'stored trigger',
       expectedRevenue: 75, actualRevenue: 0, roi: 0, confidence: 0, urgency: 'medium', effort: 'low',
-      status: 'open', approval: 'not_required', approvalRequired: false, recommendedAction: 'Review scheduling',
+      status: 'open', approval: 'flag_absent', approvalRequired: false, recommendedAction: 'Review scheduling',
       owner: 'Unassigned', branch: 'North', updatedAt: '2026-07-30T12:00:00.000Z', steps: [],
     }]);
 
@@ -52,5 +52,8 @@ describe('opportunity center governance and partial source truth', () => {
     expect(drawer).not.toMatch(/Snooze opportunity|hides the opportunity temporarily/);
     expect(service).toContain('expectedUpdatedAt');
     expect(service).toContain('status=active');
+    const center = readFileSync(join(process.cwd(), 'src/pages/OpportunityCenter.tsx'), 'utf8');
+    expect(center).toContain('stored ownerApprovalRequired=true; workflow state not inferred');
+    expect(center).not.toMatch(/need approval|pendingApproval/);
   });
 });
