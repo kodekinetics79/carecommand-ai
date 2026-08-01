@@ -7,11 +7,11 @@ import BentoCard from '../components/ui/BentoCard';
 import ProgressBar from '../components/ui/ProgressBar';
 import RevenueChart from '../components/charts/RevenueChart';
 import BranchComparisonChart from '../components/charts/BranchComparisonChart';
-import type { Appointment, Doctor } from '../types';
+import type { Appointment } from '../types';
 import { formatCurrency } from '../utils/formatters';
 import { useApiResource } from '../hooks/useApiResource';
 import { apiRequest } from '../lib/api';
-import { mapAppointment, mapProviderProfile, mapRevenueSnapshot, type ApiAppointment, type ApiProviderProfile, type ApiRevenueSnapshot } from '../lib/apiAdapters';
+import { mapAppointment, mapRevenueSnapshot, type ApiAppointment, type ApiRevenueSnapshot } from '../lib/apiAdapters';
 
 // Genuine revenue-protection aggregates from the DB (server computes these from real
 // transactions/deposits/alerts). Used to drive the money tiles honestly.
@@ -31,8 +31,7 @@ type RevenueRow = ReturnType<typeof mapRevenueSnapshot>;
 export default function Revenue() {
   const navigate = useNavigate();
   const { data: revenueRecords, source: revenueSource, error: revenueError } = useApiResource<ApiRevenueSnapshot, RevenueRow>('/v1/revenue-snapshots?limit=100', [], mapRevenueSnapshot);
-  const { data: branchOptions, source: branchSource } = useApiResource<BranchOption, BranchOption>('/v1/branches?limit=100', [], row => row);
-  const { data: providerRecords, source: providerSource } = useApiResource<ApiProviderProfile, Doctor>('/v1/providers/overview?limit=100', [], mapProviderProfile);
+  const { source: branchSource } = useApiResource<BranchOption, BranchOption>('/v1/branches?limit=100', [], row => row);
   const { data: appointmentRecords, source: appointmentSource } = useApiResource<ApiAppointment, Appointment>('/v1/appointments?limit=100', [], mapAppointment);
 
   // Genuine DB-computed revenue-protection money aggregates (single object, not a list).
@@ -49,7 +48,7 @@ export default function Revenue() {
   const loadError = revenueError;
   // "Live DB" is only truthful when BOTH the snapshot feeds AND the real money
   // aggregates loaded from the DB. Otherwise the headline money tiles are not live.
-  const liveReady = revenueSource === 'live' && branchSource === 'live' && providerSource === 'live' && appointmentSource === 'live' && rpLive;
+  const liveReady = revenueSource === 'live' && branchSource === 'live' && appointmentSource === 'live' && rpLive;
 
   function exportReport() {
     const header = ['Month', 'Revenue', 'Campaigns', 'Recovered', 'Lost'];
@@ -65,11 +64,8 @@ export default function Revenue() {
   const latest = revenueRecords[0] ?? null;
   const prev = revenueRecords[1] ?? latest;
   const revGrowth = latest && prev && prev.revenue > 0 ? Math.round(((latest.revenue - prev.revenue) / prev.revenue) * 100) : 0;
-  const branchRevenue = branchOptions.map(branch => {
-    const branchProviders = providerRecords.filter(provider => provider.branchId === branch.id);
-    const revenue = Math.round(branchProviders.reduce((sum, provider) => sum + provider.revenueThisMonth, 0));
-    return { name: branch.name, revenue };
-  }).filter(branch => branch.revenue > 0);
+  // Provider profiles do not provide reconciled collected-revenue attribution.
+  const branchRevenue: Array<{ name: string; revenue: number }> = [];
   const totalBranchRevenue = branchRevenue.reduce((sum, branch) => sum + branch.revenue, 0);
   const serviceRevenue = appointmentRecords.reduce((acc, appointment) => {
     const key = appointment.service || 'Uncategorized';

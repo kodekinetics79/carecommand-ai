@@ -7,9 +7,14 @@ import { useApiResource } from '../hooks/useApiResource';
 import { mapTelehealthSession, type ApiTelehealthSession, type TelehealthSession } from '../lib/apiAdapters';
 import { formatCurrency } from '../utils/formatters';
 
-const statusColors: Record<string, { dot: string; text: string; bg: string }> = {
-  Confirmed: { dot: 'bg-emerald-500', text: 'text-emerald-v', bg: 'badge badge-emerald' },
-  Pending:   { dot: 'bg-amber-400',   text: 'text-amber-v',   bg: 'badge badge-amber' },
+const statusConfig: Record<ApiTelehealthSession['status'], { label: string; dot: string; bg: string }> = {
+  CONFIRMED: { label: 'Confirmed', dot: 'bg-emerald-500', bg: 'badge badge-emerald' },
+  RISKY: { label: 'Needs attention', dot: 'bg-amber-400', bg: 'badge badge-amber' },
+  ARRIVED: { label: 'Arrived', dot: 'bg-blue-500', bg: 'badge badge-blue' },
+  NO_SHOW: { label: 'No show', dot: 'bg-red-500', bg: 'badge badge-red' },
+  CANCELED: { label: 'Canceled', dot: 'bg-slate-400', bg: 'badge badge-blue' },
+  COMPLETED: { label: 'Completed', dot: 'bg-emerald-500', bg: 'badge badge-emerald' },
+  WAITLIST: { label: 'Waitlist', dot: 'bg-violet-500', bg: 'badge badge-violet' },
 };
 
 export default function Telehealth() {
@@ -21,7 +26,7 @@ export default function Telehealth() {
   );
 
   const intakeComplete = sessions.filter(s => s.intakeComplete).length;
-  const confirmedCount = sessions.filter(s => s.status === 'Confirmed').length;
+  const confirmedCount = sessions.filter(s => s.status === 'CONFIRMED').length;
   const hasFinancialValues = sessions.some(session => session.value !== null);
   const totalValue = sessions.reduce((sum, session) => sum + (session.value ?? 0), 0);
   const intakePercent = sessions.length > 0 ? Math.round((intakeComplete / sessions.length) * 100) : 0;
@@ -30,7 +35,7 @@ export default function Telehealth() {
     <div className="space-y-6 pb-8">
       <PageHeader
         title="Virtual Visit Booking"
-        subtitle="Virtual appointment scheduling, intake management, waiting room, and in-person conversion tracking."
+        subtitle="Today's clinic-local virtual appointment schedule and linked intake status. Video sessions are not hosted by this application."
         badge={loadError ? 'Live Data Error' : `${sessions.length} Today`}
         badgeColor="blue"
         actions={
@@ -41,10 +46,10 @@ export default function Telehealth() {
       />
 
       <div className={`grid gap-3 grid-cols-2 ${hasFinancialValues ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
-        <StatCard title="Virtual Sessions" value={sessions.length} subtitle="Booked today" icon={<Video className="w-4 h-4" />} accent="blue" />
-        <StatCard title="Confirmed" value={confirmedCount} subtitle="Ready to start" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Intake Complete" value={`${intakePercent}%`} subtitle="Pre-visit forms" icon={<Users className="w-4 h-4" />} accent="violet" />
-        {hasFinancialValues && <StatCard title="Session Revenue" value={formatCurrency(totalValue)} subtitle="Today's virtual visits" icon={<CalendarDays className="w-4 h-4" />} accent="amber" />}
+        <StatCard title="Virtual Appointments" value={sessions.length} subtitle="Booked today by clinic timezone" icon={<Video className="w-4 h-4" />} accent="blue" />
+        <StatCard title="Confirmed" value={confirmedCount} subtitle="Appointment status" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
+        <StatCard title="Approved Intake" value={`${intakePercent}%`} subtitle="Dedicated intake packets" icon={<Users className="w-4 h-4" />} accent="violet" />
+        {hasFinancialValues && <StatCard title="Scheduled Value" value={formatCurrency(totalValue)} subtitle="Not collected revenue" icon={<CalendarDays className="w-4 h-4" />} accent="amber" />}
       </div>
 
       {loadError && (
@@ -55,17 +60,17 @@ export default function Telehealth() {
 
       <div className="grid gap-4 xl:grid-cols-[1fr_360px]">
         {/* Session queue */}
-          <BentoCard title="Virtual Waiting Room" subtitle="Today's sessions · All providers">
+          <BentoCard title="Virtual Appointment Queue" subtitle="Today in each branch's clinic timezone">
             <div className="space-y-3">
             {sessions.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-[var(--b1)] bg-[var(--s2)] px-4 py-6 text-center text-sm text-t3">
                 No live telehealth sessions are loaded for this clinic.
               </div>
             ) : sessions.map((session) => {
-              const sc = statusColors[session.status];
+              const sc = statusConfig[session.status];
               return (
                 <div key={session.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
-                  session.status === 'Confirmed' ? 'border-[var(--b1)] bg-[var(--emerald-soft)]' : 'border-[var(--b1)] bg-[var(--amber-soft)]'
+                  session.status === 'CONFIRMED' ? 'border-[var(--b1)] bg-[var(--emerald-soft)]' : 'border-[var(--b1)]'
                 }`}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
@@ -77,14 +82,14 @@ export default function Telehealth() {
                         <p className="text-[11px] text-t3">{session.service}</p>
                         <div className="flex items-center gap-2 mt-1">
                           <Clock className="w-3 h-3 text-t3" />
-                          <span className="text-[11px] text-t3">{session.time} · {session.provider}</span>
+                          <span className="text-[11px] text-t3">{session.time} {session.timezoneLabel} · {session.provider ?? 'No provider recorded'}</span>
                         </div>
                       </div>
                     </div>
                     <div className="flex flex-col items-end gap-2 shrink-0">
                       <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${sc.bg}`}>
                         <span className={`w-1.5 h-1.5 rounded-full ${sc.dot}`} />
-                        {session.status}
+                        {sc.label}
                       </span>
                       {session.value !== null && <span className="text-xs font-bold text-t2">{formatCurrency(session.value)}</span>}
                     </div>
@@ -94,10 +99,10 @@ export default function Telehealth() {
                     <div className="flex items-center gap-2">
                       {session.intakeComplete
                         ? <span className="flex items-center gap-1 text-[10px] font-semibold text-emerald-v"><CheckCircle2 className="w-3 h-3" /> Intake complete</span>
-                        : <span className="flex items-center gap-1 text-[10px] font-semibold text-amber-v"><Clock className="w-3 h-3" /> Intake pending</span>
+                        : <span className="flex items-center gap-1 text-[10px] font-semibold text-amber-v"><Clock className="w-3 h-3" /> Intake: {session.intakeStatus.replaceAll('_', ' ')}</span>
                       }
                     </div>
-                    <span className="text-[10px] text-t3">Video-room and intake-delivery actions require a configured provider.</span>
+                    <span className="text-[10px] text-t3">{session.capabilities.reason}</span>
                   </div>
                 </div>
               );
@@ -107,12 +112,12 @@ export default function Telehealth() {
 
         <div className="space-y-4">
           {/* Workflow */}
-          <BentoCard title="Virtual Visit Workflow" subtitle="3-step patient journey">
+          <BentoCard title="Virtual Visit Readiness" subtitle="Current repository capabilities">
             <div className="space-y-2.5">
               {[
-                { step: 1, title: 'Pre-visit intake', desc: 'Collect context, consent and payment before the session starts.', color: 'bg-blue-500' },
-                { step: 2, title: 'Video waiting room', desc: 'Manage queue, start on time, and take session notes.', color: 'bg-violet-500' },
-                { step: 3, title: 'Post-visit follow-up', desc: 'Trigger reminders, in-person bookings and review requests.', color: 'bg-emerald-500' },
+                { step: 1, title: 'Pre-visit intake', desc: 'Dedicated packet status is linked when an intake exists.', color: 'bg-blue-500' },
+                { step: 2, title: 'Video appointment', desc: 'Scheduling is available; no video room or session-note provider is configured.', color: 'bg-violet-500' },
+                { step: 3, title: 'Follow-up', desc: 'Use separately configured messaging workflows; this page does not dispatch them.', color: 'bg-emerald-500' },
               ].map((item) => (
                 <div key={item.step} className="flex items-start gap-3 p-3 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
                   <div className={`w-6 h-6 rounded-full ${item.color} flex items-center justify-center text-white text-[10px] font-bold shrink-0`}>{item.step}</div>

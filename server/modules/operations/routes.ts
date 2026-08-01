@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import { db } from '../../lib/db';
@@ -669,7 +670,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       take: query.limit,
       orderBy: { orderedAt: 'desc' },
       include: {
-        branch: { select: { name: true } },
+        branch: { select: { name: true, timezone: true } },
         patient: { select: { firstName: true, lastName: true } },
         reviewedByUser: { select: { displayName: true } },
       },
@@ -677,41 +678,191 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   });
   app.post('/partner-reports', { preHandler: partnerReportWrite }, async (request, reply) => {
     const input = z.object({
-      branchId: uuid, patientId: uuid.optional(), providerRef: z.string().max(120).optional(),
-      reportType: z.string().min(2).max(160), partner: z.string().min(2).max(160),
-      urgency: z.string().min(2).max(40), status: z.string().min(2).max(60), summary: z.string().max(4000).optional(),
-    }).parse(request.body);
+      branchId: uuid,
+      patientId: uuid.optional(),
+      providerRef: z.string().trim().min(1).max(120).optional(),
+      reportType: z.string().trim().min(2).max(160),
+      partner: z.string().trim().min(2).max(160),
+      urgency: z.enum(['routine', 'urgent', 'stat']),
+      // A newly registered report starts at the beginning of the workflow.
+      // Clients cannot claim that a document/result was received or reviewed.
+      status: z.literal('ordered').optional().default('ordered'),
+      summary: z.string().trim().max(4000).optional(),
+    }).strict().parse(request.body);
     await requireTenantBranch(request, input.branchId);
     if (input.patientId) await requireTenantPatient(request, input.patientId, input.branchId);
-    const row = await db.partnerReport.create({ data: { tenantId: request.auth.tenantId, ...input } });
-    await audit(request, { action: 'partnerReport.created', resource: 'partnerReport', resourceId: row.id });
+    const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const created = await tx.partnerReport.create({ data: { tenantId: request.auth.tenantId, ...input } });
+      await tx.auditEvent.create({
+        data: {
+          tenantId: request.auth.tenantId,
+          actorUserId: request.auth.userId,
+          action: 'partnerReport.created',
+          resource: 'partnerReport',
+          resourceId: created.id,
+          requestId: request.id,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+          metadata: {
+            branchId: created.branchId,
+            status: created.status,
+            urgency: created.urgency,
+            patientLinked: Boolean(created.patientId),
+            providerReferenceRecorded: Boolean(created.providerRef),
+          },
+        },
+      });
+      return created;
+    });
     return reply.code(201).send(row);
   });
 
-  app.patch('/partner-reports/:id/review', { preHandler: partnerReportReview }, async request => {
+  app.patch('/partner-reports/:id/status', { preHandler: partnerReportWrite }, async (request, reply) => {
     const params = z.object({ id: uuid }).parse(request.params);
     const body = z.object({
-      status: z.enum(['ordered', 'sample-collected', 'pending-result', 'result-received', 'doctor-reviewed']).default('doctor-reviewed'),
-      summary: z.string().max(4000).optional(),
-    }).parse(request.body);
+      status: z.enum(['sample-collected', 'pending-result', 'result-received']),
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      evidence: z.object({
+        source: z.enum(['staff_observation', 'partner_notification', 'integration']),
+        reference: z.string().trim().min(2).max(200),
+      }).strict(),
+    }).strict().parse(request.body);
     const row = await db.partnerReport.findFirst({ where: { id: params.id, tenantId: request.auth.tenantId } });
     if (!row) throw request.server.httpErrors.notFound('Partner report not found');
-    if (row.branchId) assertBranchAccess(request, row.branchId);
-    const updated = await db.partnerReport.update({
-      where: { id: row.id },
-      data: {
-        status: body.status,
-        reviewedAt: new Date(),
-        reviewedByUserId: request.auth.userId,
-        summary: body.summary ?? row.summary,
-      },
-      include: {
-        branch: { select: { name: true } },
-        patient: { select: { firstName: true, lastName: true } },
-        reviewedByUser: { select: { displayName: true } },
-      },
+    assertBranchAccess(request, row.branchId);
+    if (row.reviewedAt || row.status === 'doctor-reviewed') {
+      return reply.code(409).send({ error: 'report_already_reviewed', message: 'Reviewed report records are final.' });
+    }
+    const allowed: Record<string, readonly string[]> = {
+      ordered: ['sample-collected', 'pending-result', 'result-received'],
+      'sample-collected': ['pending-result', 'result-received'],
+      'pending-result': ['result-received'],
+    };
+    if (!allowed[row.status]?.includes(body.status)) {
+      return reply.code(409).send({
+        error: 'invalid_report_transition',
+        message: `Partner report cannot move from ${row.status} to ${body.status}.`,
+      });
+    }
+    const expectedUpdatedAt = new Date(body.expectedUpdatedAt);
+    const occurredAt = new Date();
+    const updated = await db.$transaction(async tx => {
+      const changed = await tx.partnerReport.updateMany({
+        where: {
+          id: row.id,
+          tenantId: request.auth.tenantId,
+          branchId: row.branchId,
+          status: row.status,
+          reviewedAt: null,
+          updatedAt: expectedUpdatedAt,
+        },
+        data: { status: body.status },
+      });
+      if (changed.count !== 1) throw request.server.httpErrors.conflict('Partner report changed; reload before updating its status.');
+      await tx.auditEvent.create({
+        data: {
+          tenantId: request.auth.tenantId,
+          actorUserId: request.auth.userId,
+          action: 'partnerReport.statusChanged',
+          resource: 'partnerReport',
+          resourceId: row.id,
+          requestId: request.id,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+          occurredAt,
+          metadata: {
+            branchId: row.branchId,
+            fromStatus: row.status,
+            toStatus: body.status,
+            expectedUpdatedAt: body.expectedUpdatedAt,
+            evidenceSource: body.evidence.source,
+            // References can contain filenames or external identifiers. Keep
+            // the append-only audit useful without copying potential PHI.
+            evidenceReferenceHash: createHash('sha256').update(body.evidence.reference).digest('hex'),
+          },
+        },
+      });
+      return tx.partnerReport.findUniqueOrThrow({
+        where: { id: row.id },
+        include: {
+          branch: { select: { name: true, timezone: true } },
+          patient: { select: { firstName: true, lastName: true } },
+          reviewedByUser: { select: { displayName: true } },
+        },
+      });
     });
-    await audit(request, { action: 'partnerReport.reviewed', resource: 'partnerReport', resourceId: row.id });
+    return updated;
+  });
+
+  app.patch('/partner-reports/:id/review', { preHandler: partnerReportReview }, async (request, reply) => {
+    const params = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({
+      status: z.literal('doctor-reviewed').optional().default('doctor-reviewed'),
+      summary: z.string().trim().max(4000).optional(),
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+    }).strict().parse(request.body);
+    const row = await db.partnerReport.findFirst({ where: { id: params.id, tenantId: request.auth.tenantId } });
+    if (!row) throw request.server.httpErrors.notFound('Partner report not found');
+    assertBranchAccess(request, row.branchId);
+    if (row.status !== 'result-received' || row.reviewedAt) {
+      return reply.code(409).send({
+        error: row.status === 'doctor-reviewed' ? 'report_already_reviewed' : 'report_not_ready_for_review',
+        message: row.status === 'doctor-reviewed'
+          ? 'This report was already reviewed.'
+          : 'Only a report recorded as received can be marked reviewed.',
+      });
+    }
+    const expectedUpdatedAt = new Date(body.expectedUpdatedAt);
+    const reviewedAt = new Date();
+    const updated = await db.$transaction(async tx => {
+      const changed = await tx.partnerReport.updateMany({
+        where: {
+          id: row.id,
+          tenantId: request.auth.tenantId,
+          branchId: row.branchId,
+          status: 'result-received',
+          reviewedAt: null,
+          updatedAt: expectedUpdatedAt,
+        },
+        data: {
+          status: 'doctor-reviewed',
+          reviewedAt,
+          reviewedByUserId: request.auth.userId,
+          summary: body.summary ?? row.summary,
+        },
+      });
+      if (changed.count !== 1) throw request.server.httpErrors.conflict('Partner report changed or was already reviewed; reload before retrying.');
+      await tx.auditEvent.create({
+        data: {
+          tenantId: request.auth.tenantId,
+          actorUserId: request.auth.userId,
+          action: 'partnerReport.reviewed',
+          resource: 'partnerReport',
+          resourceId: row.id,
+          requestId: request.id,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+          occurredAt: reviewedAt,
+          metadata: {
+            branchId: row.branchId,
+            fromStatus: row.status,
+            toStatus: 'doctor-reviewed',
+            expectedUpdatedAt: body.expectedUpdatedAt,
+            patientLinked: Boolean(row.patientId),
+            providerReferenceRecorded: Boolean(row.providerRef),
+            summaryUpdated: body.summary !== undefined,
+          },
+        },
+      });
+      return tx.partnerReport.findUniqueOrThrow({
+        where: { id: row.id },
+        include: {
+          branch: { select: { name: true, timezone: true } },
+          patient: { select: { firstName: true, lastName: true } },
+          reviewedByUser: { select: { displayName: true } },
+        },
+      });
+    });
     return updated;
   });
 

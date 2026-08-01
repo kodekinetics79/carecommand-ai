@@ -2,9 +2,10 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
 import { cursorPage, paginationSchema } from '../../lib/pagination';
-import { requirePermission } from '../../lib/permissions';
+import { getRequestPermissions, requirePermission } from '../../lib/permissions';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { runWithTenantContext } from '../../lib/tenantContext';
+import { clinicLocalDateRange, formatClinicInstant, validateIanaTimezone } from '../../lib/scheduling';
 
 // Provider identities are workforce master data, distinct from maintaining a
 // clinician's calendar. Reading requires staff-directory access; onboarding and
@@ -34,13 +35,17 @@ const providerUpdateInput = z.object({
 export const providerRoutes: FastifyPluginAsync = async app => {
   app.get('/overview', { preHandler: canReadProviders }, async request => {
     const query = providerQuery.parse(request.query);
+    const permissions = await getRequestPermissions(request);
+    const canReadFinancials = permissions.has('billing:read') || permissions.has('revenue:read');
     const rows = await db.providerProfile.findMany({
       where: {
         tenantId: request.auth.tenantId,
         ...branchScope(request),
         branchId: request.auth.branchId ?? query.branchId,
       },
-      orderBy: [{ revenueThisMonth: 'desc' }, { utilization: 'desc' }],
+      // ID order makes cursor pagination stable. Stored aggregate columns are
+      // intentionally not used: they have no measurement timestamp/source.
+      orderBy: { id: 'asc' },
       cursor: query.cursor ? { id: query.cursor } : undefined,
       skip: query.cursor ? 1 : 0,
       take: query.limit + 1,
@@ -49,8 +54,80 @@ export const providerRoutes: FastifyPluginAsync = async app => {
         user: { select: { displayName: true } },
       },
     });
-
-    return cursorPage(rows, query.limit);
+    const page = cursorPage(rows, query.limit);
+    const now = new Date();
+    const branchWindows = new Map(page.data.map(provider => {
+      const timezone = validateIanaTimezone(provider.branch.timezone);
+      const localToday = formatClinicInstant(now, timezone).date;
+      const today = clinicLocalDateRange(localToday, timezone);
+      const [year, month] = localToday.split('-').map(Number);
+      const monthStartDate = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`;
+      const nextMonth = new Date(Date.UTC(year!, month!, 1)).toISOString().slice(0, 10);
+      const monthStart = clinicLocalDateRange(monthStartDate, timezone).start;
+      const monthEnd = clinicLocalDateRange(nextMonth, timezone).start;
+      return [provider.branchId, { timezone, localToday, today, monthStart, monthEnd }] as const;
+    }));
+    const earliestMonthStart = [...branchWindows.values()].reduce<Date | null>(
+      (earliest, window) => !earliest || window.monthStart < earliest ? window.monthStart : earliest,
+      null,
+    );
+    const latestMonthEnd = [...branchWindows.values()].reduce<Date | null>(
+      (latest, window) => !latest || window.monthEnd > latest ? window.monthEnd : latest,
+      null,
+    );
+    const appointments = page.data.length === 0 || !earliestMonthStart || !latestMonthEnd ? [] : await db.appointment.findMany({
+      where: {
+        tenantId: request.auth.tenantId,
+        providerProfileId: { in: page.data.map(provider => provider.id) },
+        deletedAt: null,
+        status: { not: 'CANCELED' },
+        startsAt: { gte: earliestMonthStart, lt: latestMonthEnd },
+      },
+      select: { providerProfileId: true, branchId: true, startsAt: true, value: true },
+    });
+    return {
+      data: page.data.map(provider => {
+        const window = branchWindows.get(provider.branchId)!;
+        const providerAppointments = appointments.filter(appointment =>
+          appointment.providerProfileId === provider.id
+          && appointment.branchId === provider.branchId
+          && appointment.startsAt >= window.monthStart
+          && appointment.startsAt < window.monthEnd,
+        );
+        const todayAppointments = providerAppointments.filter(appointment =>
+          appointment.startsAt >= window.today.start && appointment.startsAt < window.today.end,
+        );
+        return {
+          id: provider.id,
+          branchId: provider.branchId,
+          specialty: provider.specialty,
+          branch: provider.branch,
+          user: provider.user,
+          appointmentsToday: todayAppointments.length,
+          appointmentsThisMonth: providerAppointments.length,
+          scheduledValueThisMonth: canReadFinancials
+            ? providerAppointments.reduce((sum, appointment) => sum + Number(appointment.value), 0).toFixed(2)
+            : null,
+          // These stored legacy aggregates lack source/timestamp contracts and
+          // are therefore unavailable rather than presented as current facts.
+          utilization: null,
+          rating: null,
+          reviewCount: null,
+          repeatVisitRate: null,
+          followUpRate: null,
+          metrics: {
+            asOf: now.toISOString(),
+            source: 'appointment_records',
+            timezone: window.timezone,
+            localDate: window.localToday,
+            excludesCanceledAndDeleted: true,
+            unavailable: ['utilization', 'rating', 'reviewCount', 'repeatVisitRate', 'followUpRate'],
+          },
+        };
+      }),
+      nextCursor: page.nextCursor,
+      meta: { generatedAt: now.toISOString(), source: 'appointment_records' },
+    };
   });
 
   // ----- Onboard a clinician (create a ProviderProfile for a tenant user) -----

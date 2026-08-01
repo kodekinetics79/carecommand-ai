@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FileText, Clock, CheckCircle2, Archive, AlertCircle, Sparkles, Upload } from 'lucide-react';
+import { FileText, Clock, CheckCircle2, Archive, AlertCircle } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
 import BentoCard from '../components/ui/BentoCard';
@@ -7,39 +7,42 @@ import { useApiResource } from '../hooks/useApiResource';
 import { apiRequest } from '../lib/api';
 import { mapPartnerReport, type ApiPartnerReport } from '../lib/apiAdapters';
 
-interface ApiBranchOption { id: string; name: string }
-
 const statusConfig: Record<string, { label: string; color: string; bg: string; icon: React.ReactNode }> = {
-  'ordered':         { label: 'Ordered',       color: 'text-blue-v',    bg: 'badge badge-blue',    icon: <Clock className="w-3 h-3" /> },
-  'sample-collected':{ label: 'Collected',      color: 'text-violet-v',  bg: 'badge badge-violet',  icon: <FileText className="w-3 h-3" /> },
-  'pending-result':  { label: 'Pending',        color: 'text-amber-v',   bg: 'badge badge-amber',   icon: <Clock className="w-3 h-3" /> },
-  'result-received': { label: 'Received',       color: 'text-emerald-v', bg: 'badge badge-emerald', icon: <CheckCircle2 className="w-3 h-3" /> },
-  'doctor-reviewed': { label: 'Reviewed',       color: 'text-t2',        bg: 'badge badge-blue',    icon: <Archive className="w-3 h-3" /> },
+  'ordered':         { label: 'Request recorded', color: 'text-blue-v',    bg: 'badge badge-blue',    icon: <Clock className="w-3 h-3" /> },
+  'sample-collected':{ label: 'Collection reported', color: 'text-violet-v',  bg: 'badge badge-violet',  icon: <FileText className="w-3 h-3" /> },
+  'pending-result':  { label: 'Awaiting source report', color: 'text-amber-v', bg: 'badge badge-amber', icon: <Clock className="w-3 h-3" /> },
+  'result-received': { label: 'Document received', color: 'text-emerald-v', bg: 'badge badge-emerald', icon: <CheckCircle2 className="w-3 h-3" /> },
+  'doctor-reviewed': { label: 'Review attested', color: 'text-t2', bg: 'badge badge-blue', icon: <Archive className="w-3 h-3" /> },
 };
 
 export default function Labs() {
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
   const { data: reportRecords, source, error, reload } = useApiResource<ApiPartnerReport, ReturnType<typeof mapPartnerReport>>('/v1/partner-reports?limit=100', [], mapPartnerReport);
-  const { data: branchOptions } = useApiResource<ApiBranchOption, ApiBranchOption>('/v1/branches?limit=100', [], row => row);
   const loadError = error;
   const openCount = reportRecords.filter(order => order.status !== 'doctor-reviewed').length;
-  const urgentCount = reportRecords.filter(order => order.urgency === 'urgent').length;
+  const urgentCount = reportRecords.filter(order => order.urgency === 'urgent' || order.urgency === 'stat').length;
   const receivedCount = reportRecords.filter(order => order.status === 'result-received').length;
   const reviewedCount = reportRecords.filter(order => order.status === 'doctor-reviewed').length;
   const actionNotes = [
-    urgentCount > 0 ? { title: `${urgentCount} urgent report${urgentCount === 1 ? '' : 's'} need review`, desc: 'Assign these live priority reports for operational review.', urgency: 'high' } : null,
-    receivedCount > 0 ? { title: `${receivedCount} result${receivedCount === 1 ? '' : 's'} ready for provider review`, desc: 'These live reports have results and are not yet marked reviewed.', urgency: 'medium' } : null,
+    urgentCount > 0 ? { title: `${urgentCount} high-priority report${urgentCount === 1 ? '' : 's'} need routing`, desc: 'Priority is staff-recorded workflow metadata, not a clinical interpretation.', urgency: 'high' } : null,
+    receivedCount > 0 ? { title: `${receivedCount} document${receivedCount === 1 ? '' : 's'} recorded as received`, desc: 'An authorized clinician may attest review after checking the source document.', urgency: 'medium' } : null,
     openCount > 0 ? { title: `${openCount} open report${openCount === 1 ? '' : 's'} in the workflow`, desc: 'Monitor pending documents and follow up with the responsible provider.', urgency: 'medium' } : null,
   ].filter((note): note is { title: string; desc: string; urgency: string } => note !== null);
 
   async function markReviewed(orderId: string, summary?: string) {
     setBusyId(orderId);
+    setMutationError(null);
     try {
+      const record = reportRecords.find(report => report.id === orderId);
+      if (!record) throw new Error('Report is no longer in the loaded list. Reload and try again.');
       await apiRequest(`/v1/partner-reports/${orderId}/review`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: 'doctor-reviewed', summary }),
+        body: JSON.stringify({ status: 'doctor-reviewed', summary, expectedUpdatedAt: record.updatedAt }),
       });
       await reload();
+    } catch (error) {
+      setMutationError(error instanceof Error ? error.message : 'The review was not saved. Reload and try again.');
     } finally {
       setBusyId(null);
     }
@@ -49,14 +52,9 @@ export default function Labs() {
     <div className="space-y-6 pb-8">
       <PageHeader
         title="Documents & Partner Reports"
-        subtitle="Uploaded customer documents, external partner reports, and review workflows across all branches."
-        badge={loadError ? 'Live Data Error' : `${urgentCount} Urgent · ${source === 'live' ? 'Live DB' : 'Loading'}`}
+        subtitle="Registered document/report metadata and review attestations. This module is not a laboratory result system or EHR."
+        badge={loadError ? 'Live Data Error' : `${urgentCount} High priority · ${source === 'live' ? 'Live DB' : 'Loading'}`}
         badgeColor="red"
-        actions={
-          <button type="button" onClick={() => document.getElementById('upload-zone')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--indigo-mid)] transition">
-            <Upload className="w-4 h-4" /> Upload Document
-          </button>
-        }
       />
 
       {loadError && (
@@ -64,12 +62,17 @@ export default function Labs() {
           Partner report data could not be loaded from the live API: {loadError}
         </div>
       )}
+      {mutationError && (
+        <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          Review was not saved: {mutationError}
+        </div>
+      )}
 
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <StatCard title="Open Reports" value={openCount} subtitle="Awaiting review" icon={<FileText className="w-4 h-4" />} accent="blue" />
-        <StatCard title="Urgent" value={urgentCount} subtitle="Priority review needed" icon={<AlertCircle className="w-4 h-4" />} accent="red" />
-        <StatCard title="Results Received" value={receivedCount} subtitle="Ready for action" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Reviewed & Archived" value={reviewedCount} subtitle="Completed this week" icon={<Archive className="w-4 h-4" />} accent="amber" />
+        <StatCard title="Priority Routing" value={urgentCount} subtitle="Staff-recorded priority" icon={<AlertCircle className="w-4 h-4" />} accent="red" />
+        <StatCard title="Documents Received" value={receivedCount} subtitle="Awaiting review attestation" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
+        <StatCard title="Reviewed Records" value={reviewedCount} subtitle="All loaded records" icon={<Archive className="w-4 h-4" />} accent="amber" />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[1fr_340px]">
@@ -77,9 +80,8 @@ export default function Labs() {
         <BentoCard title="Partner Report Tracker" subtitle="All documents · All branches">
           <div className="space-y-2.5">
             {reportRecords.map((order) => {
-              const sc = statusConfig[order.status];
-              const branch = branchOptions.find(b => b.id === order.branchId);
-              const isUrgent = order.urgency === 'urgent';
+              const sc = statusConfig[order.status] ?? { label: 'Unknown status', color: 'text-t3', bg: 'badge badge-blue', icon: <Clock className="w-3 h-3" /> };
+              const isUrgent = order.urgency === 'urgent' || order.urgency === 'stat';
               return (
                 <div key={order.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
                   isUrgent ? 'border-[var(--b2)] bg-[var(--red-soft)]' :
@@ -90,9 +92,9 @@ export default function Labs() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="text-sm font-bold text-t1">{order.testName}</p>
-                        {isUrgent && <span className="badge badge-red">Urgent</span>}
+                        {isUrgent && <span className="badge badge-red">High routing priority</span>}
                       </div>
-                      <p className="text-[11px] text-t3 mt-0.5">{order.patientName} · {branch?.name.split(' ')[0]} · {order.lab}</p>
+                      <p className="text-[11px] text-t3 mt-0.5">{order.patientName ?? 'No patient linked'} · {order.branchName ?? 'Branch unavailable'} · {order.lab}</p>
                     </div>
                     <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${sc.bg}`}>
                       {sc.icon}{sc.label}
@@ -106,11 +108,11 @@ export default function Labs() {
                     </div>
                   )}
                   {order.reviewedAt && (
-                    <p className="mt-2 text-[10px] text-t3">Reviewed by {order.reviewedBy ?? 'a clinician'} · {new Date(order.reviewedAt).toLocaleString()}</p>
+                    <p className="mt-2 text-[10px] text-t3">Reviewed by {order.reviewedBy ?? 'former/unavailable reviewer'} · {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: order.branchTimezone }).format(new Date(order.reviewedAt))} ({order.branchTimezone})</p>
                   )}
 
                   <div className="flex items-center justify-between gap-3 mt-2">
-                    <p className="text-[10px] text-t3">Provider: {order.doctorName}</p>
+                    <p className="text-[10px] text-t3">Provider reference: {order.doctorName ?? 'Not recorded'}</p>
                     <div className="flex items-center gap-2">
                       {order.status === 'result-received' && (
                         <button
@@ -132,8 +134,7 @@ export default function Labs() {
 
         {/* Right sidebar */}
         <div className="space-y-4">
-          {/* AI Notes */}
-          <BentoCard title="AI Action Notes" subtitle="Automated workflow intelligence" headerRight={<Sparkles className="w-4 h-4 text-violet-500" />}>
+          <BentoCard title="Workflow Notes" subtitle="Counts derived from loaded report records">
             <div className="space-y-3">
               {actionNotes.length === 0 && <p className="text-xs text-t3">No live report actions require attention.</p>}
               {actionNotes.map((note) => (
@@ -164,11 +165,10 @@ export default function Labs() {
             {reportRecords.length === 0 && <p className="text-xs text-t3 mt-3">No live partner reports returned for this clinic.</p>}
           </BentoCard>
 
-          {/* Upload zone */}
-          <div id="upload-zone" className="rounded-2xl border-2 border-dashed border-[var(--b2)] p-5 text-center hover:border-[var(--b3)] transition-colors cursor-pointer">
-            <Upload className="w-6 h-6 text-t3 mx-auto mb-2" />
-            <p className="text-xs font-semibold text-t2 mb-1">Upload partner report</p>
-            <p className="text-[11px] text-t3">PDF, DOCX, or image · Max 20MB</p>
+          <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-5 text-center">
+            <FileText className="w-6 h-6 text-t3 mx-auto mb-2" />
+            <p className="text-xs font-semibold text-t2 mb-1">Document upload unavailable</p>
+            <p className="text-[11px] text-t3">No object-storage upload workflow is configured on this page. Register only truthful report metadata through an approved intake or integration workflow.</p>
           </div>
         </div>
       </div>
