@@ -742,10 +742,10 @@ export default function Scheduling() {
                     </div>
                     <div className="flex items-center gap-1.5">
                       <Clock className="w-3 h-3 text-t3" />
-                      <span className="text-xs font-bold text-t2">{doc.utilization}%</span>
+                      <span className="text-xs font-bold text-t2">{doc.utilization === null ? 'Unavailable' : `${doc.utilization}%`}</span>
                     </div>
                   </div>
-                  <ProgressBar value={doc.utilization} />
+                  {doc.utilization !== null && <ProgressBar value={doc.utilization} />}
                   <div className="flex items-center justify-between mt-1">
                     <p className="text-[10px] text-t3">{doc.specialty}</p>
                     <p className="text-[10px] text-t3">{doc.appointmentsToday} appts today</p>

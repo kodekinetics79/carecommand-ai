@@ -102,16 +102,17 @@ export interface ApiProviderProfile {
   id: string;
   branchId: string;
   specialty: string;
-  utilization: number;
+  utilization: number | null;
   appointmentsToday: number;
   appointmentsThisMonth: number;
-  rating: string;
-  reviewCount: number;
-  revenueThisMonth: string;
-  repeatVisitRate: number;
-  followUpRate: number;
+  rating: string | null;
+  reviewCount: number | null;
+  scheduledValueThisMonth: string | null;
+  repeatVisitRate: number | null;
+  followUpRate: number | null;
   branch: { name: string; timezone?: string };
   user: { displayName: string };
+  metrics: { asOf: string; timezone: string };
 }
 
 export interface ApiAppointment {
@@ -166,11 +167,12 @@ export interface ApiPartnerReport {
   partner: string;
   orderedAt: string;
   reviewedAt?: string | null;
+  updatedAt: string;
   status: string;
   urgency: string;
   summary?: string | null;
   reviewedByUser?: { displayName: string } | null;
-  branch?: { name: string } | null;
+  branch?: { name: string; timezone: string } | null;
   patient?: { firstName: string; lastName: string } | null;
 }
 
@@ -349,11 +351,14 @@ export function mapProviderProfile(row: ApiProviderProfile): Doctor {
     utilization: row.utilization,
     appointmentsToday: row.appointmentsToday,
     appointmentsThisMonth: row.appointmentsThisMonth,
-    rating: Number(row.rating),
+    rating: row.rating === null ? null : Number(row.rating),
     reviewCount: row.reviewCount,
-    revenueThisMonth: Number(row.revenueThisMonth),
+    scheduledValueThisMonth: row.scheduledValueThisMonth === null ? null : Number(row.scheduledValueThisMonth),
     repeatVisitRate: row.repeatVisitRate,
     followUpRate: row.followUpRate,
+    branchName: row.branch.name,
+    metricsAsOf: row.metrics.asOf,
+    metricsTimezone: row.metrics.timezone,
   };
 }
 
@@ -417,18 +422,21 @@ export function mapPartnerReport(row: ApiPartnerReport): LabOrder {
   return {
     id: row.id,
     patientId: row.patientId ?? '',
-    patientName: row.patient ? `${row.patient.firstName} ${row.patient.lastName}` : 'Live DB Customer',
+    patientName: row.patient ? `${row.patient.firstName} ${row.patient.lastName}` : null,
     doctorId: row.providerRef ?? '',
-    doctorName: row.providerRef ?? 'Assigned provider',
+    doctorName: row.providerRef ?? null,
     branchId: row.branchId,
+    branchName: row.branch?.name ?? null,
     testName: row.reportType,
     orderedAt: row.orderedAt,
-    status: ['ordered', 'sample-collected', 'pending-result', 'result-received', 'doctor-reviewed'].includes(row.status) ? row.status as LabOrder['status'] : 'ordered',
+    status: ['ordered', 'sample-collected', 'pending-result', 'result-received', 'doctor-reviewed'].includes(row.status) ? row.status as LabOrder['status'] : 'unknown',
     lab: row.partner,
-    urgency: ['routine', 'urgent', 'stat'].includes(row.urgency) ? row.urgency as LabOrder['urgency'] : 'routine',
+    urgency: ['routine', 'urgent', 'stat'].includes(row.urgency) ? row.urgency as LabOrder['urgency'] : 'unknown',
     resultSummary: row.summary ?? undefined,
     reviewedAt: row.reviewedAt ?? undefined,
     reviewedBy: row.reviewedByUser?.displayName ?? undefined,
+    updatedAt: row.updatedAt,
+    branchTimezone: row.branch?.timezone ?? 'UTC',
   };
 }
 
@@ -530,11 +538,15 @@ export interface ApiTelehealthSession {
   service: string;
   startsAt: string;
   status: 'CONFIRMED' | 'RISKY' | 'ARRIVED' | 'NO_SHOW' | 'CANCELED' | 'COMPLETED' | 'WAITLIST';
-  provider: string;
+  startsAtLocal: { date: string; time: string; timezone: string; timezoneLabel: string };
+  provider: string | null;
+  providerSource: 'provider_profile' | 'recorded_label' | 'unassigned';
   branchName: string;
   value: string | null;
   noShowRisk: number;
   intakeComplete: boolean;
+  intakeStatus: string;
+  capabilities: { videoSession: boolean; waitingRoom: boolean; sessionNotes: boolean; reason: string };
 }
 
 export interface TelehealthSession {
@@ -544,26 +556,31 @@ export interface TelehealthSession {
   service: string;
   date: string;
   time: string;
-  status: 'Confirmed' | 'Pending';
-  provider: string;
+  status: ApiTelehealthSession['status'];
+  provider: string | null;
   value: number | null;
   intakeComplete: boolean;
+  intakeStatus: string;
+  timezoneLabel: string;
+  capabilities: ApiTelehealthSession['capabilities'];
 }
 
 export function mapTelehealthSession(row: ApiTelehealthSession): TelehealthSession {
-  const startsAt = new Date(row.startsAt);
   const initials = row.patientName.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase();
   return {
     id: row.id,
     patient: row.patientName,
     initials,
     service: row.service,
-    date: startsAt.toISOString().slice(0, 10),
-    time: startsAt.toTimeString().slice(0, 5),
-    status: row.status === 'CONFIRMED' || row.status === 'ARRIVED' || row.status === 'COMPLETED' ? 'Confirmed' : 'Pending',
+    date: row.startsAtLocal.date,
+    time: row.startsAtLocal.time,
+    status: row.status,
     provider: row.provider,
     value: row.value == null ? null : Number(row.value),
     intakeComplete: row.intakeComplete,
+    intakeStatus: row.intakeStatus,
+    timezoneLabel: row.startsAtLocal.timezoneLabel,
+    capabilities: row.capabilities,
   };
 }
 

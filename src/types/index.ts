@@ -27,14 +27,17 @@ export interface Doctor {
   specialty: string;
   branchId: string;
   avatar?: string;
-  utilization: number;
+  utilization: number | null;
   appointmentsToday: number;
   appointmentsThisMonth: number;
-  rating: number;
-  reviewCount: number;
-  revenueThisMonth: number;
-  repeatVisitRate: number;
-  followUpRate: number;
+  rating: number | null;
+  reviewCount: number | null;
+  scheduledValueThisMonth: number | null;
+  repeatVisitRate: number | null;
+  followUpRate: number | null;
+  branchName: string;
+  metricsAsOf: string;
+  metricsTimezone: string;
 }
 
 export interface Patient {
@@ -160,18 +163,21 @@ export interface InventoryItem {
 export interface LabOrder {
   id: string;
   patientId: string;
-  patientName: string;
+  patientName: string | null;
   doctorId: string;
-  doctorName: string;
+  doctorName: string | null;
   branchId: string;
+  branchName: string | null;
   testName: string;
   orderedAt: string;
-  status: 'ordered' | 'sample-collected' | 'pending-result' | 'result-received' | 'doctor-reviewed';
+  status: 'ordered' | 'sample-collected' | 'pending-result' | 'result-received' | 'doctor-reviewed' | 'unknown';
   lab: string;
-  urgency: 'routine' | 'urgent' | 'stat';
+  urgency: 'routine' | 'urgent' | 'stat' | 'unknown';
   resultSummary?: string;
   reviewedAt?: string;
   reviewedBy?: string;
+  updatedAt: string;
+  branchTimezone: string;
 }
 
 export interface Review {

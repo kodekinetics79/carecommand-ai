@@ -94,6 +94,7 @@ const guardedRoutes: GuardedRoute[] = [
   { method: 'PATCH', url: `/v1/inventory/${fixedId}`, permission: 'inventory:write', payload: { restockBy: 1 } },
   { method: 'GET', url: '/v1/partner-reports', permission: 'partner-report:read' },
   { method: 'POST', url: '/v1/partner-reports', permission: 'partner-report:write', payload: {} },
+  { method: 'PATCH', url: `/v1/partner-reports/${fixedId}/status`, permission: 'partner-report:write', payload: { status: 'result-received', expectedUpdatedAt: new Date(0).toISOString(), evidence: { source: 'staff_observation', reference: 'Synthetic route guard' } } },
   { method: 'PATCH', url: `/v1/partner-reports/${fixedId}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed' } },
   { method: 'GET', url: '/v1/integrations', permission: 'integrations:read' },
   { method: 'PATCH', url: `/v1/integrations/${fixedId}`, permission: 'integrations:manage', payload: { status: 'DISCONNECTED' } },
@@ -161,6 +162,7 @@ describe('cross-module endpoint authorization', () => {
     [{ method: 'PATCH', url: `/v1/inventory/${fixedId}`, payload: { restockBy: 1 }, permission: 'inventory:write' }, ['OWNER', 'ADMIN', 'MANAGER', 'FRONT_DESK'], ['BILLING', 'PROVIDER', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'POST', url: '/v1/inventory', payload: {}, permission: 'inventory:manage' }, ['OWNER', 'ADMIN', 'MANAGER'], ['BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'POST', url: '/v1/partner-reports', payload: {}, permission: 'partner-report:write' }, ['OWNER', 'ADMIN', 'MANAGER', 'FRONT_DESK'], ['BILLING', 'PROVIDER', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
+    [{ method: 'PATCH', url: `/v1/partner-reports/${fixedId}/status`, payload: { status: 'result-received', expectedUpdatedAt: new Date(0).toISOString(), evidence: { source: 'staff_observation', reference: 'Synthetic route guard' } }, permission: 'partner-report:write' }, ['OWNER', 'ADMIN', 'MANAGER', 'FRONT_DESK'], ['BILLING', 'PROVIDER', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'PATCH', url: `/v1/partner-reports/${fixedId}/review`, payload: { status: 'doctor-reviewed' }, permission: 'partner-report:review' }, ['OWNER', 'ADMIN', 'PROVIDER'], ['MANAGER', 'BILLING', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'PATCH', url: `/v1/integrations/${fixedId}`, payload: { status: 'DISCONNECTED' }, permission: 'integrations:manage' }, ['OWNER', 'ADMIN', 'MANAGER'], ['BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'POST', url: '/v1/tasks', payload: {}, permission: 'staff:write' }, ['OWNER', 'ADMIN', 'MANAGER'], ['BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
@@ -176,20 +178,23 @@ describe('cross-module endpoint authorization', () => {
 
   it('reserves doctor review for OWNER, ADMIN, and PROVIDER by default and denies FRONT_DESK and MANAGER', async () => {
     const tenant = await makeTenant();
-    const report = await db.partnerReport.create({ data: {
-      tenantId: tenant.id, branchId: tenant.branchA, reportType: 'Lab', partner: 'Reference lab', urgency: 'routine', status: 'result-received', summary: 'Clinical summary',
-    } });
     for (const role of ['OWNER', 'ADMIN', 'PROVIDER'] as const) {
+      const report = await db.partnerReport.create({ data: {
+        tenantId: tenant.id, branchId: tenant.branchA, reportType: 'Partner document', partner: 'Reference partner', urgency: 'routine', status: 'result-received', summary: 'Internal workflow note',
+      } });
       const response = await app.inject({
         method: 'PATCH', url: `/v1/partner-reports/${report.id}/review`, headers: headers(tenant, role),
-        payload: { status: 'doctor-reviewed', summary: `Reviewed by ${role}` },
+        payload: { status: 'doctor-reviewed', summary: `Reviewed by ${role}`, expectedUpdatedAt: report.updatedAt.toISOString() },
       });
       expect(response.statusCode, role).toBe(200);
     }
+    const deniedReport = await db.partnerReport.create({ data: {
+      tenantId: tenant.id, branchId: tenant.branchA, reportType: 'Partner document', partner: 'Reference partner', urgency: 'routine', status: 'result-received',
+    } });
     for (const role of ['FRONT_DESK', 'MANAGER'] as const) {
       const response = await app.inject({
-        method: 'PATCH', url: `/v1/partner-reports/${report.id}/review`, headers: headers(tenant, role),
-        payload: { status: 'doctor-reviewed' },
+        method: 'PATCH', url: `/v1/partner-reports/${deniedReport.id}/review`, headers: headers(tenant, role),
+        payload: { status: 'doctor-reviewed', expectedUpdatedAt: deniedReport.updatedAt.toISOString() },
       });
       expect(response.statusCode, role).toBe(403);
       expect(response.json(), role).toMatchObject({ permission: 'partner-report:review' });
@@ -242,7 +247,7 @@ describe('cross-module endpoint authorization', () => {
     expect(integrations.map(row => row.id)).not.toContain(integrationA.id);
 
     const crossTenantReview = await app.inject({
-      method: 'PATCH', url: `/v1/partner-reports/${reportA.id}/review`, headers: headers(tenantB, 'OWNER'), payload: { status: 'doctor-reviewed' },
+      method: 'PATCH', url: `/v1/partner-reports/${reportA.id}/review`, headers: headers(tenantB, 'OWNER'), payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportA.updatedAt.toISOString() },
     });
     expect(crossTenantReview.statusCode).toBe(404);
     expect((await db.partnerReport.findUniqueOrThrow({ where: { id: reportA.id } })).status).toBe('result-received');
@@ -365,7 +370,7 @@ describe('cross-module endpoint authorization', () => {
     const mutations: GuardedRoute[] = [
       { method: 'PATCH', url: `/v1/reviews/${reviewB.id}/respond`, permission: 'crm:write', payload: { response: 'Cross branch' } },
       { method: 'PATCH', url: `/v1/inventory/${inventoryB.id}`, permission: 'inventory:write', payload: { restockBy: 1 } },
-      { method: 'PATCH', url: `/v1/partner-reports/${reportB.id}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed' } },
+      { method: 'PATCH', url: `/v1/partner-reports/${reportB.id}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportB.updatedAt.toISOString() } },
       { method: 'POST', url: `/v1/conversations/${conversationB.id}/reply`, permission: 'crm:write', payload: { message: 'Cross branch', status: 'escalated' } },
     ];
     for (const route of mutations) {

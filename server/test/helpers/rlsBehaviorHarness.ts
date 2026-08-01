@@ -875,6 +875,12 @@ export class RlsBehaviorHarness {
       values.delete('reviewedAt');
       values.delete('reviewedByUserId');
     }
+    if (table === 'PartnerReport') {
+      values.set('status', 'ordered');
+      values.set('urgency', 'routine');
+      values.delete('reviewedAt');
+      values.delete('reviewedByUserId');
+    }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver
     // cannot infer this table-level XOR contract.

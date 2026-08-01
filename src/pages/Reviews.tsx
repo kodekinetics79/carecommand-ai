@@ -273,7 +273,7 @@ export default function Reviews() {
 
           <BentoCard title="Top Provider Ratings" subtitle="By review score">
             <div className="space-y-2.5">
-              {[...providerRecords].sort((a, b) => b.rating - a.rating).slice(0, 5).map((doc) => (
+              {providerRecords.filter(doc => doc.rating !== null).sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0)).slice(0, 5).map((doc) => (
                 <div key={doc.id} className="flex items-center justify-between gap-3">
                   <p className="text-xs font-semibold text-t1 truncate">{doc.name}</p>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -283,7 +283,7 @@ export default function Reviews() {
                   </div>
                 </div>
               ))}
-              {providerRecords.length === 0 && <p className="text-xs text-t3">No live provider ratings returned.</p>}
+              {providerRecords.every(doc => doc.rating === null) && <p className="text-xs text-t3">Provider-attributed ratings are unavailable because no governed attribution source is connected.</p>}
             </div>
           </BentoCard>
 
