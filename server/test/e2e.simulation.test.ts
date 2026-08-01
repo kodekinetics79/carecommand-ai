@@ -139,7 +139,7 @@ async function runJourney(c: Clinic): Promise<Record<string, StepResult>> {
     update: { encryptedConfig: encryptSecret(JSON.stringify({ webhookSecret: deviceSecret })), webhookConfigured: true },
   });
   await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: admin, payload: { patientId: c.patientId, providerKey: 'withings', externalRef: c.externalRef } });
-  const deviceRaw = JSON.stringify({ readings: [{ patientExternalRef: c.externalRef, readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL' }] });
+  const deviceRaw = JSON.stringify({ readings: [{ patientExternalRef: c.externalRef, readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' }] });
   const deviceSig = createHmac('sha256', deviceSecret).update(deviceRaw).digest('hex');
   const hook = await app.inject({ method: 'POST', url: `/v1/connected-care/${c.id}/providers/withings/webhook`, headers: { 'content-type': 'application/json', 'x-cc-signature': deviceSig }, payload: deviceRaw });
   steps.deviceAlert = ok(hook.statusCode === 200 && hook.json().alertsCreated === 1, `ingested=${hook.json().ingested} alerts=${hook.json().alertsCreated}`);

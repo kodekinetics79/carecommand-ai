@@ -59,8 +59,10 @@ export type WebhookNormalizationFailureCode =
   | 'unparseable_value'
   | 'unparseable_numeric_value'
   | 'unparseable_secondary_value'
+  | 'missing_captured_at'
   | 'invalid_captured_at'
-  | 'invalid_identifier'
+  | 'invalid_patient_id'
+  | 'invalid_external_identifier'
   | 'invalid_unit';
 
 /** Index + machine-safe reason only. Never retain provider payload values. */
@@ -170,6 +172,23 @@ function toNumber(v: unknown): number | undefined {
   return undefined;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EXTERNAL_IDENTIFIER_MAX_LENGTH = 120;
+
+function normalizeExternalIdentifier(value: unknown): { valid: boolean; value?: string } {
+  if (value === undefined || value === null) return { valid: true };
+  const normalized = typeof value === 'string'
+    ? value.trim()
+    : typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
+  const containsControlCharacter = normalized
+    ? [...normalized].some(character => character.charCodeAt(0) <= 31 || character.charCodeAt(0) === 127)
+    : false;
+  if (!normalized
+    || normalized.length > EXTERNAL_IDENTIFIER_MAX_LENGTH
+    || containsControlCharacter) return { valid: false };
+  return { valid: true, value: normalized };
+}
+
 interface RawItem {
   patientExternalRef?: unknown; patient_id?: unknown; userId?: unknown; patientId?: unknown;
   id?: unknown; externalId?: unknown; readingId?: unknown;
@@ -245,35 +264,41 @@ export function normalizeWebhook(providerKey: string, body: unknown): WebhookPar
       continue;
     }
     const capturedValue = it.capturedAt ?? it.timestamp;
-    if (capturedValue != null
-      && typeof capturedValue !== 'string'
+    if (capturedValue == null) {
+      fail(itemIndex, 'missing_captured_at');
+      continue;
+    }
+    if (typeof capturedValue !== 'string'
       && typeof capturedValue !== 'number'
       && !(capturedValue instanceof Date)) {
       fail(itemIndex, 'invalid_captured_at');
       continue;
     }
-    const capturedAt = capturedValue == null
-      ? new Date()
-      : capturedValue instanceof Date ? new Date(capturedValue.getTime()) : new Date(capturedValue);
+    const capturedAt = capturedValue instanceof Date ? new Date(capturedValue.getTime()) : new Date(capturedValue);
     if (!Number.isFinite(capturedAt.getTime())) {
       fail(itemIndex, 'invalid_captured_at');
       continue;
     }
-    const identifierValues = [it.patientExternalRef, it.patient_id, it.userId, it.patientId, it.externalId, it.readingId, it.id]
-      .filter(value => value !== undefined && value !== null);
-    if (identifierValues.some(identifier => !['string', 'number'].includes(typeof identifier))) {
-      fail(itemIndex, 'invalid_identifier');
+    const internalPatientId = it.patientId;
+    if (internalPatientId != null
+      && (typeof internalPatientId !== 'string' || !UUID_PATTERN.test(internalPatientId.trim()))) {
+      fail(itemIndex, 'invalid_patient_id');
+      continue;
+    }
+    const externalRefAliases = [it.patientExternalRef, it.patient_id, it.userId].map(normalizeExternalIdentifier);
+    const externalIdAliases = [it.externalId, it.readingId, it.id].map(normalizeExternalIdentifier);
+    if ([...externalRefAliases, ...externalIdAliases].some(identifier => !identifier.valid)) {
+      fail(itemIndex, 'invalid_external_identifier');
       continue;
     }
     if (it.unit != null && typeof it.unit !== 'string') {
       fail(itemIndex, 'invalid_unit');
       continue;
     }
-    const stringOrUndefined = (candidate: unknown): string | undefined => candidate == null ? undefined : String(candidate);
     const reading: NormalizedReading = {
-      patientExternalRef: stringOrUndefined(it.patientExternalRef ?? it.patient_id ?? it.userId),
-      patientId: stringOrUndefined(it.patientId),
-      externalId: stringOrUndefined(it.externalId ?? it.readingId ?? it.id),
+      patientExternalRef: externalRefAliases.find(identifier => identifier.value)?.value,
+      patientId: typeof internalPatientId === 'string' ? internalPatientId.trim() : undefined,
+      externalId: externalIdAliases.find(identifier => identifier.value)?.value,
       readingType,
       value,
       numericValue,

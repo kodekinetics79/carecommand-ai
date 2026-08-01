@@ -57,8 +57,8 @@ describe('provider catalog', () => {
 describe('device reading normalization', () => {
   it('normalizes a readings array and keeps valid types', () => {
     const { readings } = normalizeWebhook('withings', { readings: [
-      { type: 'blood_pressure', value: '128', unit: 'mmHg' },
-      { readingType: 'oxygen', value: 96 },
+      { type: 'blood_pressure', value: '128', unit: 'mmHg', capturedAt: '2026-07-20T10:00:00.000Z' },
+      { readingType: 'oxygen', value: 96, capturedAt: '2026-07-20T10:00:00.000Z' },
     ] });
     expect(readings).toHaveLength(2);
     expect(readings[0].readingType).toBe('blood_pressure');
@@ -68,7 +68,7 @@ describe('device reading normalization', () => {
     const result = normalizeWebhook('terra', { data: [
       { type: 'sleep', value: '7' },        // unknown type
       { type: 'glucose', value: '' },        // empty value
-      { type: 'glucose', value: '110' },     // valid
+      { type: 'glucose', value: '110', capturedAt: '2026-07-20T10:00:00.000Z' }, // valid
     ] });
     expect(result.receivedCount).toBe(3);
     expect(result.readings).toHaveLength(1);
@@ -93,8 +93,23 @@ describe('device reading normalization', () => {
       { itemIndex: 3, code: 'invalid_captured_at' },
     ]);
   });
+  it('requires stable timestamps and UUID-form internal patient identities', () => {
+    const result = normalizeWebhook('terra', { readings: [
+      { patientId: 'not-a-uuid', type: 'glucose', value: '110', unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' },
+      { patientId: 42, type: 'glucose', value: '110', unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' },
+      { patientExternalRef: 'external-1', type: 'glucose', value: '110', unit: 'mg/dL' },
+      { patientExternalRef: 'x'.repeat(121), type: 'glucose', value: '110', unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' },
+    ] });
+    expect(result).toMatchObject({ receivedCount: 4, readings: [] });
+    expect(result.failures).toEqual([
+      { itemIndex: 0, code: 'invalid_patient_id' },
+      { itemIndex: 1, code: 'invalid_patient_id' },
+      { itemIndex: 2, code: 'missing_captured_at' },
+      { itemIndex: 3, code: 'invalid_external_identifier' },
+    ]);
+  });
   it('accepts a single reading object', () => {
-    const { readings } = normalizeWebhook('manual', { type: 'heart_rate', value: 72 });
+    const { readings } = normalizeWebhook('manual', { type: 'heart_rate', value: 72, capturedAt: '2026-07-20T10:00:00.000Z' });
     expect(readings).toHaveLength(1);
   });
 });

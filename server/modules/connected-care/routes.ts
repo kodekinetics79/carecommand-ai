@@ -602,90 +602,105 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
 
     const prepared: PreparedReading[] = [];
     const validationFailures: ItemFailure[] = [];
-    for (const { itemIndex, reading } of normalizedItems) {
-      if (!isPlausibleNormalizedReading(reading)) {
-        validationFailures.push({ itemIndex, code: 'implausible_reading' });
-        continue;
-      }
-      let patientId = reading.patientId ?? null;
-      let branchId: string | null = null;
-      if (patientId) {
-        const [patient, enrollment] = await Promise.all([
-          db.patient.findFirst({ where: { id: patientId, tenantId, deletedAt: null }, select: { id: true, branchId: true } }),
-          db.patientDeviceEnrollment.findFirst({
-            where: { tenantId, patientId, providerKey: key, status: 'active' },
+    try {
+      for (const { itemIndex, reading } of normalizedItems) {
+        if (!isPlausibleNormalizedReading(reading)) {
+          validationFailures.push({ itemIndex, code: 'implausible_reading' });
+          continue;
+        }
+        let patientId = reading.patientId ?? null;
+        let branchId: string | null = null;
+        if (patientId) {
+          const [patient, enrollment] = await Promise.all([
+            db.patient.findFirst({ where: { id: patientId, tenantId, deletedAt: null }, select: { id: true, branchId: true } }),
+            db.patientDeviceEnrollment.findFirst({
+              where: { tenantId, patientId, providerKey: key, status: 'active' },
+              select: { patientId: true, branchId: true },
+            }),
+          ]);
+          if (!patient || !enrollment?.branchId || enrollment.branchId !== patient.branchId) {
+            validationFailures.push({ itemIndex, code: 'patient_authority_invalid' });
+            continue;
+          }
+          patientId = enrollment.patientId;
+          branchId = enrollment.branchId;
+        } else if (reading.patientExternalRef) {
+          const enrollments = await db.patientDeviceEnrollment.findMany({
+            where: { tenantId, providerKey: key, externalRef: reading.patientExternalRef, status: 'active' },
             select: { patientId: true, branchId: true },
-          }),
-        ]);
-        if (!patient || !enrollment?.branchId || enrollment.branchId !== patient.branchId) {
+            take: 3,
+          });
+          const candidateIds = [...new Set(enrollments.map(enrollment => enrollment.patientId))];
+          const patients = candidateIds.length
+            ? await db.patient.findMany({ where: { tenantId, id: { in: candidateIds }, deletedAt: null }, select: { id: true, branchId: true } })
+            : [];
+          const activeBranchByPatient = new Map(patients.map(patient => [patient.id, patient.branchId]));
+          const eligible = enrollments.filter(enrollment => enrollment.branchId !== null && activeBranchByPatient.get(enrollment.patientId) === enrollment.branchId);
+          if (eligible.length === 1) {
+            patientId = eligible[0]!.patientId;
+            branchId = eligible[0]!.branchId;
+          }
+        }
+        if (!patientId || !branchId) {
           validationFailures.push({ itemIndex, code: 'patient_authority_invalid' });
           continue;
         }
-        patientId = enrollment.patientId;
-        branchId = enrollment.branchId;
-      } else if (reading.patientExternalRef) {
-        const enrollments = await db.patientDeviceEnrollment.findMany({
-          where: { tenantId, providerKey: key, externalRef: reading.patientExternalRef, status: 'active' },
-          select: { patientId: true, branchId: true },
-          take: 3,
-        });
-        const candidateIds = [...new Set(enrollments.map(enrollment => enrollment.patientId))];
-        const patients = candidateIds.length
-          ? await db.patient.findMany({ where: { tenantId, id: { in: candidateIds }, deletedAt: null }, select: { id: true, branchId: true } })
-          : [];
-        const activeBranchByPatient = new Map(patients.map(patient => [patient.id, patient.branchId]));
-        const eligible = enrollments.filter(enrollment => enrollment.branchId !== null && activeBranchByPatient.get(enrollment.patientId) === enrollment.branchId);
-        if (eligible.length === 1) {
-          patientId = eligible[0]!.patientId;
-          branchId = eligible[0]!.branchId;
-        }
-      }
-      if (!patientId || !branchId) {
-        validationFailures.push({ itemIndex, code: 'patient_authority_invalid' });
-        continue;
-      }
 
-      const payloadFingerprint = readingDedupeKey({
-        providerKey: key,
-        externalId: reading.externalId,
-        patientId,
-        patientExternalRef: reading.patientExternalRef,
-        readingType: reading.readingType,
-        capturedAt: reading.capturedAt,
-        value: reading.value,
-        numericValue: reading.numericValue ?? null,
-        valueSecondary: reading.valueSecondary ?? null,
-        unit: reading.unit ?? null,
-        source: 'webhook',
-        branchId,
+        const payloadFingerprint = readingDedupeKey({
+          providerKey: key,
+          externalId: reading.externalId,
+          patientId,
+          patientExternalRef: reading.patientExternalRef,
+          readingType: reading.readingType,
+          capturedAt: reading.capturedAt,
+          value: reading.value,
+          numericValue: reading.numericValue ?? null,
+          valueSecondary: reading.valueSecondary ?? null,
+          unit: reading.unit ?? null,
+          source: 'webhook',
+          branchId,
+        });
+        const ingestIdentityKey = readingIngestIdentityKey({ providerKey: key, externalId: reading.externalId, payloadFingerprint });
+        const legacyIdentityKey = reading.externalId ? null : legacyReadingDedupeKey({
+          providerKey: key,
+          patientId,
+          patientExternalRef: reading.patientExternalRef,
+          readingType: reading.readingType,
+          capturedAt: reading.capturedAt,
+          value: reading.value,
+          numericValue: reading.numericValue ?? null,
+          valueSecondary: reading.valueSecondary ?? null,
+        });
+        const rule = await resolveRule(tenantId, { readingType: reading.readingType, patientId, branchId });
+        const weight = reading.readingType === 'weight'
+          ? await weightBaselines(tenantId, patientId, reading.capturedAt)
+          : null;
+        const { severity, reason } = evaluateSeverity(reading.readingType, reading.numericValue ?? null, rule, {
+          valueSecondary: reading.valueSecondary ?? null,
+          ecgClassification: reading.readingType === 'ecg' ? reading.value : null,
+          unit: reading.unit ?? null,
+          weight,
+        });
+        prepared.push({
+          reading, patientId, branchId, payloadFingerprint, ingestIdentityKey,
+          identityAliases: [...new Set([ingestIdentityKey, ...(legacyIdentityKey ? [legacyIdentityKey] : [])])].sort(),
+          evidencePeriod: rpmPeriodBounds(reading.capturedAt),
+          severity, reason, assignedToUserId: rule?.assignedToUserId ?? null,
+        });
+      }
+    } catch (error) {
+      const statusCode = typeof (error as { statusCode?: unknown })?.statusCode === 'number'
+        ? (error as { statusCode: number }).statusCode
+        : 500;
+      await terminalReceipt({
+        status: 'error',
+        httpStatus: statusCode >= 400 && statusCode < 600 ? statusCode : 500,
+        errorCode: 'webhook_preparation_failed',
+        validCount: normalizedItems.length - validationFailures.length,
+        invalidCount: validationFailures.length,
+        failures: validationFailures,
       });
-      const ingestIdentityKey = readingIngestIdentityKey({ providerKey: key, externalId: reading.externalId, payloadFingerprint });
-      const legacyIdentityKey = reading.externalId ? null : legacyReadingDedupeKey({
-        providerKey: key,
-        patientId,
-        patientExternalRef: reading.patientExternalRef,
-        readingType: reading.readingType,
-        capturedAt: reading.capturedAt,
-        value: reading.value,
-        numericValue: reading.numericValue ?? null,
-        valueSecondary: reading.valueSecondary ?? null,
-      });
-      const rule = await resolveRule(tenantId, { readingType: reading.readingType, patientId, branchId });
-      const weight = reading.readingType === 'weight'
-        ? await weightBaselines(tenantId, patientId, reading.capturedAt)
-        : null;
-      const { severity, reason } = evaluateSeverity(reading.readingType, reading.numericValue ?? null, rule, {
-        valueSecondary: reading.valueSecondary ?? null,
-        ecgClassification: reading.readingType === 'ecg' ? reading.value : null,
-        unit: reading.unit ?? null,
-        weight,
-      });
-      prepared.push({
-        reading, patientId, branchId, payloadFingerprint, ingestIdentityKey,
-        identityAliases: [...new Set([ingestIdentityKey, ...(legacyIdentityKey ? [legacyIdentityKey] : [])])].sort(),
-        evidencePeriod: rpmPeriodBounds(reading.capturedAt),
-        severity, reason, assignedToUserId: rule?.assignedToUserId ?? null,
-      });
+      throw error;
     }
 
     // A mixed-validity delivery is rejected as one unit; no clinically valid

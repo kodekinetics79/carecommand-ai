@@ -290,7 +290,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     const enroll = await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(admin), payload: { patientId: t.patientId, providerKey: 'withings', externalRef: 'EXT-IT-1' } });
     expect(enroll.statusCode).toBe(201);
 
-    const { raw, sig } = signWebhook(SECRET, { readings: [{ patientExternalRef: 'EXT-IT-1', readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL' }] });
+    const { raw, sig } = signWebhook(SECRET, { readings: [{ patientExternalRef: 'EXT-IT-1', readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' }] });
     const hook = await app.inject({ method: 'POST', url: `/v1/connected-care/${t.id}/providers/withings/webhook`, headers: { 'content-type': 'application/json', 'x-cc-signature': sig }, payload: raw });
     expect(hook.statusCode).toBe(200);
     const hb = JSON.parse(hook.body);
@@ -306,7 +306,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     const admin = tok(t.id, t.adminUserId);
     await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(admin), payload: { patientId: t.patientId, providerKey: 'withings', externalRef: 'EXT-CLOSED-1' } });
 
-    const attackPayload = { readings: [{ patientExternalRef: 'EXT-CLOSED-1', readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL' }] };
+    const attackPayload = { readings: [{ patientExternalRef: 'EXT-CLOSED-1', readingType: 'glucose', value: '330', numericValue: 330, unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' }] };
 
     // (a) No provider secret configured at all → unverifiable → REJECT. This is
     // the exact P0: an unauthenticated caller trusting only the URL tenantId.
@@ -512,6 +512,83 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect(corrected.json()).toMatchObject({ received: 2, valid: 2, invalid: 0, ingested: 2, alertsCreated: 2 });
     expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(2);
     expect(await db.readingAlert.count({ where: { tenantId: t.id } })).toBe(2);
+  });
+
+  it('rejects bad-string and numeric internal patient IDs as PHI-safe indexed normalization failures', async () => {
+    const t = await makeTenant('enterprise');
+    const secret = `whsec-${randomUUID()}`;
+    const externalRef = `patient-id-validation-${randomUUID()}`;
+    const url = `/v1/connected-care/${t.id}/providers/withings/webhook`;
+    await configureDeviceProviderSecret(t.id, 'withings', secret);
+    await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(tok(t.id, t.adminUserId)), payload: { patientId: t.patientId, providerKey: 'withings', externalRef } });
+    const valid = { patientExternalRef: externalRef, readingType: 'glucose', value: '120', numericValue: 120, unit: 'mg/dL', capturedAt: '2026-07-16T10:00:00.000Z' };
+    const invalidIds: unknown[] = [`not-a-uuid-${randomUUID()}`, 123456789];
+
+    for (const invalidId of invalidIds) {
+      const payload = { readings: [valid, { patientId: invalidId, readingType: 'glucose', value: '121', numericValue: 121, unit: 'mg/dL', capturedAt: '2026-07-16T10:01:00.000Z' }] };
+      const signed = signWebhook(secret, payload);
+      const response = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': signed.sig }, payload: signed.raw });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        received: 2, valid: 1, invalid: 1, ingested: 0, alertsCreated: 0,
+        rejected: true, errorCode: 'reading_normalization_failed',
+        failures: [{ itemIndex: 1, code: 'invalid_patient_id' }],
+      });
+      expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(0);
+      expect(await db.readingAlert.count({ where: { tenantId: t.id } })).toBe(0);
+      const receipt = await db.deviceProviderSyncLog.findFirstOrThrow({ where: { tenantId: t.id, status: 'rejected' }, orderBy: { createdAt: 'desc' } });
+      expect(receipt).toMatchObject({ readingsIngested: 0, alertsCreated: 0, httpStatus: 200 });
+      expect(receipt.payload).toMatchObject({
+        receivedCount: 2, validCount: 1, invalidCount: 1,
+        errorCode: 'reading_normalization_failed',
+        failures: [{ itemIndex: 1, code: 'invalid_patient_id' }],
+      });
+      expect(JSON.stringify(receipt.payload)).not.toContain(String(invalidId));
+      expect(JSON.stringify(receipt.payload)).not.toContain(externalRef);
+    }
+  });
+
+  it('deterministically rejects timestamp-less retries and idempotently replays the same valid timestamp', async () => {
+    const t = await makeTenant('enterprise');
+    const secret = `whsec-${randomUUID()}`;
+    const externalRef = `timestamp-required-${randomUUID()}`;
+    const externalId = randomUUID();
+    const url = `/v1/connected-care/${t.id}/providers/withings/webhook`;
+    await configureDeviceProviderSecret(t.id, 'withings', secret);
+    await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(tok(t.id, t.adminUserId)), payload: { patientId: t.patientId, providerKey: 'withings', externalRef } });
+
+    const missingTimestamp = { readings: [{ externalId, patientExternalRef: externalRef, readingType: 'glucose', value: '125', numericValue: 125, unit: 'mg/dL' }] };
+    const missingSigned = signWebhook(secret, missingTimestamp);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': missingSigned.sig }, payload: missingSigned.raw });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        received: 1, valid: 0, invalid: 1, ingested: 0, duplicates: 0,
+        rejected: true, errorCode: 'reading_normalization_failed',
+        failures: [{ itemIndex: 0, code: 'missing_captured_at' }],
+      });
+    }
+    expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(0);
+    const rejectedReceipts = await db.deviceProviderSyncLog.findMany({ where: { tenantId: t.id, status: 'rejected' }, orderBy: { createdAt: 'asc' } });
+    expect(rejectedReceipts).toHaveLength(2);
+    for (const receipt of rejectedReceipts) {
+      expect(receipt.payload).toMatchObject({
+        receivedCount: 1, validCount: 0, invalidCount: 1,
+        errorCode: 'reading_normalization_failed',
+        failures: [{ itemIndex: 0, code: 'missing_captured_at' }],
+      });
+      expect(JSON.stringify(receipt.payload)).not.toContain(externalRef);
+    }
+
+    const validTimestamp = { readings: [{ ...missingTimestamp.readings[0], capturedAt: '2026-07-17T10:00:00.000Z' }] };
+    const validSigned = signWebhook(secret, validTimestamp);
+    const ingested = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': validSigned.sig }, payload: validSigned.raw });
+    expect(ingested.statusCode).toBe(200);
+    expect(ingested.json()).toMatchObject({ received: 1, valid: 1, invalid: 0, ingested: 1, duplicates: 0 });
+    const replay = await app.inject({ method: 'POST', url, headers: { 'content-type': 'application/json', 'x-cc-signature': validSigned.sig }, payload: validSigned.raw });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ received: 1, valid: 1, invalid: 0, ingested: 0, duplicates: 1 });
+    expect(await db.deviceReading.count({ where: { tenantId: t.id } })).toBe(1);
   });
 
   it('excludes staff manual/import readings from device-day evidence and deduplicates retries', async () => {
@@ -1126,7 +1203,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
       update: { encryptedConfig: encryptSecret(JSON.stringify({ apiKey: apiKeyOnly })), webhookConfigured: false },
     });
     await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: admin, payload: { patientId: t.patientId, providerKey: 'withings', externalRef: 'ROTATION-1' } });
-    const firstPayload = { readings: [{ externalId: randomUUID(), patientExternalRef: 'ROTATION-1', readingType: 'glucose', value: '120', numericValue: 120, unit: 'mg/dL' }] };
+    const firstPayload = { readings: [{ externalId: randomUUID(), patientExternalRef: 'ROTATION-1', readingType: 'glucose', value: '120', numericValue: 120, unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' }] };
     const apiSigned = signWebhook(apiKeyOnly, firstPayload);
     expect((await app.inject({ method: 'POST', url: `/v1/connected-care/${t.id}/providers/withings/webhook`, headers: { 'content-type': 'application/json', 'x-cc-signature': apiSigned.sig }, payload: apiSigned.raw })).statusCode).toBe(401);
 
@@ -1138,7 +1215,7 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     expect((await app.inject({ method: 'POST', url: `/v1/connected-care/${t.id}/providers/withings/webhook`, headers: { 'content-type': 'application/json', 'x-cc-signature': oldSigned.sig }, payload: oldSigned.raw })).statusCode).toBe(200);
 
     expect((await app.inject({ method: 'POST', url: configureUrl, headers: admin, payload: config(newSecret) })).statusCode).toBe(200);
-    const secondPayload = { readings: [{ externalId: randomUUID(), patientExternalRef: 'ROTATION-1', readingType: 'glucose', value: '121', numericValue: 121, unit: 'mg/dL' }] };
+    const secondPayload = { readings: [{ externalId: randomUUID(), patientExternalRef: 'ROTATION-1', readingType: 'glucose', value: '121', numericValue: 121, unit: 'mg/dL', capturedAt: '2026-07-20T10:05:00.000Z' }] };
     const rejectedOld = signWebhook(oldSecret, secondPayload);
     expect((await app.inject({ method: 'POST', url: `/v1/connected-care/${t.id}/providers/withings/webhook`, headers: { 'content-type': 'application/json', 'x-cc-signature': rejectedOld.sig }, payload: rejectedOld.raw })).statusCode).toBe(401);
     const acceptedNew = signWebhook(newSecret, secondPayload);
@@ -1240,9 +1317,9 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     await configureDeviceProviderSecret(t.id, 'withings', secret);
     await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: auth(tok(t.id, t.adminUserId)), payload: { patientId: t.patientId, providerKey: 'withings' } });
     const payload = { readings: [
-      { patientId: t.patientId, readingType: 'glucose', value: '120', numericValue: 120, unit: 'mg/dL' },
-      { patientId: t.patientId, readingType: 'glucose', value: '5000', numericValue: 5000, unit: 'mg/dL' },
-      { patientId: foreign.patientId, readingType: 'glucose', value: '120', numericValue: 120, unit: 'mg/dL' },
+      { patientId: t.patientId, readingType: 'glucose', value: '120', numericValue: 120, unit: 'mg/dL', capturedAt: '2026-07-20T10:00:00.000Z' },
+      { patientId: t.patientId, readingType: 'glucose', value: '5000', numericValue: 5000, unit: 'mg/dL', capturedAt: '2026-07-20T10:01:00.000Z' },
+      { patientId: foreign.patientId, readingType: 'glucose', value: '120', numericValue: 120, unit: 'mg/dL', capturedAt: '2026-07-20T10:02:00.000Z' },
     ] };
     const { raw, sig } = signWebhook(secret, payload);
     const response = await app.inject({ method: 'POST', url: `/v1/connected-care/${t.id}/providers/withings/webhook`, headers: { 'content-type': 'application/json', 'x-cc-signature': sig }, payload: raw });
