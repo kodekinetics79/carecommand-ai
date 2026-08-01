@@ -37,12 +37,14 @@ export const providerRoutes: FastifyPluginAsync = async app => {
     const query = providerQuery.parse(request.query);
     const permissions = await getRequestPermissions(request);
     const canReadFinancials = permissions.has('billing:read') || permissions.has('revenue:read');
-    const rows = await db.providerProfile.findMany({
-      where: {
+    const providerWhere = {
         tenantId: request.auth.tenantId,
         ...branchScope(request),
         branchId: request.auth.branchId ?? query.branchId,
-      },
+    };
+    const [rows, totalCount, metricBranches] = await Promise.all([
+      db.providerProfile.findMany({
+      where: providerWhere,
       // ID order makes cursor pagination stable. Stored aggregate columns are
       // intentionally not used: they have no measurement timestamp/source.
       orderBy: { id: 'asc' },
@@ -53,11 +55,19 @@ export const providerRoutes: FastifyPluginAsync = async app => {
         branch: { select: { name: true, timezone: true } },
         user: { select: { displayName: true } },
       },
-    });
+      }),
+      db.providerProfile.count({ where: providerWhere }),
+      db.branch.findMany({
+        where: { tenantId: request.auth.tenantId, ...branchScope(request) },
+        select: { id: true, name: true, timezone: true },
+      }),
+    ]);
     const page = cursorPage(rows, query.limit);
     const now = new Date();
-    const branchWindows = new Map(page.data.map(provider => {
-      const timezone = validateIanaTimezone(provider.branch.timezone);
+    // Attribute every historical appointment to the branch/timezone recorded
+    // on that appointment, not the provider's current assignment.
+    const branchWindows = new Map(metricBranches.map(branch => {
+      const timezone = validateIanaTimezone(branch.timezone);
       const localToday = formatClinicInstant(now, timezone).date;
       const today = clinicLocalDateRange(localToday, timezone);
       const [year, month] = localToday.split('-').map(Number);
@@ -65,7 +75,7 @@ export const providerRoutes: FastifyPluginAsync = async app => {
       const nextMonth = new Date(Date.UTC(year!, month!, 1)).toISOString().slice(0, 10);
       const monthStart = clinicLocalDateRange(monthStartDate, timezone).start;
       const monthEnd = clinicLocalDateRange(nextMonth, timezone).start;
-      return [provider.branchId, { timezone, localToday, today, monthStart, monthEnd }] as const;
+      return [branch.id, { branchName: branch.name, timezone, localToday, today, monthStart, monthEnd }] as const;
     }));
     const earliestMonthStart = [...branchWindows.values()].reduce<Date | null>(
       (earliest, window) => !earliest || window.monthStart < earliest ? window.monthStart : earliest,
@@ -87,16 +97,30 @@ export const providerRoutes: FastifyPluginAsync = async app => {
     });
     return {
       data: page.data.map(provider => {
-        const window = branchWindows.get(provider.branchId)!;
-        const providerAppointments = appointments.filter(appointment =>
-          appointment.providerProfileId === provider.id
-          && appointment.branchId === provider.branchId
-          && appointment.startsAt >= window.monthStart
-          && appointment.startsAt < window.monthEnd,
-        );
-        const todayAppointments = providerAppointments.filter(appointment =>
-          appointment.startsAt >= window.today.start && appointment.startsAt < window.today.end,
-        );
+        const providerAppointments = appointments.filter(appointment => appointment.providerProfileId === provider.id);
+        const monthAppointments = providerAppointments.filter(appointment => {
+          const window = branchWindows.get(appointment.branchId);
+          return Boolean(window && appointment.startsAt >= window.monthStart && appointment.startsAt < window.monthEnd);
+        });
+        const todayAppointments = providerAppointments.filter(appointment => {
+          const window = branchWindows.get(appointment.branchId);
+          return Boolean(window && appointment.startsAt >= window.today.start && appointment.startsAt < window.today.end);
+        });
+        const branchBreakdown = metricBranches.map(branch => {
+          const window = branchWindows.get(branch.id)!;
+          const branchMonth = monthAppointments.filter(appointment => appointment.branchId === branch.id);
+          return {
+            branchId: branch.id,
+            branchName: branch.name,
+            timezone: window.timezone,
+            localDate: window.localToday,
+            appointmentsToday: todayAppointments.filter(appointment => appointment.branchId === branch.id).length,
+            appointmentsThisMonth: branchMonth.length,
+            scheduledValueThisMonth: canReadFinancials
+              ? branchMonth.reduce((sum, appointment) => sum + Number(appointment.value), 0).toFixed(2)
+              : null,
+          };
+        }).filter(branch => branch.appointmentsToday > 0 || branch.appointmentsThisMonth > 0);
         return {
           id: provider.id,
           branchId: provider.branchId,
@@ -104,10 +128,11 @@ export const providerRoutes: FastifyPluginAsync = async app => {
           branch: provider.branch,
           user: provider.user,
           appointmentsToday: todayAppointments.length,
-          appointmentsThisMonth: providerAppointments.length,
+          appointmentsThisMonth: monthAppointments.length,
           scheduledValueThisMonth: canReadFinancials
-            ? providerAppointments.reduce((sum, appointment) => sum + Number(appointment.value), 0).toFixed(2)
+            ? monthAppointments.reduce((sum, appointment) => sum + Number(appointment.value), 0).toFixed(2)
             : null,
+          appointmentBranchBreakdown: branchBreakdown,
           // These stored legacy aggregates lack source/timestamp contracts and
           // are therefore unavailable rather than presented as current facts.
           utilization: null,
@@ -118,15 +143,16 @@ export const providerRoutes: FastifyPluginAsync = async app => {
           metrics: {
             asOf: now.toISOString(),
             source: 'appointment_records',
-            timezone: window.timezone,
-            localDate: window.localToday,
+            timezone: branchBreakdown.length === 1 ? branchBreakdown[0]!.timezone : null,
+            localDate: branchBreakdown.length === 1 ? branchBreakdown[0]!.localDate : null,
+            attribution: 'appointment_branch',
             excludesCanceledAndDeleted: true,
             unavailable: ['utilization', 'rating', 'reviewCount', 'repeatVisitRate', 'followUpRate'],
           },
         };
       }),
       nextCursor: page.nextCursor,
-      meta: { generatedAt: now.toISOString(), source: 'appointment_records' },
+      meta: { generatedAt: now.toISOString(), source: 'appointment_records', totalCount },
     };
   });
 

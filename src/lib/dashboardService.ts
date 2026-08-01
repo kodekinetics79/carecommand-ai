@@ -19,8 +19,8 @@ export interface DashboardSummary {
 // ---- Branch health (derived from provider aggregation) ----------------------
 export interface BranchHealth {
   id: string; name: string; location: string;
-  healthScore: number; utilization: number; appointmentsToday: number;
-  providers: number; monthlyRevenue: number; avgRating: number;
+  healthScore: number | null; utilization: number | null; appointmentsToday: number;
+  providers: number; scheduledValueThisMonth: number | null; avgRating: number | null;
   // Enrichment not yet in the API — null until backend lands (never faked).
   missedCalls: number | null; noShowRisk: number | null; revenueLeakage: number | null; staffLoad: number | null;
 }
@@ -29,8 +29,8 @@ export interface BranchHealth {
 export type CapacityBand = 'overbooked' | 'ideal' | 'underutilized';
 export interface ProviderUtilization {
   id: string; name: string; specialty: string; branch: string;
-  utilization: number; appointmentsToday: number; monthlyRevenue: number; rating: number;
-  band: CapacityBand;
+  utilization: number | null; appointmentsToday: number; scheduledValueThisMonth: number | null; rating: number | null;
+  band: CapacityBand | null;
 }
 
 // ---- Campaign ROI -----------------------------------------------------------
@@ -52,6 +52,26 @@ export interface PriorityAction {
 
 const bandFor = (u: number): CapacityBand => u >= 88 ? 'overbooked' : u >= 60 ? 'ideal' : 'underutilized';
 const num = (v: unknown): number => typeof v === 'string' ? Number(v) || 0 : typeof v === 'number' ? v : 0;
+const nullableNum = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+async function allCursorPages(path: string, maxPages = 20): Promise<Array<Record<string, unknown>>> {
+  const rows: Array<Record<string, unknown>> = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < maxPages; page++) {
+    const separator = path.includes('?') ? '&' : '?';
+    const response = await apiRequest<{ data: Array<Record<string, unknown>>; nextCursor?: string }>(
+      `${path}${separator}limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+    );
+    rows.push(...(response.data ?? []));
+    if (!response.nextCursor) return rows;
+    cursor = response.nextCursor;
+  }
+  throw new Error('Dashboard page bound reached before all records were loaded');
+}
 
 export const dashboardService = {
   // [LIVE] GET /v1/dashboard/summary
@@ -59,24 +79,32 @@ export const dashboardService = {
 
   // [LIVE] derived: aggregate /v1/providers/overview by branch, joined with /v1/branches.
   async getBranchHealth(): Promise<BranchHealth[]> {
-    const [branchesRes, providersRes] = await Promise.all([
-      apiRequest<{ data?: unknown[] } | unknown[]>('/v1/branches'),
-      apiRequest<{ data: Array<Record<string, unknown>> }>('/v1/providers/overview'),
+    const [branches, providers] = await Promise.all([
+      allCursorPages('/v1/branches'),
+      allCursorPages('/v1/providers/overview'),
     ]);
-    const branches = (Array.isArray(branchesRes) ? branchesRes : branchesRes.data ?? []) as Array<{ id: string; name: string; location: string }>;
-    const providers = providersRes.data ?? [];
-    return branches.map(b => {
+    return (branches as Array<{ id: string; name: string; location: string }>).map(b => {
       const ps = providers.filter(p => p.branchId === b.id);
-      const util = ps.length ? Math.round(ps.reduce((s, p) => s + num(p.utilization), 0) / ps.length) : 0;
-      const appts = ps.reduce((s, p) => s + num(p.appointmentsToday), 0);
-      const revenue = ps.reduce((s, p) => s + num(p.revenueThisMonth), 0);
-      const rating = ps.length ? ps.reduce((s, p) => s + num(p.rating), 0) / ps.length : 0;
-      // Health score blends utilization band + rating (real, derived signal).
-      const healthScore = Math.max(0, Math.min(100, Math.round(util * 0.7 + rating * 6)));
+      const knownUtilization = ps.map(p => nullableNum(p.utilization)).filter((value): value is number => value !== null);
+      const knownRatings = ps.map(p => nullableNum(p.rating)).filter((value): value is number => value !== null);
+      const branchAppointmentMetrics = providers.flatMap(provider => {
+        const breakdown = Array.isArray(provider.appointmentBranchBreakdown)
+          ? provider.appointmentBranchBreakdown as Array<Record<string, unknown>>
+          : [];
+        return breakdown.filter(metric => metric.branchId === b.id);
+      });
+      const knownValues = branchAppointmentMetrics.map(metric => nullableNum(metric.scheduledValueThisMonth)).filter((value): value is number => value !== null);
+      const util = knownUtilization.length ? Math.round(knownUtilization.reduce((sum, value) => sum + value, 0) / knownUtilization.length) : null;
+      const appts = branchAppointmentMetrics.reduce((sum, metric) => sum + num(metric.appointmentsToday), 0);
+      const scheduledValue = knownValues.length ? knownValues.reduce((sum, value) => sum + value, 0) : null;
+      const rating = knownRatings.length ? knownRatings.reduce((sum, value) => sum + value, 0) / knownRatings.length : null;
+      const healthScore = util !== null && rating !== null
+        ? Math.max(0, Math.min(100, Math.round(util * 0.7 + rating * 6)))
+        : null;
       return {
         id: b.id, name: b.name, location: b.location,
         healthScore, utilization: util, appointmentsToday: appts, providers: ps.length,
-        monthlyRevenue: revenue, avgRating: Math.round(rating * 10) / 10,
+        scheduledValueThisMonth: scheduledValue, avgRating: rating === null ? null : Math.round(rating * 10) / 10,
         missedCalls: null, noShowRisk: null, revenueLeakage: null, staffLoad: ps.length ? Math.min(100, appts * 6) : null,
       };
     });
@@ -84,13 +112,17 @@ export const dashboardService = {
 
   // [LIVE] GET /v1/providers/overview → ranked utilization
   async getProviderUtilization(): Promise<ProviderUtilization[]> {
-    const res = await apiRequest<{ data: Array<Record<string, unknown>> }>('/v1/providers/overview');
-    return (res.data ?? []).map(p => ({
+    const rows = await allCursorPages('/v1/providers/overview');
+    return rows.map(p => {
+      const utilization = nullableNum(p.utilization);
+      return {
       id: String(p.id), name: String((p.user as { displayName?: string })?.displayName ?? 'Provider'),
       specialty: String(p.specialty ?? ''), branch: String((p.branch as { name?: string })?.name ?? ''),
-      utilization: num(p.utilization), appointmentsToday: num(p.appointmentsToday),
-      monthlyRevenue: num(p.revenueThisMonth), rating: num(p.rating), band: bandFor(num(p.utilization)),
-    })).sort((a, b) => b.utilization - a.utilization);
+      utilization, appointmentsToday: num(p.appointmentsToday),
+      scheduledValueThisMonth: nullableNum(p.scheduledValueThisMonth),
+      rating: nullableNum(p.rating), band: utilization === null ? null : bandFor(utilization),
+      };
+    }).sort((a, b) => (b.utilization ?? -1) - (a.utilization ?? -1));
   },
 
   // [LIVE] GET /v1/campaigns → ROI rows with premium empty-state fields

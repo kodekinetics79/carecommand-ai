@@ -8,18 +8,20 @@ import { mapProviderProfile, type ApiProviderProfile } from '../lib/apiAdapters'
 import { formatCurrency } from '../utils/formatters';
 
 export default function DoctorWorkspace() {
-  const { data: providerRecords, source, error } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
+  const { data: providerRecords, source, error, metadata } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
   const loadError = error;
   const values = providerRecords.map(provider => provider.scheduledValueThisMonth).filter((value): value is number => value !== null);
   const totalScheduledValue = values.reduce((sum, value) => sum + value, 0);
+  const providersWithScheduledValue = providerRecords.filter((provider): provider is typeof provider & { scheduledValueThisMonth: number } => provider.scheduledValueThisMonth !== null);
   const asOf = providerRecords[0]?.metricsAsOf;
+  const totalProviders = ((metadata?.meta as { totalCount?: number } | undefined)?.totalCount) ?? providerRecords.length;
 
   return (
     <div className="space-y-6 pb-8">
       <PageHeader
         title="Provider Productivity"
         subtitle="Appointment-record summary by provider. Capacity, rating, repeat-visit, and follow-up metrics remain unavailable until governed sources are connected."
-        badge={loadError ? 'Live Data Error' : `${source === 'live' ? 'Live DB' : 'Loading'} · ${providerRecords.length} providers`}
+        badge={loadError ? 'Live Data Error' : `${source === 'live' ? 'Live DB' : 'Loading'} · showing ${providerRecords.length} of ${totalProviders}`}
         badgeColor={loadError ? 'red' : 'emerald'}
         actions={
           <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
@@ -35,9 +37,9 @@ export default function DoctorWorkspace() {
       )}
 
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
-        <StatCard title="Total Providers" value={providerRecords.length} subtitle="Across all branches" icon={<Users className="w-4 h-4" />} accent="blue" />
-        <StatCard title="Appointments Today" value={providerRecords.reduce((sum, provider) => sum + provider.appointmentsToday, 0)} subtitle="Non-canceled records" icon={<CalendarDays className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Scheduled Value" value={values.length ? formatCurrency(totalScheduledValue) : 'Unavailable'} subtitle="This month · not collected revenue" icon={<CalendarDays className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Total Providers" value={totalProviders} subtitle="All matching provider profiles" icon={<Users className="w-4 h-4" />} accent="blue" />
+        <StatCard title="Appointments Today" value={providerRecords.reduce((sum, provider) => sum + provider.appointmentsToday, 0)} subtitle="Loaded providers · non-canceled" icon={<CalendarDays className="w-4 h-4" />} accent="emerald" />
+        <StatCard title="Scheduled Value" value={values.length ? formatCurrency(totalScheduledValue) : 'Unavailable'} subtitle="Loaded providers · not revenue" icon={<CalendarDays className="w-4 h-4" />} accent="violet" />
         <StatCard title="Metric freshness" value={asOf ? `${asOf.slice(11, 16)} UTC` : 'Unavailable'} subtitle="Generated from appointment records" icon={<Star className="w-4 h-4" />} accent="amber" />
       </div>
 
@@ -71,24 +73,22 @@ export default function DoctorWorkspace() {
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2">
                         <div className="w-16">
-                          <ProgressBar value={doc.utilization ?? 0} size="xs" />
+                          {doc.utilization !== null && <ProgressBar value={doc.utilization} size="xs" />}
                         </div>
                         <span className="text-xs font-bold text-t2">{doc.utilization === null ? 'Unavailable' : `${doc.utilization}%`}</span>
                       </div>
                     </td>
                     <td className="py-3 px-3 text-xs font-semibold text-t1">{doc.appointmentsToday}</td>
-                    <td className="py-3 px-3 text-xs font-bold text-t1">{doc.scheduledValueThisMonth === null ? 'Restricted' : formatCurrency(doc.scheduledValueThisMonth)}</td>
+                    <td className="py-3 px-3 text-xs font-bold text-t1">{doc.scheduledValueThisMonth === null ? 'Unavailable or redacted' : formatCurrency(doc.scheduledValueThisMonth)}</td>
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-1.5">
-                        <div className="w-12">
-                          <ProgressBar value={doc.repeatVisitRate ?? 0} size="xs" />
-                        </div>
+                        {doc.repeatVisitRate !== null && <div className="w-12"><ProgressBar value={doc.repeatVisitRate} size="xs" /></div>}
                         <span className="text-xs font-semibold text-t2">{doc.repeatVisitRate === null ? 'Unavailable' : `${doc.repeatVisitRate}%`}</span>
                       </div>
                     </td>
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-1">
-                        <Star className="w-3 h-3 text-amber-400 fill-amber-400" />
+                        {doc.rating !== null && <Star className="w-3 h-3 text-amber-400 fill-amber-400" />}
                         <span className="text-xs font-bold text-t1">{doc.rating ?? 'Unavailable'}</span>
                         {doc.reviewCount !== null && <span className="text-[10px] text-t3">({doc.reviewCount})</span>}
                       </div>
@@ -113,7 +113,7 @@ export default function DoctorWorkspace() {
       <div className="grid gap-4 lg:grid-cols-2">
         <BentoCard title="Scheduled Appointment Value" subtitle="Ordering is not a clinical or productivity ranking" headerRight={<Award className="w-4 h-4 text-amber-500" />}>
           <div className="space-y-3">
-            {[...providerRecords].filter(doc => doc.scheduledValueThisMonth !== null).sort((a, b) => (b.scheduledValueThisMonth ?? 0) - (a.scheduledValueThisMonth ?? 0)).slice(0, 5).map((doc, i) => (
+            {[...providersWithScheduledValue].sort((a, b) => b.scheduledValueThisMonth - a.scheduledValueThisMonth).slice(0, 5).map((doc, i) => (
               <div key={doc.id} className="flex items-center gap-3">
                 <span className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
                   i === 0 ? 'badge badge-amber' : i === 1 ? 'badge badge-blue' : i === 2 ? 'badge badge-amber' : 'badge badge-blue'
@@ -123,7 +123,7 @@ export default function DoctorWorkspace() {
                   <p className="text-[10px] text-t3">{doc.specialty}</p>
                 </div>
                 <div className="text-right">
-                  <p className="text-xs font-bold text-t1">{formatCurrency(doc.scheduledValueThisMonth ?? 0)}</p>
+                  <p className="text-xs font-bold text-t1">{formatCurrency(doc.scheduledValueThisMonth)}</p>
                   <p className="text-[10px] text-t3">{doc.appointmentsThisMonth} appts</p>
                 </div>
               </div>

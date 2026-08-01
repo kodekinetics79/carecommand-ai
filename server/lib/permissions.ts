@@ -72,6 +72,9 @@ export const PERMISSIONS = [
   'partner-report:read',
   'partner-report:write',
   'partner-report:review',
+  // Resolve fail-closed legacy report rows. Separate from clinical review so
+  // a clinician cannot reinterpret migrated source-system values.
+  'partner-report:reconcile',
   // AI receptionist call metadata, summaries, and appointment-request artifacts.
   'receptionist:call-artifacts:read',
   // Provider-hosted call recordings may contain substantially more PHI than a

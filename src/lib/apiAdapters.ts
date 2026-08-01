@@ -113,7 +113,11 @@ export interface ApiProviderProfile {
   followUpRate: number | null;
   branch: { name: string; timezone?: string };
   user: { displayName: string };
-  metrics: { asOf: string; timezone: string };
+  metrics: { asOf: string; timezone: string | null; attribution?: 'appointment_branch' };
+  appointmentBranchBreakdown?: Array<{
+    branchId: string; branchName: string; timezone: string; localDate: string;
+    appointmentsToday: number; appointmentsThisMonth: number; scheduledValueThisMonth: string | null;
+  }>;
 }
 
 export interface ApiAppointment {
@@ -437,7 +441,7 @@ export function mapPartnerReport(row: ApiPartnerReport): LabOrder {
     branchName: row.branch?.name ?? null,
     testName: row.reportType,
     orderedAt: row.orderedAt,
-    status: ['ordered', 'sample-collected', 'pending-result', 'result-received', 'doctor-reviewed'].includes(row.status) ? row.status as LabOrder['status'] : 'unknown',
+    status: ['legacy-quarantined', 'ordered', 'sample-collected', 'pending-result', 'result-received', 'doctor-reviewed'].includes(row.status) ? row.status as LabOrder['status'] : 'unknown',
     lab: row.partner,
     urgency: ['routine', 'urgent', 'stat'].includes(row.urgency) ? row.urgency as LabOrder['urgency'] : 'unknown',
     resultSummary: row.summary ?? undefined,

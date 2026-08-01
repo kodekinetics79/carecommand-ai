@@ -3,9 +3,11 @@ import { z } from 'zod';
 import { db } from '../../lib/db';
 import { getRequestPermissions, requirePermission } from '../../lib/permissions';
 import { clinicLocalDateRange, formatClinicInstant, validateIanaTimezone } from '../../lib/scheduling';
+import { cursorPage } from '../../lib/pagination';
 
 const sessionQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
+  cursor: z.string().uuid().optional(),
   branchId: z.string().uuid().optional(),
 });
 
@@ -25,7 +27,7 @@ export const telehealthRoutes: FastifyPluginAsync = async app => {
       },
       select: { id: true, timezone: true },
     });
-    if (branches.length === 0) return [];
+    if (branches.length === 0) return { data: [], nextCursor: undefined, meta: { totalCount: 0 } };
 
     const now = new Date();
     const branchDays = branches.map(branch => {
@@ -33,8 +35,7 @@ export const telehealthRoutes: FastifyPluginAsync = async app => {
       const clinicDate = formatClinicInstant(now, timezone).date;
       return { branchId: branch.id, timezone, clinicDate, ...clinicLocalDateRange(clinicDate, timezone) };
     });
-    const rows = await db.appointment.findMany({
-      where: {
+    const appointmentWhere = {
         tenantId: request.auth.tenantId,
         channel: 'VIDEO',
         deletedAt: null,
@@ -42,18 +43,26 @@ export const telehealthRoutes: FastifyPluginAsync = async app => {
           branchId: day.branchId,
           startsAt: { gte: day.start, lt: day.end },
         })),
-      },
-      orderBy: { startsAt: 'asc' },
-      take: query.limit,
+    } as const;
+    const [rows, totalCount] = await Promise.all([
+      db.appointment.findMany({
+      where: appointmentWhere,
+      orderBy: [{ startsAt: 'asc' }, { id: 'asc' }],
+      cursor: query.cursor ? { id: query.cursor } : undefined,
+      skip: query.cursor ? 1 : 0,
+      take: query.limit + 1,
       include: {
         patient: { select: { firstName: true, lastName: true } },
         branch: { select: { name: true, timezone: true } },
         providerProfile: { select: { user: { select: { displayName: true } } } },
       },
-    });
+      }),
+      db.appointment.count({ where: appointmentWhere }),
+    ]);
+    const page = cursorPage(rows, query.limit);
 
-    const intakePackets = rows.length === 0 ? [] : await db.patientIntakePacket.findMany({
-      where: { tenantId: request.auth.tenantId, appointmentId: { in: rows.map(row => row.id) } },
+    const intakePackets = page.data.length === 0 ? [] : await db.patientIntakePacket.findMany({
+      where: { tenantId: request.auth.tenantId, appointmentId: { in: page.data.map(row => row.id) } },
       orderBy: [{ revision: 'desc' }, { createdAt: 'desc' }],
       select: { appointmentId: true, status: true },
     });
@@ -64,7 +73,7 @@ export const telehealthRoutes: FastifyPluginAsync = async app => {
       }
     }
 
-    return rows.map(row => {
+    const data = page.data.map(row => {
       const timezone = validateIanaTimezone(row.branch.timezone);
       const intakeStatus = intakeStatusByAppointment.get(row.id) ?? 'not_started';
       const canonicalProviderName = row.providerProfile?.user.displayName ?? null;
@@ -90,5 +99,6 @@ export const telehealthRoutes: FastifyPluginAsync = async app => {
         },
       };
     });
+    return { data, nextCursor: page.nextCursor, meta: { totalCount } };
   });
 };

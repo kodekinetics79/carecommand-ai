@@ -10,11 +10,12 @@ const BAND_ORDER: CapacityBand[] = ['overbooked', 'ideal', 'underutilized'];
 
 // Default export so it can be React.lazy()-imported and code-split.
 export default function ProviderUtilizationPanel({ providers }: { providers: ProviderUtilization[] }) {
-  const counts = providers.reduce((acc, p) => { acc[p.band]++; return acc; }, { overbooked: 0, ideal: 0, underutilized: 0 } as Record<CapacityBand, number>);
-  const total = providers.length;
+  const measured = providers.filter((provider): provider is ProviderUtilization & { band: CapacityBand; utilization: number } => provider.band !== null && provider.utilization !== null);
+  const counts = measured.reduce((acc, p) => { acc[p.band]++; return acc; }, { overbooked: 0, ideal: 0, underutilized: 0 } as Record<CapacityBand, number>);
+  const total = measured.length;
 
   if (total === 0) {
-    return <p className="text-xs text-t3 py-6 text-center">No provider data available.</p>;
+    return <p className="text-xs text-t3 py-6 text-center">Provider utilization is unavailable until a governed capacity source is connected.</p>;
   }
 
   return (
@@ -46,7 +47,7 @@ export default function ProviderUtilizationPanel({ providers }: { providers: Pro
       {/* Ranked utilization — thin rounded bars, values right-aligned
           (tabular figures: this is a column of numbers). */}
       <ol className="space-y-2.5">
-        {providers.slice(0, 8).map((p, i) => (
+        {measured.slice(0, 8).map((p, i) => (
           <li key={p.id} className="flex items-center gap-2.5">
             <span className="w-4 text-[11px] font-bold text-t3 tabular-nums shrink-0">{i + 1}</span>
             <div className="min-w-0 flex-1">

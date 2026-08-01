@@ -69,7 +69,8 @@ export default function Dashboard() {
   }, []);
 
   const reportDate = summary ? new Date(summary.generatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-  const avgHealth = branches.length ? Math.round(branches.reduce((s, b) => s + b.healthScore, 0) / branches.length) : 0;
+  const measuredHealth = branches.map(branch => branch.healthScore).filter((value): value is number => value !== null);
+  const avgHealth = measuredHealth.length ? Math.round(measuredHealth.reduce((sum, value) => sum + value, 0) / measuredHealth.length) : null;
   const openCta = (a: PriorityAction) => navigate(a.cta.route);
 
   return (
@@ -123,7 +124,7 @@ export default function Dashboard() {
       {/* Operations row — locations + growth */}
       <div className="dash-ops">
         <BentoCard className="cockpit-card" title="Branch Health" subtitle="Derived from live provider capacity"
-          headerRight={branches.length > 0 ? <span className="text-xs font-semibold text-t3 bg-[var(--s3)] px-2.5 py-1 rounded-full">Avg {avgHealth}/100</span> : undefined}>
+          headerRight={branches.length > 0 ? <span className="text-xs font-semibold text-t3 bg-[var(--s3)] px-2.5 py-1 rounded-full">{avgHealth === null ? 'Health unavailable' : `Avg ${avgHealth}/100`}</span> : undefined}>
           {loading ? (
             <div className="space-y-2.5"><div className="skeleton-line h-20 rounded-xl" /><div className="skeleton-line h-20 rounded-xl" /></div>
           ) : branches.length === 0 ? (

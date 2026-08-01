@@ -96,6 +96,7 @@ const guardedRoutes: GuardedRoute[] = [
   { method: 'POST', url: '/v1/partner-reports', permission: 'partner-report:write', payload: {} },
   { method: 'PATCH', url: `/v1/partner-reports/${fixedId}/status`, permission: 'partner-report:write', payload: { status: 'result-received', expectedUpdatedAt: new Date(0).toISOString(), evidence: { source: 'staff_observation', reference: 'Synthetic route guard' } } },
   { method: 'PATCH', url: `/v1/partner-reports/${fixedId}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed' } },
+  { method: 'POST', url: `/v1/partner-reports/${fixedId}/reconcile-legacy`, permission: 'partner-report:reconcile', payload: {} },
   { method: 'GET', url: '/v1/integrations', permission: 'integrations:read' },
   { method: 'PATCH', url: `/v1/integrations/${fixedId}`, permission: 'integrations:manage', payload: { status: 'DISCONNECTED' } },
   { method: 'GET', url: '/v1/integrations/status', permission: 'integrations:read' },
@@ -164,6 +165,7 @@ describe('cross-module endpoint authorization', () => {
     [{ method: 'POST', url: '/v1/partner-reports', payload: {}, permission: 'partner-report:write' }, ['OWNER', 'ADMIN', 'MANAGER', 'FRONT_DESK'], ['BILLING', 'PROVIDER', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'PATCH', url: `/v1/partner-reports/${fixedId}/status`, payload: { status: 'result-received', expectedUpdatedAt: new Date(0).toISOString(), evidence: { source: 'staff_observation', reference: 'Synthetic route guard' } }, permission: 'partner-report:write' }, ['OWNER', 'ADMIN', 'MANAGER', 'FRONT_DESK'], ['BILLING', 'PROVIDER', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'PATCH', url: `/v1/partner-reports/${fixedId}/review`, payload: { status: 'doctor-reviewed' }, permission: 'partner-report:review' }, ['OWNER', 'ADMIN', 'PROVIDER'], ['MANAGER', 'BILLING', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
+    [{ method: 'POST', url: `/v1/partner-reports/${fixedId}/reconcile-legacy`, payload: {}, permission: 'partner-report:reconcile' }, ['OWNER', 'ADMIN'], ['MANAGER', 'BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'PATCH', url: `/v1/integrations/${fixedId}`, payload: { status: 'DISCONNECTED' }, permission: 'integrations:manage' }, ['OWNER', 'ADMIN', 'MANAGER'], ['BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'POST', url: '/v1/tasks', payload: {}, permission: 'staff:write' }, ['OWNER', 'ADMIN', 'MANAGER'], ['BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
   ] as Array<[GuardedRoute, Role[], Role[]]>)('preserves the intentional before→after mutation matrix for $0.permission', async (route, allowed, denied) => {
@@ -184,7 +186,7 @@ describe('cross-module endpoint authorization', () => {
       } });
       const response = await app.inject({
         method: 'PATCH', url: `/v1/partner-reports/${report.id}/review`, headers: headers(tenant, role),
-        payload: { status: 'doctor-reviewed', summary: `Reviewed by ${role}`, expectedUpdatedAt: report.updatedAt.toISOString() },
+        payload: { status: 'doctor-reviewed', summary: `Reviewed by ${role}`, expectedUpdatedAt: report.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } },
       });
       expect(response.statusCode, role).toBe(200);
     }
@@ -194,7 +196,7 @@ describe('cross-module endpoint authorization', () => {
     for (const role of ['FRONT_DESK', 'MANAGER'] as const) {
       const response = await app.inject({
         method: 'PATCH', url: `/v1/partner-reports/${deniedReport.id}/review`, headers: headers(tenant, role),
-        payload: { status: 'doctor-reviewed', expectedUpdatedAt: deniedReport.updatedAt.toISOString() },
+        payload: { status: 'doctor-reviewed', expectedUpdatedAt: deniedReport.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } },
       });
       expect(response.statusCode, role).toBe(403);
       expect(response.json(), role).toMatchObject({ permission: 'partner-report:review' });
@@ -236,10 +238,10 @@ describe('cross-module endpoint authorization', () => {
     const integrationA = await db.integration.create({ data: { tenantId: tenantA.id, key: 'tenant-a', name: 'Tenant A Integration', category: 'Test' } });
     const integrationB = await db.integration.create({ data: { tenantId: tenantB.id, key: 'tenant-b', name: 'Tenant B Integration', category: 'Test' } });
 
-    const sessions = (await app.inject({ method: 'GET', url: '/v1/telehealth/sessions', headers: headers(tenantB, 'OWNER') })).json() as Array<{ id: string }>;
+    const sessions = (await app.inject({ method: 'GET', url: '/v1/telehealth/sessions', headers: headers(tenantB, 'OWNER') })).json().data as Array<{ id: string }>;
     expect(sessions.map(row => row.id)).toContain(appointmentB.id);
     expect(sessions.map(row => row.id)).not.toContain(appointmentA.id);
-    const reports = (await app.inject({ method: 'GET', url: '/v1/partner-reports', headers: headers(tenantB, 'OWNER') })).json() as Array<{ id: string }>;
+    const reports = (await app.inject({ method: 'GET', url: '/v1/partner-reports', headers: headers(tenantB, 'OWNER') })).json().data as Array<{ id: string }>;
     expect(reports.map(row => row.id)).toContain(reportB.id);
     expect(reports.map(row => row.id)).not.toContain(reportA.id);
     const integrations = (await app.inject({ method: 'GET', url: '/v1/integrations', headers: headers(tenantB, 'OWNER') })).json() as Array<{ id: string }>;
@@ -247,7 +249,7 @@ describe('cross-module endpoint authorization', () => {
     expect(integrations.map(row => row.id)).not.toContain(integrationA.id);
 
     const crossTenantReview = await app.inject({
-      method: 'PATCH', url: `/v1/partner-reports/${reportA.id}/review`, headers: headers(tenantB, 'OWNER'), payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportA.updatedAt.toISOString() },
+      method: 'PATCH', url: `/v1/partner-reports/${reportA.id}/review`, headers: headers(tenantB, 'OWNER'), payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportA.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } },
     });
     expect(crossTenantReview.statusCode).toBe(404);
     expect((await db.partnerReport.findUniqueOrThrow({ where: { id: reportA.id } })).status).toBe('result-received');
@@ -286,11 +288,11 @@ describe('cross-module endpoint authorization', () => {
 
     const provider = await app.inject({ method: 'GET', url: '/v1/telehealth/sessions', headers: headers(tenant, 'PROVIDER') });
     expect(provider.statusCode).toBe(200);
-    expect((provider.json() as Array<{ value: string | null }>)[0]?.value).toBeNull();
+    expect((provider.json().data as Array<{ value: string | null }>)[0]?.value).toBeNull();
 
     const manager = await app.inject({ method: 'GET', url: '/v1/telehealth/sessions', headers: headers(tenant, 'MANAGER') });
     expect(manager.statusCode).toBe(200);
-    expect((manager.json() as Array<{ value: string | null }>)[0]?.value).toBe('275');
+    expect((manager.json().data as Array<{ value: string | null }>)[0]?.value).toBe('275');
   });
 
   it('allows Front Desk to record a restock but not alter absolute stock or reorder policy', async () => {
@@ -362,7 +364,8 @@ describe('cross-module endpoint authorization', () => {
     for (const [url, ownId, otherId] of reads) {
       const response = await app.inject({ method: 'GET', url, headers: headers(tenant, 'OWNER') });
       expect(response.statusCode, url).toBe(200);
-      const ids = (response.json() as Array<{ id: string }>).map(row => row.id);
+      const body = response.json();
+      const ids = ((url.startsWith('/v1/telehealth/') || url.startsWith('/v1/partner-reports')) ? body.data : body as Array<{ id: string }>).map((row: { id: string }) => row.id);
       expect(ids, url).toContain(ownId);
       expect(ids, url).not.toContain(otherId);
     }
@@ -370,7 +373,7 @@ describe('cross-module endpoint authorization', () => {
     const mutations: GuardedRoute[] = [
       { method: 'PATCH', url: `/v1/reviews/${reviewB.id}/respond`, permission: 'crm:write', payload: { response: 'Cross branch' } },
       { method: 'PATCH', url: `/v1/inventory/${inventoryB.id}`, permission: 'inventory:write', payload: { restockBy: 1 } },
-      { method: 'PATCH', url: `/v1/partner-reports/${reportB.id}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportB.updatedAt.toISOString() } },
+      { method: 'PATCH', url: `/v1/partner-reports/${reportB.id}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportB.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } } },
       { method: 'POST', url: `/v1/conversations/${conversationB.id}/reply`, permission: 'crm:write', payload: { message: 'Cross branch', status: 'escalated' } },
     ];
     for (const route of mutations) {
