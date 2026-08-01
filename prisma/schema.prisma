@@ -3001,6 +3001,8 @@ model PatientConsentRecord {
   version             String               @default("v1")
   contentHash         String?
   consentTextSnapshot String?
+  purpose             String?
+  jurisdiction        String?
   source              String               @default("intake")
   acceptedAt          DateTime?
   revokedAt           DateTime?

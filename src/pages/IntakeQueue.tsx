@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClipboardList, Loader2, CheckCircle2, AlertCircle, Copy, Check, RefreshCw, FileText, Send, XCircle } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import { ApiError, apiRequest } from '../lib/api';
@@ -10,6 +10,42 @@ import {
 } from '../lib/intake';
 
 type SecureLinkReceipt = { link: string; revision: number; purpose: 'new' | 'reopen' | 'resend' };
+
+const MODAL_FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
+
+function useAccessibleModal(onClose: () => void, escapeDisabled = false) {
+  const modalRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  const disabledRef = useRef(escapeDisabled);
+  useEffect(() => {
+    closeRef.current = onClose;
+    disabledRef.current = escapeDisabled;
+  }, [onClose, escapeDisabled]);
+  useEffect(() => {
+    const restoreTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const modal = modalRef.current;
+    const focusable = () => modal ? Array.from(modal.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)).filter(element => element.tabIndex !== -1) : [];
+    (modal?.querySelector<HTMLElement>('[data-autofocus]') ?? focusable()[0] ?? modal)?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (!disabledRef.current) { event.preventDefault(); closeRef.current(); }
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = focusable();
+      if (items.length === 0) { event.preventDefault(); modal?.focus(); return; }
+      const first = items[0]; const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      restoreTarget?.focus();
+    };
+  }, []);
+  return modalRef;
+}
 
 export default function IntakeQueue() {
   const [packets, setPackets] = useState<IntakePacket[]>([]);
@@ -225,22 +261,28 @@ function PacketDetail({ id, onChanged, onSecureLink }: { id: string; onChanged: 
         })} />
       )}
       {reopenOpen && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="reopen-title">
-          <div className="cc-card w-full max-w-md p-5 space-y-3">
-            <h3 id="reopen-title" className="text-base font-bold text-t1">Create a correction revision?</h3>
-            <p className="text-xs text-t3">This closes the current revision and creates a new patient-editable link. The link is shown once for deliberate secure handoff.</p>
-            <p className="rounded-lg bg-[var(--s2)] px-3 py-2 text-xs text-t2">The server records the reviewer, source revision, new revision, and time. Continue only after confirming the patient needs a correction link.</p>
-            <div className="flex justify-end gap-2"><button type="button" disabled={busy} onClick={() => setReopenOpen(false)} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2">Cancel</button><button autoFocus type="button" disabled={busy} onClick={() => run(async () => {
-              const result = await intakeApi.reopen(id);
-              const generated = result.publicUrl || (result.publicToken ? `/intake/${result.publicToken}` : null);
-              if (!generated) throw new Error('The server did not return a correction link. Do not tell the patient a link was sent.');
-              onSecureLink({ link: generated, revision: result.revision, purpose: 'reopen' });
-              setReopenOpen(false); setNotice(`Revision ${result.revision} created for correction.`);
-              await onChanged();
-            })} className="rounded-lg bg-indigo px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Creating…' : 'Create revision and link'}</button></div>
-          </div>
-        </div>
+        <ReopenModal busy={busy} onClose={() => setReopenOpen(false)} onConfirm={() => run(async () => {
+          const result = await intakeApi.reopen(id);
+          const generated = result.publicUrl || (result.publicToken ? `/intake/${result.publicToken}` : null);
+          if (!generated) throw new Error('The server did not return a correction link. Do not tell the patient a link was sent.');
+          onSecureLink({ link: generated, revision: result.revision, purpose: 'reopen' });
+          setReopenOpen(false); setNotice(`Revision ${result.revision} created for correction.`);
+          await onChanged();
+        })} />
       )}
+    </div>
+  );
+}
+
+function ReopenModal({ busy, onClose, onConfirm }: { busy: boolean; onClose: () => void; onConfirm: () => void }) {
+  const modalRef = useAccessibleModal(onClose, busy);
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="reopen-title" aria-describedby="reopen-description">
+      <div ref={modalRef} tabIndex={-1} className="cc-card w-full max-w-md p-5 space-y-3 outline-none">
+        <h3 id="reopen-title" className="text-base font-bold text-t1">Create a correction revision?</h3>
+        <div id="reopen-description" className="space-y-3"><p className="text-xs text-t3">This closes the current revision and creates a new patient-editable link. The link is shown once for deliberate secure handoff.</p><p className="rounded-lg bg-[var(--s2)] px-3 py-2 text-xs text-t2">The server records the reviewer, source revision, new revision, and time. Continue only after confirming the patient needs a correction link.</p></div>
+        <div className="flex justify-end gap-2"><button data-autofocus type="button" disabled={busy} onClick={onClose} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2">Cancel</button><button type="button" disabled={busy} onClick={onConfirm} className="rounded-lg bg-indigo px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Creating…' : 'Create revision and link'}</button></div>
+      </div>
     </div>
   );
 }
@@ -266,6 +308,7 @@ function ReviewDecisionModal({ packet, action, busy, onClose, onConfirm }: {
   const allGapsClassified = gaps.every(sectionType => Boolean(gapEvidence[sectionType]?.disposition) && (gapEvidence[sectionType]?.reason.trim().length ?? 0) >= 5);
   const valid = requiresOverride ? authorized && overrideReason.trim().length >= 10 && allGapsClassified : confirmed;
   const title = action === 'approve' ? 'Approve intake revision' : action === 'reject' ? 'Deny intake revision' : 'Record intake gaps';
+  const modalRef = useAccessibleModal(onClose, busy);
 
   function submit() {
     if (!valid) return;
@@ -278,9 +321,9 @@ function ReviewDecisionModal({ packet, action, busy, onClose, onConfirm }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="review-decision-title">
-      <div className="cc-card w-full max-w-lg p-5 space-y-4 max-h-[90vh] overflow-y-auto">
-        <div><h3 id="review-decision-title" className="text-base font-bold text-t1">{title}</h3><p className="mt-1 text-xs text-t3">The server remains authoritative and records the reviewer and transition. Opening this dialog does not change the packet.</p></div>
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="review-decision-title" aria-describedby="review-decision-description">
+      <div ref={modalRef} tabIndex={-1} className="cc-card w-full max-w-lg p-5 space-y-4 max-h-[90vh] overflow-y-auto outline-none">
+        <div><h3 id="review-decision-title" className="text-base font-bold text-t1">{title}</h3><p id="review-decision-description" className="mt-1 text-xs text-t3">The server remains authoritative and records the reviewer and transition. Opening this dialog does not change the packet.</p></div>
         {requiresOverride ? <>
           <div className="rounded-lg border border-amber-300/40 bg-amber-50/10 px-3 py-2 text-xs text-amber-v">The server reports {gaps.length} unresolved required {gaps.length === 1 ? 'section' : 'sections'}. Approval requires an authorized, audited override covering each one exactly once.</div>
           <label className="block space-y-1"><span className="text-xs font-semibold text-t2">Override reason code</span><select value={reasonCode} onChange={e => setReasonCode(e.target.value as IntakeReviewOverrideReasonCode)} className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-sm text-t1">{OVERRIDE_REASON_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
@@ -298,6 +341,7 @@ function SecureLinkModal({ receipt, onClose }: { receipt: SecureLinkReceipt; onC
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const absoluteLink = (() => { try { return new URL(receipt.link, window.location.origin).toString(); } catch { return receipt.link; } })();
   const heading = receipt.purpose === 'reopen' ? `Correction revision ${receipt.revision} created` : receipt.purpose === 'resend' ? 'Replacement intake link created' : 'Intake link created';
+  const modalRef = useAccessibleModal(onClose);
 
   async function copy() {
     try {
@@ -308,10 +352,10 @@ function SecureLinkModal({ receipt, onClose }: { receipt: SecureLinkReceipt; onC
   }
 
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="secure-link-title">
-      <div className="cc-card w-full max-w-lg p-5 space-y-3">
+    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="secure-link-title" aria-describedby="secure-link-description">
+      <div ref={modalRef} tabIndex={-1} className="cc-card w-full max-w-lg p-5 space-y-3 outline-none">
         <h3 id="secure-link-title" className="text-base font-bold text-t1">{heading}</h3>
-        <p className="text-xs text-t3">Copy this patient-scoped link through an approved secure channel. It remains available here until you explicitly close this dialog and is not saved in browser storage.</p>
+        <p id="secure-link-description" className="text-xs text-t3">Copy this patient-scoped link through an approved secure channel. It remains available here until you explicitly close this dialog and is not saved in browser storage.</p>
         <label className="block space-y-1"><span className="text-xs font-semibold text-t2">Patient intake link</span><input readOnly value={absoluteLink} onFocus={event => event.currentTarget.select()} className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1" /></label>
         <div aria-live="polite" className={`min-h-4 text-xs ${copyState === 'failed' ? 'text-red-v' : 'text-emerald-v'}`}>{copyState === 'copied' ? 'Copied to clipboard.' : copyState === 'failed' ? 'Clipboard access failed. Select the link and copy it manually.' : ''}</div>
         <div className="flex justify-end gap-2"><button type="button" onClick={onClose} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2">Close and clear</button><button type="button" onClick={() => void copy()} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-3 py-2 text-xs font-semibold text-white">{copyState === 'copied' ? <Check aria-hidden="true" className="w-3.5 h-3.5" /> : <Copy aria-hidden="true" className="w-3.5 h-3.5" />} {copyState === 'copied' ? 'Copied' : 'Copy link'}</button></div>

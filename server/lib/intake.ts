@@ -28,6 +28,11 @@ function canonicalTemplate(id: string, version: string, text: string) {
 }
 
 export const INTAKE_ACKNOWLEDGEMENTS = {
+  communication_consent: {
+    ...canonicalTemplate('communication_choices:v1', 'v1', 'I understand each selected channel authorizes the clinic to contact me for healthcare operations, consent is not a condition of care, message or data rates may apply, I may opt out at any time, and these channels are not for emergencies.'),
+    purpose: 'healthcare_operations',
+    jurisdiction: 'US',
+  },
   payment_policy: {
     ...canonicalTemplate('payment_policy:v1', 'v1', 'I have reviewed and accept the clinic payment and deposit policy presented for this intake.'),
   },
@@ -316,7 +321,17 @@ function patientSafeSectionData(sectionType: string, data: unknown): Record<stri
   return parsed.success ? parsed.data : null;
 }
 
-export async function publicView(tenantId: string, packet: { id: string; status: string; appointmentId: string | null; tokenExpiresAt: Date | null; readinessScore: number }, sections: Array<{ sectionType: string; status: string; data: unknown; required?: boolean; waiverReason?: string | null; gapDisposition?: string | null }>) {
+type PatientViewPacket = { id: string; status: string; appointmentId: string | null; tokenExpiresAt: Date | null; readinessScore: number };
+type PatientViewSection = { sectionType: string; status: string; data: unknown; required?: boolean; waiverReason?: string | null; gapDisposition?: string | null };
+
+function intakeFinalMessage(status: string): string | null {
+  return status === 'approved' ? 'Your intake was approved by the clinic.'
+    : status === 'rejected' ? 'This intake revision was closed. Contact the clinic or use the new link if one was sent.'
+    : ['submitted', 'needs_review'].includes(status) ? 'Your intake was submitted and is waiting for clinic review.'
+    : status === 'cancelled' || status === 'expired' ? 'This intake is closed.' : null;
+}
+
+async function patientSelfView(tenantId: string, packet: PatientViewPacket, sections: PatientViewSection[]) {
   const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { name: true } });
   let appointmentSummary: { service: string; startsAt: string } | null = null;
   if (packet.appointmentId) {
@@ -329,10 +344,7 @@ export async function publicView(tenantId: string, packet: { id: string; status:
     expiresAt: packet.tokenExpiresAt?.toISOString() ?? null,
     readinessScore: readinessScore(sections),
     editable: MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number]),
-    finalMessage: packet.status === 'approved' ? 'Your intake was approved by the clinic.'
-      : packet.status === 'rejected' ? 'This intake revision was closed. Contact the clinic or use the new link if one was sent.'
-      : ['submitted', 'needs_review'].includes(packet.status) ? 'Your intake was submitted and is waiting for clinic review.'
-      : packet.status === 'cancelled' || packet.status === 'expired' ? 'This intake is closed.' : null,
+    finalMessage: intakeFinalMessage(packet.status),
     appointment: appointmentSummary,
     objectStorageEnabled: OBJECT_STORAGE_ENABLED,
     sections: sections.map(s => ({
@@ -346,6 +358,23 @@ export async function publicView(tenantId: string, packet: { id: string; status:
       gapDisposition: s.status === 'waived' ? s.gapDisposition ?? null : null,
     })),
   };
+}
+
+/**
+ * Anonymous token access receives saved section data only while the packet is
+ * mutable. Once submitted or otherwise final, the credential proves only the
+ * right to learn the minimal lifecycle result—not to retrieve historical PHI.
+ */
+export async function publicView(tenantId: string, packet: PatientViewPacket, sections: PatientViewSection[]) {
+  if (!MUTABLE_PACKET_STATUSES.includes(packet.status as typeof MUTABLE_PACKET_STATUSES[number])) {
+    return { status: packet.status, editable: false as const, finalMessage: intakeFinalMessage(packet.status) };
+  }
+  return patientSelfView(tenantId, packet, sections);
+}
+
+/** Authenticated portal ownership permits the patient to view their own final data. */
+export async function portalSelfView(tenantId: string, packet: PatientViewPacket, sections: PatientViewSection[]) {
+  return patientSelfView(tenantId, packet, sections);
 }
 
 const SECTION_PROMPT: Record<string, string> = {
@@ -446,6 +475,7 @@ function str(v: unknown): string | null { return typeof v === 'string' && v.trim
 
 // --- Consent reconciliation ------------------------------------------------
 const CHANNEL_CONSENT_TYPE: Record<string, string> = { sms: 'communication_sms', email: 'communication_email', voice: 'communication_voice' };
+const COMMUNICATION_CONSENT_TYPES = new Set(Object.values(CHANNEL_CONSENT_TYPE));
 
 async function applyCommunicationConsent(tx: Prisma.TransactionClient, tenantId: string, packet: { id: string; patientId: string | null; leadId: string | null }, data: Record<string, unknown>, ctx: SectionSubmitContext, actorUserId: string | null | undefined, consentEvents: SectionSubmissionOutcome['consentEvents']) {
   for (const channel of ['sms', 'email', 'voice'] as const) {
@@ -465,15 +495,26 @@ async function applyCommunicationConsent(tx: Prisma.TransactionClient, tenantId:
 async function recordConsent(tx: Prisma.TransactionClient, tenantId: string, packet: { id: string; patientId: string | null; leadId: string | null }, consentType: string, data: Record<string, unknown>, ctx: SectionSubmitContext, actorUserId: string | null | undefined, consentEvents: SectionSubmissionOutcome['consentEvents'], eventType?: 'intake.consent.accepted' | 'intake.consent.declined' | 'intake.estimate.acknowledged') {
   const accepted = data.accepted === true;
   const status = accepted ? 'accepted' : 'declined';
-  const acknowledgement = approvedAcknowledgement(consentType);
+  const communicationDecision = COMMUNICATION_CONSENT_TYPES.has(consentType);
+  const acknowledgement = communicationDecision
+    ? INTAKE_ACKNOWLEDGEMENTS.communication_consent
+    : approvedAcknowledgement(consentType);
+  const purpose = communicationDecision ? INTAKE_ACKNOWLEDGEMENTS.communication_consent.purpose : null;
+  const jurisdiction = communicationDecision ? INTAKE_ACKNOWLEDGEMENTS.communication_consent.jurisdiction : null;
   const latest = await tx.patientConsentRecord.findFirst({ where: { tenantId, packetId: packet.id, consentType }, orderBy: { createdAt: 'desc' } });
-  if (latest && latest.status === status) return; // idempotent — same decision, no dup
+  if (latest && latest.status === status
+      && latest.templateId === (acknowledgement?.id ?? null)
+      && latest.version === (acknowledgement?.version ?? 'v1')
+      && latest.contentHash === (acknowledgement?.contentHash ?? null)
+      && latest.purpose === purpose && latest.jurisdiction === jurisdiction) return;
   await tx.patientConsentRecord.create({
     data: {
       tenantId, packetId: packet.id, patientId: packet.patientId, leadId: packet.leadId, consentType, status,
       templateId: acknowledgement?.id ?? null,
       version: acknowledgement?.version ?? 'v1',
       contentHash: acknowledgement?.contentHash ?? null,
+      purpose,
+      jurisdiction,
       source: ctx.source ?? 'intake', consentTextSnapshot: acknowledgement?.text ?? (typeof data.consentText === 'string' ? data.consentText.slice(0, 500) : null),
       acceptedAt: accepted ? new Date() : null, revokedAt: accepted ? null : new Date(), ipAddressHash: ctx.ipHash ?? null, userAgentHash: ctx.uaHash ?? null,
     },
@@ -481,6 +522,7 @@ async function recordConsent(tx: Prisma.TransactionClient, tenantId: string, pac
   await writeAudit(tenantId, actorUserId ?? null, accepted ? 'intake.consent.accepted' : 'intake.consent.revoked', packet.id, {
     consentType, status,
     ...(acknowledgement ? { acknowledgementId: acknowledgement.id, version: acknowledgement.version, contentHash: acknowledgement.contentHash } : {}),
+    ...(purpose ? { purpose, jurisdiction } : {}),
   }, { tx, critical: true });
   if (eventType) consentEvents.push({ eventType, consentType, status });
 }

@@ -17,7 +17,7 @@ vi.mock('../workers/queues', () => ({
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
-const { INTAKE_ACKNOWLEDGEMENTS, issueIntakeToken } = await import('../lib/intake');
+const { INTAKE_ACKNOWLEDGEMENTS, hashIntakeToken, issueIntakeToken } = await import('../lib/intake');
 const { issuePortalSession } = await import('../lib/portalAuth');
 const { runWithTenantContext } = await import('../lib/tenantContext');
 
@@ -70,6 +70,36 @@ afterAll(async () => {
   for (const id of tenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await app?.close();
   await db.$disconnect();
+});
+
+describe('public intake logger-boundary credential privacy', () => {
+  it('redacts the raw token for GET/save/submit success, validation, conflict, and server-error logs', async () => {
+    const lines: string[] = [];
+    const loggingApp = await buildApp({ loggerStream: { write: message => { lines.push(message); } } });
+    const t = await makeTenant();
+    const packet = await makePacket(t.id, t.patientA.id, t.appointmentA.id, ['demographics']);
+    const token = await runWithTenantContext(t.id, () => issueIntakeToken(t.id, packet.id), { id: t.users.frontA.id, role: 'FRONT_DESK' });
+    try {
+      expect((await loggingApp.inject({ method: 'GET', url: `/v1/intake/public/${token}` })).statusCode).toBe(200);
+      expect((await loggingApp.inject({ method: 'POST', url: `/v1/intake/public/${token}/sections`, payload: { sectionType: 'demographics', data: {} } })).statusCode).toBe(422);
+      expect((await loggingApp.inject({ method: 'POST', url: `/v1/intake/public/${token}/sections`, payload: { sectionType: 'demographics', data: { firstName: 'Log', lastName: 'Patient', email: 'log@example.test' } } })).statusCode).toBe(200);
+
+      const removeFault = await installAuditFailure(t.id, "NEW.action = 'intake.packet.submitted'");
+      expect((await loggingApp.inject({ method: 'POST', url: `/v1/intake/public/${token}/submit` })).statusCode).toBe(500);
+      await removeFault();
+
+      expect((await loggingApp.inject({ method: 'POST', url: `/v1/intake/public/${token}/submit` })).statusCode).toBe(200);
+      expect((await loggingApp.inject({ method: 'GET', url: `/v1/intake/public/${token}` })).statusCode).toBe(200);
+      expect((await loggingApp.inject({ method: 'POST', url: `/v1/intake/public/${token}/sections`, payload: { sectionType: 'demographics', data: { firstName: 'Changed', lastName: 'Patient', email: 'changed@example.test' } } })).statusCode).toBe(409);
+    } finally {
+      await loggingApp.close();
+    }
+    const output = lines.join('');
+    expect(output).not.toContain(token);
+    expect(output).not.toContain(hashIntakeToken(token));
+    expect(output).toContain('/v1/intake/public/REDACTED');
+    for (const statusCode of [200, 409, 422, 500]) expect(output).toContain(`"statusCode":${statusCode}`);
+  }, 30_000);
 });
 
 async function installAuditFailure(tenantId: string, condition: string) {
@@ -236,6 +266,25 @@ describe('intake lifecycle, concurrency, and immutable revisions', () => {
     } });
     expect(communication.statusCode).toBe(200);
     expect(communication.json().sections.find((row: { sectionType: string }) => row.sectionType === 'communication_consent').data).toEqual(validCommunication);
+    expect(communication.json().sections.find((row: { sectionType: string }) => row.sectionType === 'communication_consent').acknowledgement).toEqual(INTAKE_ACKNOWLEDGEMENTS.communication_consent);
+    const firstEvidence = await db.patientConsentRecord.findMany({ where: { tenantId: t.id, packetId: packet.id, consentType: { in: ['communication_sms', 'communication_email', 'communication_voice'] } }, orderBy: { consentType: 'asc' } });
+    expect(firstEvidence).toHaveLength(3);
+    for (const evidence of firstEvidence) {
+      expect(evidence).toMatchObject({
+        templateId: INTAKE_ACKNOWLEDGEMENTS.communication_consent.id,
+        version: INTAKE_ACKNOWLEDGEMENTS.communication_consent.version,
+        contentHash: INTAKE_ACKNOWLEDGEMENTS.communication_consent.contentHash,
+        consentTextSnapshot: INTAKE_ACKNOWLEDGEMENTS.communication_consent.text,
+        purpose: 'healthcare_operations', jurisdiction: 'US',
+      });
+      if (evidence.consentType === 'communication_sms') {
+        expect(evidence.status).toBe('accepted'); expect(evidence.acceptedAt).not.toBeNull(); expect(evidence.revokedAt).toBeNull();
+      } else {
+        expect(evidence.status).toBe('declined'); expect(evidence.acceptedAt).toBeNull(); expect(evidence.revokedAt).not.toBeNull();
+      }
+    }
+    await expect(db.patientConsentRecord.update({ where: { id: firstEvidence[0]!.id }, data: { purpose: 'marketing' } })).rejects.toThrow();
+    await expect(db.patientConsentRecord.delete({ where: { id: firstEvidence[0]!.id } })).rejects.toThrow();
     const card = await app.inject({ method: 'POST', url, headers: portalHeaders, payload: {
       sectionType: 'insurance_card', data: { hasFront: true, hasBack: false },
     } });
@@ -247,6 +296,9 @@ describe('intake lifecycle, concurrency, and immutable revisions', () => {
     } });
     expect(corrected.statusCode).toBe(200);
     expect(corrected.json().sections.find((row: { sectionType: string }) => row.sectionType === 'communication_consent').data).toMatchObject({ sms: false, email: true });
+    expect(await db.patientConsentRecord.count({ where: { tenantId: t.id, packetId: packet.id, consentType: 'communication_sms' } })).toBe(2);
+    expect(await db.patientConsentRecord.count({ where: { tenantId: t.id, packetId: packet.id, consentType: 'communication_email' } })).toBe(2);
+    expect(await db.patientConsentRecord.count({ where: { tenantId: t.id, packetId: packet.id, consentType: 'communication_voice' } })).toBe(1);
     expect((await app.inject({ method: 'POST', url: `/v1/portal/intake/${packet.id}/submit`, headers: portalHeaders })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url, headers: portalHeaders, payload: {
       sectionType: 'insurance_card', data: { hasFront: true, hasBack: true },
@@ -339,6 +391,8 @@ describe('intake lifecycle, concurrency, and immutable revisions', () => {
 
   it('freezes the public token at submit while preserving final-state reads and idempotent replay', async () => {
     const t = await makeTenant();
+    const account = await db.patientPortalAccount.create({ data: { tenantId: t.id, patientId: t.patientA.id, status: 'active', email: `final-${t.id.slice(0, 8)}@intake.test` } });
+    const portalHeaders = { authorization: `Bearer ${await issuePortalSession(app, account, db)}` };
     const packet = await makePacket(t.id, t.patientA.id, t.appointmentA.id, ['demographics', 'communication_consent', 'pre_visit_checklist']);
     const token = await runWithTenantContext(t.id, () => issueIntakeToken(t.id, packet.id), { id: t.users.frontA.id, role: 'FRONT_DESK' });
     for (const [sectionType, data] of [
@@ -354,7 +408,12 @@ describe('intake lifecycle, concurrency, and immutable revisions', () => {
     expect(mutation.json()).toMatchObject({ error: 'intake_read_only' });
     const finalView = await app.inject({ method: 'GET', url: `/v1/intake/public/${token}` });
     expect(finalView.statusCode).toBe(200);
-    expect(finalView.json()).toMatchObject({ status: 'submitted', editable: false, readinessScore: 100 });
+    expect(finalView.json()).toEqual({ status: 'submitted', editable: false, finalMessage: 'Your intake was submitted and is waiting for clinic review.' });
+    expect(JSON.stringify(finalView.json())).not.toContain(validDemographics.email);
+    const portalSelfView = await app.inject({ method: 'GET', url: `/v1/portal/intake/${packet.id}`, headers: portalHeaders });
+    expect(portalSelfView.statusCode).toBe(200);
+    expect(portalSelfView.json()).toMatchObject({ status: 'submitted', editable: false, readinessScore: 100 });
+    expect(portalSelfView.json().sections.find((row: { sectionType: string }) => row.sectionType === 'demographics').data).toEqual(validDemographics);
     const replay = await app.inject({ method: 'POST', url: `/v1/intake/public/${token}/submit` });
     expect(replay.statusCode).toBe(200);
     expect(replay.json()).toMatchObject({ alreadySubmitted: true });

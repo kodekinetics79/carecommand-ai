@@ -34,26 +34,28 @@ export interface IntakePacketDetail extends IntakePacket {
   consentRecords: Array<{ consentType: string; status: string; acceptedAt: string | null }>;
 }
 
-export interface PublicIntakeView {
-  clinicName: string;
+export interface PublicIntakeSection {
+  sectionType: string;
   status: string;
-  expiresAt: string | null;
-  readinessScore: number;
-  appointment: { service: string; startsAt: string } | null;
-  objectStorageEnabled: boolean;
+  prompt: string;
+  acknowledgement: { id: string; version: string; text: string } | null;
+  /** Canonical, patient-safe values previously saved for this section. */
+  data: Record<string, unknown> | null;
+  required: boolean;
+  configurationError: string | null;
+  gapDisposition: string | null;
+}
+
+export interface PublicIntakeView {
+  clinicName?: string;
+  status: string;
+  expiresAt?: string | null;
+  readinessScore?: number;
+  appointment?: { service: string; startsAt: string } | null;
+  objectStorageEnabled?: boolean;
   editable: boolean;
   finalMessage: string | null;
-  sections: Array<{
-    sectionType: string;
-    status: string;
-    prompt: string;
-    acknowledgement: { id: string; version: string; text: string } | null;
-    /** Canonical, patient-safe values previously saved for this section. */
-    data: Record<string, unknown> | null;
-    required: boolean;
-    configurationError: string | null;
-    gapDisposition: string | null;
-  }>;
+  sections?: PublicIntakeSection[];
 }
 
 export type IntakeReviewAction = 'approve' | 'needs_review' | 'reject';

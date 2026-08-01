@@ -65,12 +65,13 @@ describe('patient intake frontend lifecycle', () => {
     expect(document.getElementById(describedBy!)?.textContent).toBe('Required');
   });
 
-  it('renders final token status and all saved values read-only', async () => {
-    intakeMocks.publicGet.mockResolvedValue({ ...publicView, status: 'approved', editable: false, finalMessage: 'Approved.', readinessScore: 100 });
+  it('renders only minimal final token status without retaining saved values', async () => {
+    intakeMocks.publicGet.mockResolvedValue({ status: 'approved', editable: false, finalMessage: 'Approved.' });
     render(<MemoryRouter initialEntries={['/intake/token']}><Routes><Route path="/intake/:token" element={<PublicIntake />} /></Routes></MemoryRouter>);
 
     expect(await screen.findByText('Intake approved')).toBeTruthy();
-    expect((screen.getByLabelText('First name') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.queryByLabelText('First name')).toBeNull();
+    expect(screen.queryByRole('progressbar')).toBeNull();
     expect(screen.queryByRole('button', { name: /Save/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Submit to clinic' })).toBeNull();
   });
@@ -131,6 +132,56 @@ const packet = {
 };
 
 describe('staff intake decision and token handoff UI', () => {
+  it('traps modal focus, closes review and reopen dialogs with Escape, and restores their triggers', async () => {
+    intakeMocks.queue.mockResolvedValue([packet]);
+    intakeMocks.getPacket.mockResolvedValue(packet);
+    apiRequestMock.mockResolvedValue([]);
+    render(<IntakeQueue />);
+
+    const reviewTrigger = await screen.findByRole('button', { name: 'Review for approval' });
+    reviewTrigger.focus();
+    fireEvent.click(reviewTrigger);
+    const reviewDialog = screen.getByRole('dialog', { name: 'Approve intake revision' });
+    await waitFor(() => expect(reviewDialog.contains(document.activeElement)).toBe(true));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Approve intake revision' })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(reviewTrigger));
+
+    const reopenTrigger = screen.getByRole('button', { name: 'Reopen for correction' });
+    reopenTrigger.focus();
+    fireEvent.click(reopenTrigger);
+    const reopenDialog = screen.getByRole('dialog', { name: 'Create a correction revision?' });
+    await waitFor(() => expect(reopenDialog.contains(document.activeElement)).toBe(true));
+    const cancel = within(reopenDialog).getByRole('button', { name: 'Cancel' });
+    const confirm = within(reopenDialog).getByRole('button', { name: 'Create revision and link' });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(confirm);
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Create a correction revision?' })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(reopenTrigger));
+  });
+
+  it('traps the secure-link dialog, closes it with Escape, and restores the persistent trigger', async () => {
+    const resendPacket = { ...packet, allowedActions: ['resend'] };
+    intakeMocks.queue.mockResolvedValue([resendPacket]);
+    intakeMocks.getPacket.mockResolvedValue(resendPacket);
+    intakeMocks.resend.mockResolvedValue({ resent: true, publicToken: 'secret-token', publicUrl: '/intake/secret-token' });
+    apiRequestMock.mockResolvedValue([]);
+    render(<IntakeQueue />);
+
+    const trigger = await screen.findByRole('button', { name: 'Replace link' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: 'Replacement intake link created' });
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Replacement intake link created' })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
   it('requires structured gap disposition and authorized override evidence before approval', async () => {
     intakeMocks.queue.mockResolvedValue([packet]);
     intakeMocks.getPacket.mockResolvedValue(packet);

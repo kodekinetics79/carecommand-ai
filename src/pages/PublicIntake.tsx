@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'react-router';
 import { ShieldCheck, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { ApiError } from '../lib/api';
-import { intakeApi, SECTION_LABEL, type PublicIntakeView } from '../lib/intake';
+import { intakeApi, SECTION_LABEL, type PublicIntakeSection, type PublicIntakeView } from '../lib/intake';
 
 type FieldErrors = Record<string, string>;
 
@@ -16,7 +16,7 @@ function intakeFieldErrors(error: unknown): FieldErrors {
   }));
 }
 
-function initialSectionData(section: PublicIntakeView['sections'][number]): Record<string, unknown> {
+function initialSectionData(section: PublicIntakeSection): Record<string, unknown> {
   const saved = section.data && typeof section.data === 'object' ? section.data : {};
   if (section.sectionType === 'communication_consent') {
     return { sms: false, email: false, voice: false, acknowledged: false, ...saved };
@@ -81,7 +81,9 @@ export default function PublicIntake() {
     try {
       const r = await intakeApi.publicSubmit(token);
       setNotice(r.message);
-      setView(v => v ? { ...v, status: r.status, editable: false, finalMessage: r.message } : v);
+      // Drop all saved form data from anonymous-token memory once the packet
+      // becomes final; a subsequent GET also returns only this minimal shape.
+      setView({ status: r.status, editable: false, finalMessage: r.message });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not submit this intake.');
     } finally {
@@ -93,9 +95,11 @@ export default function PublicIntake() {
   if (error && !view) return <CenterCard><div className="text-center" role="alert"><AlertCircle aria-hidden="true" className="w-8 h-8 text-red-v mx-auto mb-2" /><p className="text-sm text-t2">{error}</p></div></CenterCard>;
   if (!view) return null;
 
-  const readyToSubmit = view.readinessScore === 100;
+  const readiness = view.readinessScore ?? 0;
+  const sections = view.sections ?? [];
+  const readyToSubmit = readiness === 100;
   const final = !view.editable;
-  const incompleteRequired = view.sections.filter(section => section.required && !['completed', 'waived'].includes(section.status));
+  const incompleteRequired = sections.filter(section => section.required && !['completed', 'waived'].includes(section.status));
 
   return (
     <div className="min-h-screen bg-[var(--s1)] py-10 px-4">
@@ -103,7 +107,7 @@ export default function PublicIntake() {
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-indigo grid place-items-center"><ShieldCheck aria-hidden="true" className="w-5 h-5 text-white" /></div>
           <div>
-            <h1 className="text-lg font-bold text-t1">{view.clinicName}</h1>
+            <h1 className="text-lg font-bold text-t1">{view.clinicName ?? 'Secure intake'}</h1>
             <p className="text-xs text-t3">Pre-visit intake{view.appointment ? ` · ${view.appointment.service} on ${new Date(view.appointment.startsAt).toLocaleDateString()}` : ''}</p>
           </div>
         </div>
@@ -115,13 +119,13 @@ export default function PublicIntake() {
           </div>
         )}
 
-        <div className="cc-card p-4">
-          <div className="flex items-center justify-between text-xs text-t3 mb-2"><span id="intake-progress-label">Readiness</span><span className="font-semibold text-t2">{view.readinessScore}%</span></div>
-          <div role="progressbar" aria-labelledby="intake-progress-label" aria-valuemin={0} aria-valuemax={100} aria-valuenow={view.readinessScore} className="h-2 rounded-full bg-[var(--s3)] overflow-hidden"><div className="h-full bg-emerald-v" style={{ width: `${view.readinessScore}%` }} /></div>
-        </div>
+        {!final && <div className="cc-card p-4">
+          <div className="flex items-center justify-between text-xs text-t3 mb-2"><span id="intake-progress-label">Readiness</span><span className="font-semibold text-t2">{readiness}%</span></div>
+          <div role="progressbar" aria-labelledby="intake-progress-label" aria-valuemin={0} aria-valuemax={100} aria-valuenow={readiness} className="h-2 rounded-full bg-[var(--s3)] overflow-hidden"><div className="h-full bg-emerald-v" style={{ width: `${readiness}%` }} /></div>
+        </div>}
 
-        {view.sections.map(s => (
-          <SectionCard key={s.sectionType} section={s} storage={view.objectStorageEnabled} editable={view.editable} onSave={saveSection} />
+        {sections.map(s => (
+          <SectionCard key={s.sectionType} section={s} storage={Boolean(view.objectStorageEnabled)} editable={view.editable} onSave={saveSection} />
         ))}
 
         <div aria-live="polite" aria-atomic="true" className="min-h-5 text-center text-xs text-emerald-v">{notice}</div>
@@ -143,7 +147,7 @@ function CenterCard({ children }: { children: React.ReactNode }) {
 }
 
 function SectionCard({ section, storage, editable, onSave }: {
-  section: PublicIntakeView['sections'][number]; storage: boolean; editable: boolean;
+  section: PublicIntakeSection; storage: boolean; editable: boolean;
   onSave: (t: string, d: Record<string, unknown>) => Promise<void>;
 }) {
   const [form, setForm] = useState<Record<string, unknown>>(() => initialSectionData(section));

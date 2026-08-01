@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
 import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
-import { publicView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore, SECTION_TYPES, IntakeSectionValidationError } from '../../lib/intake';
+import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore, SECTION_TYPES, IntakeSectionValidationError } from '../../lib/intake';
 import { computeProviderSlots, findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements } from '../../lib/scheduling';
 import { evaluateDepositForAppointment } from '../../lib/deposits';
 import { canonicalDncDestination } from '../../lib/receptionist/dncFence';
@@ -354,7 +354,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const { tenantId, patientId } = request.portal!;
     const packet = await db.patientIntakePacket.findFirst({ where: { id: packetId, tenantId, patientId }, include: { sections: { orderBy: { sectionType: 'asc' } } } });
     if (!packet) return reply.code(404).send({ error: 'not_found' });
-    return publicView(tenantId, packet, packet.sections);
+    return portalSelfView(tenantId, packet, packet.sections);
   });
   app.post('/intake/:packetId/sections', async (request, reply) => {
     const { packetId } = z.object({ packetId: z.string().uuid() }).parse(request.params);
@@ -379,7 +379,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const refreshed = await db.patientIntakePacket.findFirstOrThrow({
       where: { id: packetId, tenantId, patientId }, include: { sections: { orderBy: { sectionType: 'asc' } } },
     });
-    return publicView(tenantId, refreshed, refreshed.sections);
+    return portalSelfView(tenantId, refreshed, refreshed.sections);
   });
   app.post('/intake/:packetId/submit', async (request, reply) => {
     const { packetId } = z.object({ packetId: z.string().uuid() }).parse(request.params);

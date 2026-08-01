@@ -7,7 +7,8 @@ import { Pool } from 'pg';
 import { assertGeneratedDisposableName, assertLocalServerAddress, buildDisposableDatabasePlan, DISPOSABLE_ACK } from './withDisposableRlsDatabase';
 
 const BASE_TARGET = '20260731080000_intake_lifecycle_integrity';
-const TARGET = '20260731081000_intake_evidence_and_review_integrity';
+const EVIDENCE_TARGET = '20260731081000_intake_evidence_and_review_integrity';
+const TARGET = '20260731082000_intake_privacy_consent_authority';
 const migrations = join(process.cwd(), 'prisma', 'migrations');
 const invariant: (value: unknown, message: string) => asserts value = (value, message) => {
   if (!value) throw new Error(message);
@@ -35,32 +36,54 @@ try {
   for (const folder of (await readdir(migrations, { withFileTypes: true })).filter(entry => entry.isDirectory() && entry.name < BASE_TARGET).map(entry => entry.name).sort()) {
     await owner.query(await readFile(join(migrations, folder, 'migration.sql'), 'utf8'));
   }
-  const tenantId = randomUUID(); const branchId = randomUUID(); const patientId = randomUUID(); const appointmentId = randomUUID();
+  const tenantId = randomUUID(); const branchId = randomUUID(); const patientId = randomUUID(); const appointmentId = randomUUID(); const finalAppointmentId = randomUUID();
   await owner.query(`INSERT INTO "Tenant" (id,name,slug,"updatedAt") VALUES ($1,'Intake upgrade',$2,now())`, [tenantId, `intake-${tenantId.slice(0, 8)}`]);
   await owner.query(`INSERT INTO "Branch" (id,"tenantId",name,location,"updatedAt") VALUES ($1,$2,'A','Synthetic',now())`, [branchId, tenantId]);
   await owner.query(`INSERT INTO "Patient" (id,"tenantId","branchId","firstName","lastName",tags,"updatedAt") VALUES ($1,$2,$3,'Synthetic','Patient',ARRAY[]::text[],now())`, [patientId, tenantId, branchId]);
   await owner.query(`INSERT INTO "Appointment" (id,"tenantId","branchId","patientId",service,"startsAt","endsAt",channel,"updatedAt") VALUES ($1,$2,$3,$4,'Visit',now()+interval '1 day',now()+interval '25 hours','EMAIL',now())`, [appointmentId, tenantId, branchId, patientId]);
+  await owner.query(`INSERT INTO "Appointment" (id,"tenantId","branchId","patientId",service,"startsAt","endsAt",channel,"updatedAt") VALUES ($1,$2,$3,$4,'Final visit',now()+interval '2 days',now()+interval '49 hours','EMAIL',now())`, [finalAppointmentId, tenantId, branchId, patientId]);
   const older = randomUUID(); const newer = randomUUID();
   await owner.query(`INSERT INTO "PatientIntakePacket" (id,"tenantId","patientId","appointmentId",status,source,"publicTokenHash","tokenExpiresAt","createdAt","updatedAt") VALUES
     ($1,$2,$3,$4,'submitted','staff','older-token',now()+interval '1 day',now()-interval '2 hours',now()-interval '2 hours'),
     ($5,$2,$3,$4,'draft','staff','newer-token',now()+interval '1 day',now()-interval '1 hour',now()-interval '1 hour')`, [older, tenantId, patientId, appointmentId, newer]);
   await owner.query(`UPDATE "PatientIntakePacket" SET "submittedAt"=now()-interval '2 hours' WHERE id=$1`, [older]);
+  const finalDecision = randomUUID(); const retiredBesideFinal = randomUUID(); const newerBesideFinal = randomUUID();
+  await owner.query(`INSERT INTO "PatientIntakePacket" (id,"tenantId","patientId","appointmentId",status,source,"publicTokenHash","tokenExpiresAt","submittedAt","reviewedAt","createdAt","updatedAt") VALUES
+    ($1,$2,$3,$4,'approved','staff','terminal-token',now()+interval '1 day',now()-interval '4 hours',now()-interval '3 hours',now()-interval '3 hours',now()-interval '3 hours'),
+    ($5,$2,$3,$4,'submitted','staff','retired-final-token',now()+interval '1 day',now()-interval '4 hours',NULL,now()-interval '2 hours',now()-interval '2 hours'),
+    ($6,$2,$3,$4,'draft','staff','newer-final-token',now()+interval '1 day',NULL,NULL,now()-interval '1 hour',now()-interval '1 hour')`,
+  [finalDecision, tenantId, patientId, finalAppointmentId, retiredBesideFinal, newerBesideFinal]);
   const legacyConsentId = randomUUID();
   await owner.query(`INSERT INTO "PatientConsentRecord" (
     id,"tenantId","packetId","patientId","consentType",status,version,"consentTextSnapshot",source,"acceptedAt","updatedAt"
   ) VALUES ($1,$2,$3,$4,'payment_policy','accepted','legacy',NULL,'intake',now()-interval '2 hours',now()-interval '2 hours')`,
   [legacyConsentId, tenantId, older, patientId]);
+  const legacyCommunicationConsentId = randomUUID();
+  await owner.query(`INSERT INTO "PatientConsentRecord" (
+    id,"tenantId","packetId","patientId","consentType",status,version,"consentTextSnapshot",source,"acceptedAt","updatedAt"
+  ) VALUES ($1,$2,$3,$4,'communication_sms','accepted','legacy',NULL,'intake',NULL,now()-interval '2 hours')`,
+  [legacyCommunicationConsentId, tenantId, older, patientId]);
 
   await owner.query(await readFile(join(migrations, BASE_TARGET, 'migration.sql'), 'utf8'));
   const incorrectlyRanked = await owner.query<{ id: string; status: string }>(`SELECT id,status FROM "PatientIntakePacket" WHERE "appointmentId"=$1 ORDER BY "createdAt"`, [appointmentId]);
   invariant(incorrectlyRanked.rows[0]?.status === 'cancelled' && incorrectlyRanked.rows[1]?.status === 'draft', 'dirty fixture did not reproduce timestamp-only retirement');
 
+  await owner.query(await readFile(join(migrations, EVIDENCE_TARGET, 'migration.sql'), 'utf8'));
+  const incorrectlyResurrected = await owner.query<{ id: string; status: string }>(`SELECT id,status FROM "PatientIntakePacket" WHERE "appointmentId"=$1 ORDER BY "createdAt"`, [finalAppointmentId]);
+  invariant(incorrectlyResurrected.rows.some(row => row.id === finalDecision && row.status === 'approved'), 'terminal adversary lost its final decision before the follow-up');
+  invariant(incorrectlyResurrected.rows.some(row => row.id === retiredBesideFinal && row.status === 'submitted'), 'dirty fixture did not reproduce resurrection beside an approved packet');
+
   await owner.query(await readFile(join(migrations, TARGET, 'migration.sql'), 'utf8'));
   const rows = await owner.query<{ id: string; status: string; token: string | null; revision: number }>(`SELECT id,status,"publicTokenHash" token,revision FROM "PatientIntakePacket" WHERE "appointmentId"=$1 ORDER BY "createdAt"`, [appointmentId]);
   invariant(rows.rows[0]?.id === older && rows.rows[0].status === 'submitted' && rows.rows[0].revision === 1, 'authoritative submitted packet was not restored');
   invariant(rows.rows[1]?.id === newer && rows.rows[1].status === 'cancelled' && rows.rows[1].token === null && rows.rows[1].revision === 2, 'newer draft was not safely retired with deterministic revision evidence');
-  const migrationAudits = await owner.query<{ count: string }>(`SELECT count(*)::text count FROM "AuditEvent" WHERE "tenantId"=$1 AND action='intake.migration.lifecycle_authority_corrected' AND metadata->>'migration'=$2`, [tenantId, TARGET]);
+  const migrationAudits = await owner.query<{ count: string }>(`SELECT count(*)::text count FROM "AuditEvent" WHERE "tenantId"=$1 AND action='intake.migration.lifecycle_authority_corrected' AND metadata->>'migration'=$2`, [tenantId, EVIDENCE_TARGET]);
   invariant(Number(migrationAudits.rows[0]?.count) >= 2, 'authority correction did not write durable PHI-free audit evidence');
+  const finalAuthorityRows = await owner.query<{ id: string; status: string; token: string | null }>(`SELECT id,status,"publicTokenHash" token FROM "PatientIntakePacket" WHERE "appointmentId"=$1 ORDER BY "createdAt"`, [finalAppointmentId]);
+  invariant(finalAuthorityRows.rows.some(row => row.id === finalDecision && row.status === 'approved' && row.token === 'terminal-token'), 'approved authority was not preserved exactly');
+  invariant(finalAuthorityRows.rows.filter(row => row.id !== finalDecision).every(row => row.status === 'cancelled' && row.token === null), 'migration-retired duplicate was resurrected beside a final decision');
+  const terminalAudits = await owner.query<{ count: string }>(`SELECT count(*)::text count FROM "AuditEvent" WHERE "tenantId"=$1 AND action='intake.migration.terminal_authority_corrected' AND metadata->>'migration'=$2`, [tenantId, TARGET]);
+  invariant(Number(terminalAudits.rows[0]?.count) >= 1, 'terminal authority correction did not write durable PHI-free audit evidence');
   const consentEvidence = await owner.query<{ templateId: string | null; version: string; snapshot: string | null; hash: string | null }>(`
     SELECT "templateId",version,"consentTextSnapshot" snapshot,"contentHash" hash
     FROM "PatientConsentRecord" WHERE id=$1`, [legacyConsentId]);
@@ -71,6 +94,24 @@ try {
       && consentEvidence.rows[0]?.hash === '610b6ecc6d043faeeb04c25c332c4eebf8fd6dc30d1bb389985cb84714609504',
     'legacy consent did not receive canonical durable template evidence',
   );
+  const communicationEvidence = await owner.query<{ status: string; templateId: string | null; version: string; snapshot: string | null; hash: string | null; purpose: string | null; jurisdiction: string | null; acceptedAt: Date | null; revokedAt: Date | null }>(`
+    SELECT status,"templateId",version,"consentTextSnapshot" snapshot,"contentHash" hash,purpose,jurisdiction,"acceptedAt","revokedAt"
+    FROM "PatientConsentRecord" WHERE id=$1`, [legacyCommunicationConsentId]);
+  invariant(
+    communicationEvidence.rows[0]?.status === 'legacy_unverified'
+      && communicationEvidence.rows[0]?.templateId === null
+      && communicationEvidence.rows[0]?.hash === null
+      && communicationEvidence.rows[0]?.purpose === null
+      && communicationEvidence.rows[0]?.jurisdiction === null,
+    'legacy communication opt-in was falsely promoted instead of quarantined',
+  );
+  const quarantineAudits = await owner.query<{ count: string }>(`SELECT count(*)::text count FROM "AuditEvent" WHERE "tenantId"=$1 AND action='intake.migration.communication_consent_quarantined' AND "resourceId"=$2`, [tenantId, legacyCommunicationConsentId]);
+  invariant(Number(quarantineAudits.rows[0]?.count) === 1, 'legacy communication opt-in quarantine was not audited');
+  let unboundConsentRejected = false;
+  try {
+    await owner.query(`INSERT INTO "PatientConsentRecord" (id,"tenantId","packetId","patientId","consentType",status,version,source,"acceptedAt","updatedAt") VALUES ($1,$2,$3,$4,'communication_sms','accepted','v1','intake',now(),now())`, [randomUUID(), tenantId, older, patientId]);
+  } catch { unboundConsentRejected = true; }
+  invariant(unboundConsentRejected, 'database accepted a new communication opt-in without governed evidence');
   let duplicateRejected = false;
   try { await owner.query(`INSERT INTO "PatientIntakePacket" ("tenantId","patientId","appointmentId",status,source,"updatedAt") VALUES ($1,$2,$3,'draft','staff',now())`, [tenantId, patientId, appointmentId]); } catch { duplicateRejected = true; }
   invariant(duplicateRejected, 'active appointment uniqueness did not reject a duplicate');

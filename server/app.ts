@@ -59,12 +59,17 @@ declare module 'fastify' {
   }
 }
 
-export async function buildApp() {
+export interface BuildAppOptions {
+  /** Test-only capture hook; production uses the shared logger destination. */
+  loggerStream?: { write(message: string): void };
+}
+
+export async function buildApp(options: BuildAppOptions = {}) {
   const trustedProxyCidrs = env.INGRESS_MODE === 'trusted_proxy'
     ? env.TRUSTED_PROXY_CIDRS.split(',').map(value => value.trim()).filter(Boolean)
     : [];
   const app = Fastify({
-    logger: loggerOptions,
+    logger: options.loggerStream ? { ...loggerOptions, stream: options.loggerStream } : loggerOptions,
     trustProxy: trustedProxyCidrs.length ? trustedProxyCidrs : false,
     requestIdHeader: 'x-request-id',
     // Explicit request-body cap (defends against oversized-payload memory
