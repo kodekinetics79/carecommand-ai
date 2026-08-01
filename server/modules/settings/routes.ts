@@ -7,7 +7,6 @@ import { requirePermission, PERMISSIONS, ROLE_ENUM_TO_NAME, ROLE_PERMISSIONS, sa
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { checkRlsRuntimeRole } from '../../lib/rlsGuard';
 import { setUserActiveSafely, setUserRoleSafely } from '../../lib/adminSafety';
-import { lockClinicAccessMutation } from '../../lib/clinicAccessSafety';
 import type { UserRole } from '../../generated/prisma/enums';
 import { Prisma } from '../../generated/prisma/client';
 
@@ -359,7 +358,6 @@ async function replaceUserClinicAccess(request: FastifyRequest, userId: string, 
     ? [primaryBranchId, ...branchIds.filter(id => id !== primaryBranchId)]
     : branchIds;
   return runWithTenantContext(tenantId, async tx => {
-    await lockClinicAccessMutation(tx, tenantId);
     const existing = await tx.user.findFirst({ where: { id: userId, tenantId } });
     if (!existing) throw request.server.httpErrors.notFound('User not found');
     if (primaryBranchId && !branchIds.includes(primaryBranchId)) throw request.server.httpErrors.badRequest('Primary branch must be included in selected clinic access');
@@ -368,24 +366,14 @@ async function replaceUserClinicAccess(request: FastifyRequest, userId: string, 
       ? await tx.branch.findMany({ where: { tenantId, active: true, id: { in: branchIds } }, select: { id: true } })
       : [];
     if (validBranches.length !== branchIds.length) throw request.server.httpErrors.badRequest('Every selected clinic must be active and belong to this tenant');
-    await tx.userClinicAccess.deleteMany({ where: { tenantId, userId } });
-    if (orderedBranchIds.length > 0) {
-      await tx.userClinicAccess.createMany({
-        data: orderedBranchIds.map((branchId, index) => ({ tenantId, userId, branchId, isPrimary: index === 0 })),
-      });
-    }
-    await tx.user.update({ where: { id: userId }, data: { branchId: orderedBranchIds[0] ?? null } });
-    await tx.auditEvent.create({ data: {
-      tenantId,
-      actorUserId: request.auth.userId,
-      action: 'admin.user.branchAccessUpdated',
-      resource: 'user',
-      resourceId: userId,
-      requestId: request.id,
-      ipAddress: request.ip,
-      userAgent: request.headers['user-agent'],
-      metadata: { branchIds: orderedBranchIds },
-    } });
+    const rows = await tx.$queryRaw<Array<{ result: string }>>`
+      SELECT app_admin_replace_user_clinic_access(
+        ${tenantId}::uuid,${request.auth.userId}::uuid,${userId}::uuid,${existing.updatedAt}::timestamp(3),
+        ${orderedBranchIds}::uuid[],${orderedBranchIds[0] ?? null}::uuid,'admin.user.clinicAccessUpdated',
+        ${request.id},${request.ip},${request.headers['user-agent'] ?? null}::text
+      ) result`;
+    if (rows[0]?.result === 'stale') throw request.server.httpErrors.conflict('User authority changed; reload and retry.');
+    if (rows[0]?.result !== 'updated') throw request.server.httpErrors.notFound('User not found');
     return tx.user.findFirst({
       where: { id: userId, tenantId },
       include: {
