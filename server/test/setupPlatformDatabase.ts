@@ -1,5 +1,3 @@
-import 'dotenv/config';
-
 import { ensurePlatformTestDatabaseUrl } from './helpers/platformTestDatabase';
 import { assertMigrationProvisionedSubscriptionCatalog } from './helpers/subscriptionCatalog';
 

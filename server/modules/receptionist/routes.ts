@@ -41,7 +41,7 @@ import { validateIanaTimezone } from '../../lib/scheduling';
 import { promoteProviderIntentUncertainty } from '../../lib/receptionist/providerReconciliationFence';
 import { Prisma } from '../../generated/prisma/client';
 import { requireRoles } from '../../plugins/roles';
-import { lockDncDestinationFence } from '../../lib/receptionist/dncFence';
+import { lockDncDestinationFence, recordActiveDncRequestTx } from '../../lib/receptionist/dncFence';
 import {
   enforceInvalidRetellSignatureRateLimit,
   enforceVerifiedRetellRateLimit,
@@ -1601,24 +1601,23 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
   app.post('/opt-outs', { preHandler: writeRoles }, async (request, reply) => {
     const input = optOutCreate.parse(request.body);
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
-      await lockDncDestinationFence(tx, request.auth.tenantId, [input.contactPhone, input.contactEmail]);
       if (input.clinicId && !(await tx.receptionistClinic.findFirst({ where: { id: input.clinicId, tenantId: request.auth.tenantId }, select: { id: true } }))) {
         throw app.httpErrors.badRequest('Clinic does not belong to this tenant.');
       }
-      const created = await tx.receptionistOptOut.create({ data: { tenantId: request.auth.tenantId, ...input } });
-      const occurredAt = new Date();
-      await tx.auditEvent.create({ data: {
-        tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
-        action: 'receptionistOptOut.created', resource: 'receptionistOptOut', resourceId: created.id,
-        requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], occurredAt,
-        metadata: { channel: created.channel, clinicId: created.clinicId, reasonRecorded: true, source: 'manual_api' },
-      } });
-      await tx.businessEvent.create({ data: {
-        tenantId: request.auth.tenantId, eventType: 'receptionist.dnc.activated', entityType: 'receptionistOptOut',
-        entityId: created.id, sourceModule: 'receptionist', occurredAt,
-        payload: { channel: created.channel, clinicId: created.clinicId, source: 'manual_api' },
-      } });
-      return created;
+      const recorded = await recordActiveDncRequestTx(tx, {
+        tenantId: request.auth.tenantId,
+        clinicId: input.clinicId,
+        contactPhone: input.contactPhone,
+        contactEmail: input.contactEmail,
+        channel: input.channel ?? 'ALL',
+        reason: input.reason,
+        source: 'manual_api',
+        actorUserId: request.auth.userId,
+        requestId: request.id,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+      });
+      return recorded.row;
     });
     return reply.code(201).send(row);
   });
@@ -2316,39 +2315,18 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
         ? custom.email.trim().toLowerCase()
         : undefined;
       await db.$transaction(async tx => {
-        await lockDncDestinationFence(tx, tenantId, [optOutPhone, contactEmail]);
         const scope = 'retell.optout';
         const key = `${tenantId}:${idempotencyAnchor}`;
-        const prior = await tx.idempotencyKey.findUnique({ where: { scope_key: { scope, key } }, select: { id: true } });
-        if (prior) return;
-        const active = optOutPhone
-          ? await tx.receptionistOptOut.findFirst({
-            where: { tenantId, contactPhone: optOutPhone, channel: { in: ['ALL', 'VOICE'] }, revokedAt: null },
-            orderBy: { createdAt: 'asc' },
-            select: { id: true },
-          })
-          : contactEmail ? await tx.receptionistOptOut.findFirst({
-            where: { tenantId, contactEmail, channel: { in: ['ALL', 'EMAIL'] }, revokedAt: null },
-            orderBy: { createdAt: 'asc' },
-            select: { id: true },
-          }) : null;
-        if (active) {
-          await tx.idempotencyKey.create({ data: { scope, key, tenantId, resultId: active.id } });
-          return;
-        }
-        const row = await tx.receptionistOptOut.create({
-          data: { tenantId, clinicId: trustedClinicId, contactPhone: optOutPhone, contactEmail, channel: 'ALL', reason: 'Requested during AI call' },
+        await recordActiveDncRequestTx(tx, {
+          tenantId,
+          clinicId: trustedClinicId,
+          contactPhone: optOutPhone,
+          contactEmail,
+          channel: 'ALL',
+          reason: 'Requested during AI call',
+          source: 'retell_webhook',
+          idempotency: { scope, key },
         });
-        await tx.idempotencyKey.create({ data: { scope, key, tenantId, resultId: row.id } });
-        const occurredAt = new Date();
-        await tx.auditEvent.create({ data: {
-          tenantId, action: 'receptionist.optout.recorded', resource: 'receptionistOptOut', resourceId: row.id,
-          occurredAt, metadata: { channel: 'ALL', source: 'retell_webhook' },
-        } });
-        await tx.businessEvent.create({ data: {
-          tenantId, eventType: 'receptionist.dnc.activated', entityType: 'receptionistOptOut', entityId: row.id,
-          sourceModule: 'receptionist', occurredAt, payload: { channel: 'ALL', source: 'retell_webhook' },
-        } });
       });
     }
 

@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -91,11 +90,16 @@ function run(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<v
   });
 }
 
-export async function withDisposableRlsDatabase(command: string, args: string[]): Promise<void> {
+export async function withDisposableRlsDatabase(
+  command: string,
+  args: string[],
+  options: { baseEnv?: NodeJS.ProcessEnv } = {},
+): Promise<void> {
+  const baseEnv = options.baseEnv ?? process.env;
   const plan = buildDisposableDatabasePlan({
-    migrationUrl: process.env.DATABASE_MIGRATION_URL,
-    acknowledgement: process.env.RLS_DISPOSABLE_DB_ACK,
-    nodeEnv: process.env.NODE_ENV,
+    migrationUrl: baseEnv.DATABASE_MIGRATION_URL,
+    acknowledgement: baseEnv.RLS_DISPOSABLE_DB_ACK,
+    nodeEnv: baseEnv.NODE_ENV,
   });
   assertGeneratedDisposableName(plan.databaseName);
   const admin = new Pool({ connectionString: plan.adminUrl, max: 1 });
@@ -112,10 +116,10 @@ export async function withDisposableRlsDatabase(command: string, args: string[])
     assertLocalServerAddress(connected.rows[0]?.server ?? null);
     await admin.query(`CREATE DATABASE "${plan.databaseName}"`);
     created = true;
-    const ownerEnv = { ...process.env, DATABASE_URL: plan.ownerUrl, DATABASE_MIGRATION_URL: plan.ownerUrl };
+    const ownerEnv = { ...baseEnv, DATABASE_URL: plan.ownerUrl, DATABASE_MIGRATION_URL: plan.ownerUrl };
     await run(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['prisma', 'migrate', 'deploy'], ownerEnv);
     await run(command, args, {
-      ...process.env,
+      ...baseEnv,
       DATABASE_URL: plan.runtimeUrl,
       DATABASE_MIGRATION_URL: plan.ownerUrl,
       SYNTHETIC_DATABASE_URL: plan.ownerUrl,
@@ -144,6 +148,7 @@ export async function withDisposableRlsDatabase(command: string, args: string[])
 }
 
 async function main(): Promise<void> {
+  await import('dotenv/config');
   const separator = process.argv.indexOf('--');
   const command = separator >= 0 ? process.argv[separator + 1] : undefined;
   const args = separator >= 0 ? process.argv.slice(separator + 2) : [];
