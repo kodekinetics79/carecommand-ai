@@ -115,12 +115,11 @@ describe('appointment correctness — name, double-book, reschedule, DOB', () =>
       await held;
     }, { timeout: 15_000 });
     await ready;
-    const startsAt = new Date(at('09:00'));
     const responses = await Promise.all([
       app.inject({ method: 'PATCH', url: `/v1/patients/${t.patientId}`, headers: staff(t), payload: { firstName: 'Should Roll Back', expectedUpdatedAt: t.patient.updatedAt.toISOString() } }),
       app.inject({ method: 'POST', url: '/v1/patients', headers: staff(t), payload: { branchId: t.branchId, ...createIdentity } }),
       staffBook(t, t.providerId),
-      app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: staff(t), payload: { patientId: t.patientId, startsAt, durationMin: 30, service: 'Checkup', channel: 'EMAIL' } }),
+      app.inject({ method: 'POST', url: `/v1/scheduling/providers/${t.providerId}/book`, headers: staff(t), payload: { patientId: t.patientId, localDate: MONDAY, localTime: '09:00', timezone: 'UTC', service: 'Checkup', channel: 'EMAIL' } }),
       app.inject({ method: 'PATCH', url: '/v1/portal/profile', headers: { authorization: `Bearer ${portalToken}` }, payload: { phone: '+15550100011', expectedUpdatedAt: t.patient.updatedAt.toISOString() } }),
     ]).finally(release);
     await blocker;
