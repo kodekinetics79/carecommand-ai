@@ -24,8 +24,9 @@ async function main() {
   ]);
   try {
     const result = await ensurePlatformOwnerSeed();
-    if (result.reason === 'env_not_set') throw new Error('Platform owner environment is incomplete.');
-    if (result.reason === 'owner_exists') throw new Error('A different platform owner already exists; use the authenticated operator workflow.');
+    if (!['created', 'already_exists'].includes(result.reason)) {
+      throw new Error(`Platform owner provisioning refused: ${result.reason}.`);
+    }
     process.stdout.write(`${JSON.stringify({ command: 'platform:owner:provision', ...result })}\n`);
   } finally {
     await platformDb.$disconnect();
