@@ -518,6 +518,119 @@ describe('independent revenue/payments findings closure', () => {
   });
 
   it.each([
+    { providerStatus: 'requires_action', expectedErrorCode: 'PROVIDER_REFUND_ACTION_REQUIRED', expectedLifecycleState: 'action_required' },
+    { providerStatus: 'provider_reviewing', expectedErrorCode: 'PROVIDER_REFUND_STATUS_UNKNOWN', expectedLifecycleState: 'status_unknown' },
+  ])('does not advertise retry when a normal provider response follows authenticated $providerStatus lifecycle state', async scenario => {
+    const t = await tenant();
+    const charge = `ch_${randomUUID()}`;
+    const payment = await db.paymentRequest.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      amount: 90,
+      currency: 'USD',
+      status: 'collected',
+      reason: `Normal response loses ${scenario.providerStatus} lifecycle race`,
+      mode: 'live',
+      providerReference: charge,
+    } });
+    await db.paymentTransaction.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      paymentRequestId: payment.id,
+      amount: 90,
+      currency: 'USD',
+      status: 'succeeded',
+      mode: 'live',
+      providerReference: charge,
+    } });
+    const operation = await db.paymentOperationCase.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      paymentRequestId: payment.id,
+      kind: 'refund',
+      status: 'approved',
+      amount: 30,
+      currency: 'USD',
+      reason: 'Authenticated provider attention must remain non-retryable after a delayed normal response.',
+      evidence: { references: [`normal-response-race-${scenario.providerStatus}`] },
+      requestedByUserId: t.ownerId,
+      approvedByUserId: t.reviewerId,
+      approvedAt: new Date(),
+      paymentLedgerVersion: payment.ledgerVersion,
+      providerTargetAmount: 30,
+    } });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorKey = env.STRIPE_SECRET_KEY;
+    const priorFetch = globalThis.fetch;
+    const refundReference = `re_${randomUUID()}`;
+    try {
+      env.PAYMENT_PROVIDER = 'stripe';
+      env.STRIPE_SECRET_KEY = `sk_test_normal_response_race_${scenario.providerStatus}`;
+      globalThis.fetch = vi.fn(async () => {
+        const signed = await webhook({
+          id: `evt_${randomUUID()}`,
+          type: 'refund.updated',
+          data: { object: {
+            id: refundReference,
+            charge,
+            amount: 3000,
+            currency: 'usd',
+            status: scenario.providerStatus,
+            metadata: { carecommand_operation_id: operation.id },
+          } },
+        });
+        expect(signed.statusCode).toBe(200);
+        return new Response(JSON.stringify({ id: refundReference, status: 'pending' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      });
+
+      const initiated = await app.inject({
+        method: 'POST',
+        url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`,
+        headers: headers(t, t.reviewerId),
+        payload: { version: operation.version },
+      });
+      expect(initiated.statusCode).toBe(409);
+      expect(initiated.json()).toMatchObject({
+        status: 'provider_failed',
+        lastErrorCode: scenario.expectedErrorCode,
+        providerLifecycleState: scenario.expectedLifecycleState,
+        providerOperationSucceeded: false,
+        providerResponseSuperseded: true,
+        retryable: false,
+        refundReservationHeld: true,
+        refundReservationReleaseAllowed: false,
+      });
+      expect(await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } })).toMatchObject({
+        status: 'provider_failed',
+        lastErrorCode: scenario.expectedErrorCode,
+        providerReference: refundReference,
+        fanoutStatus: 'not_required',
+      });
+      expect(await db.auditEvent.count({ where: {
+        tenantId: t.id,
+        resourceId: operation.id,
+        action: 'payment.refund.provider_request.accepted',
+      } })).toBe(1);
+      expect(await db.auditEvent.count({ where: {
+        tenantId: t.id,
+        resourceId: operation.id,
+        action: 'payment.refund.provider_operation.failed',
+      } })).toBe(0);
+      const retry = await app.inject({
+        method: 'POST',
+        url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`,
+        headers: headers(t, t.reviewerId),
+        payload: { version: initiated.json().version },
+      });
+      expect(retry.statusCode).toBe(409);
+    } finally {
+      env.PAYMENT_PROVIDER = priorProvider;
+      env.STRIPE_SECRET_KEY = priorKey;
+      globalThis.fetch = priorFetch;
+    }
+  });
+
+  it.each([
     { providerStatus: 'pending', expectedStatus: 'provider_pending', expectedErrorCode: null, expectedLifecycleState: null },
     { providerStatus: 'requires_action', expectedStatus: 'provider_failed', expectedErrorCode: 'PROVIDER_REFUND_ACTION_REQUIRED', expectedLifecycleState: 'action_required' },
     { providerStatus: 'provider_reviewing', expectedStatus: 'provider_failed', expectedErrorCode: 'PROVIDER_REFUND_STATUS_UNKNOWN', expectedLifecycleState: 'status_unknown' },

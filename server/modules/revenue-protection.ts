@@ -3793,7 +3793,13 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
           return tx.paymentOperationCase.findUniqueOrThrow({ where: { id } });
         });
         if (!['provider_pending', 'succeeded'].includes(updated.status)) {
-          return reply.code(409).send({ ...operationCaseView(updated), providerOperationRequired: true, providerOperationSucceeded: false, providerResponseSuperseded: true, retryable: updated.status === 'provider_failed' });
+          return reply.code(409).send({
+            ...operationCaseView(updated),
+            providerOperationRequired: true,
+            providerOperationSucceeded: false,
+            providerResponseSuperseded: true,
+            retryable: updated.status === 'provider_failed' && updated.lastErrorCode === 'PROVIDER_OPERATION_FAILED',
+          });
         }
         return reply.send({ ...operationCaseView(updated), providerOperationRequired: true, providerOperationSucceeded: updated.status === 'succeeded' });
       }
