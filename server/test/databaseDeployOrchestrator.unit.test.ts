@@ -10,5 +10,9 @@ describe('canonical database deployment wrapper', () => {
     expect(source).toContain("'preflight-first'");
     expect(source.indexOf('output = await runMigrations(databaseUrl)')).toBeLessThan(source.indexOf('preflight = await runPreflight(databaseUrl)'));
     expect(source).not.toContain('prisma migrate resolve');
+    expect(source).toContain('assertM18MigrationLedgerCompatibility(client)');
+    expect(source.indexOf('assertM18MigrationLedgerCompatibility(client)')).toBeLessThan(source.indexOf('const mode = await classifyDeployMode(client)'));
+    expect(source).toContain('20260802020000_m18_inventory_integration_hardening');
+    expect(source).toContain('stale provider-boundary checksum present');
   });
 });

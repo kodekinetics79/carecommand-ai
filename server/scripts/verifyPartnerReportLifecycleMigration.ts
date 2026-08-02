@@ -63,6 +63,11 @@ async function verifyFreshCanonicalWrapper() {
   const freshAdmin = new Pool({ connectionString: freshPlan.adminUrl, max: 1 });
   const address = await freshAdmin.query<{ server: string | null }>('SELECT inet_server_addr()::text AS server');
   assertLocalServerAddress(address.rows[0]?.server ?? null);
+  const existingProbe = await freshAdmin.query<{ present: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_provider_probe') present`,
+  );
+  invariant(!existingProbe.rows[0]?.present,
+    'Fresh canonical wrapper verification requires a disposable cluster without app_provider_probe');
   await freshAdmin.query(`CREATE DATABASE "${freshPlan.databaseName}"`);
   const freshOwner = new Pool({ connectionString: freshPlan.ownerUrl, max: 1 });
   try {
@@ -78,6 +83,9 @@ async function verifyFreshCanonicalWrapper() {
   } finally {
     await freshOwner.end();
     await freshAdmin.query(`DROP DATABASE "${freshPlan.databaseName}" WITH (FORCE)`);
+    // The cluster-global probe role was absent before this isolated scenario
+    // and all of its database-local dependencies were just dropped.
+    await freshAdmin.query('DROP ROLE IF EXISTS app_provider_probe');
     await freshAdmin.end();
   }
 }
@@ -585,6 +593,7 @@ try {
   await owner.end();
   assertGeneratedDisposableName(plan.databaseName);
   await admin.query(`DROP DATABASE "${plan.databaseName}" WITH (FORCE)`);
+  await admin.query('DROP ROLE IF EXISTS app_provider_probe');
   await admin.end();
 }
 

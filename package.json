@@ -20,6 +20,7 @@
     "db:seed:synthetic": "tsx prisma/seedSynthetic.ts",
     "platform:owner:provision": "npm run db:generate --silent && tsx server/scripts/provisionPlatformOwner.ts",
     "provider-probe:provision": "tsx server/scripts/provisionProviderProbeRole.ts",
+    "verify:provider-probe-migration-safety": "tsx server/scripts/verifyProviderProbeMigrationSafety.ts",
     "synthetic:docs": "tsx server/scripts/writeSyntheticCatalog.ts",
     "simulate": "vitest run server/test/e2e.simulation.test.ts",
     "pilot:simulate": "tsx server/scripts/pilotSimulation.ts",

@@ -171,6 +171,7 @@ export async function withDisposableRlsDatabase(
   const admin = new Pool({ connectionString: plan.adminUrl, max: 1 });
   let operationError: unknown;
   let created = false;
+  let probeRoleAbsentAtStart = false;
   try {
     const connected = await admin.query<{ database: string; server: string | null }>(
       `SELECT current_database() AS database, inet_server_addr()::text AS server`,
@@ -180,6 +181,13 @@ export async function withDisposableRlsDatabase(
       throw new Error(`Administrative connection database mismatch: expected "${expectedAdminDatabase}"`);
     }
     assertLocalServerAddress(connected.rows[0]?.server ?? null);
+    const existingProbe = await admin.query<{ present: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_provider_probe') present`,
+    );
+    if (existingProbe.rows[0]?.present) {
+      throw new Error('RLS behavioral verification requires a disposable cluster without app_provider_probe');
+    }
+    probeRoleAbsentAtStart = true;
     await admin.query(`CREATE DATABASE "${plan.databaseName}"`);
     created = true;
     const ownerEnv = {
@@ -200,6 +208,11 @@ export async function withDisposableRlsDatabase(
     if (created) {
       assertGeneratedDisposableName(plan.databaseName);
       await admin.query(`DROP DATABASE "${plan.databaseName}" WITH (FORCE)`);
+    }
+    if (probeRoleAbsentAtStart) {
+      // The test owned the cluster-global role and has removed its only
+      // database-local dependencies, so repeated isolated runs remain safe.
+      await admin.query('DROP ROLE IF EXISTS app_provider_probe');
     }
   } catch (error) {
     cleanupError = error;

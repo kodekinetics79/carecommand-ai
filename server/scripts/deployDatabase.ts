@@ -1,11 +1,17 @@
 import 'dotenv/config';
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Pool, type PoolClient } from 'pg';
 import { runPartnerReportLegacyPreflight } from './partnerReportLegacyPreflight';
 
 export type DatabaseDeployMode = 'bootstrap-first' | 'preflight-first';
+
+const PROVIDER_PROBE_MIGRATION = '20260802023000_m18_provider_attestation_boundary';
+const RETIRED_M18_MIGRATION = '20260802020000_m18_inventory_integration_hardening';
 
 type DeployDependencies = {
   runMigrations?: (databaseUrl: string) => Promise<string>;
@@ -42,6 +48,29 @@ async function classifyDeployMode(client: PoolClient): Promise<DatabaseDeployMod
   return 'preflight-first';
 }
 
+async function assertM18MigrationLedgerCompatibility(client: PoolClient): Promise<void> {
+  const ledger = await client.query<{ present: boolean }>(
+    `SELECT to_regclass('public."_prisma_migrations"') IS NOT NULL present`,
+  );
+  if (!ledger.rows[0]?.present) return;
+  const migrationSql = await readFile(join(
+    process.cwd(), 'prisma', 'migrations', PROVIDER_PROBE_MIGRATION, 'migration.sql',
+  ));
+  const expectedChecksum = createHash('sha256').update(migrationSql).digest('hex');
+  const rows = await client.query<{ migration_name: string; checksum: string }>(`
+    SELECT migration_name,checksum FROM "_prisma_migrations"
+    WHERE migration_name IN ($1,$2)
+  `, [PROVIDER_PROBE_MIGRATION, RETIRED_M18_MIGRATION]);
+  const retired = rows.rows.some(row => row.migration_name === RETIRED_M18_MIGRATION);
+  const staleProvider = rows.rows.some(row => row.migration_name === PROVIDER_PROBE_MIGRATION
+    && row.checksum !== expectedChecksum);
+  if (retired || staleProvider) {
+    throw new Error(
+      'M18 migration ledger is incompatible with this unshipped candidate: retired migration name or stale provider-boundary checksum present; quarantine and rebuild the target instead of auto-reconciling it.',
+    );
+  }
+}
+
 export async function deployDatabase(
   databaseUrl: string,
   dependencies: DeployDependencies = {},
@@ -67,6 +96,10 @@ export async function deployDatabase(
     // own transaction lock. Raw, out-of-band migration commands remain subject
     // to the migration-level provenance guards.
     await client.query(`SELECT pg_advisory_lock(hashtextextended('carecommand:database-deploy-wrapper',0))`);
+    // The provider-boundary SQL changed only while unshipped. Refuse any target
+    // touched by a rejected candidate before preflight or Prisma can interpret
+    // the same migration name using different bytes.
+    await assertM18MigrationLedgerCompatibility(client);
     const mode = await classifyDeployMode(client);
     let preflight: { anomalies: number; priorApplied: boolean };
     let output: string;

@@ -3,9 +3,20 @@
 -- but cannot manufacture readiness attestations.
 DO $role$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_provider_probe') THEN
-    CREATE ROLE app_provider_probe LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+  -- PostgreSQL roles and their credentials are cluster-global. Reusing an
+  -- otherwise safe-looking role could activate a password, certificate, or
+  -- existing session owned by another database as soon as EXECUTE is granted.
+  -- Never mutate that shared principal implicitly: abort before this migration
+  -- creates any object or grants any privilege in the target database.
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_provider_probe') THEN
+    RAISE EXCEPTION 'preexisting cluster-global app_provider_probe role requires explicit DBA cleanup before migration'
+      USING ERRCODE='55000',
+            HINT='Verify the role is unused in every database and authentication rule, then remove it explicitly; the migration will recreate it passwordless.';
   END IF;
+  -- Keep the newly owned role unable to authenticate for the entire migration.
+  -- LOGIN is enabled only after every object privilege is finalized below;
+  -- activation still requires the separate acknowledged rotation workflow.
+  CREATE ROLE app_provider_probe NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD NULL;
   IF EXISTS (
     SELECT 1 FROM pg_roles WHERE rolname='app_provider_probe'
       AND (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication OR rolinherit)
@@ -222,3 +233,4 @@ REVOKE ALL ON SEQUENCE "IntegrationVerificationAttestation_sequence_seq" FROM PU
 REVOKE ALL ON FUNCTION app_provider_attestation_immutable() FROM PUBLIC, app_rls, app_platform, app_provider_probe;
 REVOKE ALL ON FUNCTION app_record_provider_probe_attestation(uuid,uuid,text,text,text,uuid,boolean,boolean,text) FROM PUBLIC, app_rls, app_platform;
 GRANT EXECUTE ON FUNCTION app_record_provider_probe_attestation(uuid,uuid,text,text,text,uuid,boolean,boolean,text) TO app_provider_probe;
+ALTER ROLE app_provider_probe LOGIN;

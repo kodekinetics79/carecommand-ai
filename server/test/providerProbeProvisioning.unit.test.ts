@@ -10,6 +10,21 @@ const owner = 'postgresql://schema_owner:owner-secret@db.example.com:5432/careco
 const probe = `postgresql://app_provider_probe:${password}@db.example.com:5432/carecommand`;
 
 describe('provider probe least-privilege provisioning plan', () => {
+  it('rejects every preexisting cluster role before grants and enables LOGIN only after EXECUTE is finalized', () => {
+    const migration = readFileSync(new URL('../../prisma/migrations/20260802023000_m18_provider_attestation_boundary/migration.sql', import.meta.url), 'utf8');
+    const reject = migration.indexOf("IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_provider_probe') THEN");
+    const create = migration.indexOf('CREATE ROLE app_provider_probe NOLOGIN');
+    const grant = migration.indexOf('GRANT EXECUTE ON FUNCTION app_record_provider_probe_attestation');
+    const login = migration.indexOf('ALTER ROLE app_provider_probe LOGIN');
+    expect(reject).toBeGreaterThan(0);
+    expect(reject).toBeLessThan(create);
+    expect(migration.slice(reject, create)).toContain("ERRCODE='55000'");
+    expect(migration).toContain('PASSWORD NULL');
+    expect(create).toBeLessThan(grant);
+    expect(grant).toBeLessThan(login);
+    expect(migration).not.toContain('ALTER ROLE app_provider_probe PASSWORD NULL');
+  });
+
   it('materializes exact-role sessions and terminates them during rotation and disable', () => {
     const source = readFileSync(new URL('../scripts/provisionProviderProbeRole.ts', import.meta.url), 'utf8');
     expect(source).toContain('WITH exact_probe_sessions AS MATERIALIZED');
