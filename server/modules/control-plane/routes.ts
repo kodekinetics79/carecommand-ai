@@ -322,6 +322,12 @@ async function buildIntegrationRows(tenantId: string) {
   });
 }
 
+function publicIntegrationRow<Row extends { configurationFingerprint: string }>(row: Row) {
+  const { configurationFingerprint, ...publicRow } = row;
+  void configurationFingerprint;
+  return publicRow;
+}
+
 async function buildInsuranceRails(tenantId: string) {
   const [payers, policies, verifications, priorAuths, logs] = await Promise.all([
     db.insurancePayer.findMany({ where: { tenantId }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], take: 20 }),
@@ -698,7 +704,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       },
       branches,
       securityPosture,
-      integrations,
+      integrations: integrations.map(publicIntegrationRow),
       insuranceRails,
       financeRails,
       systemHealth: await buildSystemHealth(request.auth.tenantId),
@@ -1132,7 +1138,10 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
     return reply.code(204).send();
   });
 
-  app.get('/integrations', { preHandler: ownerAdminRoles }, async request => buildIntegrationRows(request.auth.tenantId));
+  app.get('/integrations', { preHandler: ownerAdminRoles }, async request => {
+    const integrations = await buildIntegrationRows(request.auth.tenantId);
+    return integrations.map(publicIntegrationRow);
+  });
 
   app.post('/integrations/:provider/test', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { provider } = z.object({ provider: z.string().trim().min(2) }).parse(request.params);

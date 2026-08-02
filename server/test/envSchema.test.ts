@@ -14,6 +14,7 @@ const base = {
   DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
   JWT_SECRET: 'x'.repeat(32),
   JWT_REFRESH_SECRET: 'y'.repeat(32),
+  INVENTORY_IDEMPOTENCY_SECRET: 'i'.repeat(32),
 };
 
 const productionProfile = {
@@ -99,6 +100,9 @@ describe('env schema — inventory idempotency legacy-secret ring', () => {
     expect(envSchema.safeParse({ ...base, INVENTORY_IDEMPOTENCY_LEGACY_SECRETS: [secret('a'), secret('b'), secret('c')].join(',') }).success).toBe(true);
     expect(envSchema.safeParse({ ...base, INVENTORY_IDEMPOTENCY_LEGACY_SECRETS: [secret('a'), secret('b'), secret('c'), secret('d')].join(',') }).success).toBe(false);
     expect(envSchema.safeParse({ ...base, INVENTORY_IDEMPOTENCY_LEGACY_SECRETS: 'too-short' }).success).toBe(false);
+    expect(envSchema.safeParse({ ...base, INVENTORY_IDEMPOTENCY_PREVIOUS_SECRETS: [secret('a'), secret('b'), secret('c')].join(',') }).success).toBe(true);
+    expect(envSchema.safeParse({ ...base, INVENTORY_IDEMPOTENCY_PREVIOUS_SECRETS: [secret('a'), secret('b'), secret('c'), secret('d')].join(',') }).success).toBe(false);
+    expect(envSchema.safeParse({ ...base, INVENTORY_IDEMPOTENCY_SECRET: 'too-short' }).success).toBe(false);
   });
 });
 

@@ -104,10 +104,20 @@ const baseEnvSchema = z.object({
   RLS_ENFORCE_RUNTIME_ROLE: booleanString(false),
   JWT_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
+  // Dedicated, stable key for inventory idempotency receipts. It is kept
+  // separate from JWT signing so access-token rotation cannot change replay
+  // identity. Demo environments may boot without it, but inventory creation
+  // then fails closed; pilot/enterprise profiles require it below.
+  INVENTORY_IDEMPOTENCY_SECRET: z.string().min(32).optional(),
+  INVENTORY_IDEMPOTENCY_PREVIOUS_SECRETS: z.string().max(3072).default('').superRefine((raw, ctx) => {
+    const secrets = raw.split(',').map(value => value.trim()).filter(Boolean);
+    if (secrets.length > 3) ctx.addIssue({ code: 'custom', message: 'At most three prior inventory idempotency secrets are supported' });
+    if (secrets.some(secret => secret.length < 32)) ctx.addIssue({ code: 'custom', message: 'Each prior inventory idempotency secret must contain at least 32 characters' });
+  }),
   // Transitional compatibility ring for inventory idempotency receipts that
   // were historically HMACed with JWT_SECRET. List at most three previously
-  // active JWT secrets, newest first. New receipts use an unkeyed, domain-
-  // separated v2 digest and are therefore independent of future JWT rotation.
+  // active JWT secrets, newest first. New v3 receipts use only the dedicated
+  // inventory secret above and are independent of future JWT rotation.
   INVENTORY_IDEMPOTENCY_LEGACY_SECRETS: z.string().max(3072).default('').superRefine((raw, ctx) => {
     const secrets = raw.split(',').map(value => value.trim()).filter(Boolean);
     if (secrets.length > 3) ctx.addIssue({ code: 'custom', message: 'At most three legacy inventory idempotency secrets are supported' });
@@ -340,6 +350,12 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
       addProfileIssue(
         'PLATFORM_DATABASE_URL',
         `${cfg.DEPLOYMENT_PROFILE} deployments require the dedicated app_platform database principal.`,
+      );
+    }
+    if (!cfg.INVENTORY_IDEMPOTENCY_SECRET) {
+      addProfileIssue(
+        'INVENTORY_IDEMPOTENCY_SECRET',
+        `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated stable inventory idempotency HMAC secret.`,
       );
     }
     if (!cfg.QUEUES_ENABLED) {

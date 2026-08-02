@@ -631,6 +631,7 @@ model InventoryItem {
   usagePerWeek Int       @default(0)
   supplier     String
   creationReferenceHash String?
+  creationLockHash      String?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   tenant       Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -639,6 +640,7 @@ model InventoryItem {
   @@index([tenantId, branchId, category])
   @@index([tenantId, expiryDate])
   @@unique([tenantId, branchId, creationReferenceHash])
+  @@unique([tenantId, branchId, creationLockHash])
 }
 
 model PartnerReport {

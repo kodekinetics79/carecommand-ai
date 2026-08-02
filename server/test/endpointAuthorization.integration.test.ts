@@ -16,6 +16,12 @@ vi.mock('../workers/queues', () => ({
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { env } = await import('../config/env');
+const { inventoryAdvisoryLockReference } = await import('../modules/operations/routes');
+const { runWithTenantContext } = await import('../lib/tenantContext');
+const { Prisma } = await import('../generated/prisma/client');
+const testInventoryIdempotencySecret = 'synthetic-inventory-idempotency-secret-000000000001';
+const originalInventoryIdempotencySecret = env.INVENTORY_IDEMPOTENCY_SECRET;
+const originalInventoryPreviousSecrets = env.INVENTORY_IDEMPOTENCY_PREVIOUS_SECRETS;
 
 type Role = 'OWNER' | 'ADMIN' | 'MANAGER' | 'BILLING' | 'PROVIDER' | 'FRONT_DESK' | 'ANALYST' | 'COMPLIANCE_OFFICER' | 'AUDITOR';
 
@@ -123,12 +129,18 @@ const guardedRoutes: GuardedRoute[] = [
   { method: 'PATCH', url: `/v1/signals/${fixedId}`, permission: 'operations:write', payload: { status: 'dismissed' } },
 ];
 
-beforeAll(async () => { app = await buildApp(); }, 60_000);
+beforeAll(async () => {
+  env.INVENTORY_IDEMPOTENCY_SECRET = testInventoryIdempotencySecret;
+  env.INVENTORY_IDEMPOTENCY_PREVIOUS_SECRETS = '';
+  app = await buildApp();
+}, 60_000);
 
 afterAll(async () => {
   for (const tenantId of tenantIds) await db.tenant.delete({ where: { id: tenantId } }).catch(() => undefined);
   await app?.close();
   await db.$disconnect();
+  env.INVENTORY_IDEMPOTENCY_SECRET = originalInventoryIdempotencySecret;
+  env.INVENTORY_IDEMPOTENCY_PREVIOUS_SECRETS = originalInventoryPreviousSecrets;
 });
 
 describe('cross-module endpoint authorization', () => {
@@ -357,11 +369,90 @@ describe('cross-module endpoint authorization', () => {
     expect(first.statusCode).toBe(201); expect(replay.statusCode).toBe(200);
     expect(replay.json()).toMatchObject({ id: first.json().id, idempotentReplay: true });
     const stored = await db.inventoryItem.findUniqueOrThrow({ where: { id: first.json().id } });
-    expect(stored.creationReferenceHash).toMatch(/^v2:[0-9a-f]{64}$/);
+    expect(stored.creationReferenceHash).toMatch(/^v3:[0-9a-f]{64}$/);
     expect(first.body).not.toContain('creationReferenceHash');
+    expect(first.body).not.toContain('creationLockHash');
     expect(await db.auditEvent.count({ where: { tenantId: tenant.id, action: 'inventory.created', resourceId: stored.id } })).toBe(1);
     const conflict = await app.inject({ method: 'POST', url: '/v1/inventory', headers: requestHeaders, payload: { ...payload, currentStock: 8 } });
     expect(conflict.statusCode).toBe(409);
+  });
+
+  it('fails inventory creation closed when the dedicated HMAC secret is absent', async () => {
+    const tenant = await makeTenant();
+    const originalSecret = env.INVENTORY_IDEMPOTENCY_SECRET;
+    env.INVENTORY_IDEMPOTENCY_SECRET = undefined;
+    try {
+      const response = await app.inject({ method: 'POST', url: '/v1/inventory', headers: { ...headers(tenant, 'OWNER'), 'idempotency-key': `inventory-${randomUUID()}` }, payload: { branchId: tenant.branchA, name: 'Unavailable create', category: 'supply', currentStock: 1, unit: 'box', reorderLevel: 1, unitCost: 1, usagePerWeek: 1, supplier: 'Synthetic supplier' } });
+      expect(response.statusCode).toBe(503);
+      expect(response.json()).toMatchObject({ error: 'inventory_idempotency_not_configured' });
+      expect(await db.inventoryItem.count({ where: { tenantId: tenant.id, name: 'Unavailable create' } })).toBe(0);
+    } finally {
+      env.INVENTORY_IDEMPOTENCY_SECRET = originalSecret;
+    }
+  });
+
+  it('upgrades an unkeyed v2 receipt to the dedicated v3 HMAC without creating duplicate stock', async () => {
+    const tenant = await makeTenant();
+    const key = `inventory-${randomUUID()}`;
+    const v2Hash = `v2:${createHash('sha256').update('inventory.create\0').update(tenant.id).update('\0').update(tenant.branchA).update('\0').update(key).digest('hex')}`;
+    const payload = { branchId: tenant.branchA, name: 'V2 compatibility receipt', category: 'supply', currentStock: 3, unit: 'box', reorderLevel: 1, unitCost: 4.5, usagePerWeek: 1, supplier: 'Synthetic supplier' };
+    const existing = await db.inventoryItem.create({ data: { tenantId: tenant.id, ...payload, creationReferenceHash: v2Hash } });
+    const replay = await app.inject({ method: 'POST', url: '/v1/inventory', headers: { ...headers(tenant, 'OWNER'), 'idempotency-key': key }, payload });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ id: existing.id, idempotentReplay: true });
+    expect(await db.inventoryItem.count({ where: { tenantId: tenant.id, name: payload.name } })).toBe(1);
+    expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: existing.id } })).creationReferenceHash).toMatch(/^v3:[0-9a-f]{64}$/);
+  });
+
+  it('replays across dedicated inventory-secret rotation using only the bounded prior-secret ring', async () => {
+    const tenant = await makeTenant();
+    const key = `inventory-${randomUUID()}`;
+    const priorSecret = 'prior-dedicated-inventory-secret-000000000000000001';
+    const priorHash = `v3:${createHmac('sha256', priorSecret).update('inventory.create\0').update(tenant.id).update('\0').update(tenant.branchA).update('\0').update(key).digest('hex')}`;
+    const currentHash = `v3:${createHmac('sha256', testInventoryIdempotencySecret).update('inventory.create\0').update(tenant.id).update('\0').update(tenant.branchA).update('\0').update(key).digest('hex')}`;
+    const payload = { branchId: tenant.branchA, name: 'Dedicated rotation receipt', category: 'supply', currentStock: 3, unit: 'box', reorderLevel: 1, unitCost: 4.5, usagePerWeek: 1, supplier: 'Synthetic supplier' };
+    const existing = await db.inventoryItem.create({ data: { tenantId: tenant.id, ...payload, creationReferenceHash: priorHash } });
+    const originalPrevious = env.INVENTORY_IDEMPOTENCY_PREVIOUS_SECRETS;
+    env.INVENTORY_IDEMPOTENCY_PREVIOUS_SECRETS = priorSecret;
+    try {
+      const replay = await app.inject({ method: 'POST', url: '/v1/inventory', headers: { ...headers(tenant, 'OWNER'), 'idempotency-key': key }, payload });
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toMatchObject({ id: existing.id, idempotentReplay: true });
+      expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: existing.id } })).creationReferenceHash).toBe(currentHash);
+    } finally {
+      env.INVENTORY_IDEMPOTENCY_PREVIOUS_SECRETS = originalPrevious;
+    }
+  });
+
+  it('serializes concurrent old-node/new-node rotation attempts on one secret-independent durable receipt', async () => {
+    const tenant = await makeTenant();
+    const key = `inventory-${randomUUID()}`;
+    const lockHash = inventoryAdvisoryLockReference(tenant.id, tenant.branchA, key);
+    const oldSecret = 'rolling-old-inventory-secret-00000000000000000001';
+    const newSecret = 'rolling-new-inventory-secret-00000000000000000002';
+    const receipt = (secret: string) => `v3:${createHmac('sha256', secret).update('inventory.create\0').update(tenant.id).update('\0').update(tenant.branchA).update('\0').update(key).digest('hex')}`;
+    const oldHash = receipt(oldSecret); const newHash = receipt(newSecret);
+    const attempt = async (referenceHash: string, actorId: string) => {
+      const execute = () => runWithTenantContext(tenant.id, async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockHash}, 0))`;
+        const existing = await tx.inventoryItem.findFirst({ where: { tenantId: tenant.id, branchId: tenant.branchA, creationLockHash: lockHash } });
+        if (existing) return existing;
+        const created = await tx.inventoryItem.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, name: 'Rolling rotation item', category: 'supply', currentStock: 1, unit: 'box', reorderLevel: 1, supplier: 'Synthetic', creationReferenceHash: referenceHash, creationLockHash: lockHash } });
+        await tx.auditEvent.create({ data: { tenantId: tenant.id, actorUserId: actorId, action: 'inventory.created', resource: 'inventoryItem', resourceId: created.id, metadata: { idempotencyVersion: 'v3', rotationSimulation: true } } });
+        return created;
+      }, { id: actorId, role: 'OWNER' }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      try { return await execute(); } catch (error) {
+        if (!['P2002', 'P2034'].includes((error as { code?: string }).code ?? '')) throw error;
+        return execute();
+      }
+    };
+    const [oldNode, newNode] = await Promise.all([
+      attempt(oldHash, tenant.users.OWNER),
+      attempt(newHash, tenant.users.ADMIN),
+    ]);
+    expect(oldNode.id).toBe(newNode.id);
+    expect(await db.inventoryItem.count({ where: { tenantId: tenant.id, creationLockHash: lockHash } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: tenant.id, action: 'inventory.created', metadata: { path: ['rotationSimulation'], equals: true } } })).toBe(1);
   });
 
   it('replays and atomically upgrades a legacy inventory receipt after JWT rotation', async () => {
@@ -379,7 +470,7 @@ describe('cross-module endpoint authorization', () => {
       expect(replay.statusCode).toBe(200);
       expect(replay.json()).toMatchObject({ id: legacy.id, idempotentReplay: true });
       expect(await db.inventoryItem.count({ where: { tenantId: tenant.id, name: payload.name } })).toBe(1);
-      expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: legacy.id } })).creationReferenceHash).toMatch(/^v2:[0-9a-f]{64}$/);
+      expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: legacy.id } })).creationReferenceHash).toMatch(/^v3:[0-9a-f]{64}$/);
       expect(await db.auditEvent.count({ where: { tenantId: tenant.id, action: 'inventory.idempotencyReferenceUpgraded', resourceId: legacy.id } })).toBe(1);
     } finally {
       env.INVENTORY_IDEMPOTENCY_LEGACY_SECRETS = originalRing;
@@ -390,7 +481,7 @@ describe('cross-module endpoint authorization', () => {
     const tenant = await makeTenant();
     const key = `inventory-${randomUUID()}`;
     const previousJwtSecret = 'previous-inventory-jwt-secret-00000000000000000002';
-    const stableHash = `v2:${createHash('sha256').update('inventory.create\0').update(tenant.id).update('\0').update(tenant.branchA).update('\0').update(key).digest('hex')}`;
+    const stableHash = `v3:${createHmac('sha256', testInventoryIdempotencySecret).update('inventory.create\0').update(tenant.id).update('\0').update(tenant.branchA).update('\0').update(key).digest('hex')}`;
     const legacyHash = createHmac('sha256', previousJwtSecret)
       .update('inventory.create\0').update(tenant.id).update('\0').update(tenant.branchA).update('\0').update(key).digest('hex');
     const payload = { branchId: tenant.branchA, name: 'Compatibility collision', category: 'supply', currentStock: 4, unit: 'box', reorderLevel: 2, unitCost: 7.5, usagePerWeek: 1, supplier: 'Synthetic supplier' };
@@ -436,6 +527,19 @@ describe('cross-module endpoint authorization', () => {
       expect(response.body).not.toContain('responseSummary');
       expect(response.body).not.toContain('errorMessage');
     }
+  });
+
+  it('keeps credential-derived configuration fingerprints internal to probe evidence', async () => {
+    const tenant = await makeTenant();
+    for (const url of ['/v1/control-plane/integrations', '/v1/control-plane/overview']) {
+      const response = await app.inject({ method: 'GET', url, headers: headers(tenant, 'OWNER') });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).not.toContain('configurationFingerprint');
+    }
+    const check = await app.inject({ method: 'POST', url: '/v1/control-plane/integrations/stedi/test', headers: headers(tenant, 'OWNER') });
+    expect(check.statusCode).toBe(200);
+    expect(check.body).not.toContain('configurationFingerprint');
+    expect(check.json()).not.toHaveProperty('configurationFingerprint');
   });
 
   it('keeps branch-bound reads and mutations inside the authenticated branch even when another branch is requested', async () => {

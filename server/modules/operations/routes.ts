@@ -356,6 +356,7 @@ function deliveryMessage(delivered: boolean, deliveryStatus: string): string {
 
 type InventoryApiRow = {
   creationReferenceHash?: string | null;
+  creationLockHash?: string | null;
   expiryDate: Date | null;
   updatedAt: Date;
   branch: { timezone: string };
@@ -370,8 +371,9 @@ function dateKeyInTimeZone(date: Date, timeZone: string): string {
 }
 
 function inventoryResponse<Row extends InventoryApiRow>(row: Row, now = new Date()) {
-  const { creationReferenceHash, branch, expiryDate, ...response } = row;
+  const { creationReferenceHash, creationLockHash, branch, expiryDate, ...response } = row;
   void creationReferenceHash;
+  void creationLockHash;
   const expiryDateKey = expiryDate?.toISOString().slice(0, 10) ?? null;
   const today = dateKeyInTimeZone(now, branch.timezone);
   const horizon = new Date(`${today}T00:00:00.000Z`);
@@ -398,13 +400,27 @@ function integrationResponse<Row extends { config?: Prisma.JsonValue | null }>(r
 const INVENTORY_QUANTITY_MAX = 1_000_000;
 const INVENTORY_UNIT_COST_MAX = 9_999_999_999.99;
 
-function stableInventoryReference(tenantId: string, branchId: string, key: string) {
-  return `v2:${createHash('sha256').update('inventory.create\0').update(tenantId).update('\0').update(branchId).update('\0').update(key).digest('hex')}`;
+function inventoryReferencePayload(tenantId: string, branchId: string, key: string) {
+  return `inventory.create\0${tenantId}\0${branchId}\0${key}`;
+}
+
+function stableInventoryReference(tenantId: string, branchId: string, key: string, secret: string) {
+  return `v3:${createHmac('sha256', secret).update(inventoryReferencePayload(tenantId, branchId, key)).digest('hex')}`;
+}
+
+function versionTwoInventoryReference(tenantId: string, branchId: string, key: string) {
+  return `v2:${createHash('sha256').update(inventoryReferencePayload(tenantId, branchId, key)).digest('hex')}`;
+}
+
+export function inventoryAdvisoryLockReference(tenantId: string, branchId: string, key: string) {
+  // Deliberately secret-independent: old- and new-secret nodes in a rolling
+  // rotation must serialize on the same transaction lock even though their
+  // persisted v3 receipt hashes differ.
+  return versionTwoInventoryReference(tenantId, branchId, key);
 }
 
 function legacyInventoryReference(tenantId: string, branchId: string, key: string, secret: string) {
-  return createHmac('sha256', secret)
-    .update('inventory.create\0').update(tenantId).update('\0').update(branchId).update('\0').update(key).digest('hex');
+  return createHmac('sha256', secret).update(inventoryReferencePayload(tenantId, branchId, key)).digest('hex');
 }
 
 function legacyInventoryReferences(tenantId: string, branchId: string, key: string) {
@@ -764,22 +780,33 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     }).strict().parse(request.body);
     await requireTenantBranch(request, input.branchId);
     const rawKey = Array.isArray(request.headers['idempotency-key']) ? request.headers['idempotency-key'][0] : request.headers['idempotency-key'];
-    const key = z.string().trim().min(8).max(160).regex(/^[A-Za-z0-9._:-]+$/).safeParse(rawKey);
+    const key = z.string().trim().min(32).max(160).regex(/^[A-Za-z0-9._:-]+$/).safeParse(rawKey);
     if (!key.success) throw app.httpErrors.badRequest('A valid Idempotency-Key header is required to create an inventory item');
-    const stableHash = stableInventoryReference(request.auth.tenantId, input.branchId, key.data);
+    if (!env.INVENTORY_IDEMPOTENCY_SECRET) {
+      return reply.code(503).send({ error: 'inventory_idempotency_not_configured', message: 'Inventory creation is unavailable until its dedicated idempotency secret is configured.' });
+    }
+    const stableHash = stableInventoryReference(request.auth.tenantId, input.branchId, key.data, env.INVENTORY_IDEMPOTENCY_SECRET);
+    const previousStableHashes = env.INVENTORY_IDEMPOTENCY_PREVIOUS_SECRETS
+      .split(',').map(value => value.trim()).filter(Boolean)
+      .map(secret => stableInventoryReference(request.auth.tenantId, input.branchId, key.data, secret));
+    const versionTwoHash = inventoryAdvisoryLockReference(request.auth.tenantId, input.branchId, key.data);
     const legacyHashes = legacyInventoryReferences(request.auth.tenantId, input.branchId, key.data);
     const sameCreation = (row: { branchId: string; name: string; category: string; currentStock: number; unit: string; reorderLevel: number; expiryDate: Date | null; unitCost: unknown; usagePerWeek: number; supplier: string }) =>
       row.branchId === input.branchId && row.name === input.name && row.category === input.category
       && row.currentStock === input.currentStock && row.unit === input.unit && row.reorderLevel === input.reorderLevel
       && (row.expiryDate?.toISOString() ?? null) === (input.expiryDate?.toISOString() ?? null)
       && Number(row.unitCost) === input.unitCost && row.usagePerWeek === input.usagePerWeek && row.supplier === input.supplier;
-    const referenceCandidates = [stableHash, ...legacyHashes];
+    const compatibilityHashes = [...previousStableHashes, versionTwoHash, ...legacyHashes];
+    const referenceCandidates = [stableHash, ...compatibilityHashes];
     const execute = () => runWithTenantContext(request.auth.tenantId, async tx => {
-      // A transaction-scoped lock serializes new creates, legacy upgrades, and
-      // compatibility-collision cleanup for this tenant/branch/key only.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${stableHash}, 0))`;
+      // A secret-independent transaction lock serializes old/new nodes during
+      // rolling secret rotation as well as normal creates and legacy upgrades.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${versionTwoHash}, 0))`;
       const matches = await tx.inventoryItem.findMany({
-        where: { tenantId: request.auth.tenantId, branchId: input.branchId, creationReferenceHash: { in: referenceCandidates } },
+        where: { tenantId: request.auth.tenantId, branchId: input.branchId, OR: [
+          { creationLockHash: versionTwoHash },
+          { creationReferenceHash: { in: referenceCandidates } },
+        ] },
         orderBy: { createdAt: 'asc' }, include: { branch: { select: { timezone: true } } },
       });
       if (matches.some(row => !sameCreation(row))) {
@@ -793,16 +820,21 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       }
       const stable = matches.find(row => row.creationReferenceHash === stableHash);
       if (stable) {
-        return { row: stable, created: false };
+        if (stable.creationLockHash === versionTwoHash) return { row: stable, created: false };
+        const bound = await tx.inventoryItem.update({ where: { id: stable.id }, data: { creationLockHash: versionTwoHash }, include: { branch: { select: { timezone: true } } } });
+        await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: 'inventory.idempotencyLockBound', resource: 'inventoryItem', resourceId: bound.id, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { branchId: input.branchId, idempotencyVersion: 'v3' } } });
+        return { row: bound, created: false };
       }
-      const legacy = matches[0];
-      if (legacy) {
-        const upgraded = await tx.inventoryItem.update({ where: { id: legacy.id }, data: { creationReferenceHash: stableHash }, include: { branch: { select: { timezone: true } } } });
-        await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: 'inventory.idempotencyReferenceUpgraded', resource: 'inventoryItem', resourceId: upgraded.id, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { branchId: input.branchId, legacyReceiptCount: matches.length, idempotencyVersion: 'v2' } } });
+      const compatibility = matches.find(row => row.creationReferenceHash && compatibilityHashes.includes(row.creationReferenceHash));
+      if (compatibility) {
+        const upgraded = await tx.inventoryItem.update({ where: { id: compatibility.id }, data: { creationReferenceHash: stableHash, creationLockHash: versionTwoHash }, include: { branch: { select: { timezone: true } } } });
+        await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: 'inventory.idempotencyReferenceUpgraded', resource: 'inventoryItem', resourceId: upgraded.id, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { branchId: input.branchId, compatibilityReceiptCount: matches.length, idempotencyVersion: 'v3' } } });
         return { row: upgraded, created: false };
       }
-      const created = await tx.inventoryItem.create({ data: { tenantId: request.auth.tenantId, ...input, creationReferenceHash: stableHash }, include: { branch: { select: { timezone: true } } } });
-      await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: 'inventory.created', resource: 'inventoryItem', resourceId: created.id, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { branchId: input.branchId, category: input.category, idempotencyVersion: 'v2' } } });
+      const rotationWinner = matches.find(row => row.creationLockHash === versionTwoHash);
+      if (rotationWinner) return { row: rotationWinner, created: false };
+      const created = await tx.inventoryItem.create({ data: { tenantId: request.auth.tenantId, ...input, creationReferenceHash: stableHash, creationLockHash: versionTwoHash }, include: { branch: { select: { timezone: true } } } });
+      await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: 'inventory.created', resource: 'inventoryItem', resourceId: created.id, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { branchId: input.branchId, category: input.category, idempotencyVersion: 'v3' } } });
       return { row: created, created: true };
     }, undefined, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     let result: Awaited<ReturnType<typeof execute>>;
