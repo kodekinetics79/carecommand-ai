@@ -417,17 +417,17 @@ function integrationModeLabel(mode: 'mock' | 'sandbox' | 'live', configured: boo
 async function buildIntegrationStatuses(tenantId: string) {
   type IntegrationRow = { id: string; key: string; status: string; lastSyncAt: Date | null; updatedAt: Date };
   type PaymentConnectionRow = { id: string; providerKey: string; status: string; mode: string; lastSyncAt: Date | null; updatedAt: Date };
-  type IntegrationLogRow = { provider: string; providerMode: string; operation: string; status: string; createdAt: Date; responseSummary: unknown; configurationFingerprint: string | null };
+  type IntegrationAttestationRow = { provider: string; providerMode: string; operation: string; status: string; createdAt: Date; providerContacted: boolean; verified: boolean; configurationFingerprint: string };
 
-  const [dbIntegrations, paymentConnections, logs] = await Promise.all([
+  const [dbIntegrations, paymentConnections, attestations] = await Promise.all([
     db.integration.findMany({ where: { tenantId } }),
     db.paymentProviderConnection.findMany({ where: { tenantId } }),
-    db.integrationRunLog.findMany({
+    db.integrationVerificationAttestation.findMany({
       where: { tenantId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { sequence: 'desc' },
       take: 100,
     }),
-  ]) as [IntegrationRow[], PaymentConnectionRow[], IntegrationLogRow[]];
+  ]) as [IntegrationRow[], PaymentConnectionRow[], IntegrationAttestationRow[]];
 
   return integrationCatalog.map(entry => {
     const integrationRow = dbIntegrations.find(row => row.key === entry.key);
@@ -442,7 +442,7 @@ async function buildIntegrationStatuses(tenantId: string) {
       tenantId, mode, implementation: entry.providerType,
       requiredCredentialCount: runtime.requiredCredentialCount,
       durableRow: integrationRow ?? paymentRow,
-      latestRun: logs.find((log: IntegrationLogRow) => log.provider === entry.key && log.providerMode === mode && log.operation === 'test-connection'),
+      latestRun: attestations.find((row: IntegrationAttestationRow) => row.provider === entry.key && row.providerMode === mode && row.operation === 'test-connection'),
       fingerprintSecret: env.INTEGRATION_FINGERPRINT_SECRET,
     });
     const configured = readiness.configured;

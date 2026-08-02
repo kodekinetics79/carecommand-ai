@@ -86,6 +86,8 @@ const baseEnvSchema = z.object({
   // unless the local E2E harness is explicitly enabled; it must not reuse the
   // tenant runtime principal.
   PLATFORM_DATABASE_URL: z.string().url().optional(),
+  // Direct-login, least-privilege writer for durable provider attestations.
+  PROVIDER_PROBE_DATABASE_URL: z.preprocess(value => value === '' ? undefined : value, z.string().url().optional()),
   // Optional owner/superuser connection for migrations + seed. When set, the
   // runtime DATABASE_URL can be the restricted `app_rls` role while schema
   // changes and seeding keep running as the owner. Falls back to DATABASE_URL.
@@ -301,6 +303,22 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
       ctx.addIssue({ code: 'custom', path: ['PLATFORM_DATABASE_URL'], message: 'PLATFORM_DATABASE_URL must be a valid PostgreSQL URL.' });
     }
   }
+  if (cfg.PROVIDER_PROBE_DATABASE_URL) {
+    try {
+      const probeUrl = new URL(cfg.PROVIDER_PROBE_DATABASE_URL);
+      const tenantUrl = new URL(cfg.DATABASE_URL);
+      const platformUrl = cfg.PLATFORM_DATABASE_URL ? new URL(cfg.PLATFORM_DATABASE_URL) : null;
+      const migrationUrl = cfg.DATABASE_MIGRATION_URL ? new URL(cfg.DATABASE_MIGRATION_URL) : null;
+      if (probeUrl.username !== 'app_provider_probe' || probeUrl.searchParams.has('options')) {
+        ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must authenticate directly as app_provider_probe and must not use options role assumption.' });
+      }
+      if ([tenantUrl.username, platformUrl?.username, migrationUrl?.username].filter(Boolean).includes(probeUrl.username)) {
+        ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must use a principal distinct from tenant, platform, and migration roles.' });
+      }
+    } catch {
+      ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must be a valid PostgreSQL URL.' });
+    }
+  }
   // PORTAL_TOKEN_OUTBOX_PATH writes RAW patient magic-login tokens to disk —
   // a PHI/credential leak on any real production host. Fail the boot closed
   // unless the E2E harness explicitly opted in.
@@ -347,6 +365,9 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
     }
     if (!cfg.INTEGRATION_FINGERPRINT_SECRET) {
       addProfileIssue('INTEGRATION_FINGERPRINT_SECRET', `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated integration fingerprint key.`);
+    }
+    if (cfg.PAYMENT_PROVIDER === 'stripe' && !cfg.PROVIDER_PROBE_DATABASE_URL) {
+      addProfileIssue('PROVIDER_PROBE_DATABASE_URL', `${cfg.DEPLOYMENT_PROFILE} Stripe deployments require the dedicated app_provider_probe database principal.`);
     }
 
     if (cfg.NODE_ENV !== 'production') {

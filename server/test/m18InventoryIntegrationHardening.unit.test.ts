@@ -48,7 +48,7 @@ describe('M18 truthful provider readiness', () => {
     const verified = evaluateProviderReadiness({
       provider: 'stripe', selected: true, credentialMaterial: ['sk_test_one', 'whsec_one'], requiredCredentialCount: 2,
       fingerprintSecret, now, ...binding,
-      latestRun: { status: 'success', createdAt: new Date(now.getTime() - 60_000), configurationFingerprint: first.configurationFingerprint, responseSummary: { providerContacted: true, verified: true } },
+      latestRun: { status: 'success', createdAt: new Date(now.getTime() - 60_000), configurationFingerprint: first.configurationFingerprint!, providerContacted: true, verified: true },
     });
     expect(verified).toMatchObject({ verified: true, operational: true, health: 'healthy' });
     expect(publicProviderReadiness(verified)).not.toHaveProperty('configurationFingerprint');
@@ -56,13 +56,13 @@ describe('M18 truthful provider readiness', () => {
 
   it('invalidates stale or rotated evidence and degrades failures without erasing configuration', () => {
     const old = evaluateProviderReadiness({ provider: 'stripe', selected: true, credentialMaterial: ['old'], fingerprintSecret, now, ...binding }).configurationFingerprint;
-    const latestRun = { status: 'success', createdAt: new Date(now.getTime() - 60_000), configurationFingerprint: old, responseSummary: { providerContacted: true, verified: true } };
+    const latestRun = { status: 'success', createdAt: new Date(now.getTime() - 60_000), configurationFingerprint: old!, providerContacted: true, verified: true };
     expect(evaluateProviderReadiness({ provider: 'stripe', selected: true, credentialMaterial: ['new'], fingerprintSecret, now, latestRun, ...binding }).verified).toBe(false);
     expect(evaluateProviderReadiness({ provider: 'stripe', selected: true, credentialMaterial: ['new'], fingerprintSecret, now, latestRun: { ...latestRun, status: 'error' }, ...binding })).toMatchObject({ configured: true, health: 'unverified' });
     expect(evaluateProviderReadiness({ provider: 'stripe', selected: true, credentialMaterial: ['old'], fingerprintSecret, now, durableRow: { status: 'ERROR' }, latestRun, ...binding })).toMatchObject({ configured: true, operational: false, health: 'degraded' });
     const connectedRow = { id: 'connection', status: 'CONNECTED', updatedAt: new Date('2026-08-02T11:00:00.000Z') };
     const connectedFingerprint = evaluateProviderReadiness({ provider: 'stripe', selected: true, credentialMaterial: ['old'], fingerprintSecret, now, durableRow: connectedRow, ...binding }).configurationFingerprint;
-    expect(evaluateProviderReadiness({ provider: 'stripe', selected: true, credentialMaterial: ['old'], fingerprintSecret, now, durableRow: connectedRow, latestRun: { ...latestRun, status: 'disconnected', configurationFingerprint: connectedFingerprint }, ...binding })).toMatchObject({ configured: true, operational: false, health: 'degraded' });
+    expect(evaluateProviderReadiness({ provider: 'stripe', selected: true, credentialMaterial: ['old'], fingerprintSecret, now, durableRow: connectedRow, latestRun: { ...latestRun, status: 'disconnected', configurationFingerprint: connectedFingerprint! }, ...binding })).toMatchObject({ configured: true, operational: false, health: 'degraded' });
   });
 
   it('uses the same canonical configuration contract for every status surface', () => {

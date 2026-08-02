@@ -14,6 +14,7 @@ import { Prisma } from '../../generated/prisma/client';
 import { lockClinicAccessMutation } from '../../lib/clinicAccessSafety';
 import { integrationRunLogWriter, recordIntegrationRun, serializeIntegrationRun } from '../../lib/integrationRunLog';
 import { configurationCheckResponse, evaluateProviderReadiness, providerConfigurationFingerprint, providerRuntimeConfiguration, publicProviderReadiness } from '../../lib/integrationReadiness';
+import { recordProviderProbeAttestation } from '../../lib/providerProbeDb';
 
 const ownerAdminRoles = requireRoles('OWNER', 'ADMIN');
 const uuid = z.string().uuid();
@@ -170,12 +171,12 @@ async function loadUsers(tenantId: string) {
 }
 
 async function buildIntegrationRows(tenantId: string) {
-  const [integrationRows, paymentConnections, logs] = await Promise.all([
+  const [integrationRows, paymentConnections, attestations] = await Promise.all([
     db.integration.findMany({ where: { tenantId } }),
     db.paymentProviderConnection.findMany({ where: { tenantId } }),
-    db.integrationRunLog.findMany({
+    db.integrationVerificationAttestation.findMany({
       where: { tenantId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { sequence: 'desc' },
       take: 100,
     }),
   ]);
@@ -192,7 +193,7 @@ async function buildIntegrationRows(tenantId: string) {
       tenantId, mode, implementation: definition.providerType,
       requiredCredentialCount: runtime.requiredCredentialCount,
       durableRow: integrationRow ?? paymentRow,
-      latestRun: logs.find(log => log.provider === definition.key && log.providerMode === mode && log.operation === 'test-connection'),
+      latestRun: attestations.find(row => row.provider === definition.key && row.providerMode === mode && row.operation === 'test-connection'),
       fingerprintSecret: env.INTEGRATION_FINGERPRINT_SECRET,
     });
     const configured = readiness.configured;
@@ -1083,36 +1084,72 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
 
     // Configured + we have a live adapter → make a REAL reachability probe (Stripe).
     if (provider === 'stripe' && env.STRIPE_SECRET_KEY) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      try {
-        const res = await fetch('https://api.stripe.com/v1/balance', { headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}` }, signal: controller.signal });
-        const ok = res.ok;
-        const note = ok ? 'Live Stripe API reachable (GET /v1/balance).' : `Stripe API returned HTTP ${res.status}.`;
+      if (!stripeFingerprint || selected.mode === 'mock') {
+        const note = 'Stripe verification is unavailable because the dedicated attestation key or supported provider mode is not configured.';
         await recordIntegrationRun(db, {
-            tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
-            operation: 'test-connection', status: ok ? 'success' : 'error',
-            request: { provider }, response: { status: ok ? 'success' : 'error', configured: true, providerContacted: true, verified: ok },
-            errorCode: ok ? null : 'PROVIDER_HTTP_ERROR', configurationFingerprint: stripeFingerprint,
+          tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
+          operation: 'test-connection', status: 'error', request: { provider },
+          response: { configured: true, providerContacted: false, verified: false },
+          errorCode: 'PROVIDER_ATTESTATION_NOT_CONFIGURED',
         });
-        await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: ok ? 'success' : 'error' } });
-        const currentReadiness = await refreshedReadiness();
-        return reply.code(ok ? 200 : 502).send({
-          ...commonFields,
-          checkResult: { providerKey: provider, status: ok ? 'success' : 'error', configured: true, credentialPresent: true, providerContacted: true, verified: ok, operational: ok },
-          currentReadiness,
-          status: ok ? 'success' : 'error', configured: true, credentialPresent: true,
-          providerContacted: true, verified: ok, operational: ok,
-          health: ok ? 'healthy' : 'degraded', note, message: note,
+        return reply.code(503).send({
+          ...commonFields, status: 'error', configured: true, credentialPresent: true,
+          providerContacted: false, verified: false, operational: false, health: 'degraded', note, message: note,
+        });
+      }
+      let pendingAttestationId: string;
+      try {
+        // A trusted pending attestation invalidates any earlier success before
+        // network I/O. If final persistence fails, readiness remains fail-closed.
+        pendingAttestationId = await recordProviderProbeAttestation({
+          tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
+          status: 'pending', providerContacted: false, verified: false,
+          configurationFingerprint: stripeFingerprint,
         });
       } catch {
+        const note = 'Stripe was not contacted because the dedicated provider-attestation writer is unavailable.';
+        await recordIntegrationRun(db, {
+          tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
+          operation: 'test-connection', status: 'error', request: { provider },
+          response: { configured: true, providerContacted: false, verified: false },
+          errorCode: 'PROVIDER_ATTESTATION_WRITER_UNAVAILABLE', configurationFingerprint: stripeFingerprint,
+        });
+        return reply.code(503).send({
+          ...commonFields, status: 'error', configured: true, credentialPresent: true,
+          providerContacted: false, verified: false, operational: false, health: 'degraded', note, message: note,
+        });
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      let stripeResponse: Response;
+      try {
+        stripeResponse = await fetch('https://api.stripe.com/v1/balance', { headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}` }, signal: controller.signal });
+      } catch {
         const note = 'Stripe API could not be reached. Review network access and provider configuration, then retry.';
+        try {
+          await recordProviderProbeAttestation({
+            tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
+            status: 'error', pendingAttestationId, providerContacted: false, verified: false,
+            configurationFingerprint: stripeFingerprint,
+          });
+        } catch {
+          await recordIntegrationRun(db, {
+            tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
+            operation: 'test-connection', status: 'error', request: { provider },
+            response: { configured: true, providerContacted: false, verified: false },
+            errorCode: 'PROVIDER_ATTESTATION_WRITE_FAILED', configurationFingerprint: stripeFingerprint,
+          });
+          const failedNote = 'This probe could not append terminal evidence because a newer attempt exists or the attestation writer is unavailable; readiness follows the newer durable evidence.';
+          return reply.code(503).send({
+            ...commonFields, status: 'error', configured: true, credentialPresent: true,
+            providerContacted: false, verified: false, operational: false, health: 'degraded', note: failedNote, message: failedNote,
+          });
+        }
         await recordIntegrationRun(db, {
             tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
             operation: 'test-connection', status: 'error', request: { provider },
             response: { configured: true, providerContacted: false, verified: false },
-            errorCode: 'PROVIDER_NETWORK_ERROR',
-            configurationFingerprint: stripeFingerprint,
+            errorCode: 'PROVIDER_NETWORK_ERROR', configurationFingerprint: stripeFingerprint,
         });
         await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: 'error' } });
         const currentReadiness = await refreshedReadiness();
@@ -1126,6 +1163,44 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       } finally {
         clearTimeout(timer);
       }
+
+      const ok = stripeResponse.ok;
+      const note = ok ? 'Live Stripe API reachable (GET /v1/balance).' : `Stripe API returned HTTP ${stripeResponse.status}.`;
+      try {
+        await recordProviderProbeAttestation({
+          tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
+          status: ok ? 'success' : 'error', pendingAttestationId, providerContacted: true, verified: ok,
+          configurationFingerprint: stripeFingerprint,
+        });
+      } catch {
+        await recordIntegrationRun(db, {
+          tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
+          operation: 'test-connection', status: 'error', request: { provider },
+          response: { configured: true, providerContacted: true, verified: false },
+          errorCode: 'PROVIDER_ATTESTATION_WRITE_FAILED', configurationFingerprint: stripeFingerprint,
+        });
+        const failedNote = 'This probe could not append terminal evidence because a newer attempt exists or the attestation writer is unavailable; readiness follows the newer durable evidence.';
+        return reply.code(503).send({
+          ...commonFields, status: 'error', configured: true, credentialPresent: true,
+          providerContacted: true, verified: false, operational: false, health: 'degraded', note: failedNote, message: failedNote,
+        });
+      }
+      await recordIntegrationRun(db, {
+          tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
+          operation: 'test-connection', status: ok ? 'success' : 'error',
+          request: { provider }, response: { status: ok ? 'success' : 'error', configured: true, providerContacted: true, verified: ok },
+          errorCode: ok ? null : 'PROVIDER_HTTP_ERROR', configurationFingerprint: stripeFingerprint,
+      });
+      await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: ok ? 'success' : 'error' } });
+      const currentReadiness = await refreshedReadiness();
+      return reply.code(ok ? 200 : 502).send({
+        ...commonFields,
+        checkResult: { providerKey: provider, status: ok ? 'success' : 'error', configured: true, credentialPresent: true, providerContacted: true, verified: ok, operational: ok },
+        currentReadiness,
+        status: ok ? 'success' : 'error', configured: true, credentialPresent: true,
+        providerContacted: true, verified: ok, operational: ok,
+        health: ok ? 'healthy' : 'degraded', note, message: note,
+      });
     }
 
     // Configured, but no live connectivity probe is implemented for this provider —

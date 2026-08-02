@@ -46,12 +46,10 @@ export function parseIntegrationFingerprintKey(raw: string | undefined): { versi
 }
 
 type DurableProviderRow = { id?: string; status: string; updatedAt?: Date } | null | undefined;
-type ProviderRun = { status: string; createdAt: Date; responseSummary?: unknown; configurationFingerprint?: string | null } | null | undefined;
-
-function evidenceFlag(summary: unknown, key: string): boolean {
-  return Boolean(summary && typeof summary === 'object' && !Array.isArray(summary)
-    && (summary as Record<string, unknown>)[key] === true);
-}
+type ProviderRun = {
+  status: string; createdAt: Date;
+  providerContacted: boolean; verified: boolean; configurationFingerprint: string;
+} | null | undefined;
 
 export function providerConfigurationFingerprint(secret: string | undefined, input: {
   tenantId: string; provider: string; mode: string; implementation: string;
@@ -97,8 +95,9 @@ export function evaluateProviderReadiness(input: {
   // network failures degrade health, but cannot truthfully erase configuration.
   const configured = input.selected && credentials.length >= (input.requiredCredentialCount ?? 1);
   const providerContacted = Boolean(currentConfigurationRun && input.latestRun
-    && evidenceFlag(input.latestRun.responseSummary, 'providerContacted'));
-  const verifiedEvidence = providerContacted && evidenceFlag(input.latestRun?.responseSummary, 'verified')
+    && input.latestRun.providerContacted === true);
+  const verifiedEvidence = providerContacted
+    && input.latestRun?.verified === true
     && Boolean(latestStatus && SUCCESS.has(latestStatus))
     && currentConfigurationRun;
   const ageMs = input.latestRun ? (input.now ?? new Date()).getTime() - input.latestRun.createdAt.getTime() : Number.POSITIVE_INFINITY;

@@ -81,6 +81,10 @@ const TENANT_READ_ONLY_EVIDENCE_TABLES = new Set([
   'PartnerReport',
   'User',
   'UserClinicAccess',
+  'InventoryItem',
+  'InventoryCreationReceipt',
+  'InventoryCutoverState',
+  'IntegrationVerificationAttestation',
 ]);
 const TENANT_MUTABLE_NO_DELETE_TABLES = new Set([
   'CampaignDelivery',

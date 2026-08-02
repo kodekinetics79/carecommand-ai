@@ -146,6 +146,7 @@ model Tenant {
   depositRequirements                 DepositRequirement[]
   revenueProtectionAlerts             RevenueProtectionAlert[]
   integrationRunLogs                  IntegrationRunLog[]
+  integrationVerificationAttestations IntegrationVerificationAttestation[]
   competitors                         Competitor[]
   competitorReviewInsights            CompetitorReviewInsight[]
   reputationCases                     ReputationCase[]
@@ -319,6 +320,7 @@ model Branch {
   depositRequirements            DepositRequirement[]
   revenueProtectionAlerts        RevenueProtectionAlert[]
   integrationRunLogs             IntegrationRunLog[]
+  integrationVerificationAttestations IntegrationVerificationAttestation[]
   competitors                    Competitor[]
   providers                      ProviderProfile[]
   staffProfiles                  StaffProfile[]
@@ -1421,6 +1423,29 @@ model IntegrationRunLog {
 
   @@index([tenantId, provider, operation, createdAt])
   @@index([tenantId, operation, correlationDigest])
+}
+
+model IntegrationVerificationAttestation {
+  id                       String   @id @default(uuid()) @db.Uuid
+  sequence                 BigInt   @unique @default(autoincrement())
+  tenantId                 String   @db.Uuid
+  branchId                 String?  @db.Uuid
+  provider                 String
+  providerMode             String
+  operation                String
+  status                   String
+  pendingAttestationId     String?  @db.Uuid
+  providerContacted        Boolean
+  verified                 Boolean
+  configurationFingerprint String
+  createdAt                DateTime @default(now())
+  tenant                   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch                   Branch?  @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: SetNull, onUpdate: Restrict)
+  pendingAttestation       IntegrationVerificationAttestation?  @relation("ProviderAttestationAttempt", fields: [pendingAttestationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  terminalAttestations     IntegrationVerificationAttestation[] @relation("ProviderAttestationAttempt")
+
+  @@index([tenantId, provider, providerMode, operation, sequence(sort: Desc)], map: "IntegrationVerificationAttestation_lookup_idx")
+  @@index([pendingAttestationId])
 }
 
 model Competitor {

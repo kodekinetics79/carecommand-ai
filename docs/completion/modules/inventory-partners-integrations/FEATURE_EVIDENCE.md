@@ -4,12 +4,13 @@ Evidence date: 2026-08-02. Baseline: `d1d64ea11bdefc4aba5b98c9c6f2c4e8f8e869bf`.
 
 ## Implemented evidence
 
-- Migration `20260802020000_m18_inventory_integration_hardening` adds writer epochs, immutable creation receipts, per-branch cutover state, database-governed inventory primitives, IntegrationRunLog minimization, and RLS/grant boundaries.
+- Migration `20260802022000_m18_inventory_integration_hardening` adds writer epochs, immutable creation receipts, per-branch cutover state, database-governed inventory primitives, IntegrationRunLog minimization, and RLS/grant boundaries. Migration `20260802023000_m18_provider_attestation_boundary` separates provider verification evidence behind a dedicated database role and function.
 - `server/test/m18WriterEpoch.integration.test.ts` exercises actual PostgreSQL concurrency, branch/role/active-user authorization, legacy receipt binding, explicit activation, direct DML denial, and historical non-object JSON minimization.
+- `server/test/m18ProviderAttestationBoundary.integration.test.ts` proves copied-fingerprint IntegrationRunLog telemetry cannot create readiness; FORCE-RLS and catalog posture; direct-role DML, function, membership, and role-escalation denial; exact-session function-only appends; pending-attempt-bound terminal ordering with stale-result rejection; tenant isolation; pool shutdown; and explicit evidence retention lifecycle.
 - `server/test/m18InventoryIntegrationHardening.unit.test.ts` covers receipt key domains, key-ring validation, configuration fingerprints, freshness, configuration-versus-health semantics, public log serialization, and configuration-check/result separation.
 - `server/test/inventoryFrontendTruthfulness.unit.test.tsx` covers restock delta semantics, partial bulk failure, source failure, retry, and non-fabricated recommendation language.
 - `server/test/integrationsFrontendTruthfulness.unit.test.tsx` covers configured/contacted/verified/operational distinctions, configuration-check language, source-failure rendering, and Control Plane loading/error/action-feedback source contracts.
-- `server/scripts/verifyIntegrationRunLogBoundary.ts` prevents unreviewed direct IntegrationRunLog writes.
+- `server/scripts/verifyIntegrationRunLogBoundary.ts` prevents unreviewed direct IntegrationRunLog writes and statically prevents generic telemetry from becoming a readiness authority.
 
 ## Security and privacy properties
 

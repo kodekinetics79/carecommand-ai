@@ -15,6 +15,7 @@ const base = {
   JWT_SECRET: 'x'.repeat(32),
   JWT_REFRESH_SECRET: 'y'.repeat(32),
 };
+const providerProbeUrl = 'postgresql://app_provider_probe:secret@db.carecommand.example.com:5432/db';
 
 const productionProfile = {
   ...base,
@@ -82,6 +83,17 @@ describe('env schema — disposable role assumption', () => {
         ...overrides,
       }).success).toBe(false);
     }
+  });
+});
+
+describe('env schema — provider probe principal', () => {
+  it('accepts only a distinct direct app_provider_probe login and rejects owner/role-assumption shortcuts', () => {
+    expect(envSchema.safeParse({ ...base, PROVIDER_PROBE_DATABASE_URL: 'postgresql://app_provider_probe:secret@db.example.com:5432/db' }).success).toBe(true);
+    for (const providerUrl of [
+      'postgresql://owner:secret@db.example.com:5432/db?options=-c+role%3Dapp_provider_probe',
+      'postgresql://app_provider_probe:secret@db.example.com:5432/db?options=-c+role%3Dapp_provider_probe',
+      'postgresql://user:secret@db.example.com:5432/db',
+    ]) expect(envSchema.safeParse({ ...base, PROVIDER_PROBE_DATABASE_URL: providerUrl }).success).toBe(false);
   });
 });
 
@@ -194,6 +206,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
       STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
       CLAUDE_API_KEY: 'claude-test-key',
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
     }).success).toBe(true);
   });
 
@@ -218,6 +231,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
       STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
       ALLOWED_MOCK_INTEGRATIONS: 'insurance,ai',
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
     }).success).toBe(true);
   });
 
@@ -271,6 +285,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       expect(paths).toContain('STRIPE_WEBHOOK_SECRET');
       expect(paths).toContain('STRIPE_SUCCESS_URL');
       expect(paths).toContain('STRIPE_CANCEL_URL');
+      expect(paths).toContain('PROVIDER_PROBE_DATABASE_URL');
       expect(paths).toContain('OPENAI_API_KEY');
     }
   });
@@ -309,6 +324,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       STRIPE_WEBHOOK_SECRET: 'whsec_profile',
       STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
       STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
     });
     expect(valid.success).toBe(true);
 

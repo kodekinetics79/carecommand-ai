@@ -99,6 +99,7 @@ const READ_ONLY_EVIDENCE = new Set([
   'InventoryItem',
   'InventoryCreationReceipt',
   'InventoryCutoverState',
+  'IntegrationVerificationAttestation',
 ]);
 export const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
 const FUNCTION_MUTATED_READ_ONLY = new Set(['InventoryItem', 'InventoryCreationReceipt', 'InventoryCutoverState']);
@@ -1140,6 +1141,15 @@ export class RlsBehaviorHarness {
     if (table === 'InventoryCutoverState') {
       values.set('state', 'RECONCILIATION_REQUIRED');
       values.set('legacyAmbiguity', true);
+    }
+    if (table === 'IntegrationVerificationAttestation') {
+      values.set('provider', 'stripe');
+      values.set('providerMode', 'sandbox');
+      values.set('operation', 'test-connection');
+      values.set('status', 'pending');
+      values.set('providerContacted', false);
+      values.set('verified', false);
+      values.set('configurationFingerprint', `v1:${createHash('sha256').update(`provider-attestation:${tenantId}`).digest('hex')}`);
     }
     const readOnlyEvidence = READ_ONLY_EVIDENCE.has(table);
     const record = await this.insertRecord(table, values, readOnlyEvidence ? undefined : tenantId);

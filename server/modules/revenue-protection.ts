@@ -2298,10 +2298,15 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const paymentRuntime = providerRuntimeConfiguration(env.PAYMENT_PROVIDER);
     const insuranceRuntime = providerRuntimeConfiguration(env.INSURANCE_PROVIDER);
     const legacyPaymentReadiness = paymentProviderStatus();
-    const [recentRuns, payerList, paymentConnection, insuranceConnection] = await Promise.all([
+    const [recentRuns, attestations, payerList, paymentConnection, insuranceConnection] = await Promise.all([
       db.integrationRunLog.findMany({
         where: { tenantId: request.auth.tenantId, ...branchFilter(request, undefined) },
         orderBy: { createdAt: 'desc' },
+        take: 8,
+      }),
+      db.integrationVerificationAttestation.findMany({
+        where: { tenantId: request.auth.tenantId, ...branchFilter(request, undefined) },
+        orderBy: { sequence: 'desc' },
         take: 8,
       }),
       db.insurancePayer.count({ where: { tenantId: request.auth.tenantId, active: true } }),
@@ -2313,7 +2318,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       implementation: 'payments', selected: paymentRuntime.selected,
       credentialMaterial: paymentRuntime.credentialMaterial,
       requiredCredentialCount: paymentRuntime.requiredCredentialCount, durableRow: paymentConnection,
-      latestRun: recentRuns.find(run => run.provider === env.PAYMENT_PROVIDER && run.providerMode === paymentRuntime.mode && run.operation === 'test-connection'),
+      latestRun: attestations.find(row => row.provider === env.PAYMENT_PROVIDER && row.providerMode === paymentRuntime.mode && row.operation === 'test-connection'),
       fingerprintSecret: env.INTEGRATION_FINGERPRINT_SECRET,
     });
     const insuranceReadiness = evaluateProviderReadiness({
@@ -2322,7 +2327,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       credentialMaterial: insuranceRuntime.credentialMaterial,
       requiredCredentialCount: insuranceRuntime.requiredCredentialCount,
       durableRow: insuranceConnection,
-      latestRun: recentRuns.find(run => run.provider === env.INSURANCE_PROVIDER && run.providerMode === insuranceRuntime.mode && run.operation === 'test-connection'),
+      latestRun: attestations.find(row => row.provider === env.INSURANCE_PROVIDER && row.providerMode === insuranceRuntime.mode && row.operation === 'test-connection'),
       fingerprintSecret: env.INTEGRATION_FINGERPRINT_SECRET,
     });
 
