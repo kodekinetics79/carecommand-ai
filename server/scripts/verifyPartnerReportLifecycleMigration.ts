@@ -200,6 +200,7 @@ try {
   const patientA = randomUUID(); const providerId = randomUUID(); const reviewerProviderId = randomUUID();
   const branchRestrictedOwner = randomUUID(); const clinicAccessOwner = randomUUID(); const tenantWideOwner = randomUUID();
   const unknown = randomUUID(); const missingReviewer = randomUUID(); const validReviewed = randomUUID();
+  const activeProviderUnprovenReview = randomUUID();
   const received = randomUUID(); const auditFailureReport = randomUUID(); const transitionReport = randomUUID();
   await owner.query(`INSERT INTO "Tenant" (id,name,slug,"updatedAt") VALUES ($1,'A',$2,now()),($3,'B',$4,now())`, [tenantA, `a-${tenantA}`, tenantB, `b-${tenantB}`]);
   await owner.query(`INSERT INTO "Branch" (id,"tenantId",name,location,"updatedAt") VALUES ($1,$2,'A','Synthetic',now()),($3,$2,'B','Synthetic',now())`, [branchA, tenantA, branchB]);
@@ -226,6 +227,14 @@ try {
     ($8,$2,$3,'Audit rollback','Synthetic','routine','result-received',NULL,NULL,now()),
     ($9,$2,$3,'Transition','Synthetic','routine','ordered',NULL,NULL,now())`,
     [unknown, tenantA, branchA, missingReviewer, validReviewed, ownerA, received, auditFailureReport, transitionReport]);
+  // This is the critical dirty-upgrade case: the reviewer currently has a
+  // valid active provider identity, but the pre-v3 row has no immutable
+  // contemporaneous authority receipt. Present mutable state must not be used
+  // to bless its historical finality.
+  await owner.query(`INSERT INTO "PartnerReport"
+    (id,"tenantId","branchId","reportType",partner,urgency,status,"reviewedAt","reviewedByUserId","updatedAt")
+    VALUES ($1,$2,$3,'Active provider, unproven legacy review','Synthetic','routine','doctor-reviewed',now(),$4,now())`,
+    [activeProviderUnprovenReview, tenantA, branchA, reviewerA]);
 
   const capture = await runPartnerReportLegacyPreflight(plan.ownerUrl);
   invariant(capture.anomalies === 1 && !capture.priorApplied, 'Pre-a141 deploy preflight did not capture the dirty unknown exactly once');
@@ -365,6 +374,21 @@ try {
     && JSON.stringify(authorityQuarantineAudit.rows).includes('governedProviderAuthorityProven')
     && JSON.stringify(authorityQuarantineAudit.rows).includes(ownerA),
   'Historical non-clinician review quarantine audit was missing');
+  const unprovenProviderPrior = await owner.query<{ status: string; urgency: string }>(
+    'SELECT status,urgency FROM "PartnerReport" WHERE id=$1', [activeProviderUnprovenReview]);
+  invariant(unprovenProviderPrior.rows[0]?.status === 'legacy-quarantined'
+    && unprovenProviderPrior.rows[0]?.urgency === 'legacy-unclassified',
+  'Historical final was trusted from the reviewer current provider/profile/access state');
+  const unprovenProviderAudit = await owner.query<{ metadata: Record<string, unknown> }>(
+    `SELECT metadata FROM "AuditEvent"
+     WHERE "resourceId"=$1 AND action='partnerReport.reviewerAuthorityQuarantined'`,
+    [activeProviderUnprovenReview]);
+  invariant(unprovenProviderAudit.rowCount === 1
+    && unprovenProviderAudit.rows[0]?.metadata.priorReviewedByUserId === reviewerA
+    && typeof unprovenProviderAudit.rows[0]?.metadata.reviewedAt === 'string'
+    && unprovenProviderAudit.rows[0]?.metadata.authorityStateAtReviewUnproven === true
+    && unprovenProviderAudit.rows[0]?.metadata.quarantineBasis === 'pre_v3_final_without_contemporaneous_authority_evidence',
+  'Historical active-provider final did not retain its prior reviewer/time in a fail-closed quarantine receipt');
 
   const runtimePrivileges = await owner.query<{ privilege_type: string }>(`SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee='app_rls' AND table_name='PartnerReport' ORDER BY privilege_type`);
   invariant(runtimePrivileges.rows.every(row => row.privilege_type === 'SELECT'), 'app_rls retained direct PartnerReport mutation privileges');
@@ -462,11 +486,20 @@ try {
   const reviewed = await runtimeTransaction(owner, { tenantId: tenantA, actorId: reviewerA, claimedRole: 'PROVIDER' }, client =>
     client.query<{ id: string | null }>(`SELECT app_review_partner_report($1,$2,$3,$4::timestamp,NULL,true,true,'verify-review','127.0.0.1','verifier') id`, [tenantA, reviewerA, received, receivedTime]));
   invariant(reviewed.rows[0]?.id === received, 'Authorized atomic review did not complete');
+  const replayed = await runtimeTransaction(owner, { tenantId: tenantA, actorId: reviewerA, claimedRole: 'PROVIDER' }, client =>
+    client.query<{ id: string | null }>(`SELECT app_review_partner_report($1,$2,$3,$4::timestamp,NULL,true,true,'verify-review-replay','127.0.0.1','verifier') id`, [tenantA, reviewerA, received, receivedTime]));
+  invariant(replayed.rows[0]?.id === null,
+    'A duplicate post-v3 review replay did not return the non-mutating terminal result');
   const reviewEvidence = await owner.query<{ reviewedByUserId: string; metadata: unknown }>(`SELECT report."reviewedByUserId",event.metadata FROM "PartnerReport" report JOIN "AuditEvent" event ON event."resourceId"=report.id::text AND event.action='partnerReport.reviewed' WHERE report.id=$1`, [received]);
   invariant(reviewEvidence.rows[0]?.reviewedByUserId === reviewerA
     && JSON.stringify(reviewEvidence.rows[0]?.metadata).includes('sourceDocumentReviewed')
     && JSON.stringify(reviewEvidence.rows[0]?.metadata).includes('active_provider_profile'),
   'Review identity, governed provider authority, or mandatory attestation audit was missing');
+  const reviewedAfterReplay = await owner.query<{ status: string; reviewedByUserId: string }>(
+    'SELECT status,"reviewedByUserId" FROM "PartnerReport" WHERE id=$1', [received]);
+  invariant(reviewedAfterReplay.rows[0]?.status === 'doctor-reviewed'
+    && reviewedAfterReplay.rows[0]?.reviewedByUserId === reviewerA,
+  'A duplicate request changed or quarantined a legitimate post-v3 final');
 
   rejected = false;
   try {

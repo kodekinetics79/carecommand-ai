@@ -1,8 +1,10 @@
 -- A `doctor-reviewed` status is a clinical assertion. Earlier application
--- versions allowed OWNER/ADMIN role membership to stand in for clinician
--- authority. Quarantine those unproven historical assertions and require a
--- current, tenant/branch-consistent active provider identity for every future
--- transition, independently of the HTTP permission layer.
+-- versions did not persist an immutable contemporaneous snapshot proving that
+-- the reviewer had governed clinician authority at the review time. Current
+-- mutable role/profile/access state cannot prove historical authority, so every
+-- final which predates the v3 primitive is quarantined for source reconciliation.
+-- Future transitions require a current, tenant/branch-consistent active provider
+-- identity independently of the HTTP permission layer.
 
 INSERT INTO "AuditEvent" (
   id,"tenantId",action,resource,"resourceId",metadata,"occurredAt"
@@ -14,67 +16,19 @@ SELECT gen_random_uuid(),report."tenantId",
     'reviewedAt',report."reviewedAt",
     'priorReviewedByUserId',report."reviewedByUserId",
     'governedProviderAuthorityProven',false,
+    'authorityStateAtReviewUnproven',true,
+    'quarantineBasis','pre_v3_final_without_contemporaneous_authority_evidence',
     'reconciliationRequired',true,
     'evidenceVersion','partner-report-clinician-authority-v1'
   ),statement_timestamp()
 FROM "PartnerReport" report
-WHERE report.status='doctor-reviewed'
-  AND NOT EXISTS (
-    SELECT 1
-    FROM "User" reviewer
-    JOIN "ProviderProfile" profile
-      ON profile."userId"=reviewer.id
-     AND profile."tenantId"=reviewer."tenantId"
-     AND profile."branchId"=report."branchId"
-    JOIN "Branch" branch
-      ON branch.id=profile."branchId"
-     AND branch."tenantId"=profile."tenantId"
-    WHERE reviewer.id=report."reviewedByUserId"
-      AND reviewer."tenantId"=report."tenantId"
-      AND reviewer.active
-      AND reviewer.role='PROVIDER'
-      AND branch.active
-      AND (
-        reviewer."branchId"=report."branchId"
-        OR EXISTS (
-          SELECT 1 FROM "UserClinicAccess" access
-          WHERE access."tenantId"=report."tenantId"
-            AND access."userId"=reviewer.id
-            AND access."branchId"=report."branchId"
-        )
-      )
-  );
+WHERE report.status='doctor-reviewed';
 
 ALTER TABLE "PartnerReport" DISABLE TRIGGER "PartnerReport_lifecycle_integrity";
 UPDATE "PartnerReport" report
 SET status='legacy-quarantined',urgency='legacy-unclassified',
     "reviewedAt"=NULL,"reviewedByUserId"=NULL,"updatedAt"=statement_timestamp()
-WHERE report.status='doctor-reviewed'
-  AND NOT EXISTS (
-    SELECT 1
-    FROM "User" reviewer
-    JOIN "ProviderProfile" profile
-      ON profile."userId"=reviewer.id
-     AND profile."tenantId"=reviewer."tenantId"
-     AND profile."branchId"=report."branchId"
-    JOIN "Branch" branch
-      ON branch.id=profile."branchId"
-     AND branch."tenantId"=profile."tenantId"
-    WHERE reviewer.id=report."reviewedByUserId"
-      AND reviewer."tenantId"=report."tenantId"
-      AND reviewer.active
-      AND reviewer.role='PROVIDER'
-      AND branch.active
-      AND (
-        reviewer."branchId"=report."branchId"
-        OR EXISTS (
-          SELECT 1 FROM "UserClinicAccess" access
-          WHERE access."tenantId"=report."tenantId"
-            AND access."userId"=reviewer.id
-            AND access."branchId"=report."branchId"
-        )
-      )
-  );
+WHERE report.status='doctor-reviewed';
 ALTER TABLE "PartnerReport" ENABLE TRIGGER "PartnerReport_lifecycle_integrity";
 
 CREATE FUNCTION enforce_partner_report_clinician_authority()

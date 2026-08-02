@@ -145,7 +145,7 @@ PostgreSQL service, managed Redis, a production identity provider, secret
 management, monitoring, encrypted backups, restore drills, and API integration
 tests. Production login/session wiring uses short-lived JWT access tokens plus
 HttpOnly cookie-backed rotating refresh sessions. See `docs/backend-architecture.md`.
-The production baseline now includes live PostgreSQL-backed modules for dashboard summaries, scheduling, CRM, revenue intelligence, competitor radar, reputation defense, provider productivity, staff workflow, integrations, admin/security controls, staff tasks, partner report review mutations, conversations, AI front-desk reply mutations, and governed Autopilot actions.
+The production baseline now includes live PostgreSQL-backed modules for dashboard summaries, scheduling, CRM, revenue intelligence, competitor radar, reputation defense, appointment-derived provider summaries, staff workflow, integrations, admin/security controls, staff tasks, partner report review mutations, conversations, AI front-desk reply mutations, and governed Autopilot actions. Provider productivity, utilization, clinical quality, ratings, repeat-visit performance, and follow-up performance remain unavailable without governed sources.
 
 ## AI Advisory Room
 
@@ -197,7 +197,7 @@ The platform now exposes working enterprise control surfaces for access control,
 
 ## Frontend API bridge
 
-The UI now authenticates against the local API and hydrates operational records from PostgreSQL for the executive dashboard, Customer360, customer profiles, scheduling, CRM leads, campaigns, reviews, competitor radar, reputation defense, provider productivity, staff workflow, inventory, partner reports and review actions, integrations, staff tasks, revenue snapshots, AI front-desk conversations and replies, and Autopilot approvals.
+The UI now authenticates against the local API and hydrates operational records from PostgreSQL for the executive dashboard, Customer360, customer profiles, scheduling, CRM leads, campaigns, reviews, competitor radar, reputation defense, appointment-derived provider summaries, staff workflow, inventory, partner reports and review actions, integrations, staff tasks, revenue snapshots, AI front-desk conversations and replies, and Autopilot approvals. The provider summary does not claim productivity, utilization, clinical quality, ratings, repeat-visit performance, or follow-up performance.
 
 - Application screens use persisted API data and truthful empty/setup states; deterministic synthetic data is available only through the guarded test seeder.
 - The topbar reports `API Live` when the readiness endpoint responds successfully.

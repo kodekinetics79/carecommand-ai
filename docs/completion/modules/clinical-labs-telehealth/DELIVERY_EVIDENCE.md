@@ -14,7 +14,7 @@ Status: repository candidate prepared for independent clinical-safety review. No
 | Surface | Control | Executable evidence |
 |---|---|---|
 | Provider summary | Appointment-derived values; canceled/deleted exclusion; clinic-time attribution; historical branch attribution; unavailable metrics stay null | `clinicalWorkflowTruth.integration.test.ts`, `clinicalAdapters.unit.test.ts`, `endpointAuthorization.integration.test.ts` |
-| Partner reports | Valid state transitions, source evidence, active-provider/profile/branch authority for final review, OWNER/ADMIN denial, historical unproven-review quarantine, stale-write conflict, concurrency serialization, atomic audit, tenant/branch isolation | `clinicalWorkflowTruth.integration.test.ts`, `clinicalWorkflowHardening.integration.test.ts`, `endpointAuthorization.integration.test.ts`, `verifyPartnerReportLifecycleMigration.ts` |
+| Partner reports | Valid state transitions, source evidence, active-provider/profile/branch authority for final review, OWNER/ADMIN denial, fail-closed quarantine of every pre-v3 final whose contemporaneous authority was not immutably recorded, stale-write conflict, concurrency serialization, atomic audit, tenant/branch isolation | `clinicalWorkflowTruth.integration.test.ts`, `clinicalWorkflowHardening.integration.test.ts`, `endpointAuthorization.integration.test.ts`, `verifyPartnerReportLifecycleMigration.ts` |
 | Virtual appointments | Active branches only; clinic-local current day; canonical provider; latest intake status; financial redaction; explicit unsupported capabilities | `clinicalWorkflowTruth.integration.test.ts`, `endpointAuthorization.integration.test.ts` |
 | User experience | Loading states do not render false zero/empty claims; review and reconciliation failures are assertive, modal-local alerts that receive focus; cursor continuation and review dialogs are accessible | `clinicalPaginationAndReviewFrontend.unit.test.tsx` |
 
@@ -26,7 +26,7 @@ The independent reviewer must challenge clinical implication, minimum-necessary 
 
 - Fresh disposable PostgreSQL database: all 106 migrations applied successfully.
 - Focused clinical/API authorization regression: 5 files, 54 tests passed.
-- Dirty-upgrade verification passed, including quarantine of historical final-review rows whose clinician authority cannot be proven.
+- Dirty-upgrade verification passed, including quarantine of a historical final whose reviewer currently has valid provider/profile/access state but lacks immutable contemporaneous authority proof; current mutable state is never used as historical proof.
 - Restricted-role RLS behavior passed: 1,052/1,052 assertions; fresh catalog and Prisma drift guards passed.
 - API and client TypeScript checks passed.
 - Full repository lint and production build passed.
