@@ -100,6 +100,13 @@ ALTER TABLE "PaymentRequest"
 CREATE UNIQUE INDEX "PaymentRequest_tenantId_id_key"
   ON "PaymentRequest"("tenantId", "id");
 
+-- Stripe object ids are globally unique. Keep the mutable request row from ever
+-- creating a second authority mapping; mock references remain tenant-local test
+-- data and are intentionally outside this provider invariant.
+CREATE UNIQUE INDEX "PaymentRequest_external_providerReference_key"
+  ON "PaymentRequest"("providerReference")
+  WHERE mode IN ('live', 'sandbox') AND "providerReference" ~ '^(cs|pi|ch|dp|re)_';
+
 UPDATE "PaymentRequest" p
 SET "providerRefundedAmount" = refunds.total
 FROM (
@@ -204,7 +211,7 @@ CREATE TABLE "PaymentOperationCase" (
   "updatedAt" TIMESTAMP(3) NOT NULL,
   CONSTRAINT "PaymentOperationCase_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "PaymentOperationCase_kind_check" CHECK ("kind" IN ('refund', 'dispute', 'provider_session_cancellation')),
-  CONSTRAINT "PaymentOperationCase_status_check" CHECK ("status" IN ('requested', 'approved', 'provider_dispatching', 'provider_pending', 'provider_failed', 'succeeded', 'needs_response', 'response_ready', 'submitted', 'won', 'lost', 'cancelled')),
+  CONSTRAINT "PaymentOperationCase_status_check" CHECK ("status" IN ('requested', 'approved', 'provider_dispatching', 'provider_pending', 'provider_failed', 'failed', 'succeeded', 'needs_response', 'response_ready', 'submitted', 'won', 'lost', 'cancelled')),
   CONSTRAINT "PaymentOperationCase_money_check" CHECK ("amount" >= 0 AND "currency" ~ '^[A-Z]{3}$'),
   CONSTRAINT "PaymentOperationCase_provider_amount_check" CHECK ("providerTargetAmount" >= 0 AND "providerAppliedAmount" >= 0 AND "providerAppliedAmount" <= "amount"),
   CONSTRAINT "PaymentOperationCase_fanout_check" CHECK ("fanoutStatus" IN ('not_required', 'pending', 'failed', 'completed')),
@@ -290,21 +297,25 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 SET row_security = off
 AS $fn$
-  WITH matches AS (
-    SELECT p."tenantId", p.id
-    FROM public."PaymentRequest" p
-    JOIN public."Tenant" t ON t.id = p."tenantId" AND t.status = 'active'
-    WHERE p."providerReference" = lookup_value
-    UNION
+  WITH alias_matches AS (
     SELECT a."tenantId", a."paymentRequestId"
     FROM public."PaymentProviderReference" a
     JOIN public."Tenant" t ON t.id = a."tenantId" AND t.status = 'active'
     WHERE a.provider = 'stripe' AND a.reference = lookup_value
+  ), direct_matches AS (
+    SELECT p."tenantId", p.id
+    FROM public."PaymentRequest" p
+    JOIN public."Tenant" t ON t.id = p."tenantId" AND t.status = 'active'
+    WHERE p.mode IN ('live', 'sandbox') AND p."providerReference" = lookup_value
   )
-  SELECT m."tenantId", m.id
-  FROM matches m
-  WHERE (SELECT count(*) FROM matches) = 1
-  LIMIT 1
+  SELECT a."tenantId", a."paymentRequestId"
+  FROM alias_matches a
+  WHERE (SELECT count(*) FROM alias_matches) = 1
+  UNION ALL
+  SELECT d."tenantId", d.id
+  FROM direct_matches d
+  WHERE NOT EXISTS (SELECT 1 FROM alias_matches)
+    AND (SELECT count(*) FROM direct_matches) = 1
 $fn$;
 
 REVOKE ALL ON FUNCTION app_resolve_stripe_provider_reference(text) FROM PUBLIC;

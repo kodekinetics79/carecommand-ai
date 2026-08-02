@@ -934,7 +934,7 @@ export default function RevenueProtection() {
                     {row.kind === 'dispute' && ['needs_response', 'provider_failed'].includes(row.status) && (
                       <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handlePrepareDispute(row)} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Prepare evidence response</button>
                     )}
-                    {((row.kind === 'refund' && ['approved', 'provider_dispatching', 'provider_failed'].includes(row.status)) || (row.kind === 'dispute' && row.status === 'response_ready')) && (
+                    {((row.kind === 'refund' && (['approved', 'provider_dispatching'].includes(row.status) || (row.status === 'provider_failed' && row.lastErrorCode === 'PROVIDER_OPERATION_FAILED'))) || (row.kind === 'dispute' && row.status === 'response_ready')) && (
                       <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleInitiateOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">{row.kind === 'dispute' ? 'Route to manual provider submission' : 'Queue provider operation'}</button>
                     )}
                     {row.kind === 'provider_session_cancellation' && ['requested', 'provider_dispatching', 'provider_pending', 'provider_failed'].includes(row.status) && (

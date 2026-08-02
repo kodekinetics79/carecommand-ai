@@ -81,6 +81,9 @@ for (const statement of statements) {
   if (statement === 'DROP INDEX "Patient_active_canonical_phone_key"') continue;
   if (PARTNER_REPORT_MIGRATION_ONLY_STATEMENTS.has(statement)) continue;
   if (COMPLIANCE_MIGRATION_ONLY_STATEMENTS.has(statement)) continue;
+  // Prisma cannot represent the provider-mode predicate on this immutable
+  // Stripe-reference authority constraint.
+  if (statement === 'DROP INDEX "PaymentRequest_external_providerReference_key"') continue;
 
   // These four private migration preflight/capture tables are deliberately
   // absent from Prisma. They are sealed from the runtime role and retained as

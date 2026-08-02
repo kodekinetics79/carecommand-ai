@@ -3107,8 +3107,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const params = z.object({ id: uuid }).parse(request.params);
     const body = z.object({
       status: z.enum(PAYMENT_REQUEST_STATUSES),
-      providerReference: z.string().max(120).optional(),
-    }).parse(request.body);
+    }).strict().parse(request.body);
     // A generic status edit must never mint or reverse money. Provider
     // webhooks own processor settlements/refunds; human evidence uses the
     // two-person reconciliation workflow below.
@@ -3133,7 +3132,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
 
     const row = await db.paymentRequest.update({
       where: { id: params.id },
-      data: { status: body.status, providerReference: body.providerReference ?? existing.providerReference },
+      data: { status: body.status },
     });
 
     await audit(request, {
@@ -3530,12 +3529,21 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const body = z.object({ version: z.number().int().positive(), note: z.string().trim().min(10).max(500) }).strict().parse(request.body);
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const preview = await tx.paymentOperationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!preview) throw app.httpErrors.notFound('Payment operation case not found');
+      assertBranchAccess(request, preview.branchId);
+      // Refund creation and every Stripe money webhook take this same request
+      // lock. Taking it before the operation lock makes cancellation and
+      // cumulative provider allocation one serial state machine.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.request:' + preview.paymentRequestId}, 0))`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment.operation:' + id}, 0))`;
       const current = await tx.paymentOperationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!current) throw app.httpErrors.notFound('Payment operation case not found');
-      assertBranchAccess(request, current.branchId);
       const cancellable = ['requested', 'approved', 'provider_failed', 'needs_response', 'response_ready'].includes(current.status);
       if (!cancellable || current.version !== body.version) throw app.httpErrors.conflict('Operation case changed or can no longer be cancelled');
+      if (current.kind === 'refund' && current.status === 'provider_failed' && current.lastErrorCode === 'PROVIDER_OPERATION_FAILED') {
+        throw app.httpErrors.conflict('A transport-uncertain refund must be retried with its existing idempotency key or resolved by provider webhook');
+      }
       const isOwnUnreviewedRequest = current.status === 'requested' && current.requestedByUserId === request.auth.userId;
       const isPrivilegedReviewer = COLLECT_PRIVILEGED_ROLES.includes(request.auth.role as typeof COLLECT_PRIVILEGED_ROLES[number]);
       if (!isOwnUnreviewedRequest && !isPrivilegedReviewer) throw app.httpErrors.forbidden('Your role cannot cancel this provider money operation');
@@ -3543,10 +3551,27 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         status: 'cancelled', completedAt: new Date(), fanoutStatus: 'not_required', lastErrorCode: null,
         evidence: { ...asRecord(current.evidence), cancellationNote: body.note }, version: { increment: 1 },
       } });
+      let rebasedCases = 0;
+      if (current.kind === 'refund') {
+        const applied = toNumber(current.providerAppliedAmount);
+        if (applied !== 0) throw app.httpErrors.conflict('A provider-applied refund can no longer be cancelled');
+        const rebase = await tx.paymentOperationCase.updateMany({
+          where: {
+            tenantId: current.tenantId,
+            paymentRequestId: current.paymentRequestId,
+            kind: 'refund',
+            status: { in: ['requested', 'approved', 'provider_dispatching', 'provider_pending', 'provider_failed'] },
+            providerTargetAmount: { gt: current.providerTargetAmount },
+          },
+          data: { providerTargetAmount: { decrement: current.amount }, version: { increment: 1 } },
+        });
+        rebasedCases = rebase.count;
+      }
       await tx.auditEvent.create({ data: paymentAuditData(request, `payment.${current.kind}.operation.cancelled`, 'paymentOperationCase', id, {
         paymentRequestId: current.paymentRequestId,
         previousStatus: current.status,
         cancellationNote: body.note,
+        rebasedCases,
       }) });
       return updated;
     });
@@ -3580,7 +3605,10 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       const current = await tx.paymentOperationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!current) throw app.httpErrors.notFound('Payment operation case not found');
       assertBranchAccess(request, current.branchId);
-      const allowed = (current.kind === 'refund' && ['approved', 'provider_dispatching', 'provider_failed'].includes(current.status))
+      const allowed = (current.kind === 'refund' && (
+        ['approved', 'provider_dispatching'].includes(current.status)
+        || (current.status === 'provider_failed' && current.lastErrorCode === 'PROVIDER_OPERATION_FAILED')
+      ))
         || (current.kind === 'dispute' && current.status === 'response_ready')
         || (current.kind === 'provider_session_cancellation' && ['requested', 'provider_dispatching', 'provider_pending', 'provider_failed'].includes(current.status));
       if (!allowed || current.version !== body.version) throw app.httpErrors.conflict('Operation case changed or is not ready for provider initiation');
@@ -4082,6 +4110,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
     const succeeded = ['checkout.session.completed', 'payment_intent.succeeded', 'charge.succeeded'].includes(event.type)
       || object.payment_status === 'paid';
     const refunded = event.type === 'charge.refunded';
+    const refundLifecycle = ['refund.created', 'refund.updated', 'refund.failed', 'charge.refund.updated'].includes(event.type);
     const disputed = ['charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed'].includes(event.type);
     const failed = ['payment_intent.payment_failed', 'charge.failed'].includes(event.type);
     const expired = ['checkout.session.expired', 'payment_link.expired'].includes(event.type);
@@ -4558,6 +4587,118 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
         await quarantineMoneyEvent('refund_exceeds_settled_amount');
         return reply.code(200).send({ received: true, reconciliationRequired: true, error: 'REFUND_EXCEEDS_SETTLED_AMOUNT' });
       }
+    } else if (refundLifecycle) {
+      // Refund objects report provider-request lifecycle, while charge.refunded
+      // remains the authoritative cumulative accounting fact. Correlate the
+      // exact operation by immutable re_ alias, or by the operation id that was
+      // included in the authenticated Stripe request metadata. Never infer a
+      // money delta from an individual Refund object's amount.
+      const refundLifecycleResult = await db.$transaction(async tx => {
+        const locked = await lockStripeReconciliation(tx, eventId, paymentRequest.id);
+        if (locked.eventComplete) return 'duplicate' as const;
+        const refundReference = typeof object.id === 'string' && object.id.startsWith('re_') ? object.id : null;
+        const operationId = typeof metadata.carecommand_operation_id === 'string' && uuid.safeParse(metadata.carecommand_operation_id).success
+          ? metadata.carecommand_operation_id
+          : null;
+        const matches = await tx.paymentOperationCase.findMany({ where: {
+          tenantId: paymentRequest.tenantId,
+          paymentRequestId: paymentRequest.id,
+          kind: 'refund',
+          OR: [
+            ...(refundReference ? [{ providerReference: refundReference }] : []),
+            ...(operationId ? [{ id: operationId }] : []),
+          ],
+        } });
+        const providerStatus = typeof object.status === 'string' ? object.status.toLowerCase() : null;
+        const failureReason = typeof object.failure_reason === 'string' ? object.failure_reason : null;
+        if (matches.length === 1) {
+          const operation = matches[0]!;
+          if (['succeeded', 'cancelled', 'failed'].includes(operation.status)) {
+            await tx.auditEvent.create({ data: {
+              tenantId: paymentRequest.tenantId,
+              action: 'payment.refund.provider_lifecycle.terminal_ignored',
+              resource: 'paymentOperationCase',
+              resourceId: operation.id,
+              metadata: { eventId, type: event.type, retainedStatus: operation.status, providerStatus },
+            } });
+          } else {
+            const providerTerminalFailure = event.type === 'refund.failed' || ['failed', 'canceled', 'cancelled'].includes(providerStatus ?? '');
+            const providerActionRequired = providerStatus === 'requires_action';
+            const nextStatus = providerTerminalFailure ? 'failed' : providerActionRequired ? 'provider_failed' : 'provider_pending';
+            const lastErrorCode = providerTerminalFailure
+              ? 'PROVIDER_REFUND_FAILED'
+              : providerActionRequired
+                ? 'PROVIDER_REFUND_ACTION_REQUIRED'
+                : providerStatus && ['pending', 'succeeded'].includes(providerStatus)
+                  ? null
+                  : 'PROVIDER_REFUND_STATUS_UNKNOWN';
+            await tx.paymentOperationCase.update({ where: { id: operation.id }, data: {
+              status: lastErrorCode === 'PROVIDER_REFUND_STATUS_UNKNOWN' ? 'provider_failed' : nextStatus,
+              providerReference: refundReference ?? operation.providerReference,
+              fanoutStatus: providerTerminalFailure || providerActionRequired || lastErrorCode === 'PROVIDER_REFUND_STATUS_UNKNOWN' ? 'failed' : 'pending',
+              lastErrorCode,
+              completedAt: providerTerminalFailure ? new Date() : null,
+              evidence: {
+                ...asRecord(operation.evidence),
+                providerRequestAccepted: true,
+                providerStatus,
+                providerFailureReason: failureReason,
+                providerAccountingPending: providerStatus === 'succeeded',
+                providerLifecycleEventId: eventId,
+              },
+              version: { increment: 1 },
+            } });
+            let rebasedCases = 0;
+            if (providerTerminalFailure) {
+              const remainingAllocation = roundMoney(toNumber(operation.amount) - toNumber(operation.providerAppliedAmount));
+              if (remainingAllocation > 0) {
+                const rebase = await tx.paymentOperationCase.updateMany({
+                  where: {
+                    tenantId: paymentRequest.tenantId,
+                    paymentRequestId: paymentRequest.id,
+                    kind: 'refund',
+                    status: { in: ['requested', 'approved', 'provider_dispatching', 'provider_pending', 'provider_failed'] },
+                    providerTargetAmount: { gt: operation.providerTargetAmount },
+                  },
+                  data: { providerTargetAmount: { decrement: remainingAllocation }, version: { increment: 1 } },
+                });
+                rebasedCases = rebase.count;
+              }
+            }
+            await tx.auditEvent.create({ data: {
+              tenantId: paymentRequest.tenantId,
+              action: providerTerminalFailure ? 'payment.refund.provider_failed' : 'payment.refund.provider_lifecycle.updated',
+              resource: 'paymentOperationCase',
+              resourceId: operation.id,
+              metadata: { eventId, type: event.type, providerStatus, failureReason, accountingApplied: false, rebasedCases },
+            } });
+          }
+        } else {
+          await tx.auditEvent.create({ data: {
+            tenantId: paymentRequest.tenantId,
+            action: matches.length === 0 ? 'payment.refund.provider_lifecycle.unmatched' : 'payment.refund.provider_lifecycle.ambiguous',
+            resource: 'paymentRequest',
+            resourceId: paymentRequest.id,
+            metadata: { eventId, type: event.type, providerStatus, refundReference, operationId, matchCount: matches.length },
+          } });
+        }
+        await tx.integrationRunLog.create({ data: {
+          tenantId: paymentRequest.tenantId,
+          branchId: paymentRequest.branchId,
+          provider: 'stripe',
+          providerMode: paymentRequest.mode,
+          operation: 'webhook.refund_lifecycle',
+          status: matches.length === 1 ? 'success' : 'failed',
+          requestSummary: { eventId, type: event.type },
+          responseSummary: { paymentRequestId: paymentRequest.id, providerStatus, matchCount: matches.length, accountingApplied: false },
+          ...(matches.length === 1 ? {} : { errorMessage: matches.length === 0 ? 'REFUND_OPERATION_NOT_FOUND' : 'REFUND_OPERATION_AMBIGUOUS' }),
+        } });
+        await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId, type: event.type } } });
+        await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: eventId }, data: { resultId: paymentRequest.id } });
+        return matches.length === 1 ? 'processed' as const : 'unmatched' as const;
+      });
+      if (refundLifecycleResult === 'duplicate') return reply.code(200).send({ received: true, duplicate: true });
+      if (refundLifecycleResult === 'unmatched') return reply.code(200).send({ received: true, reconciliationRequired: true, error: 'REFUND_OPERATION_UNRESOLVED' });
     } else if (disputed) {
       // The durable dispute fact, its mandatory audit evidence, and webhook
       // completion are one unit. The operational alert is downstream fan-out:
@@ -4779,8 +4920,8 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
     }
 
     // Terminal completion for every reconciled path (success already recorded the
-    // result atomically above; this also covers failed/expired and unhandled event
-    // types). Recording a resultId marks the event fully processed so a later
+    // result atomically above; this also covers failed/expired and irrelevant
+    // event types). Recording a resultId marks the event fully processed so a later
     // redelivery is acknowledged as a duplicate rather than reprocessed.
     await recordIdempotencyResult('stripe.webhook', event.id, paymentRequest.id);
     return reply.code(200).send({ received: true });

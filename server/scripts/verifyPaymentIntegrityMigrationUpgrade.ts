@@ -106,6 +106,13 @@ try {
   invariant(Number(uniqueDeposit.rows[0]?.count) === 1, 'One-payment-request/one-deposit invariant missing');
   const providerAliases = await owner.query<{ count: string }>(`SELECT count(*)::text count FROM "PaymentProviderReference" WHERE "paymentRequestId" IN ($1,$2)`, [providerAliasRequestA, providerAliasRequestB]);
   invariant(Number(providerAliases.rows[0]?.count) === 2, 'Legacy external provider aliases were not backfilled');
+  let duplicateProviderReferenceRejected = false;
+  try {
+    await owner.query(`UPDATE "PaymentRequest" SET "providerReference"=$1 WHERE id=$2`, [collidingProviderReference, providerAliasRequestB]);
+  } catch (error) {
+    duplicateProviderReferenceRejected = (error as { code?: string }).code === '23505';
+  }
+  invariant(duplicateProviderReferenceRejected, 'External provider reference uniqueness was not enforced after migration');
   console.log('Payment integrity dirty-upgrade verifier PASS: every legacy money domain fails safe, then repaired data migrates with validated constraints.');
 } finally {
   await owner.end();
