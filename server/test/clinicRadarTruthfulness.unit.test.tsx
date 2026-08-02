@@ -53,11 +53,33 @@ describe('ClinicRadar source truth and partial failures', () => {
     for (const legacy of ['risk * 45', 'reviewVolume * 18', '84%', 'All guardrails operational', 'No violations detected', 'Westside']) {
       expect(source).not.toContain(legacy);
     }
-    expect(source).toContain('source provenance is not verified on this screen');
+    expect(source).toContain('Source provenance is not verified on this screen.');
     expect(source).toContain('does not estimate revenue, confidence, or branch health');
     const advisory = readFileSync(join(process.cwd(), 'server/modules/advisory/service.ts'), 'utf8');
     expect(advisory).toContain("rating unavailable (source provenance not recorded)");
     expect(advisory).not.toContain('Number(topCompetitor.googleRating).toFixed(1)} rating across');
+  });
+
+  it('labels provenance-unverified competitor suggestions as stored source content without causal opening or recommendation claims', async () => {
+    apiMock.mockImplementation(async (url: string) => {
+      if (url === '/v1/branches?limit=100') return { data: [{ id: 'branch-1', name: 'North Clinic' }] };
+      if (url === '/v1/reputation?limit=10') return emptyReputation;
+      if (url === '/v1/competitors/radar?limit=10') return [competitor('Unverified Competitor')];
+      throw new Error(`unexpected request ${url}`);
+    });
+
+    render(<MemoryRouter><ClinicRadar /></MemoryRouter>);
+
+    expect((await screen.findAllByText(/Stored source suggestion — verify before use:/i)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Source provenance is not verified on this screen\./i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Local openings/i)).toBeNull();
+    expect(screen.queryByText(/^Recommended:/i)).toBeNull();
+
+    const source = readFileSync(join(process.cwd(), 'src/pages/ClinicRadar.tsx'), 'utf8');
+    expect(source).not.toContain('Local openings');
+    expect(source).not.toContain('Recommended:');
+    expect(source).not.toContain('Review scheduling opportunities');
+    expect(source).toContain('Stored source suggestion — verify before use:');
   });
 
   it('renders competitor-source failure as unavailable and never as a stored-empty result', async () => {

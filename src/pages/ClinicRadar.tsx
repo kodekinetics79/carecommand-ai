@@ -327,7 +327,7 @@ export default function ClinicRadar() {
                   onClick={() => setActiveTab('opportunity')}
                   className={`px-3 py-1 rounded-lg text-xs font-semibold transition-all ${activeTab === 'opportunity' ? 'bg-[var(--s2)] text-t1' : 'text-t3'}`}
                 >
-                  Opportunities
+                  All Priorities
                 </button>
                 <button
                   type="button"
@@ -388,9 +388,16 @@ export default function ClinicRadar() {
 
                         <div className="mt-3 p-2.5 rounded-xl bg-[var(--s3)] border border-[var(--b1)]">
                           <p className="text-[11px] font-semibold text-t2">
-                            <span className="text-t3 mr-1">Recommended:</span>
+                            <span className="text-t3 mr-1">
+                              {alert.provenance === 'competitor_record'
+                                ? 'Stored source suggestion — verify before use:'
+                                : 'Stored workflow field:'}
+                            </span>
                             {alert.action}
                           </p>
+                          {alert.provenance === 'competitor_record' && (
+                            <p className="mt-1 text-[10px] text-t3">Source provenance is not verified on this screen.</p>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -404,7 +411,7 @@ export default function ClinicRadar() {
         {/* Right sidebar */}
         <div className="space-y-4">
           {/* Branch heatmap */}
-          <BentoCard title="Nearby Competitors" subtitle="Local openings, ratings, and complaint themes" headerRight={
+          <BentoCard title="Nearby Competitors" subtitle="Stored ratings, review counts, and complaint themes" headerRight={
             <span className={`badge ${competitorLoading ? 'badge-blue' : 'badge-emerald'}`}>{competitorLoading ? 'Loading' : 'Stored records'}</span>
           }>
             <div className="space-y-3">
@@ -431,11 +438,12 @@ export default function ClinicRadar() {
                       <span key={offer} className="badge badge-blue">{offer}</span>
                     ))}
                   </div>
-                  <p className="text-xs text-t2 mt-2">{competitor.weaknessSummary}</p>
-                  <p className="text-[11px] text-amber-v mt-2">{competitor.opportunityAlert}</p>
+                  <p className="text-xs text-t2 mt-2"><span className="font-semibold">Stored source summary — unverified:</span> {competitor.weaknessSummary}</p>
+                  <p className="text-[11px] text-amber-v mt-2"><span className="font-semibold">Stored source alert — unverified:</span> {competitor.opportunityAlert}</p>
                   <p className="text-[11px] text-t3 mt-1">Weak themes: {competitor.complaintThemes.join(' · ')}</p>
-                  <p className="text-[11px] text-indigo mt-2 font-semibold">{competitor.marketOpeningRecommendation}</p>
-                  <p className="text-[10px] text-t3 mt-2">Stored {new Date(competitor.createdAt).toLocaleDateString()} · source provenance is not verified on this screen</p>
+                  <p className="text-[11px] text-indigo mt-2 font-semibold">Stored source suggestion — verify before use: {competitor.marketOpeningRecommendation}</p>
+                  <p className="text-[10px] text-t3 mt-1">Source provenance is not verified on this screen.</p>
+                  <p className="text-[10px] text-t3 mt-1">Stored {new Date(competitor.createdAt).toLocaleDateString()}</p>
                 </div>
               ))}
             </div>
@@ -509,7 +517,7 @@ export default function ClinicRadar() {
             <div className="space-y-2">
               {[
                 { label: 'Review campaign workspace', icon: <Sparkles className="w-3.5 h-3.5" />, action: () => navigate('/campaigner') },
-                { label: 'Review scheduling opportunities', icon: <AlertCircle className="w-3.5 h-3.5" />, action: () => navigate('/scheduling') },
+                { label: 'Review scheduling records', icon: <AlertCircle className="w-3.5 h-3.5" />, action: () => navigate('/scheduling') },
                 { label: 'Review receptionist queue', icon: <TrendingUp className="w-3.5 h-3.5" />, action: () => navigate('/ai-receptionist') },
               ].map((a) => (
                 <button key={a.label} type="button" onClick={a.action} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl border border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)] transition-all text-left group">
