@@ -18,7 +18,7 @@ const COHERENT_PREFLIGHT_MIGRATION = '20260731095800_partner_report_preflight_co
 const PRIOR_MIGRATION = '20260731100000_partner_report_lifecycle_integrity';
 const HARDENING_MIGRATION = '20260801000000_partner_report_atomic_workflow';
 const BRANCH_GUARD_MIGRATION = '20260801010000_partner_report_branch_preflight_guard';
-const CLINICIAN_AUTHORITY_MIGRATION = '20260801140000_partner_report_clinician_review_authority';
+const CLINICIAN_AUTHORITY_MIGRATION = '20260801132000_partner_report_clinician_review_authority';
 const MIGRATIONS = join(process.cwd(), 'prisma', 'migrations');
 function invariant(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 

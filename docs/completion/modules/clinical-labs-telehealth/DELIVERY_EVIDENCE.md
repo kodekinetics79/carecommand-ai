@@ -1,6 +1,6 @@
 # M08 Clinical Workspace, Documents and Virtual Appointments — Delivery Evidence
 
-Status: repository candidate prepared for independent clinical-safety review. No independent acceptance or production-readiness claim is made here.
+Status: accepted clinical lineage integrated onto release candidate `37f826e`; the combined integration tree remains pending independent exact-tree review. No production-readiness or regulatory-certification claim is made here.
 
 ## Product boundary
 
@@ -22,12 +22,14 @@ Status: repository candidate prepared for independent clinical-safety review. No
 
 The independent reviewer must challenge clinical implication, minimum-necessary access, branch isolation, unsafe empty/error behavior, unsupported video claims, source-document review wording, and sales/demo scripts. Acceptance requires zero open P0, P1, or P2 repository findings on the exact commit and tree.
 
-## Author verification
+## Integration verification
 
-- Fresh disposable PostgreSQL database: all 106 migrations applied successfully.
-- Focused clinical/API authorization regression: 5 files, 54 tests passed.
+- Fresh disposable PostgreSQL database: all 113 migrations applied successfully, with clinician-authority migration `20260801132000` ordered before the payment-authority migration.
+- Focused clinical/API authorization regression: 5 files, 55 tests passed.
+- Representative portal, revenue/payment and compliance regression: 5 files, 108 tests passed.
 - Dirty-upgrade verification passed, including quarantine of a historical final whose reviewer currently has valid provider/profile/access state but lacks immutable contemporaneous authority proof; current mutable state is never used as historical proof.
-- Restricted-role RLS behavior passed: 1,052/1,052 assertions; fresh catalog and Prisma drift guards passed.
+- Restricted-role RLS behavior passed: 1,085/1,085 assertions. Fresh catalog guard passed with 147 application tables, 135 protected/FORCE-RLS tables, 12 exemptions and 558 policies.
+- Fresh-schema Prisma drift guard passed with only the expected 122 migration-owned composite foreign keys and 135 migration-owned indexes.
 - API and client TypeScript checks passed.
 - Full repository lint and production build passed.
 - `git diff --check` passed.
