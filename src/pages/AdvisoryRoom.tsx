@@ -33,6 +33,15 @@ export default function AdvisoryRoom() {
   const [briefError, setBriefError] = useState<string | null>(null);
   const [askLoading, setAskLoading] = useState(false);
   const selectedAdvisorRef = useRef(selectedAdvisor);
+  const askRequestEpochRef = useRef(0);
+  const askAbortControllerRef = useRef<AbortController | null>(null);
+
+  function invalidatePendingAsk() {
+    askRequestEpochRef.current += 1;
+    askAbortControllerRef.current?.abort();
+    askAbortControllerRef.current = null;
+    setAskLoading(false);
+  }
 
   useEffect(() => {
     selectedAdvisorRef.current = selectedAdvisor;
@@ -50,17 +59,32 @@ export default function AdvisoryRoom() {
 
   useEffect(() => {
     let active = true;
+    // A clinic change establishes a new data scope. Invalidate any answer that
+    // was requested for the prior scope before loading the replacement brief.
+    // The interactive change handler already clears loading synchronously; the
+    // ref-only fence here also covers future programmatic scope changes.
+    askRequestEpochRef.current += 1;
+    askAbortControllerRef.current?.abort();
+    askAbortControllerRef.current = null;
     async function loadBrief() {
+      const askEpochAtLoad = askRequestEpochRef.current;
       setBriefLoading(true);
       setBriefError(null);
       try {
         const response = await fetchAdvisoryBrief(selectedClinicId === 'all' ? undefined : selectedClinicId);
         if (!active) return;
         setBrief(response);
-        const selected = response.advisors.find(advisor => advisor.advisorType === selectedAdvisorRef.current) ?? response.advisors[0] ?? null;
-        setActiveAnswer(selected);
+        // Preserve a newer explicit answer if the user asked while the brief
+        // was still loading. The brief may refresh its cards, but never wins
+        // the active-answer race against a later user request.
+        if (askEpochAtLoad === askRequestEpochRef.current) {
+          const selected = response.advisors.find(advisor => advisor.advisorType === selectedAdvisorRef.current) ?? response.advisors[0] ?? null;
+          setActiveAnswer(selected);
+        }
       } catch (error) {
-        if (!active) return;
+        // A newer explicit ask owns the visible answer/error state even when
+        // this older brief fails after that ask has started or completed.
+        if (!active || askEpochAtLoad !== askRequestEpochRef.current) return;
         setBriefError(error instanceof Error ? error.message : 'Unable to load advisory room');
       } finally {
         if (active) setBriefLoading(false);
@@ -73,18 +97,40 @@ export default function AdvisoryRoom() {
     };
   }, [selectedClinicId]);
 
+  useEffect(() => () => {
+    askRequestEpochRef.current += 1;
+    askAbortControllerRef.current?.abort();
+    askAbortControllerRef.current = null;
+  }, []);
+
   async function handleAsk(advisorType = selectedAdvisor, questionOverride?: string) {
     const nextQuestion = (questionOverride ?? question).trim();
     if (!nextQuestion) return;
+    const requestEpoch = ++askRequestEpochRef.current;
+    askAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    askAbortControllerRef.current = controller;
+    setBriefError(null);
     setAskLoading(true);
     try {
-      const response = await askAdvisory(nextQuestion, advisorType, selectedClinicId === 'all' ? undefined : selectedClinicId);
+      const response = await askAdvisory(
+        nextQuestion,
+        advisorType,
+        selectedClinicId === 'all' ? undefined : selectedClinicId,
+        controller.signal,
+      );
+      if (requestEpoch !== askRequestEpochRef.current || controller.signal.aborted) return;
       setActiveAnswer(response);
       setSelectedAdvisor(advisorType);
+      setBriefError(null);
     } catch (error) {
+      if (requestEpoch !== askRequestEpochRef.current || controller.signal.aborted) return;
       setBriefError(error instanceof Error ? error.message : 'Unable to load advisory answer');
     } finally {
-      setAskLoading(false);
+      if (requestEpoch === askRequestEpochRef.current) {
+        setAskLoading(false);
+        if (askAbortControllerRef.current === controller) askAbortControllerRef.current = null;
+      }
     }
   }
 
@@ -164,7 +210,12 @@ export default function AdvisoryRoom() {
               <select
                 aria-label="Clinic scope"
                 value={selectedClinicId}
-                onChange={e => setSelectedClinicId(e.target.value)}
+                onChange={e => {
+                  // Invalidate synchronously so a prior-scope request cannot
+                  // settle between this change event and the scope effect.
+                  invalidatePendingAsk();
+                  setSelectedClinicId(e.target.value);
+                }}
                 className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t1 outline-none"
               >
                 <option value="all">All clinics</option>

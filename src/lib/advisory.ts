@@ -45,10 +45,11 @@ export async function fetchAdvisoryBrief(clinicId?: string) {
   return apiRequest<AdvisoryBriefResponse>(clinicId ? `/v1/advisory/brief?clinicId=${clinicId}` : '/v1/advisory/brief');
 }
 
-export async function askAdvisory(question: string, advisorType: AdvisorType, clinicId?: string) {
+export async function askAdvisory(question: string, advisorType: AdvisorType, clinicId?: string, signal?: AbortSignal) {
   return apiRequest<AdvisorResponse>('/v1/advisory/ask', {
     method: 'POST',
     body: JSON.stringify({ question, advisorType, clinicId }),
+    signal,
   });
 }
 

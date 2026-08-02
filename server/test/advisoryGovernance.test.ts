@@ -95,6 +95,15 @@ describe('Advisory — honest framing + governed AI path', () => {
     }
   });
 
+  it('uses minimum-necessary conversation and appointment fields for the joined summary', () => {
+    const source = readFileSync(join(process.cwd(), 'server/modules/advisory/service.ts'), 'utf8');
+    const conversationQuery = source.slice(source.indexOf('db.conversation.findMany'), source.indexOf('db.appointment.findMany'));
+    const appointmentQuery = source.slice(source.indexOf('db.appointment.findMany'), source.indexOf('db.staffTask.findMany'));
+    expect(conversationQuery).toContain('select: { status: true }');
+    expect(appointmentQuery).toContain('select: { status: true, noShowRisk: true }');
+    expect(`${conversationQuery}\n${appointmentQuery}`).not.toMatch(/firstName|lastName|patient:|branch:/);
+  });
+
   it('denies AUDITOR on both cross-domain advisory endpoints at the server boundary', async () => {
     const t = await makeTenant();
     const brief = await app.inject({
@@ -145,5 +154,25 @@ describe('Advisory — honest framing + governed AI path', () => {
     const serialized = JSON.stringify(res.json());
     expect(serialized).toContain('Active candidate');
     expect(serialized).not.toMatch(/Deferred excluded|Dismissed excluded|999999|888888/);
+  });
+
+  it('never describes a non-active-only campaign set as active momentum', async () => {
+    const t = await makeTenant();
+    await db.campaign.create({ data: {
+      tenantId: t.id,
+      name: 'Cancelled lifecycle record',
+      goal: 'Synthetic lifecycle proof',
+      channels: [],
+      status: 'CANCELLED',
+    } });
+
+    const res = await app.inject({
+      method: 'POST', url: '/v1/advisory/ask', headers: auth(tok(t.id, t.adminId, 'ADMIN')),
+      payload: { advisorType: 'revenue', question: 'Which campaign is active?' },
+    });
+    expect(res.statusCode).toBe(200);
+    const serialized = JSON.stringify(res.json());
+    expect(serialized).toContain('No active campaigns were found in the selected scope.');
+    expect(serialized).not.toMatch(/Active campaign momentum|Active campaign record: Cancelled lifecycle record/);
   });
 });

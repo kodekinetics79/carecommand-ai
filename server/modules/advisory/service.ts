@@ -160,13 +160,13 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { createdAt: dateWhere } : {}) },
       orderBy: [{ updatedAt: 'desc' }],
       take: 20,
-      include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } } },
+      select: { status: true },
     }),
     db.appointment.findMany({
       where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { startsAt: dateWhere } : {}) },
       orderBy: [{ startsAt: 'desc' }],
       take: 25,
-      include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } } },
+      select: { status: true, noShowRisk: true },
     }),
     db.staffTask.findMany({
       where: { tenantId: request.auth.tenantId, ...branchWhere },
@@ -221,7 +221,7 @@ function buildRevenueAdvisor(context: Awaited<ReturnType<typeof loadContext>>, q
   const topLeak = openLeaks[0];
   const topOpportunity = context.opportunities[0];
   const inactivePatients = context.patients.filter(patient => patient.lifecycleStage === 'INACTIVE' || patient.lifecycleStage === 'AT_RISK').length;
-  const topCampaign = context.campaigns.find(campaign => String(campaign.status).toLowerCase() === 'active') ?? context.campaigns[0];
+  const activeCampaign = context.campaigns.find(campaign => String(campaign.status).toLowerCase() === 'active');
   const summary = `Recoverable value is concentrated in ${openLeaks.length} open revenue leaks and ${inactivePatients} patients that need reactivation.`;
   const diagnosis = topLeak
     ? `${topLeak.branch.name} contains the first revenue-leak record in the stored confidence/value ordering; that ordering is source metadata, not a validated recovery forecast.`
@@ -239,7 +239,7 @@ function buildRevenueAdvisor(context: Awaited<ReturnType<typeof loadContext>>, q
     evidence: [
       topLeak ? `${topLeak.branch.name}: ${topLeak.source} at ${formatUnspecifiedAmount(Number(topLeak.estimatedValue))} (${topLeak.confidence}% stored record confidence; methodology not recorded).` : 'No open revenue leaks returned for the selected clinic scope.',
       topOpportunity ? `Top opportunity: ${topOpportunity.title} in ${topOpportunity.branch.name} with ${formatUnspecifiedAmount(Number(topOpportunity.expectedRevenue))} recorded as expected value.` : 'No open opportunities returned.',
-      topCampaign ? `Active campaign momentum: ${topCampaign.name} (${topCampaign.status.toLowerCase()}) with ${topCampaign.audienceSize} audience.` : 'No active campaigns were found in the selected scope.',
+      activeCampaign ? `Active campaign record: ${activeCampaign.name} with ${activeCampaign.audienceSize} recorded audience.` : 'No active campaigns were found in the selected scope.',
       `Inactive or at-risk patients in scope: ${inactivePatients}.`,
     ],
     recommendations: [
