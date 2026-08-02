@@ -3427,6 +3427,17 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
   });
 
   // ----- Refund/dispute/provider-operation queue --------------------------
+  const isNeverDispatchedManualRefundFailure = (row: {
+    kind: string; status: string; lastErrorCode: string | null; evidence: Prisma.JsonValue | null;
+  }) => {
+    const evidence = asRecord(row.evidence);
+    return row.kind === 'refund'
+      && row.status === 'provider_failed'
+      && row.lastErrorCode === 'MANUAL_PROVIDER_REFUND_REQUIRED'
+      && evidence.providerDispatchAttempted === false
+      && evidence.providerRequestAccepted !== true;
+  };
+
   const operationCaseView = (row: {
     id: string; paymentRequestId: string; branchId: string; kind: string; status: string;
     amount: Prisma.Decimal; currency: string; reason: string; evidence: Prisma.JsonValue | null;
@@ -3434,16 +3445,37 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     approvedByUserId: string | null; approvedAt: Date | null; initiatedAt: Date | null;
     completedAt: Date | null; fanoutStatus: string; lastErrorCode: string | null; version: number;
     paymentLedgerVersion: number; createdAt: Date; updatedAt: Date;
-  }) => ({
-    ...row,
-    amount: toNumber(row.amount),
-    deadlineAt: row.deadlineAt?.toISOString() ?? null,
-    approvedAt: row.approvedAt?.toISOString() ?? null,
-    initiatedAt: row.initiatedAt?.toISOString() ?? null,
-    completedAt: row.completedAt?.toISOString() ?? null,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  });
+  }) => {
+    const providerLifecycleState = row.lastErrorCode === 'PROVIDER_REFUND_ACTION_REQUIRED'
+      ? 'action_required'
+      : row.lastErrorCode === 'PROVIDER_REFUND_STATUS_UNKNOWN'
+        ? 'status_unknown'
+        : null;
+    const refundReservationReleaseAllowed = row.kind === 'refund' && (
+      ['requested', 'approved'].includes(row.status)
+      || isNeverDispatchedManualRefundFailure(row)
+    );
+    return {
+      ...row,
+      amount: toNumber(row.amount),
+      deadlineAt: row.deadlineAt?.toISOString() ?? null,
+      approvedAt: row.approvedAt?.toISOString() ?? null,
+      initiatedAt: row.initiatedAt?.toISOString() ?? null,
+      completedAt: row.completedAt?.toISOString() ?? null,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      refundReservationHeld: row.kind === 'refund'
+        && ['requested', 'approved', 'provider_dispatching', 'provider_pending', 'provider_failed'].includes(row.status),
+      refundReservationReleaseAllowed,
+      providerLifecycleState,
+      providerLifecycleMessage: providerLifecycleState === 'action_required'
+        ? 'The provider accepted this refund but requires action. Its allocation remains reserved until authenticated terminal failure/cancellation or cumulative refund accounting confirms it.'
+        : providerLifecycleState === 'status_unknown'
+          ? 'The provider accepted this refund with an unrecognized lifecycle status. Its allocation remains reserved pending authenticated terminal resolution or cumulative refund accounting.'
+          : null,
+      followUpDeliveryFailed: row.fanoutStatus === 'failed' && row.lastErrorCode === 'DISPUTE_ALERT_FANOUT_FAILED',
+    };
+  };
 
   app.get('/payment-operations', { preHandler: [paymentsFeature, billingRead] }, async request => {
     const query = z.object({
@@ -3541,8 +3573,8 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       if (!current) throw app.httpErrors.notFound('Payment operation case not found');
       const cancellable = ['requested', 'approved', 'provider_failed', 'needs_response', 'response_ready'].includes(current.status);
       if (!cancellable || current.version !== body.version) throw app.httpErrors.conflict('Operation case changed or can no longer be cancelled');
-      if (current.kind === 'refund' && current.status === 'provider_failed' && current.lastErrorCode === 'PROVIDER_OPERATION_FAILED') {
-        throw app.httpErrors.conflict('A transport-uncertain refund must be retried with its existing idempotency key or resolved by provider webhook');
+      if (current.kind === 'refund' && current.status === 'provider_failed' && !isNeverDispatchedManualRefundFailure(current)) {
+        throw app.httpErrors.conflict('A dispatched or provider-accepted refund cannot release its reservation until authenticated terminal provider failure/cancellation or cumulative refund accounting');
       }
       const isOwnUnreviewedRequest = current.status === 'requested' && current.requestedByUserId === request.auth.userId;
       const isPrivilegedReviewer = COLLECT_PRIVILEGED_ROLES.includes(request.auth.role as typeof COLLECT_PRIVILEGED_ROLES[number]);
@@ -3652,10 +3684,18 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
             : 'MANUAL_PROVIDER_SESSION_DEACTIVATION_REQUIRED';
           const updated = await tx.paymentOperationCase.update({ where: { id }, data: {
             status: 'provider_failed',
-            fanoutStatus: 'failed',
+            fanoutStatus: current.kind === 'refund' ? 'not_required' : 'failed',
             lastErrorCode,
             initiatedAt: new Date(),
-            evidence: { ...asRecord(current.evidence), providerActionable: false, paymentMode: payment.mode, providerReferencePresent: Boolean(reference) },
+            evidence: {
+              ...asRecord(current.evidence),
+              providerActionable: false,
+              providerDispatchAttempted: false,
+              providerRequestAccepted: false,
+              manualProviderActionRequired: true,
+              paymentMode: payment.mode,
+              providerReferencePresent: Boolean(reference),
+            },
             version: { increment: 1 },
           } });
           await tx.auditEvent.create({ data: paymentAuditData(request, `payment.${current.kind}.manual_provider_action.required`, 'paymentOperationCase', id, {
@@ -3690,7 +3730,11 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       }
       const updated = await tx.paymentOperationCase.update({ where: { id }, data: {
         status: 'provider_dispatching',
-        initiatedAt: new Date(), fanoutStatus: 'pending', lastErrorCode: null, version: { increment: 1 },
+        initiatedAt: new Date(),
+        fanoutStatus: current.kind === 'refund' ? 'not_required' : 'pending',
+        lastErrorCode: null,
+        evidence: { ...asRecord(current.evidence), providerDispatchAttempted: true },
+        version: { increment: 1 },
       } });
       await tx.auditEvent.create({ data: paymentAuditData(request, `payment.${current.kind}.provider_operation.requested`, 'paymentOperationCase', id, { paymentRequestId: current.paymentRequestId }) });
       return { outcome: 'dispatching' as const, row: updated };
@@ -3772,7 +3816,10 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     } catch (error) {
       const failureResult = await runWithTenantContext(request.auth.tenantId, async tx => {
         const transition = await tx.paymentOperationCase.updateMany({ where: { id, status: 'provider_dispatching', version: dispatching.version }, data: {
-          status: 'provider_failed', fanoutStatus: 'failed', lastErrorCode: 'PROVIDER_OPERATION_FAILED', version: { increment: 1 },
+          status: 'provider_failed',
+          fanoutStatus: prepared.row.kind === 'refund' ? 'not_required' : 'failed',
+          lastErrorCode: 'PROVIDER_OPERATION_FAILED',
+          version: { increment: 1 },
         } });
         const row = await tx.paymentOperationCase.findUniqueOrThrow({ where: { id } });
         if (transition.count === 0 && row.status === 'succeeded') {
@@ -4635,7 +4682,10 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             await tx.paymentOperationCase.update({ where: { id: operation.id }, data: {
               status: lastErrorCode === 'PROVIDER_REFUND_STATUS_UNKNOWN' ? 'provider_failed' : nextStatus,
               providerReference: refundReference ?? operation.providerReference,
-              fanoutStatus: providerTerminalFailure || providerActionRequired || lastErrorCode === 'PROVIDER_REFUND_STATUS_UNKNOWN' ? 'failed' : 'pending',
+              // Provider lifecycle status is not an operational follow-up
+              // delivery. Only a real downstream delivery attempt may mark
+              // fanout failed; lifecycle attention is represented separately.
+              fanoutStatus: 'not_required',
               lastErrorCode,
               completedAt: providerTerminalFailure ? new Date() : null,
               evidence: {

@@ -918,12 +918,13 @@ export default function RevenueProtection() {
                       <div className="flex items-center gap-2">
                         <p className="text-sm font-bold text-t1">{row.kind.replaceAll('_', ' ')}</p>
                         <span className={riskBadgeClass(row.status)}>{row.status}</span>
-                        {row.fanoutStatus === 'failed' && <span className="badge badge-red">follow-up delivery failed</span>}
+                        {row.followUpDeliveryFailed && <span className="badge badge-red">follow-up delivery failed</span>}
                       </div>
                       <p className="mt-1 text-xs text-t3">{row.reason}</p>
                       <p className="mt-2 text-xs text-t3">Case {row.id.slice(0, 8)} · ledger v{row.paymentLedgerVersion} · case v{row.version}</p>
                       {row.deadlineAt && <p className="mt-1 text-xs font-semibold text-red-v">Provider deadline: {new Date(row.deadlineAt).toLocaleString()}</p>}
-                      {row.lastErrorCode && <p className="mt-1 text-xs text-red-v">Action required: {row.lastErrorCode}</p>}
+                      {row.providerLifecycleMessage && <p className="mt-1 text-xs font-semibold text-amber-v">{row.providerLifecycleMessage}</p>}
+                      {row.lastErrorCode && !row.providerLifecycleMessage && <p className="mt-1 text-xs text-red-v">Action required: {row.lastErrorCode}</p>}
                     </div>
                     <p className="text-xl font-bold text-t1">{row.amount > 0 ? formatCurrency(row.amount) : 'No money claim'}</p>
                   </div>
@@ -940,8 +941,12 @@ export default function RevenueProtection() {
                     {row.kind === 'provider_session_cancellation' && ['requested', 'provider_dispatching', 'provider_pending', 'provider_failed'].includes(row.status) && (
                       <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleInitiateOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Deactivate provider checkout</button>
                     )}
-                    {['requested', 'approved', 'provider_failed', 'needs_response', 'response_ready'].includes(row.status) && (
+                    {((row.kind === 'refund' && row.refundReservationReleaseAllowed)
+                      || (row.kind !== 'refund' && ['requested', 'approved', 'provider_failed', 'needs_response', 'response_ready'].includes(row.status))) && (
                       <button type="button" disabled={actionBusy === `operation-${row.id}`} onClick={() => void handleCancelOperation(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 disabled:opacity-50">Cancel / reject case</button>
+                    )}
+                    {row.kind === 'refund' && row.refundReservationHeld && !row.refundReservationReleaseAllowed && row.status !== 'provider_pending' && (
+                      <span className="text-xs text-t3">Refund allocation remains reserved until authenticated terminal provider resolution or cumulative accounting.</span>
                     )}
                     {row.status === 'provider_pending' && <span className="text-xs text-t3">Awaiting verified provider webhook; no success is claimed.</span>}
                     {row.status === 'provider_dispatching' && <span className="text-xs text-t3">Provider delivery is not yet durably acknowledged; retry uses the same idempotency key.</span>}

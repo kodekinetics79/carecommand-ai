@@ -55,6 +55,11 @@ export interface PaymentOperationCase {
   completedAt?: string | null;
   fanoutStatus: string;
   lastErrorCode?: string | null;
+  refundReservationHeld: boolean;
+  refundReservationReleaseAllowed: boolean;
+  providerLifecycleState?: 'action_required' | 'status_unknown' | null;
+  providerLifecycleMessage?: string | null;
+  followUpDeliveryFailed: boolean;
   version: number;
   paymentLedgerVersion: number;
   createdAt: string;

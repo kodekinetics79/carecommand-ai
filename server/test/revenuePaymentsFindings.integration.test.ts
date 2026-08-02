@@ -313,8 +313,29 @@ describe('independent revenue/payments findings closure', () => {
       } });
       const initiated = await app.inject({ method: 'POST', url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`, headers: headers(t, t.reviewerId), payload: { version: operation.version } });
       expect(initiated.statusCode).toBe(409);
-      expect(initiated.json()).toMatchObject({ status: 'provider_failed', manualProviderActionRequired: true, providerOperationSucceeded: false });
+      expect(initiated.json()).toMatchObject({
+        status: 'provider_failed',
+        manualProviderActionRequired: true,
+        providerOperationSucceeded: false,
+        fanoutStatus: 'not_required',
+        refundReservationHeld: true,
+        refundReservationReleaseAllowed: true,
+        followUpDeliveryFailed: false,
+      });
       expect(await db.paymentOperationCase.count({ where: { id: operation.id, status: 'provider_pending' } })).toBe(0);
+      const cancelled = await app.inject({
+        method: 'POST',
+        url: `/v1/revenue-protection/payment-operations/${operation.id}/cancel`,
+        headers: headers(t, t.reviewerId),
+        payload: { version: initiated.json().version, note: 'Release the explicitly never-dispatched manual allocation.' },
+      });
+      expect(cancelled.statusCode).toBe(200);
+      expect((await app.inject({
+        method: 'POST',
+        url: `/v1/revenue-protection/payment/${payment.id}/refunds`,
+        headers: headers(t, t.ownerId),
+        payload: { amount: 30, reason: 'The never-dispatched manual allocation was safely released.', evidenceReferences: [`manual-release-${index}`] },
+      })).statusCode).toBe(201);
     }
   });
 
@@ -574,6 +595,138 @@ describe('independent revenue/payments findings closure', () => {
     expect(await db.paymentOperationCase.findUniqueOrThrow({ where: { id: accounting.id } })).toMatchObject({ status: 'provider_pending', completedAt: null });
     expect((await webhook({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: accountingCharge, amount_refunded: 2000, currency: 'usd' } } })).statusCode).toBe(200);
     expect(await db.paymentOperationCase.findUniqueOrThrow({ where: { id: accounting.id } })).toMatchObject({ status: 'succeeded' });
+  });
+
+  it.each([
+    { label: 'requires-action', providerStatus: 'requires_action', errorCode: 'PROVIDER_REFUND_ACTION_REQUIRED', lifecycleState: 'action_required' },
+    { label: 'unknown-status', providerStatus: 'provider_reviewing', errorCode: 'PROVIDER_REFUND_STATUS_UNKNOWN', lifecycleState: 'status_unknown' },
+  ])('retains an authenticated $label refund allocation through cancellation attempts and later success accounting', async scenario => {
+    const t = await tenant();
+    const charge = `ch_${randomUUID()}`;
+    const payment = await db.paymentRequest.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      amount: 100,
+      currency: 'USD',
+      status: 'collected',
+      reason: `Authenticated ${scenario.label} refund lifecycle`,
+      mode: 'live',
+      providerReference: charge,
+    } });
+    await db.paymentTransaction.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      paymentRequestId: payment.id,
+      amount: 100,
+      currency: 'USD',
+      status: 'succeeded',
+      mode: 'live',
+      providerReference: charge,
+    } });
+    const operation = await db.paymentOperationCase.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      paymentRequestId: payment.id,
+      kind: 'refund',
+      status: 'provider_dispatching',
+      amount: 70,
+      currency: 'USD',
+      reason: `Provider accepted ${scenario.label} refund.`,
+      requestedByUserId: t.ownerId,
+      approvedByUserId: t.reviewerId,
+      paymentLedgerVersion: payment.ledgerVersion,
+      providerTargetAmount: 70,
+      evidence: { providerDispatchAttempted: true },
+    } });
+    const refundReference = `re_${randomUUID()}`;
+    const attention = await webhook({
+      id: `evt_${randomUUID()}`,
+      type: 'refund.updated',
+      data: { object: {
+        id: refundReference,
+        charge,
+        amount: 7000,
+        currency: 'usd',
+        status: scenario.providerStatus,
+        metadata: { carecommand_operation_id: operation.id },
+      } },
+    });
+    expect(attention.statusCode).toBe(200);
+    const held = await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } });
+    expect(held).toMatchObject({
+      status: 'provider_failed',
+      providerReference: refundReference,
+      lastErrorCode: scenario.errorCode,
+      fanoutStatus: 'not_required',
+      completedAt: null,
+    });
+    expect((held.evidence as { providerRequestAccepted?: boolean }).providerRequestAccepted).toBe(true);
+
+    const detail = await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-operations/${operation.id}`, headers: headers(t, t.ownerId) });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json()).toMatchObject({
+      providerLifecycleState: scenario.lifecycleState,
+      refundReservationHeld: true,
+      refundReservationReleaseAllowed: false,
+      followUpDeliveryFailed: false,
+    });
+    expect(detail.json().providerLifecycleMessage).toContain('remains reserved');
+
+    const cancelAttention = await app.inject({
+      method: 'POST',
+      url: `/v1/revenue-protection/payment-operations/${operation.id}/cancel`,
+      headers: headers(t, t.reviewerId),
+      payload: { version: held.version, note: 'Attempt to release an accepted provider allocation.' },
+    });
+    expect(cancelAttention.statusCode).toBe(409);
+    const replacementWhileHeld = await app.inject({
+      method: 'POST',
+      url: `/v1/revenue-protection/payment/${payment.id}/refunds`,
+      headers: headers(t, t.ownerId),
+      payload: { amount: 31, reason: 'Replacement must not exceed remaining unreserved capacity.', evidenceReferences: [`held-${scenario.label}`] },
+    });
+    expect(replacementWhileHeld.statusCode).toBe(409);
+
+    const providerSucceeded = await webhook({
+      id: `evt_${randomUUID()}`,
+      type: 'refund.updated',
+      data: { object: { id: refundReference, charge, amount: 7000, currency: 'usd', status: 'succeeded' } },
+    });
+    expect(providerSucceeded.statusCode).toBe(200);
+    const accountingPending = await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } });
+    expect(accountingPending).toMatchObject({ status: 'provider_pending', fanoutStatus: 'not_required', completedAt: null, lastErrorCode: null });
+    expect(Number((await db.paymentRequest.findUniqueOrThrow({ where: { id: payment.id } })).providerRefundedAmount)).toBe(0);
+    expect(await db.paymentTransaction.count({ where: { paymentRequestId: payment.id, status: 'refunded' } })).toBe(0);
+    expect((await app.inject({
+      method: 'POST',
+      url: `/v1/revenue-protection/payment-operations/${operation.id}/cancel`,
+      headers: headers(t, t.reviewerId),
+      payload: { version: accountingPending.version, note: 'Provider success still awaits cumulative accounting.' },
+    })).statusCode).toBe(409);
+
+    const accounted = await webhook({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: charge, amount_refunded: 7000, currency: 'usd' } } });
+    expect(accounted.statusCode).toBe(200);
+    const completed = await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } });
+    expect(completed).toMatchObject({ status: 'succeeded', lastErrorCode: null });
+    expect(Number(completed.providerAppliedAmount)).toBe(70);
+    const refundTransactions = await db.paymentTransaction.findMany({ where: { paymentRequestId: payment.id, status: 'refunded' } });
+    expect(refundTransactions).toHaveLength(1);
+    expect(Number(refundTransactions[0]!.amount)).toBe(70);
+
+    const overRefund = await app.inject({
+      method: 'POST',
+      url: `/v1/revenue-protection/payment/${payment.id}/refunds`,
+      headers: headers(t, t.ownerId),
+      payload: { amount: 31, reason: 'Accounting must leave exactly thirty dollars refundable.', evidenceReferences: [`post-accounting-${scenario.label}`] },
+    });
+    expect(overRefund.statusCode).toBe(409);
+    const exactRemainder = await app.inject({
+      method: 'POST',
+      url: `/v1/revenue-protection/payment/${payment.id}/refunds`,
+      headers: headers(t, t.ownerId),
+      payload: { amount: 30, reason: 'Exactly the remaining settled amount may be reviewed.', evidenceReferences: [`exact-remainder-${scenario.label}`] },
+    });
+    expect(exactRemainder.statusCode).toBe(201);
   });
 
   it('rejects caller mutation and database duplication of trusted external provider references', async () => {
