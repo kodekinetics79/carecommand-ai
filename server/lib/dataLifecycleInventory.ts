@@ -36,6 +36,8 @@ const REGULATED_PATIENT_RECORDS = [
   'Opportunity', 'PatientInsurancePolicy', 'EligibilityVerification',
   'BenefitSnapshot', 'PriorAuthorization', 'PatientResponsibilityEstimate',
   'PaymentRequest', 'PaymentTransaction', 'DepositRequirement',
+  'PaymentProviderReference', 'PaymentAuthorityIntent',
+  'PaymentReconciliationCase', 'PaymentOperationCase',
   'RevenueProtectionAlert', 'ReputationCase', 'ReviewRequest',
   'ReceptionistAppointmentRequest', 'ReceptionistOutboundProviderIntent',
   'ReceptionistOutboundProviderSubmission', 'ReceptionistCallTarget',
