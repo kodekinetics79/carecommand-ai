@@ -72,10 +72,14 @@ const TENANT_APPEND_ONLY_TABLES = new Set([
   'ReceptionistVoiceConsentEvent',
   'CampaignConsentEvidenceEvent',
   'CampaignInboundEvent',
+  'ComplianceEvidenceVersion',
 ]);
 const TENANT_READ_ONLY_EVIDENCE_TABLES = new Set([
   'CampaignLegacyIntegrityEvent',
   'CampaignLegacyApprovalSnapshot',
+  'PartnerReport',
+  'User',
+  'UserClinicAccess',
 ]);
 const TENANT_MUTABLE_NO_DELETE_TABLES = new Set([
   'CampaignDelivery',
@@ -144,7 +148,27 @@ const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
     exemption: 'RLS exemption: schema-control metadata is inaccessible to the runtime role.',
     expectedPrivileges: NO_PRIVILEGES,
   },
+  _carecommand_partner_report_legacy_capture: migrationEvidence('Bounded legacy PartnerReport anomaly capture (v1).'),
+  _carecommand_partner_report_legacy_capture_v2: migrationEvidence('Bounded legacy PartnerReport anomaly capture (v2).'),
+  _carecommand_partner_report_preflight_run: migrationEvidence('PartnerReport pre-migration provenance run ledger (v1).'),
+  _carecommand_partner_report_preflight_run_v2: migrationEvidence('PartnerReport pre-migration provenance run ledger (v2).'),
 };
+
+function migrationEvidence(purpose: string): Classification {
+  return {
+    category: 'F',
+    purpose,
+    tenantOwned: false,
+    phi: true,
+    ownership: 'Migration-owned recovery evidence spanning a bounded deployment batch; not an application query surface.',
+    directlyQueryable: false,
+    accessPath: 'Schema owner during migration/preflight only; app_rls has no privileges.',
+    supportBehavior: 'No runtime or support access; preserved solely for recovery/provenance review.',
+    requiredTest: 'Runtime role has no privileges; lifecycle upgrade verifier validates bounded hashes and immutable provenance.',
+    exemption: 'RLS exemption: deployment-only immutable evidence is fully revoked from the runtime role.',
+    expectedPrivileges: NO_PRIVILEGES,
+  };
+}
 
 function globalReference(category: string, purpose: string, expectedPrivileges: ReadonlySet<string>): Classification {
   return {

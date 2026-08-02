@@ -456,10 +456,11 @@ describe('security mutation audit atomicity', () => {
     const cookies = cookieValues(login);
     const oldHash = (await db.user.findUniqueOrThrow({ where: { id: account.userId } })).refreshTokenHash;
     expect(oldHash).toBeTruthy();
+    const expectedPolicyUpdatedAt = (await db.tenantSecurityPolicy.findUniqueOrThrow({ where: { tenantId: account.tenantId } })).updatedAt.toISOString();
 
     await failAudit(account.tenantId, 'compliance.securityPolicy.updated');
     const failed = await app.inject({
-      method: 'PUT', url: '/v1/compliance/security-policy', headers: auth(oldAccess), payload: { requireMfa: true },
+      method: 'PUT', url: '/v1/compliance/security-policy', headers: auth(oldAccess), payload: { requireMfa: true, expectedUpdatedAt: expectedPolicyUpdatedAt },
     });
     expect(failed.statusCode).toBe(500);
     expect((await db.tenantSecurityPolicy.findUniqueOrThrow({ where: { tenantId: account.tenantId } })).requireMfa).toBe(false);
@@ -467,7 +468,7 @@ describe('security mutation audit atomicity', () => {
 
     await removeFaults();
     const enabled = await app.inject({
-      method: 'PUT', url: '/v1/compliance/security-policy', headers: auth(oldAccess), payload: { requireMfa: true },
+      method: 'PUT', url: '/v1/compliance/security-policy', headers: auth(oldAccess), payload: { requireMfa: true, expectedUpdatedAt: expectedPolicyUpdatedAt },
     });
     expect(enabled.statusCode).toBe(200);
     const policy = await db.tenantSecurityPolicy.findUniqueOrThrow({ where: { tenantId: account.tenantId } });

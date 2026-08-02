@@ -32,7 +32,6 @@ export const complianceRoutes: FastifyPluginAsync = async app => {
       resourceId: row.resourceId,
       actor: row.actorUser?.displayName ?? 'System',
       occurredAt: row.occurredAt.toISOString(),
-      metadata: row.metadata ?? null,
     }));
   });
 

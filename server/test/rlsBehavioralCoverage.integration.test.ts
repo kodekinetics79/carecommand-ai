@@ -8,6 +8,7 @@ const STRICT_APPEND_ONLY_RLS = new Set([
   'NotificationDeliveryAttempt', 'ReceptionistVoiceConsentEvent', 'ReceptionistOutboundProviderIntent',
   'CampaignConsentEvidenceEvent', 'CampaignInboundEvent',
   'CampaignLegacyIntegrityEvent',
+  'ComplianceEvidenceVersion',
 ]);
 
 if (!process.env.RLS_DISPOSABLE_DB) {

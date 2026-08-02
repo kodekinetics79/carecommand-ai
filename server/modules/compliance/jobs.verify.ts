@@ -4,7 +4,7 @@
  *
  * Exercises the job functions directly (tenant-scoped) plus the BullMQ schedule
  * registration, and cleans up after itself. Proves idempotency, tenant scoping,
- * truthful placeholders, audit writes, and that no RLS was enabled.
+ * truthful placeholders, audit writes, and forced RLS coverage.
  */
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
@@ -97,10 +97,10 @@ async function main() {
   const recalcMeta = (auditRecalc?.metadata ?? {}) as Record<string, unknown>;
   check('readiness recalc audits a numeric score, no certification claim', typeof recalcMeta.overall === 'number');
 
-  // 11) No RLS on compliance/job tables
+  // 11) Compliance/job tables are covered by forced RLS.
   const rls = await ownerDb.$queryRaw<Array<{ relname: string }>>`SELECT relname FROM pg_class WHERE relkind='r' AND relrowsecurity=true`;
   const rlsSet = new Set(rls.map(r => r.relname));
-  check('no RLS enabled on compliance job tables', NEW_TABLES.every(t => !rlsSet.has(t)));
+  check('RLS enabled on compliance job tables', NEW_TABLES.every(t => rlsSet.has(t)));
 
   // 12) Inactive-user handling — make officer inactive, new tenant evidence → unassigned task, no crash
   await ownerDb.user.update({ where: { id: officer.id }, data: { active: false } });

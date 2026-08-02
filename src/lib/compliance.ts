@@ -32,6 +32,7 @@ export const CONTROL_STATUS_BADGE: Record<ControlStatus, string> = {
 
 export interface Dashboard {
   overallReadinessScore: number;
+  scoreBasis: 'recorded_status_plus_current_approved_evidence';
   frameworks: Array<{ key: string; name: string; score: number }>;
   soc2ReadinessPct: number;
   hipaaAlignmentPct: number;
@@ -57,6 +58,7 @@ export interface Control {
   ownerUserId: string | null;
   lastReviewedAt: string | null;
   notes: string | null;
+  updatedAt: string;
   framework: { key: string; name: string };
 }
 
@@ -74,6 +76,7 @@ export interface Evidence {
   reviewedAt: string | null;
   deletedAt: string | null;
   createdAt: string;
+  updatedAt: string;
   controlEvidence: Array<{ controlId: string }>;
   _count?: { versions: number };
 }
@@ -101,6 +104,7 @@ export interface Risk {
   ownerUserId: string | null;
   mitigationPlan: string | null;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface Vendor {
@@ -114,6 +118,7 @@ export interface Vendor {
   nextReviewAt: string | null;
   status: string;
   notes: string | null;
+  updatedAt: string;
 }
 
 export interface Incident {
@@ -125,6 +130,66 @@ export interface Incident {
   resolvedAt: string | null;
   summary: string | null;
   affectedScope: string | null;
+  updatedAt: string;
+}
+
+export interface ComplianceTask {
+  id: string;
+  title: string;
+  description: string | null;
+  controlId: string | null;
+  riskId: string | null;
+  assigneeUserId: string | null;
+  dueAt: string | null;
+  status: 'OPEN' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELED';
+  updatedAt: string;
+}
+
+export interface ComplianceException {
+  id: string;
+  controlId: string | null;
+  title: string;
+  reason: string;
+  approvedByUserId: string | null;
+  expiresAt: string | null;
+  status: 'active' | 'revoked' | 'expired';
+  effectiveStatus: 'active' | 'revoked' | 'expired';
+  updatedAt: string;
+}
+
+export interface AccessReview {
+  id: string;
+  period: string;
+  reviewerUserId: string | null;
+  status: 'pending' | 'in_progress' | 'completed' | 'canceled';
+  findings: Record<string, unknown> | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+}
+
+export interface CompliancePolicy {
+  id: string;
+  name: string;
+  version: string;
+  status: 'draft' | 'in_review' | 'approved' | 'retired';
+  externalUrl: string | null;
+  content: string | null;
+  approvedByUserId: string | null;
+  effectiveAt: string | null;
+  reviewAt: string | null;
+  updatedAt: string;
+}
+
+export interface RetentionPolicy {
+  id: string;
+  dataClass: string;
+  retentionDays: number;
+  legalBasis: string | null;
+  status: 'active' | 'inactive';
+  approvedByUserId: string | null;
+  approvedAt: string | null;
+  updatedAt: string;
 }
 
 export interface AuditLogEntry {
@@ -136,19 +201,27 @@ export interface AuditLogEntry {
   actorRole: string | null;
   ipAddress: string | null;
   occurredAt: string;
-  metadata: unknown;
+}
+
+export interface AuditLogPage {
+  items: AuditLogEntry[];
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
 }
 
 export interface SecurityPolicy {
-  id?: string;
+  id: string | null;
   requireMfa: boolean;
   passwordExpiryDays: number | null;
   sessionTimeoutMinutes: number;
   failedLoginLockout: boolean;
   allowedIpRanges: string[];
+  allowedIpRangesEnforced: false;
   dataRetentionDays: number;
   backupFrequency: string;
   evidenceReviewFrequency: string;
+  updatedAt: string | null;
 }
 
 // Reports are intentionally loosely typed: each carries `integrated`/`status`
@@ -182,7 +255,7 @@ export const complianceApi = {
   dashboard: () => apiRequest<Dashboard>(`${base}/dashboard`),
 
   listControls: () => apiRequest<Control[]>(`${base}/controls`),
-  updateControl: (id: string, body: Partial<Pick<Control, 'status' | 'ownerUserId' | 'notes' | 'lastReviewedAt'>>) =>
+  updateControl: (id: string, body: Partial<Pick<Control, 'status' | 'ownerUserId' | 'notes' | 'lastReviewedAt'>> & { expectedUpdatedAt: string }) =>
     apiRequest<Control>(`${base}/controls/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 
   listEvidence: (includeDeleted = false) => apiRequest<Evidence[]>(`${base}/evidence${includeDeleted ? '?includeDeleted=true' : ''}`),
@@ -195,6 +268,22 @@ export const complianceApi = {
   createRisk: (body: Record<string, unknown>) => apiRequest<Risk>(`${base}/risks`, { method: 'POST', body: JSON.stringify(body) }),
   updateRisk: (id: string, body: Record<string, unknown>) => apiRequest<Risk>(`${base}/risks/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 
+  listTasks: () => apiRequest<ComplianceTask[]>(`${base}/tasks`),
+  createTask: (body: Record<string, unknown>) => apiRequest<ComplianceTask>(`${base}/tasks`, { method: 'POST', body: JSON.stringify(body) }),
+  updateTask: (id: string, body: Record<string, unknown>) => apiRequest<ComplianceTask>(`${base}/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  listExceptions: () => apiRequest<ComplianceException[]>(`${base}/exceptions`),
+  createException: (body: Record<string, unknown>) => apiRequest<ComplianceException>(`${base}/exceptions`, { method: 'POST', body: JSON.stringify(body) }),
+  updateException: (id: string, body: Record<string, unknown>) => apiRequest<ComplianceException>(`${base}/exceptions/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  listAccessReviews: () => apiRequest<AccessReview[]>(`${base}/access-reviews`),
+  createAccessReview: (body: Record<string, unknown>) => apiRequest<AccessReview>(`${base}/access-reviews`, { method: 'POST', body: JSON.stringify(body) }),
+  updateAccessReview: (id: string, body: Record<string, unknown>) => apiRequest<AccessReview>(`${base}/access-reviews/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  listPolicies: () => apiRequest<CompliancePolicy[]>(`${base}/policies`),
+  createPolicy: (body: Record<string, unknown>) => apiRequest<CompliancePolicy>(`${base}/policies`, { method: 'POST', body: JSON.stringify(body) }),
+  updatePolicy: (id: string, body: Record<string, unknown>) => apiRequest<CompliancePolicy>(`${base}/policies/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  listRetentionPolicies: () => apiRequest<RetentionPolicy[]>(`${base}/retention-policies`),
+  updateRetentionPolicy: (id: string, body: Record<string, unknown>) => apiRequest<RetentionPolicy>(`${base}/retention-policies/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
   listVendors: () => apiRequest<Vendor[]>(`${base}/vendors`),
   createVendor: (body: Record<string, unknown>) => apiRequest<Vendor>(`${base}/vendors`, { method: 'POST', body: JSON.stringify(body) }),
   updateVendor: (id: string, body: Record<string, unknown>) => apiRequest<Vendor>(`${base}/vendors/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -205,11 +294,17 @@ export const complianceApi = {
 
   auditLogs: (params: Record<string, string>) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
-    return apiRequest<AuditLogEntry[]>(`${base}/audit-logs${qs ? `?${qs}` : ''}`);
+    return apiRequest<AuditLogPage>(`${base}/audit-logs${qs ? `?${qs}` : ''}`);
   },
 
   getSecurityPolicy: () => apiRequest<SecurityPolicy>(`${base}/security-policy`),
-  updateSecurityPolicy: (body: Partial<SecurityPolicy>) => apiRequest<SecurityPolicy>(`${base}/security-policy`, { method: 'PUT', body: JSON.stringify(body) }),
+  updateSecurityPolicy: (body: Partial<SecurityPolicy> & Pick<SecurityPolicy, 'updatedAt'>) => {
+    const { id: _id, updatedAt, allowedIpRangesEnforced: _enforced, ...policy } = body;
+    return apiRequest<SecurityPolicy>(`${base}/security-policy`, {
+      method: 'PUT',
+      body: JSON.stringify({ ...policy, expectedUpdatedAt: updatedAt }),
+    });
+  },
 
   report: (key: ReportKey) => apiRequest<ReportBase>(`${base}/reports/${key}`),
 };

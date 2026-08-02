@@ -39,6 +39,24 @@ const PARTNER_REPORT_MIGRATION_ONLY_STATEMENTS = new Set([
   'ALTER TABLE "PartnerReport" RENAME CONSTRAINT "PartnerReport_reviewedByUser_fkey" TO "PartnerReport_tenantId_reviewedByUserId_fkey"',
 ]);
 
+// Compliance workflow integrity adds tenant-consistent composite references,
+// their supporting unique indexes, and a cursor-pagination index. Prisma does
+// not model these migration-owned objects, so allow only their exact names.
+const COMPLIANCE_MIGRATION_ONLY_STATEMENTS = new Set([
+  'ALTER TABLE "ComplianceControl" DROP CONSTRAINT "ComplianceControl_tenantId_frameworkId_fkey"',
+  'ALTER TABLE "ComplianceControlEvidence" DROP CONSTRAINT "ComplianceControlEvidence_tenantId_controlId_fkey"',
+  'ALTER TABLE "ComplianceControlEvidence" DROP CONSTRAINT "ComplianceControlEvidence_tenantId_evidenceId_fkey"',
+  'ALTER TABLE "ComplianceEvidenceVersion" DROP CONSTRAINT "ComplianceEvidenceVersion_tenantId_evidenceId_fkey"',
+  'ALTER TABLE "ComplianceException" DROP CONSTRAINT "ComplianceException_tenantId_controlId_fkey"',
+  'ALTER TABLE "ComplianceTask" DROP CONSTRAINT "ComplianceTask_tenantId_controlId_fkey"',
+  'ALTER TABLE "ComplianceTask" DROP CONSTRAINT "ComplianceTask_tenantId_riskId_fkey"',
+  'DROP INDEX "AuditEvent_tenantId_occurredAt_id_idx"',
+  'DROP INDEX "ComplianceControl_tenantId_id_key"',
+  'DROP INDEX "ComplianceEvidence_tenantId_id_key"',
+  'DROP INDEX "ComplianceFramework_tenantId_id_key"',
+  'DROP INDEX "ComplianceRisk_tenantId_id_key"',
+]);
+
 for (const statement of statements) {
   const foreignKey = statement.match(
     /^ALTER TABLE "[^"]+" DROP CONSTRAINT "(rls_fk_[0-9a-f]+)"$/,
@@ -62,6 +80,7 @@ for (const statement of statements) {
   if (statement === 'DROP INDEX "Patient_active_canonical_email_key"') continue;
   if (statement === 'DROP INDEX "Patient_active_canonical_phone_key"') continue;
   if (PARTNER_REPORT_MIGRATION_ONLY_STATEMENTS.has(statement)) continue;
+  if (COMPLIANCE_MIGRATION_ONLY_STATEMENTS.has(statement)) continue;
 
   unexpected.push(statement);
 }

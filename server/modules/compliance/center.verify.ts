@@ -78,10 +78,10 @@ async function main() {
   check('OWNER dashboard 200', (await call('GET', '/dashboard', owner)).status === 200);
   const firstControl = (await call('GET', '/controls', owner)).json[0];
   check('OWNER controls list non-empty', !!firstControl?.id);
-  check('OWNER can PATCH a control', (await call('PATCH', `/controls/${firstControl.id}`, owner, { notes: 'reviewed by test' })).status === 200);
+  check('OWNER can PATCH a control', (await call('PATCH', `/controls/${firstControl.id}`, owner, { expectedUpdatedAt: firstControl.updatedAt, notes: 'reviewed by test' })).status === 200);
 
   // 2) COMPLIANCE_OFFICER read + write (create evidence linked to a control).
-  const created = await call('POST', '/evidence', officerA, { title: 'Policy doc', contentHash: 'hash-v1', controlIds: [firstControl.id] });
+  const created = await call('POST', '/evidence', officerA, { title: 'Policy doc', contentHash: 'a'.repeat(64), externalUrl: 'https://evidence.test/policy', controlIds: [firstControl.id] });
   check('OFFICER can POST evidence (201)', created.status === 201 && !!created.json?.id);
   const evidenceId = created.json.id as string;
 
@@ -101,7 +101,7 @@ async function main() {
   check('Tenant B officer sees own evidence', (await call('GET', '/evidence', officerB)).json.some((e: { id: string }) => e.id === bEvidence.id));
 
   // 6) Evidence soft delete (default list excludes; includeDeleted shows it).
-  await call('PATCH', `/evidence/${evidenceId}`, officerA, { contentHash: 'hash-v2', reviewStatus: 'APPROVED' });
+  await call('PATCH', `/evidence/${evidenceId}`, officerA, { expectedUpdatedAt: created.json.updatedAt, reviewStatus: 'APPROVED' });
   check('DELETE evidence → 204', (await call('DELETE', `/evidence/${evidenceId}`, officerA)).status === 204);
   const afterDelete = await call('GET', '/evidence', officerA);
   check('soft-deleted evidence hidden by default', !afterDelete.json.some((e: { id: string }) => e.id === evidenceId));

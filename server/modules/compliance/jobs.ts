@@ -5,8 +5,8 @@ import { forEachActiveJobTenant } from '../../lib/jobTenantResolver';
 // ===========================================================================
 // Compliance Readiness Center — background job logic (Phase C-1D).
 // Pure, queue-agnostic functions so they can be driven by BullMQ and exercised
-// directly by tests. Every read/write is explicitly scoped by tenantId (the
-// compliance tables are not RLS-enabled yet). All job-created records are
+// directly by tests. Every read/write is tenant-scoped in application code and
+// by forced RLS. All job-created records are
 // recorded in the append-only AuditEvent. Nothing here claims certification or
 // fabricates passing evidence/scans.
 // ===========================================================================
@@ -16,16 +16,16 @@ const OPEN_TASK = ['OPEN', 'IN_PROGRESS'] as const;
 
 // Jobs have no request context, so they write AuditEvent directly (actorUserId
 // null = system actor) — mirroring the autopilot worker's audit pattern.
-async function auditJob(tenantId: string, action: string, resource: string, resourceId: string | null, metadata?: Prisma.InputJsonObject) {
-  await db.auditEvent.create({
+async function auditJob(tx: Prisma.TransactionClient, tenantId: string, action: string, resource: string, resourceId: string | null, metadata?: Prisma.InputJsonObject) {
+  await tx.auditEvent.create({
     data: { tenantId, actorUserId: null, action, resource, resourceId: resourceId ?? undefined, userAgent: 'compliance-job', metadata },
   });
 }
 
 // Prefer an active COMPLIANCE_OFFICER, then ADMIN, then OWNER. Inactive users
 // are never selected; tenants with no eligible user yield an unassigned task.
-async function pickAssignee(tenantId: string): Promise<string | null> {
-  const candidates = await db.user.findMany({
+async function pickAssignee(tx: Prisma.TransactionClient, tenantId: string): Promise<string | null> {
+  const candidates = await tx.user.findMany({
     where: { tenantId, active: true, role: { in: ['COMPLIANCE_OFFICER', 'ADMIN', 'OWNER'] } },
     select: { id: true, role: true },
   });
@@ -64,20 +64,30 @@ function isoWeek(date = new Date()): string {
 export async function runReadinessRecalc(only?: string) {
   const results: Array<{ tenantId: string; overall: number }> = [];
   await forEachActiveJobTenant(only, 'worker:compliance:readiness', async tenantId => {
-    const [frameworks, controls] = await Promise.all([
+    const [frameworks, controls, evidenceLinks] = await Promise.all([
       db.complianceFramework.findMany({ where: { tenantId }, select: { id: true, key: true, weight: true } }),
-      db.complianceControl.findMany({ where: { tenantId }, select: { frameworkId: true, status: true } }),
+      db.complianceControl.findMany({ where: { tenantId }, select: { id: true, frameworkId: true, status: true } }),
+      db.complianceControlEvidence.findMany({
+        where: { tenantId, evidence: { deletedAt: null, reviewStatus: 'APPROVED', OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] } },
+        select: { controlId: true },
+      }),
     ]);
+    const approvedEvidenceControls = new Set(evidenceLinks.map(link => link.controlId));
     const scoreFor = (fid?: string) => {
       const subset = fid ? controls.filter(c => c.frameworkId === fid) : controls;
       const eligible = subset.filter(c => c.status !== 'NOT_APPLICABLE');
       if (!eligible.length) return 0;
-      return Math.round((eligible.reduce((s, c) => s + (STATUS_WEIGHT[c.status] ?? 0), 0) / eligible.length) * 100);
+      return Math.round((eligible.reduce((s, c) => {
+        if (c.status === 'IMPLEMENTED' && !approvedEvidenceControls.has(c.id)) return s;
+        return s + (STATUS_WEIGHT[c.status] ?? 0);
+      }, 0) / eligible.length) * 100);
     };
     const perFramework = frameworks.map(f => ({ key: f.key, score: scoreFor(f.id) }));
     const weightTotal = frameworks.reduce((s, f) => s + f.weight, 0) || 1;
     const overall = Math.round(frameworks.reduce((s, f) => s + scoreFor(f.id) * f.weight, 0) / weightTotal);
-    await auditJob(tenantId, 'compliance.readiness.recalculated', 'complianceReadiness', null, { overall, perFramework });
+    await db.$transaction(tx => auditJob(tx, tenantId, 'compliance.readiness.recalculated', 'complianceReadiness', null, {
+      overall, perFramework, scoreBasis: 'recorded_status_plus_current_approved_evidence',
+    }));
     results.push({ tenantId, overall });
   });
   return results;
@@ -95,24 +105,28 @@ export async function runEvidenceExpiry(only?: string) {
       include: { controlEvidence: { select: { controlId: true }, take: 1 } },
     });
     for (const ev of expiring) {
-      const marker = `[evidence:${ev.id}]`;
-      const dup = await db.complianceTask.findFirst({ where: { tenantId, status: { in: [...OPEN_TASK] }, description: { contains: marker } } });
-      if (dup) continue;
-      const assigneeUserId = await pickAssignee(tenantId);
-      const task = await db.complianceTask.create({
-        data: {
-          tenantId,
-          title: `Review expiring evidence: ${ev.title}`,
-          description: `Evidence expires ${ev.expiresAt?.toISOString().slice(0, 10)}. ${marker}`,
-          controlId: ev.controlEvidence[0]?.controlId,
-          dueAt: ev.expiresAt ?? undefined,
-          assigneeUserId: assigneeUserId ?? undefined,
-          status: 'OPEN',
-        },
+      const didCreate = await db.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`compliance-task:evidence:${tenantId}:${ev.id}`}, 0))`;
+        const marker = `[evidence:${ev.id}]`;
+        const dup = await tx.complianceTask.findFirst({ where: { tenantId, status: { in: [...OPEN_TASK] }, description: { contains: marker } } });
+        if (dup) return false;
+        const assigneeUserId = await pickAssignee(tx, tenantId);
+        const task = await tx.complianceTask.create({
+          data: {
+            tenantId,
+            title: `Review expiring evidence: ${ev.title}`,
+            description: `Evidence expires ${ev.expiresAt?.toISOString().slice(0, 10)}. ${marker}`,
+            controlId: ev.controlEvidence[0]?.controlId,
+            dueAt: ev.expiresAt ?? undefined,
+            assigneeUserId: assigneeUserId ?? undefined,
+            status: 'OPEN',
+          },
+        });
+        if (!assigneeUserId) console.warn('[compliance-job] evidence-expiry: no eligible assignee; created an unassigned task');
+        await auditJob(tx, tenantId, 'compliance.task.created', 'complianceTask', task.id, { source: 'evidence-expiry', evidenceId: ev.id, assigned: Boolean(assigneeUserId) });
+        return true;
       });
-      if (!assigneeUserId) console.warn('[compliance-job] evidence-expiry: no eligible assignee; created an unassigned task');
-      await auditJob(tenantId, 'compliance.task.created', 'complianceTask', task.id, { source: 'evidence-expiry', evidenceId: ev.id, assigned: Boolean(assigneeUserId) });
-      created += 1;
+      if (didCreate) created += 1;
     }
   });
   return { created };
@@ -124,13 +138,17 @@ export async function runEvidenceExpiry(only?: string) {
 export async function runBackupPlaceholder(only?: string) {
   let created = 0;
   await forEachActiveJobTenant(only, 'worker:compliance:backup', async tenantId => {
-    const existing = await db.backupVerification.findFirst({ where: { tenantId, runAt: { gte: startOfToday() } } });
-    if (existing) return;
-    const row = await db.backupVerification.create({
-      data: { tenantId, type: 'database', status: 'unverified', details: { integrated: false, reason: 'Backup provider not integrated' } },
+    const didCreate = await db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`compliance-backup:${tenantId}:${startOfToday().toISOString().slice(0, 10)}`}, 0))`;
+      const existing = await tx.backupVerification.findFirst({ where: { tenantId, runAt: { gte: startOfToday() } } });
+      if (existing) return false;
+      const row = await tx.backupVerification.create({
+        data: { tenantId, type: 'database', status: 'unverified', details: { integrated: false, reason: 'Backup provider not integrated' } },
+      });
+      await auditJob(tx, tenantId, 'compliance.backup.recorded', 'backupVerification', row.id, { status: 'unverified', integrated: false });
+      return true;
     });
-    await auditJob(tenantId, 'compliance.backup.recorded', 'backupVerification', row.id, { status: 'unverified', integrated: false });
-    created += 1;
+    if (didCreate) created += 1;
   });
   return { created };
 }
@@ -140,15 +158,19 @@ export async function runAccessReviewReminder(only?: string) {
   let created = 0;
   const period = isoWeek();
   await forEachActiveJobTenant(only, 'worker:compliance:access-review', async tenantId => {
-    const existing = await db.accessReview.findFirst({ where: { tenantId, period } });
-    if (existing) return;
-    const reviewerUserId = await pickAssignee(tenantId);
-    const row = await db.accessReview.create({
-      data: { tenantId, period, reviewerUserId: reviewerUserId ?? undefined, status: 'pending', startedAt: new Date() },
+    const didCreate = await db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`compliance-access-review:${tenantId}:${period}`}, 0))`;
+      const existing = await tx.accessReview.findFirst({ where: { tenantId, period } });
+      if (existing) return false;
+      const reviewerUserId = await pickAssignee(tx, tenantId);
+      const row = await tx.accessReview.create({
+        data: { tenantId, period, reviewerUserId: reviewerUserId ?? undefined, status: 'pending', startedAt: new Date() },
+      });
+      if (!reviewerUserId) console.warn('[compliance-job] access-review: no eligible reviewer; created an unassigned review');
+      await auditJob(tx, tenantId, 'compliance.accessReview.created', 'accessReview', row.id, { period, assigned: Boolean(reviewerUserId) });
+      return true;
     });
-    if (!reviewerUserId) console.warn('[compliance-job] access-review: no eligible reviewer; created an unassigned review');
-    await auditJob(tenantId, 'compliance.accessReview.created', 'accessReview', row.id, { period, assigned: Boolean(reviewerUserId) });
-    created += 1;
+    if (didCreate) created += 1;
   });
   return { created, period };
 }
@@ -160,22 +182,26 @@ export async function runVendorReviewReminder(only?: string) {
   await forEachActiveJobTenant(only, 'worker:compliance:vendor-review', async tenantId => {
     const due = await db.vendorRisk.findMany({ where: { tenantId, status: 'active', nextReviewAt: { not: null, lte: now } } });
     for (const vendor of due) {
-      const marker = `[vendor:${vendor.id}]`;
-      const dup = await db.complianceTask.findFirst({ where: { tenantId, status: { in: [...OPEN_TASK] }, description: { contains: marker } } });
-      if (dup) continue;
-      const assigneeUserId = await pickAssignee(tenantId);
-      const task = await db.complianceTask.create({
-        data: {
-          tenantId,
-          title: `Vendor risk review due: ${vendor.vendorName}`,
-          description: `Vendor review due ${vendor.nextReviewAt?.toISOString().slice(0, 10)}. ${marker}`,
-          dueAt: vendor.nextReviewAt ?? undefined,
-          assigneeUserId: assigneeUserId ?? undefined,
-          status: 'OPEN',
-        },
+      const didCreate = await db.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`compliance-task:vendor:${tenantId}:${vendor.id}`}, 0))`;
+        const marker = `[vendor:${vendor.id}]`;
+        const dup = await tx.complianceTask.findFirst({ where: { tenantId, status: { in: [...OPEN_TASK] }, description: { contains: marker } } });
+        if (dup) return false;
+        const assigneeUserId = await pickAssignee(tx, tenantId);
+        const task = await tx.complianceTask.create({
+          data: {
+            tenantId,
+            title: `Vendor risk review due: ${vendor.vendorName}`,
+            description: `Vendor review due ${vendor.nextReviewAt?.toISOString().slice(0, 10)}. ${marker}`,
+            dueAt: vendor.nextReviewAt ?? undefined,
+            assigneeUserId: assigneeUserId ?? undefined,
+            status: 'OPEN',
+          },
+        });
+        await auditJob(tx, tenantId, 'compliance.task.created', 'complianceTask', task.id, { source: 'vendor-review', vendorId: vendor.id, assigned: Boolean(assigneeUserId) });
+        return true;
       });
-      await auditJob(tenantId, 'compliance.task.created', 'complianceTask', task.id, { source: 'vendor-review', vendorId: vendor.id, assigned: Boolean(assigneeUserId) });
-      created += 1;
+      if (didCreate) created += 1;
     }
   });
   return { created };
@@ -195,15 +221,18 @@ export async function ingestSecurityScan(tenantId: string, data?: SecurityScanIn
   if (!data || !data.scanner) {
     return { created: false, integrated: false, status: 'not_integrated' as const };
   }
-  const row = await db.securityScanResult.create({
-    data: {
-      tenantId,
-      scanner: data.scanner,
-      status: data.status ?? 'recorded',
-      severityCounts: data.severityCounts,
-      reportUrl: data.reportUrl,
-    },
+  const row = await db.$transaction(async tx => {
+    const created = await tx.securityScanResult.create({
+      data: {
+        tenantId,
+        scanner: data.scanner,
+        status: data.status ?? 'recorded',
+        severityCounts: data.severityCounts,
+        reportUrl: data.reportUrl,
+      },
+    });
+    await auditJob(tx, tenantId, 'compliance.securityScan.ingested', 'securityScanResult', created.id, { scanner: data.scanner, status: created.status });
+    return created;
   });
-  await auditJob(tenantId, 'compliance.securityScan.ingested', 'securityScanResult', row.id, { scanner: data.scanner, status: row.status });
   return { created: true, integrated: true, id: row.id, status: row.status };
 }

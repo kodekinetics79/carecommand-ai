@@ -80,6 +80,7 @@ const APPEND_ONLY = new Set([
   'ReceptionistOutboundProviderIntent',
   'CampaignConsentEvidenceEvent',
   'CampaignInboundEvent',
+  'ComplianceEvidenceVersion',
 ]);
 const READ_ONLY_EVIDENCE = new Set([
   'CampaignLegacyIntegrityEvent',
@@ -889,6 +890,13 @@ export class RlsBehaviorHarness {
       values.set('urgency', 'routine');
       values.delete('reviewedAt');
       values.delete('reviewedByUserId');
+    }
+    // Active compliance exceptions are intentionally bounded by a future
+    // expiry. Generic nullable-column synthesis cannot infer that table-level
+    // lifecycle contract.
+    if (table === 'ComplianceException') {
+      values.set('status', 'active');
+      values.set('expiresAt', new Date(Date.now() + 24 * 60 * 60 * 1_000));
     }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver
