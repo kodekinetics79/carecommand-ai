@@ -109,6 +109,8 @@ const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
   _carecommand_partner_report_preflight_run_v2: sealedMigrationEvidence('Migration-owned sealed PartnerReport coherent-preflight run evidence.'),
   _carecommand_partner_report_legacy_capture: sealedMigrationEvidence('Migration-owned sealed legacy PartnerReport capture.'),
   _carecommand_partner_report_legacy_capture_v2: sealedMigrationEvidence('Migration-owned sealed coherent legacy PartnerReport capture.'),
+  _carecommand_receptionist_destination_reconciliation_run: sealedMigrationEvidence('Migration-owner-only immutable receptionist destination recovery run receipts.'),
+  _carecommand_receptionist_destination_reconciliation_row: sealedMigrationEvidence('Migration-owner-only immutable per-clinic receptionist destination recovery receipts.'),
   CampaignDeliveryCallbackEvent: {
     category: 'F',
     purpose: 'Tenant-scoped append-only provider callback evidence; runtime table writes are function-owned.',

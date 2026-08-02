@@ -57,6 +57,12 @@ const COMPLIANCE_MIGRATION_ONLY_STATEMENTS = new Set([
   'DROP INDEX "ComplianceRisk_tenantId_id_key"',
 ]);
 
+const RECEPTIONIST_DESTINATION_RECOVERY_STATEMENTS = new Set([
+  'ALTER TABLE "_carecommand_receptionist_destination_reconciliation_row" DROP CONSTRAINT "cc_rec_destination_row_run_fkey"',
+  'DROP TABLE "_carecommand_receptionist_destination_reconciliation_row"',
+  'DROP TABLE "_carecommand_receptionist_destination_reconciliation_run"',
+]);
+
 for (const statement of statements) {
   const foreignKey = statement.match(
     /^ALTER TABLE "[^"]+" DROP CONSTRAINT "(rls_fk_[0-9a-f]+)"$/,
@@ -85,6 +91,7 @@ for (const statement of statements) {
   if (statement === 'DROP INDEX "Patient_active_canonical_phone_key"') continue;
   if (PARTNER_REPORT_MIGRATION_ONLY_STATEMENTS.has(statement)) continue;
   if (COMPLIANCE_MIGRATION_ONLY_STATEMENTS.has(statement)) continue;
+  if (RECEPTIONIST_DESTINATION_RECOVERY_STATEMENTS.has(statement)) continue;
   // Prisma cannot represent the provider-mode predicate on this immutable
   // Stripe-reference authority constraint.
   if (statement === 'DROP INDEX "PaymentRequest_external_providerReference_key"') continue;
