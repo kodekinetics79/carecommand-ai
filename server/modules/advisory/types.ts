@@ -20,14 +20,14 @@ export interface AdvisorResponse {
   // 'rule-based' when it is the deterministic templated fallback (mock provider,
   // guardrail, PHI-blocked, budget-capped, or provider error).
   answerSource: 'model' | 'rule-based';
-  // expectedImpact + confidence are rule-based templated arithmetic over real
-  // backend counts, NOT AI-model outputs. This label makes that explicit.
+  // Source models do not carry a shared currency or a validated outcome model,
+  // so impact and confidence remain unavailable rather than fabricated.
   methodology: string;
   summary: string;
   diagnosis: string;
   recommendedAction: string;
-  expectedImpact: number;
-  confidence: number;
+  expectedImpact: number | null;
+  confidence: number | null;
   evidence: string[];
   recommendations: string[];
   actions: AdvisoryAction[];
@@ -54,8 +54,8 @@ export interface AdvisorAnalysis {
   summary: string;
   diagnosis: string;
   recommendedAction: string;
-  expectedImpact: number;
-  confidence: number;
+  expectedImpact: number | null;
+  confidence: number | null;
   evidence: string[];
   recommendations: string[];
   actions: AdvisoryAction[];

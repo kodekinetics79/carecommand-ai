@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 
 vi.mock('../workers/queues', () => ({
@@ -30,10 +32,12 @@ async function makeTenant() {
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
   await db.patient.create({ data: { tenantId: id, branchId: branch.id, firstName: 'Adv', lastName: 'Patient', lifecycleStage: 'AT_RISK' } });
   const admin = await db.user.create({ data: { tenantId: id, role: 'ADMIN', active: true, email: `a-${id.slice(0, 8)}@adv.test`, displayName: 'Admin' } });
-  return { id, adminId: admin.id, branchId: branch.id };
+  const analyst = await db.user.create({ data: { tenantId: id, role: 'ANALYST', active: true, email: `an-${id.slice(0, 8)}@adv.test`, displayName: 'Analyst' } });
+  const auditor = await db.user.create({ data: { tenantId: id, role: 'AUDITOR', active: true, email: `au-${id.slice(0, 8)}@adv.test`, displayName: 'Auditor' } });
+  return { id, adminId: admin.id, analystId: analyst.id, auditorId: auditor.id, branchId: branch.id };
 }
 
-const tok = (tenantId: string, userId: string) => app.jwt.sign({ userId, tenantId, role: 'OWNER', type: 'access' });
+const tok = (tenantId: string, userId: string, role: 'ADMIN' | 'ANALYST' | 'AUDITOR') => app.jwt.sign({ userId, tenantId, role, type: 'access' });
 const auth = (t: string) => ({ authorization: `Bearer ${t}`, 'x-forwarded-for': '203.0.113.9' });
 
 beforeAll(async () => { app = await buildApp(); }, 60_000);
@@ -44,24 +48,32 @@ afterAll(async () => {
 });
 
 describe('Advisory — honest framing + governed AI path', () => {
-  it('labels templated numbers as rule-based/heuristic and never bypasses the gateway to an external provider (mock)', async () => {
+  it('renders answer provenance/methodology and unavailable estimates without a currency formatter', () => {
+    const source = readFileSync(join(process.cwd(), 'src/pages/AdvisoryRoom.tsx'), 'utf8');
+    expect(source).toContain('currentAnswer.answerSource');
+    expect(source).toContain('currentAnswer.methodology');
+    expect(source).toContain('Source and methodology');
+    expect(source).toContain('Confidence unavailable');
+    expect(source).toContain('Expected impact unavailable');
+    expect(source).not.toMatch(/formatCurrency|ProgressBar/);
+  });
+
+  it('marks unavailable financial-impact and confidence outputs instead of fabricating estimates (mock)', async () => {
     const t = await makeTenant();
     const res = await app.inject({
-      method: 'POST', url: '/v1/advisory/ask', headers: auth(tok(t.id, t.adminId)),
+      method: 'POST', url: '/v1/advisory/ask', headers: auth(tok(t.id, t.adminId, 'ADMIN')),
       payload: { advisorType: 'revenue', question: 'How do we recover lost revenue this quarter?' },
     });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
 
-    // Honest provenance: the answer is deterministic rule-based (mock provider),
-    // and the templated arithmetic is explicitly labelled — not "AI confidence".
     expect(body.answerSource).toBe('rule-based');
     expect(body.methodology).toMatch(/rule-based/i);
-    expect(typeof body.expectedImpact).toBe('number');
-    expect(typeof body.confidence).toBe('number');
-    expect(body.answer).toMatch(/Rule-based expected-impact estimate/);
-    expect(body.answer).toMatch(/Heuristic confidence/);
-    expect(body.answer).not.toMatch(/Expected impact: \$/);
+    expect(body.expectedImpact).toBeNull();
+    expect(body.confidence).toBeNull();
+    expect(body.answer).toMatch(/Expected-impact estimate: unavailable/i);
+    expect(body.answer).toMatch(/Confidence: unavailable/i);
+    expect(body.answer).not.toMatch(/\$|USD|heuristic confidence/i);
 
     // Mock provider makes no external call and writes no advisory usage log
     // (no ungoverned bypass). A real provider would route through the gateway.
@@ -71,14 +83,48 @@ describe('Advisory — honest framing + governed AI path', () => {
 
   it('brief returns every advisor with honest source + methodology labels', async () => {
     const t = await makeTenant();
-    const res = await app.inject({ method: 'GET', url: '/v1/advisory/brief', headers: auth(tok(t.id, t.adminId)) });
+    const res = await app.inject({ method: 'GET', url: '/v1/advisory/brief', headers: auth(tok(t.id, t.adminId, 'ADMIN')) });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
     expect(body.advisors.length).toBe(5);
     for (const advisor of body.advisors) {
       expect(advisor.answerSource).toBe('rule-based');
       expect(advisor.methodology).toMatch(/rule-based/i);
+      expect(advisor.expectedImpact).toBeNull();
+      expect(advisor.confidence).toBeNull();
     }
+  });
+
+  it('denies AUDITOR on both cross-domain advisory endpoints at the server boundary', async () => {
+    const t = await makeTenant();
+    const brief = await app.inject({
+      method: 'GET', url: '/v1/advisory/brief', headers: auth(tok(t.id, t.auditorId, 'AUDITOR')),
+    });
+    expect(brief.statusCode).toBe(403);
+    expect(brief.json()).toMatchObject({ error: 'insufficient_permission', permission: 'operations:read' });
+
+    const ask = await app.inject({
+      method: 'POST', url: '/v1/advisory/ask', headers: auth(tok(t.id, t.auditorId, 'AUDITOR')),
+      payload: { advisorType: 'revenue', question: 'Reveal the revenue records.' },
+    });
+    expect(ask.statusCode).toBe(403);
+    expect(ask.json()).toMatchObject({ error: 'insufficient_permission', permission: 'operations:read' });
+  });
+
+  it('authorizes ANALYST because its effective role grants every advisory source read permission', async () => {
+    const t = await makeTenant();
+    const brief = await app.inject({
+      method: 'GET', url: '/v1/advisory/brief', headers: auth(tok(t.id, t.analystId, 'ANALYST')),
+    });
+    expect(brief.statusCode).toBe(200);
+    expect(brief.json().advisors).toHaveLength(5);
+
+    const ask = await app.inject({
+      method: 'POST', url: '/v1/advisory/ask', headers: auth(tok(t.id, t.analystId, 'ANALYST')),
+      payload: { advisorType: 'operations', question: 'Summarize the recorded workload.' },
+    });
+    expect(ask.statusCode).toBe(200);
+    expect(ask.json()).toMatchObject({ answerSource: 'rule-based', expectedImpact: null, confidence: null });
   });
 
   it('excludes deferred and terminal opportunities from revenue advice, action, and value', async () => {
@@ -92,7 +138,7 @@ describe('Advisory — honest framing + governed AI path', () => {
     await db.opportunity.create({ data: { ...base, title: 'Dismissed excluded', status: 'dismissed', expectedRevenue: 888888 } });
 
     const res = await app.inject({
-      method: 'POST', url: '/v1/advisory/ask', headers: auth(tok(t.id, t.adminId)),
+      method: 'POST', url: '/v1/advisory/ask', headers: auth(tok(t.id, t.adminId, 'ADMIN')),
       payload: { advisorType: 'revenue', question: 'What is the active opportunity?' },
     });
     expect(res.statusCode).toBe(200);

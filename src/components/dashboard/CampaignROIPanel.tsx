@@ -22,7 +22,8 @@ export default function CampaignROIPanel({ campaigns, onViewAll, onCreate }: { c
   return (
     <div className="space-y-2.5">
       {campaigns.map(c => {
-        const launched = c.audienceSize > 0 || c.revenue > 0;
+        const performanceView = ['active', 'paused', 'completed', 'cancelled', 'failed'].includes(c.status)
+          || c.audienceSize > 0 || c.booked > 0 || c.revenue > 0;
         return (
           <div key={c.id} className="hover-lift rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5">
             <div className="flex items-center justify-between gap-2">
@@ -30,12 +31,12 @@ export default function CampaignROIPanel({ campaigns, onViewAll, onCreate }: { c
                 <p className="text-[13px] font-semibold text-t1 truncate">{c.name}</p>
                 <span className={`badge ${STATUS_BADGE[c.status] ?? 'badge-blue'} shrink-0`}>{c.status.replace(/_/g, ' ')}</span>
               </div>
-              {launched
+              {performanceView
                 ? <p className="text-sm font-bold text-t1 shrink-0 tabular-nums">{formatRecordedAmount(c.revenue)}</p>
                 : <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-v shrink-0"><Sparkles className="w-3 h-3" /> {c.nextAction}</span>}
             </div>
 
-            {launched ? (
+            {performanceView ? (
               <div className="flex items-center gap-3 text-[11px] text-t3 mt-1.5">
                 <span>{c.audienceSize} patients</span>
                 <span>·</span>

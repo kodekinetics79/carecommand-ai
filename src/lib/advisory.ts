@@ -15,19 +15,19 @@ const advisorLabels: Record<AdvisorType, string> = {
 
 const advisorSampleQuestions: Record<AdvisorType, string[]> = {
   revenue: [
-    'What is the fastest way to recover revenue this week?',
-    'Where are the biggest leaks by clinic?',
-    'Which campaign should I launch first?',
+    'Which stored revenue records should an operator review first?',
+    'How are open leak records distributed by clinic?',
+    'Which campaign records are currently active?',
   ],
   growth: [
-    'How should I grow bookings this month?',
-    'Which patient segment should we reactivate?',
-    'What campaign audience is most promising?',
+    'What campaign lifecycle records are currently available?',
+    'How many inactive or at-risk patient records are in scope?',
+    'What should an operator validate before preparing an audience?',
   ],
   'front-desk': [
-    'Where is the front desk losing the most value?',
-    'Which staff members need coaching first?',
-    'How do I reduce missed calls this week?',
+    'What front-desk queue records need review?',
+    'Which response-time records should a manager review?',
+    'How many missed-call records are in the loaded scope?',
   ],
   competitor: [
     'How should we respond to nearby competitors?',
@@ -35,9 +35,9 @@ const advisorSampleQuestions: Record<AdvisorType, string[]> = {
     'What should we counter in Clinic Radar?',
   ],
   operations: [
-    'Where should I rebalance clinic capacity?',
-    'What is the biggest operational bottleneck?',
-    'How do I improve scheduling flow?',
+    'How are loaded task records distributed by clinic?',
+    'What schedule and task records should an operator review?',
+    'Which operational conclusions are unavailable from these counts?',
   ],
 };
 

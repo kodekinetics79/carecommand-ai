@@ -75,6 +75,7 @@ export const dashboardRoutes: FastifyPluginAsync = async app => {
       generatedAt: now.toISOString(),
       scope: branchBound ? 'branch' : 'tenant',
       todayDefinition: 'clinic_local_by_active_branch',
+      revenueSnapshotPeriod: snapshot?.period.toISOString() ?? null,
       networkRevenue: snapshot ? Number(snapshot.revenue) : null,
       revenueRecovered: snapshot ? Number(snapshot.recovered) : null,
       activeCustomers,

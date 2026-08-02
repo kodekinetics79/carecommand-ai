@@ -5,10 +5,18 @@ import { Pool } from 'pg';
 
 export const DISPOSABLE_ACK = 'CREATE_AND_DROP_LOCAL_RLS_TEST_DATABASE';
 export const DISPOSABLE_PREFIX = 'carecommand_rls_behavior_';
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 
 function normalizedHostname(hostname: string): string {
   return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = normalizedHostname(hostname).toLowerCase();
+  if (normalized === 'localhost' || normalized === '::1' || normalized === '0:0:0:0:0:0:0:1') return true;
+  const octets = normalized.split('.').map(Number);
+  return octets.length === 4
+    && octets.every(value => Number.isInteger(value) && value >= 0 && value <= 255)
+    && octets[0] === 127;
 }
 
 export type DisposableDatabasePlan = {
@@ -33,7 +41,7 @@ export function buildDisposableDatabasePlan(input: {
 
   const migration = new URL(input.migrationUrl);
   if (!['postgres:', 'postgresql:'].includes(migration.protocol)) throw new Error('Only PostgreSQL URLs are accepted');
-  if (!LOCAL_HOSTS.has(normalizedHostname(migration.hostname))) throw new Error(`Refusing non-local PostgreSQL host "${migration.hostname}"`);
+  if (!isLoopbackHostname(migration.hostname)) throw new Error(`Refusing non-loopback PostgreSQL host "${migration.hostname}"`);
   if (!migration.pathname || migration.pathname === '/') throw new Error('Migration URL must name an administrative database');
 
   const suffix = input.suffix ?? `${Date.now()}_${process.pid}_${randomBytes(4).toString('hex')}`;
@@ -72,24 +80,21 @@ export function assertGeneratedDisposableName(databaseName: string): void {
 }
 
 export function assertLocalServerAddress(serverAddress: string | null): void {
-  const address = serverAddress?.split('/')[0] ?? '';
+  const address = serverAddress?.split('/')[0]?.toLowerCase() ?? '';
   const octets = address.split('.').map(Number);
-  const privateIpv4 = octets.length === 4 && octets.every(value => Number.isInteger(value) && value >= 0 && value <= 255) && (
-    octets[0] === 10
-    || octets[0] === 127
-    || (octets[0] === 172 && octets[1]! >= 16 && octets[1]! <= 31)
-    || (octets[0] === 192 && octets[1] === 168)
-  );
-  const localIpv6 = address === '::1' || address === '0:0:0:0:0:0:0:1' || address.toLowerCase().startsWith('fc') || address.toLowerCase().startsWith('fd');
-  if (!privateIpv4 && !localIpv6) {
-    throw new Error(`Refusing database lifecycle on non-local/private PostgreSQL server "${serverAddress ?? 'unknown'}"`);
+  const loopbackIpv4 = octets.length === 4
+    && octets.every(value => Number.isInteger(value) && value >= 0 && value <= 255)
+    && octets[0] === 127;
+  const loopbackIpv6 = address === '::1' || address === '0:0:0:0:0:0:0:1';
+  if (!loopbackIpv4 && !loopbackIpv6) {
+    throw new Error(`Refusing database lifecycle on non-loopback PostgreSQL server "${serverAddress ?? 'unknown'}"`);
   }
 }
 
 function validatedDisposableUrl(value: string, label: string): URL {
   const parsed = new URL(value);
   if (!['postgres:', 'postgresql:'].includes(parsed.protocol)) throw new Error(`${label} must be PostgreSQL`);
-  if (!LOCAL_HOSTS.has(normalizedHostname(parsed.hostname))) throw new Error(`${label} must target a local server`);
+  if (!isLoopbackHostname(parsed.hostname)) throw new Error(`${label} must target a loopback server`);
   return parsed;
 }
 

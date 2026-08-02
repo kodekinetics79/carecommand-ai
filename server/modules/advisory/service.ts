@@ -29,16 +29,15 @@ const advisorySelectionSchema = z.object({
   recommendationIndexes: z.array(z.number().int().min(0).max(2)).max(3),
 }).strip();
 
-// Honest provenance for the templated numbers surfaced on every advisor.
+// Honest provenance for the deterministic operational summary. Source records
+// do not share a currency and no validated impact/confidence model exists.
 const RULE_BASED_METHODOLOGY =
-  'Rule-based heuristic estimate: expected-impact ($) and confidence (%) are templated arithmetic over real backend counts, not AI-model reasoning.';
+  'Deterministic rule-based summary of stored operational records. Financial impact and confidence are unavailable because source currency and a validated outcome model are not recorded.';
+const MODEL_METHODOLOGY =
+  'Governed model response generated from a deterministic summary of stored operational records. The model did not execute a validated financial-impact or confidence methodology, so those fields remain unavailable.';
 
-function formatCurrency(value: number) {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
-}
-
-function clampConfidence(value: number) {
-  return Math.max(40, Math.min(98, Math.round(value)));
+function formatUnspecifiedAmount(value: number) {
+  return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(value)} (currency unspecified)`;
 }
 
 function branchFilter(request: FastifyRequest, clinicId?: string) {
@@ -84,7 +83,7 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
   const branchWhere = branchId ? { branchId } : branchScope(request);
   const dateWhere = rangeFilter ? rangeFilter : undefined;
 
-  const [branches, patients, campaigns, revenueLeaks, opportunities, staffProfiles, providerProfiles, competitors, competitorInsights, reputationCases, reviewRequests, conversations, appointments, tasks, reviews, guardrails] = await Promise.all([
+  const [branches, patients, campaigns, revenueLeaks, opportunities, staffProfiles, competitors, competitorInsights, reputationCases, reviewRequests, conversations, appointments, tasks, reviews, guardrails] = await Promise.all([
     db.branch.findMany({
       where: { tenantId: request.auth.tenantId, active: true, ...(branchId ? { id: branchId } : {}) },
       orderBy: { name: 'asc' },
@@ -94,7 +93,7 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       where: { tenantId: request.auth.tenantId, deletedAt: null, ...branchWhere },
       orderBy: { updatedAt: 'desc' },
       take: 25,
-      select: { id: true, branchId: true, firstName: true, lastName: true, lifecycleStage: true, churnRisk: true, lifetimeValue: true, outstandingBalance: true, lastVisitAt: true, nextVisitAt: true, tags: true },
+      select: { id: true, branchId: true, lifecycleStage: true },
     }),
     // Campaign has no branch key in the legacy data model. Do not blend
     // tenant-wide campaign metrics into a branch-scoped answer; omission is
@@ -113,8 +112,6 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       take: 20,
       include: {
         branch: { select: { name: true } },
-        patient: { select: { firstName: true, lastName: true } },
-        ownerUser: { select: { displayName: true } },
       },
     })),
     db.opportunity.findMany({
@@ -128,19 +125,11 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       take: 20,
       include: {
         branch: { select: { name: true } },
-        patient: { select: { firstName: true, lastName: true } },
-        ownerUser: { select: { displayName: true } },
       },
     }),
     db.staffProfile.findMany({
       where: { tenantId: request.auth.tenantId, ...branchWhere },
       orderBy: [{ bookingConversionRate: 'desc' }, { responseTime: 'asc' }],
-      take: 20,
-      include: { branch: { select: { name: true } }, user: { select: { displayName: true } } },
-    }),
-    db.providerProfile.findMany({
-      where: { tenantId: request.auth.tenantId, ...branchWhere },
-      orderBy: [{ utilization: 'desc' }, { revenueThisMonth: 'desc' }],
       take: 20,
       include: { branch: { select: { name: true } }, user: { select: { displayName: true } } },
     }),
@@ -211,7 +200,6 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
     revenueLeaks,
     opportunities,
     staffProfiles,
-    providerProfiles,
     competitors,
     competitorInsights,
     reputationCases,
@@ -230,38 +218,38 @@ function action(label: string, path: string, description: string, primary = fals
 
 function buildRevenueAdvisor(context: Awaited<ReturnType<typeof loadContext>>, question?: string): AdvisorAnalysis {
   const openLeaks = context.revenueLeaks.filter(leak => leak.status !== 'closed');
-  const recoverableValue = openLeaks.reduce((sum, leak) => sum + Number(leak.estimatedValue), 0);
   const topLeak = openLeaks[0];
   const topOpportunity = context.opportunities[0];
   const inactivePatients = context.patients.filter(patient => patient.lifecycleStage === 'INACTIVE' || patient.lifecycleStage === 'AT_RISK').length;
   const topCampaign = context.campaigns.find(campaign => String(campaign.status).toLowerCase() === 'active') ?? context.campaigns[0];
   const summary = `Recoverable value is concentrated in ${openLeaks.length} open revenue leaks and ${inactivePatients} patients that need reactivation.`;
-  const diagnosis = `The biggest revenue drag is unresolved follow-up on high-confidence leaks, with the strongest upside in ${topLeak?.branch.name ?? 'the highest-value branch'} and the largest opportunity queue still sitting idle.`;
+  const diagnosis = topLeak
+    ? `${topLeak.branch.name} contains the first revenue-leak record in the stored confidence/value ordering; that ordering is source metadata, not a validated recovery forecast.`
+    : 'No open revenue-leak record was returned for the selected scope.';
   const recommendedAction = topOpportunity
-    ? `Run the top opportunity in ${topOpportunity.branch.name} and pair it with a focused recovery campaign.`
-    : 'Run a focused recovery campaign against the top leak cohorts and missed-call queue.';
-  const expectedImpact = Math.round(recoverableValue * 0.45 + (topOpportunity ? Number(topOpportunity.expectedRevenue) * 0.25 : 0));
+    ? `Review the first stored opportunity record in ${topOpportunity.branch.name}; an authorized operator can then decide whether to prepare a recovery campaign.`
+    : 'Review the leak and missed-call records before deciding whether to prepare a recovery campaign.';
   return {
     advisorType: 'revenue',
     summary,
     diagnosis,
     recommendedAction,
-    expectedImpact,
-    confidence: clampConfidence(84 + (topLeak ? 4 : 0)),
+    expectedImpact: null,
+    confidence: null,
     evidence: [
-      topLeak ? `${topLeak.branch.name}: ${topLeak.source} at ${formatCurrency(Number(topLeak.estimatedValue))} (${topLeak.confidence}% confidence)` : 'No open revenue leaks returned for the selected clinic scope.',
-      topOpportunity ? `Top opportunity: ${topOpportunity.title} in ${topOpportunity.branch.name} with ${formatCurrency(Number(topOpportunity.expectedRevenue))} expected revenue.` : 'No open opportunities returned.',
+      topLeak ? `${topLeak.branch.name}: ${topLeak.source} at ${formatUnspecifiedAmount(Number(topLeak.estimatedValue))} (${topLeak.confidence}% stored record confidence; methodology not recorded).` : 'No open revenue leaks returned for the selected clinic scope.',
+      topOpportunity ? `Top opportunity: ${topOpportunity.title} in ${topOpportunity.branch.name} with ${formatUnspecifiedAmount(Number(topOpportunity.expectedRevenue))} recorded as expected value.` : 'No open opportunities returned.',
       topCampaign ? `Active campaign momentum: ${topCampaign.name} (${topCampaign.status.toLowerCase()}) with ${topCampaign.audienceSize} audience.` : 'No active campaigns were found in the selected scope.',
       `Inactive or at-risk patients in scope: ${inactivePatients}.`,
     ],
     recommendations: [
-      'Prioritise the highest-confidence leak first.',
-      'Launch a follow-up campaign on the same day.',
-      'Send the recovery queue to the front desk with a clear owner.',
+      'Review the first record in the stored confidence/value ordering.',
+      'Prepare a follow-up campaign only after an authorized operator validates the audience and purpose.',
+      'Assign reviewed follow-up records to an accountable operator.',
     ],
     actions: [
       action('Open Revenue Leaks', '/opportunities', 'Review leaks and opportunity queue', true, { clinicId: context.branchId }),
-      action('Create Campaign', '/campaigner', 'Launch a recovery campaign', false, { advisorType: 'revenue', question }),
+      action('Open Campaign Workspace', '/campaigner', 'Prepare a recovery-campaign draft for authorized review', false, { advisorType: 'revenue', question }),
       action('Open CRM', '/crm', 'Inspect at-risk customers', false, { clinicId: context.branchId }),
     ],
   };
@@ -270,33 +258,32 @@ function buildRevenueAdvisor(context: Awaited<ReturnType<typeof loadContext>>, q
 function buildGrowthAdvisor(context: Awaited<ReturnType<typeof loadContext>>, question?: string): AdvisorAnalysis {
   const activeCampaigns = context.campaigns.filter(campaign => String(campaign.status).toLowerCase() === 'active');
   const inactivePatients = context.patients.filter(patient => patient.lifecycleStage === 'INACTIVE' || patient.lifecycleStage === 'AT_RISK');
-  const totalCampaignRevenue = activeCampaigns.reduce((sum, campaign) => sum + Number(campaign.revenue), 0);
   const leadLikeMomentum = context.reviewRequests.filter(request => request.status !== 'completed').length + inactivePatients.length;
-  const summary = `Growth is strongest where active campaigns can be paired with inactive-patient reactivation.`;
-  const diagnosis = `The current growth engine has momentum, but the best upside comes from segmenting ${inactivePatients.length} at-risk customers and turning them into a new campaign audience.`;
-  const recommendedAction = 'Launch a reactivation campaign and measure audience conversion against the live campaign library.';
-  const expectedImpact = Math.round(totalCampaignRevenue * 0.35 + inactivePatients.length * 120);
+  const summary = 'The review combines authoritative campaign lifecycle records with inactive-patient counts; it does not estimate growth performance.';
+  const diagnosis = `${inactivePatients.length} inactive or at-risk patient records are available for an authorized operator to review as a possible audience.`;
+  const recommendedAction = 'Review the candidate records and prepare a reactivation draft; an authorized operator must validate audience eligibility and execution.';
+  const totalCampaignAmount = activeCampaigns.reduce((sum, campaign) => sum + Number(campaign.revenue), 0);
   const topCampaign = activeCampaigns[0] ?? context.campaigns[0];
   return {
     advisorType: 'growth',
     summary,
     diagnosis,
     recommendedAction,
-    expectedImpact,
-    confidence: clampConfidence(80 + Math.min(inactivePatients.length, 8)),
+    expectedImpact: null,
+    confidence: null,
     evidence: [
       topCampaign ? `Current campaign: ${topCampaign.name} (${topCampaign.status.toLowerCase()}) with ${topCampaign.audienceSize} audience.` : 'No campaigns were returned for this clinic scope.',
       `Inactive or at-risk customers available for growth: ${inactivePatients.length}.`,
       `Open review / conversion signals in play: ${leadLikeMomentum}.`,
-      `Total active campaign revenue in scope: ${formatCurrency(totalCampaignRevenue)}.`,
+      `Total amount recorded on active campaigns in scope: ${formatUnspecifiedAmount(totalCampaignAmount)}; collection and attribution are not established here.`,
     ],
     recommendations: [
-      'Reuse the best-performing audience template.',
-      'Pair reactivation with a booking deadline.',
-      'Measure conversion by branch within 7 days.',
+      'Review active campaign configuration before preparing another draft.',
+      'Define the intended audience, consent basis, and measured outcome before execution.',
+      'Measure recorded conversion by branch using an explicitly defined observation window.',
     ],
     actions: [
-      action('Create Campaign', '/campaigner', 'Launch a growth campaign', true, { advisorType: 'growth', question }),
+      action('Open Campaign Workspace', '/campaigner', 'Prepare a growth-campaign draft for authorized review', true, { advisorType: 'growth', question }),
       action('Open CRM', '/crm', 'Review reactivation cohorts', false, { clinicId: context.branchId }),
       action('Open Opportunity Center', '/opportunities', 'Track follow-through value', false, { clinicId: context.branchId }),
     ],
@@ -309,18 +296,17 @@ function buildFrontDeskAdvisor(context: Awaited<ReturnType<typeof loadContext>>)
   const overdueTasks = context.tasks.filter(task => !task.dueAt || task.status !== 'COMPLETED').length;
   const unresolvedConversations = context.conversations.filter(conversation => conversation.status !== 'replied' && conversation.status !== 'ai-recovered').length;
   const noShowRiskAppointments = context.appointments.filter(appointment => appointment.noShowRisk >= 60).length;
-  const summary = `Front desk performance is driven by response time, missed calls, and unresolved tasks.`;
-  const diagnosis = `The largest operational gain is in the slowest-response staff members and the missed-call queue, which is still leaving too much recoverable value on the table.`;
-  const recommendedAction = 'Triage the missed-call queue, assign overdue tasks, and coach the slowest responders first.';
-  const expectedImpact = Math.round(totalMissedCalls * 140 + overdueTasks * 95 + noShowRiskAppointments * 120);
+  const summary = 'The front-desk review reports stored response-time, missed-call, task, conversation, and appointment flags; it does not estimate performance or recoverable value.';
+  const diagnosis = 'The records can be triaged by response time and open-queue counts, but operational gain is unavailable without a validated outcome methodology.';
+  const recommendedAction = 'Triage missed-call records and overdue tasks, then have an authorized manager review response-time records before taking staffing action.';
   const topStaff = slowStaff[0];
   return {
     advisorType: 'front-desk',
     summary,
     diagnosis,
     recommendedAction,
-    expectedImpact,
-    confidence: clampConfidence(86),
+    expectedImpact: null,
+    confidence: null,
     evidence: [
       topStaff ? `${topStaff.user.displayName}: ${Number(topStaff.responseTime).toFixed(1)} min response time, ${topStaff.missedCalls} missed calls.` : 'No staff profile data available.',
       `Missed calls across staff: ${totalMissedCalls}.`,
@@ -331,7 +317,7 @@ function buildFrontDeskAdvisor(context: Awaited<ReturnType<typeof loadContext>>)
     recommendations: [
       'Push missed calls into the same-day callback queue.',
       'Convert overdue tasks into owner-assigned follow-ups.',
-      'Coach response time before broadening campaign volume.',
+      'Review response-time records with a manager before changing staffing or campaign volume.',
     ],
     actions: [
       action('Review Staff Queue', '/staff', 'Open the task board and SLA view', true, { clinicId: context.branchId }),
@@ -349,16 +335,15 @@ function buildCompetitorAdvisor(context: Awaited<ReturnType<typeof loadContext>>
   const summary = `Competitor pressure is mostly about review velocity, response speed, and complaint themes.`;
   const diagnosis = `Competitors are creating openings where they miss response-time expectations or repeat complaint themes, and your clinic can win with a faster recovery motion.`;
   const recommendedAction = topCompetitor
-    ? `Counter ${topCompetitor.name} on its weakest complaint theme and lead with a response-speed campaign.`
-    : 'Counter the weakest competitor complaint theme with a fast-response recovery campaign.';
-  const expectedImpact = Math.round((topCompetitor ? Number(topCompetitor.reviewVolume) * 18 : 0) + reputationCases * 250 + reviews * 120);
+    ? `Review ${topCompetitor.name}'s stored complaint themes and source limitations before selecting any response.`
+    : 'Review stored competitor and complaint-theme records before selecting any response.';
   return {
     advisorType: 'competitor',
     summary,
     diagnosis,
     recommendedAction,
-    expectedImpact,
-    confidence: clampConfidence(83),
+    expectedImpact: null,
+    confidence: null,
     evidence: [
       topCompetitor
         ? `${topCompetitor.name}: ${topCompetitor.googleRating === null ? 'rating unavailable (source provenance not recorded)' : `${Number(topCompetitor.googleRating).toFixed(1)} stored rating (source provenance not recorded)`} across ${topCompetitor.reviewVolume} stored reviews.`
@@ -368,53 +353,48 @@ function buildCompetitorAdvisor(context: Awaited<ReturnType<typeof loadContext>>
       `Recent low-rated reviews: ${reviews}.`,
     ],
     recommendations: [
-      'Focus your next campaign on response speed and review recovery.',
-      'Use the strongest competitor complaint theme as the opening message.',
-      'Route reputation follow-up into the owner review queue.',
+      'Validate competitor-source provenance before using a theme in campaign planning.',
+      'Treat complaint counts as stored records, not verified market demand.',
+      'Route reputation records into the authorized owner review queue.',
     ],
     actions: [
       action('Open Clinic Radar', '/clinic-radar', 'Inspect the competitor board', true, { clinicId: context.branchId }),
-      action('Create Campaign', '/campaigner', 'Launch a counter-campaign', false, { advisorType: 'competitor', question }),
-      action('Open Revenue Leaks', '/opportunities', 'Match the alert to revenue recovery', false, { clinicId: context.branchId }),
+      action('Open Campaign Workspace', '/campaigner', 'Prepare a draft only after validating source provenance', false, { advisorType: 'competitor', question }),
+      action('Open Revenue Leaks', '/opportunities', 'Compare stored competitor and revenue records without inferring causation', false, { clinicId: context.branchId }),
     ],
   };
 }
 
 function buildOperationsAdvisor(context: Awaited<ReturnType<typeof loadContext>>): AdvisorAnalysis {
-  const bestBranch = [...context.branches].map(branch => {
-    const branchProviders = context.providerProfiles.filter(provider => provider.branchId === branch.id);
-    const branchAppointments = context.appointments.filter(appointment => appointment.branchId === branch.id);
+  const branchWork = [...context.branches].map(branch => {
     const branchTasks = context.tasks.filter(task => task.branchId === branch.id);
-    const utilization = branchProviders.reduce((sum, provider) => sum + provider.utilization, 0) / Math.max(branchProviders.length, 1);
-    const risk = branchAppointments.filter(appointment => appointment.noShowRisk >= 60).length;
-    return { branch, utilization, risk, branchTasks };
-  }).sort((left, right) => right.utilization - left.utilization)[0];
+    return { branch, branchTasks };
+  }).sort((left, right) => right.branchTasks.length - left.branchTasks.length)[0];
 
-  const openSlots = context.appointments.filter(appointment => appointment.status === 'CONFIRMED' || appointment.status === 'WAITLIST').length;
+  const activeScheduleItems = context.appointments.filter(appointment => appointment.status === 'CONFIRMED' || appointment.status === 'WAITLIST').length;
   const tasksPending = context.tasks.filter(task => task.status !== 'COMPLETED').length;
-  const summary = 'Operations are strongest when capacity, staffing, and task flow are aligned by clinic.';
-  const diagnosis = bestBranch
-    ? `The highest-leverage operations move is to tighten scheduling and task flow at ${bestBranch.branch.name}, where utilization and task load can be balanced more effectively.`
-    : 'The highest-leverage operations move is to tighten scheduling and task flow across the clinic network.';
-  const recommendedAction = 'Shift capacity into the busiest clinic, clear task bottlenecks, and reduce no-show risk with a tighter schedule review.';
-  const expectedImpact = Math.round(openSlots * 110 + tasksPending * 75 + (bestBranch?.risk ?? 0) * 150);
+  const summary = 'This review reports stored schedule and task records; current capacity and utilization are unavailable.';
+  const diagnosis = branchWork
+    ? `${branchWork.branch.name} has the largest loaded task count. This is not a capacity, staffing, or performance assessment.`
+    : 'No branch task records were returned for the selected scope.';
+  const recommendedAction = 'Review the loaded task and schedule records with an authorized operator before changing staffing or capacity.';
   return {
     advisorType: 'operations',
     summary,
     diagnosis,
     recommendedAction,
-    expectedImpact,
-    confidence: clampConfidence(82),
+    expectedImpact: null,
+    confidence: null,
     evidence: [
-      bestBranch ? `${bestBranch.branch.name}: ${bestBranch.utilization.toFixed(0)}% utilization with ${bestBranch.branchTasks.length} open tasks.` : 'No branch data available for operations review.',
-      `Open / active schedule items: ${openSlots}.`,
+      branchWork ? `${branchWork.branch.name}: ${branchWork.branchTasks.length} loaded task records; utilization unavailable.` : 'No branch data available for operations review.',
+      `Confirmed or waitlist appointment records in the loaded page: ${activeScheduleItems}.`,
       `Pending tasks across the network: ${tasksPending}.`,
       `No-show risk appointments in scope: ${context.appointments.filter(appointment => appointment.noShowRisk >= 60).length}.`,
     ],
     recommendations: [
-      'Use the busiest clinic as the capacity benchmark.',
+      'Do not infer capacity or staffing need from these counts.',
       'Clear overdue tasks before increasing campaign volume.',
-      'Use scheduling to balance network utilization.',
+      'Use scheduling records to review distribution by branch.',
     ],
     actions: [
       action('Open Scheduling', '/scheduling', 'Review availability and no-show risk', true, { clinicId: context.branchId }),
@@ -430,8 +410,8 @@ function buildGuardrailResponse(advisorType: AdvisorType): AdvisorAnalysis {
     summary: 'The request was blocked by an active advisory safety policy.',
     diagnosis: 'The configured advisory boundary does not allow this request.',
     recommendedAction: 'Reframe the question within the allowed operations, revenue, staffing, or marketing scope.',
-    expectedImpact: 0,
-    confidence: 100,
+    expectedImpact: null,
+    confidence: null,
     evidence: ['The request was blocked before any model call by an active safety policy.'],
     recommendations: ['Ask about scheduling, revenue, staffing, marketing, reputation, or CRM workflows.'],
     actions: [
@@ -553,7 +533,7 @@ async function materializeResponse(
     ...analysis,
     answer,
     answerSource,
-    methodology: RULE_BASED_METHODOLOGY,
+    methodology: answerSource === 'model' ? MODEL_METHODOLOGY : RULE_BASED_METHODOLOGY,
     question,
     clinicId: context.branchId ?? null,
     guardrails: {

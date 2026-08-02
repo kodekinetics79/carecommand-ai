@@ -62,6 +62,20 @@ describe('dashboard clinical metric truth', () => {
     expect(result.sourceErrors).toEqual(['Opportunity source unavailable']);
   });
 
+  it('uses authoritative campaign lifecycle instead of inferring launch authority from zero results', async () => {
+    apiRequest.mockResolvedValueOnce([
+      { id: 'scheduled', name: 'Scheduled zero', status: 'SCHEDULED', audienceSize: 0, booked: 0, revenue: 0 },
+      { id: 'completed', name: 'Completed zero', status: 'COMPLETED', audienceSize: 0, booked: 0, revenue: 0 },
+      { id: 'approval', name: 'Needs approval', status: 'APPROVAL_REQUIRED', audienceSize: 0, booked: 0, revenue: 0 },
+    ]);
+
+    await expect(dashboardService.getCampaignROI()).resolves.toEqual([
+      expect.objectContaining({ id: 'scheduled', nextAction: 'Review scheduled campaign' }),
+      expect.objectContaining({ id: 'completed', nextAction: 'Review completed campaign' }),
+      expect.objectContaining({ id: 'approval', nextAction: 'Review approval requirements' }),
+    ]);
+  });
+
   it('does not relabel currency-less analytics values with a display currency', () => {
     const paths = [
       'src/components/charts/RevenueChart.tsx',
@@ -82,6 +96,13 @@ describe('dashboard clinical metric truth', () => {
     const formatter = readFileSync(join(process.cwd(), 'src/utils/recordedAmounts.ts'), 'utf8');
     expect(formatter).toContain('currency unspecified');
     expect(formatter).toMatch(/formatRecordedAmountCompact[\s\S]*currency unspecified/);
+  });
+
+  it('does not invent dashboard queue severity or label stale snapshots as this month', () => {
+    const source = readFileSync(join(process.cwd(), 'src/components/dashboard/CommandDeck.tsx'), 'utf8');
+    expect(source).toContain('revenueSnapshotPeriod');
+    expect(source).toContain('risk/no-show appointment records');
+    expect(source).not.toMatch(/riskFrom|Queue load|this month|High[^-]|Elevated/);
   });
 
   it('renders each failed dashboard source as unavailable instead of an empty panel', () => {

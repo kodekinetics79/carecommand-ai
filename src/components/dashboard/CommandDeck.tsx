@@ -1,22 +1,9 @@
-import { Sparkles, ArrowUpRight, Megaphone, Shield, ShieldAlert, ShieldCheck, TrendingDown, TrendingUp } from 'lucide-react';
+import { Sparkles, ArrowUpRight, Megaphone, CircleDot, TrendingDown, TrendingUp } from 'lucide-react';
 import { useCountUp } from '../../hooks/useCountUp';
 import { formatRecordedAmount } from '../../utils/recordedAmounts';
 import type { DashboardSummary } from '../../lib/dashboardService';
 
 export interface SparkPoint { label: string; value: number }
-
-type RiskLevel = 'low' | 'elevated' | 'high';
-function riskFrom(summary: DashboardSummary): { level: RiskLevel; label: string; icon: typeof Shield } {
-  const score = summary.riskOrNoShowAppointments * 2 + summary.unreadCallRecords;
-  if (score >= 50) return { level: 'high', label: 'High', icon: ShieldAlert };
-  if (score >= 25) return { level: 'elevated', label: 'Elevated', icon: Shield };
-  return { level: 'low', label: 'Low', icon: ShieldCheck };
-}
-const riskStyles: Record<RiskLevel, string> = {
-  low: 'text-emerald-700 bg-emerald-50 ring-emerald-600/20',
-  elevated: 'text-amber-700 bg-amber-50 ring-amber-600/20',
-  high: 'text-red-700 bg-red-50 ring-red-600/20',
-};
 
 /**
  * Command Deck — the cockpit's slim hero band. One glance carries: the day's
@@ -31,11 +18,12 @@ export default function CommandDeck({
   spark: SparkPoint[];
   onNavigate: (route: string) => void;
 }) {
-  const risk = riskFrom(summary);
-  const RiskIcon = risk.icon;
   const hero = useCountUp(summary.networkRevenue ?? 0);
   const trend = summary.networkRevenue === null ? null : summary.networkRevenueTrend ?? null;
   const TrendIcon = trend != null && trend < 0 ? TrendingDown : TrendingUp;
+  const snapshotPeriod = summary.revenueSnapshotPeriod
+    ? new Date(summary.revenueSnapshotPeriod).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })
+    : 'period unavailable';
 
   const chips: Array<{ label: string; value: string; dot: string; route: string }> = [
     { label: 'Recorded recovered · currency not stored', value: summary.revenueRecovered === null ? 'Unavailable' : formatRecordedAmount(summary.revenueRecovered), dot: 'bg-[var(--emerald)]', route: '/revenue-protection' },
@@ -53,12 +41,12 @@ export default function CommandDeck({
           <div className="flex flex-wrap items-center gap-2 mb-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-[var(--emerald)] live-dot" aria-hidden="true" />
             <p className="text-[10.5px] font-bold uppercase tracking-[0.18em] text-indigo">Today's briefing</p>
-            <span title="Display rule based only on today's no-show flags and unread calls" className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ring-1 ${riskStyles[risk.level]}`}>
-              <RiskIcon className="w-3 h-3" aria-hidden="true" /> Queue load: {risk.label}
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--s2)] px-2.5 py-0.5 text-[11px] font-semibold text-t2 ring-1 ring-[var(--b1)]">
+              <CircleDot className="w-3 h-3" aria-hidden="true" /> {summary.riskOrNoShowAppointments} risk/no-show appointment records · {summary.unreadCallRecords} unread call records
             </span>
           </div>
           <h2 className="text-[16.5px] font-bold text-t1 leading-snug tracking-tight">
-            {summary.revenueRecovered === null ? 'Recovered value is unavailable or restricted' : `${formatRecordedAmount(summary.revenueRecovered)} recorded as recovered this month`} — {summary.recordedOpportunityEstimate === null ? 'opportunity estimates are restricted' : `${formatRecordedAmount(summary.recordedOpportunityEstimate)} is recorded across active opportunity estimates in this scope`}.
+            {summary.revenueRecovered === null ? 'Recovered value is unavailable or restricted' : `${formatRecordedAmount(summary.revenueRecovered)} recorded as recovered for snapshot period ${snapshotPeriod}`} — {summary.recordedOpportunityEstimate === null ? 'opportunity estimates are restricted' : `${formatRecordedAmount(summary.recordedOpportunityEstimate)} is recorded across active opportunity estimates in this scope`}.
           </h2>
           <div className="flex flex-wrap items-center gap-2.5 mt-3">
             <button type="button" onClick={() => onNavigate('/advisory')}
@@ -75,9 +63,9 @@ export default function CommandDeck({
         {/* Hero figure + sparkline — the whole block opens the full report */}
         <button type="button" onClick={() => onNavigate('/revenue')}
           className="text-left xl:text-right xl:border-l xl:border-[var(--b1)] xl:pl-6 group cursor-pointer"
-          aria-label={`${summary.scope === 'tenant' ? 'Tenant' : 'Branch'} recorded revenue amount this month ${summary.networkRevenue === null ? 'unavailable' : formatRecordedAmount(summary.networkRevenue)} — open full report`}>
+          aria-label={`${summary.scope === 'tenant' ? 'Tenant' : 'Branch'} recorded revenue snapshot for ${snapshotPeriod} ${summary.networkRevenue === null ? 'unavailable' : formatRecordedAmount(summary.networkRevenue)} — open full report`}>
           <p className="text-[10.5px] font-semibold uppercase tracking-wider text-t3 group-hover:text-t2 transition">
-            {summary.scope === 'tenant' ? 'Tenant' : 'Branch'} revenue · this month <ArrowUpRight className="w-3 h-3 inline-block opacity-0 group-hover:opacity-100 transition" aria-hidden="true" />
+            {summary.scope === 'tenant' ? 'Tenant' : 'Branch'} recorded revenue snapshot · {snapshotPeriod} <ArrowUpRight className="w-3 h-3 inline-block opacity-0 group-hover:opacity-100 transition" aria-hidden="true" />
           </p>
           <div className="flex items-baseline gap-2 xl:justify-end mt-1">
             <p className="hero-figure">{summary.networkRevenue === null ? 'Unavailable' : formatRecordedAmount(hero)}</p>

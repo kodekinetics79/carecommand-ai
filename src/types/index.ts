@@ -273,11 +273,13 @@ export interface AdvisoryAction {
 export interface AdvisorResponse {
   advisorType: AdvisorType;
   answer: string;
+  answerSource: 'model' | 'rule-based';
+  methodology: string;
   summary: string;
   diagnosis: string;
   recommendedAction: string;
-  expectedImpact: number;
-  confidence: number;
+  expectedImpact: number | null;
+  confidence: number | null;
   evidence: string[];
   recommendations: string[];
   actions: AdvisoryAction[];

@@ -74,7 +74,7 @@ describe('guarded disposable RLS database lifecycle', () => {
     expect(source).not.toMatch(/ALTER ROLE|PASSWORD NULL|synthetic-operations-verify-only/);
   });
 
-  it('accepts bracketed IPv6 loopback URLs and verified loopback server addresses', () => {
+  it('accepts only loopback URL endpoints and verified loopback server addresses', () => {
     expect(() => buildDisposableDatabasePlan({
       migrationUrl: 'postgresql://owner:secret@[::1]:5432/carecommand',
       acknowledgement: DISPOSABLE_ACK,
@@ -82,14 +82,29 @@ describe('guarded disposable RLS database lifecycle', () => {
       suffix: 'ipv6',
     })).not.toThrow();
     expect(() => assertLocalServerAddress('127.0.0.1')).not.toThrow();
+    expect(() => assertLocalServerAddress('127.255.10.20/32')).not.toThrow();
     expect(() => assertLocalServerAddress('::1')).not.toThrow();
-    expect(() => assertLocalServerAddress('172.24.0.2/32')).not.toThrow();
-    expect(() => assertLocalServerAddress('192.168.1.10')).not.toThrow();
+    expect(() => buildDisposableDatabasePlan({
+      migrationUrl: 'postgresql://owner:secret@127.1.2.3:5432/carecommand',
+      acknowledgement: DISPOSABLE_ACK,
+      nodeEnv: 'test',
+      suffix: 'ipv4_range',
+    })).not.toThrow();
   });
 
-  it.each([null, '', '203.0.113.10', '8.8.8.8'])(
-    'refuses verified non-local/private server address %j', server => {
-      expect(() => assertLocalServerAddress(server)).toThrow('non-local/private PostgreSQL server');
+  it.each([
+    null,
+    '',
+    '10.0.0.4',
+    '172.24.0.2/32',
+    '192.168.1.10',
+    'fc00::10',
+    'fd12:3456::10',
+    '203.0.113.10',
+    '8.8.8.8',
+  ])(
+    'refuses every non-loopback server address, including RFC1918 and ULA, %j', server => {
+      expect(() => assertLocalServerAddress(server)).toThrow('non-loopback PostgreSQL server');
     },
   );
 
@@ -98,6 +113,8 @@ describe('guarded disposable RLS database lifecycle', () => {
     [localUrl, undefined, 'missing acknowledgement'],
     [localUrl, 'yes', 'incorrect acknowledgement'],
     ['postgresql://owner:secret@db.example.com:5432/carecommand', DISPOSABLE_ACK, 'remote host'],
+    ['postgresql://owner:secret@10.0.0.4:5432/carecommand', DISPOSABLE_ACK, 'RFC1918 host'],
+    ['postgresql://owner:secret@[fd12:3456::10]:5432/carecommand', DISPOSABLE_ACK, 'ULA host'],
     ['https://127.0.0.1/carecommand', DISPOSABLE_ACK, 'non-PostgreSQL protocol'],
     ['postgresql://owner:secret@127.0.0.1:5432', DISPOSABLE_ACK, 'unnamed admin database'],
   ])('refuses %s (%s): %s', (migrationUrl, acknowledgement, reason) => {

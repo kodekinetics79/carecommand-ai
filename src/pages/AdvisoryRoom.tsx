@@ -3,20 +3,18 @@ import { useLocation, useNavigate } from 'react-router';
 import { Sparkles, BrainCircuit, ArrowRight, ShieldCheck, TrendingUp, Users2, Radar, Clock, Bot } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import BentoCard from '../components/ui/BentoCard';
-import ProgressBar from '../components/ui/ProgressBar';
 import { useApiResource } from '../hooks/useApiResource';
-import { formatCurrency } from '../utils/formatters';
 import { askAdvisory, fetchAdvisoryBrief, getAdvisorDisplay, getAdvisorSampleQuestions } from '../lib/advisory';
 import type { AdvisorResponse, AdvisorType } from '../types';
 
 type BranchOption = { id: string; name: string; location: string };
 
 const advisorMeta: Record<AdvisorType, { icon: ReactNode; accent: string; description: string }> = {
-  revenue: { icon: <TrendingUp className="w-4 h-4" />, accent: 'emerald', description: 'Recover value from leaks, missed calls, and dormant patients.' },
-  growth: { icon: <Users2 className="w-4 h-4" />, accent: 'blue', description: 'Grow bookings with campaign and lifecycle guidance.' },
-  'front-desk': { icon: <Bot className="w-4 h-4" />, accent: 'violet', description: 'Coach the front desk, queues, and follow-up tasks.' },
-  competitor: { icon: <Radar className="w-4 h-4" />, accent: 'amber', description: 'Spot market openings and respond to local competition.' },
-  operations: { icon: <ShieldCheck className="w-4 h-4" />, accent: 'cyan', description: 'Balance capacity, staffing, and schedule flow.' },
+  revenue: { icon: <TrendingUp className="w-4 h-4" />, accent: 'emerald', description: 'Review stored leak, opportunity, missed-call, and patient counts.' },
+  growth: { icon: <Users2 className="w-4 h-4" />, accent: 'blue', description: 'Review campaign lifecycle and candidate audience records.' },
+  'front-desk': { icon: <Bot className="w-4 h-4" />, accent: 'violet', description: 'Triage stored front-desk queue and follow-up records.' },
+  competitor: { icon: <Radar className="w-4 h-4" />, accent: 'amber', description: 'Review stored competitor and complaint-theme records.' },
+  operations: { icon: <ShieldCheck className="w-4 h-4" />, accent: 'cyan', description: 'Review schedule and task counts without inferring capacity.' },
 };
 
 const advisorOrder: AdvisorType[] = ['revenue', 'growth', 'front-desk', 'competitor', 'operations'];
@@ -144,14 +142,14 @@ export default function AdvisoryRoom() {
                       <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${meta.accent === 'emerald' ? 'bg-[var(--emerald-soft)] text-emerald-v' : meta.accent === 'blue' ? 'bg-[var(--blue-soft)] text-blue-v' : meta.accent === 'violet' ? 'bg-[var(--violet-soft)] text-violet-v' : meta.accent === 'amber' ? 'bg-[var(--amber-soft)] text-amber-v' : 'bg-[var(--cyan-soft)] text-cyan-v'}`}>
                         {meta.icon}
                       </div>
-                      <span className={`badge ${selected ? 'badge-indigo' : 'badge-blue'}`}>{advisor ? `${advisor.confidence}%` : '...'}</span>
+                      <span className={`badge ${selected ? 'badge-indigo' : 'badge-blue'}`}>{advisor ? 'Confidence unavailable' : '...'}</span>
                     </div>
                     <p className="mt-3 text-sm font-bold text-t1">{getAdvisorDisplay(advisorType)}</p>
                     <p className="mt-1 text-xs text-t3 leading-relaxed">{meta.description}</p>
                     {advisor && (
                       <>
                         <p className="mt-3 text-xs font-semibold text-t1 leading-relaxed">{advisor.summary}</p>
-                        <p className="mt-2 text-xs text-t3">Expected impact: {formatCurrency(advisor.expectedImpact)}</p>
+                        <p className="mt-2 text-xs text-t3">Expected impact unavailable · no validated outcome model</p>
                       </>
                     )}
                   </button>
@@ -232,7 +230,7 @@ export default function AdvisoryRoom() {
                 <div>
                   <div className="flex items-center justify-between gap-3 mb-2">
                     <p className="text-sm font-semibold text-t1 leading-relaxed">{currentAnswer.summary}</p>
-                    <span className="badge badge-emerald">{currentAnswer.confidence}% confidence</span>
+                    <span className="badge badge-blue">{currentAnswer.answerSource === 'model' ? 'Governed model answer' : 'Rule-based answer'}</span>
                   </div>
                   <p className="text-sm text-t2 leading-relaxed">{currentAnswer.answer}</p>
                 </div>
@@ -242,12 +240,17 @@ export default function AdvisoryRoom() {
                   <p className="text-sm text-t1 leading-relaxed">{currentAnswer.diagnosis}</p>
                 </div>
 
+                <div role="note" className="rounded-2xl border border-[var(--blue-soft)] bg-[var(--blue-soft)] p-4">
+                  <p className="text-xs font-bold uppercase tracking-widest text-blue-v mb-2">Source and methodology</p>
+                  <p className="text-xs text-t2 leading-relaxed">{currentAnswer.methodology}</p>
+                </div>
+
                 <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
                   <div className="flex items-center justify-between gap-3 mb-2">
                     <p className="text-xs font-bold uppercase tracking-widest text-t3">Expected Impact</p>
-                    <span className="text-sm font-bold text-emerald-v">{formatCurrency(currentAnswer.expectedImpact)}</span>
+                    <span className="text-sm font-bold text-t2">Unavailable</span>
                   </div>
-                  <ProgressBar value={currentAnswer.confidence} color={currentAnswer.confidence >= 85 ? 'emerald' : currentAnswer.confidence >= 70 ? 'amber' : 'blue'} />
+                  <p className="text-xs text-t3">Confidence unavailable · no governed confidence model was executed.</p>
                 </div>
 
                 <div className="grid gap-3 md:grid-cols-2">

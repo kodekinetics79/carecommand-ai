@@ -9,6 +9,7 @@ import { apiRequest } from './api';
 export interface DashboardSummary {
   generatedAt: string;
   scope: 'tenant' | 'branch'; todayDefinition: 'clinic_local_by_active_branch';
+  revenueSnapshotPeriod: string | null;
   networkRevenue: number | null; revenueRecovered: number | null;
   activeCustomers: number; todaysAppointments: number;
   riskOrNoShowAppointments: number; aiHandledCallRecords: number; unreadCallRecords: number;
@@ -136,13 +137,25 @@ export const dashboardService = {
       const audienceSize = num(c.audienceSize); const booked = num(c.booked); const revenue = num(c.revenue);
       const status = String(c.status ?? 'DRAFT').toLowerCase();
       const conversionRate = audienceSize > 0 ? Math.round((booked / audienceSize) * 100) : 0;
-      const launched = audienceSize > 0 || revenue > 0;
+      const executionLifecycle = ['active', 'paused', 'completed', 'cancelled', 'failed'].includes(status);
+      const hasRecordedResults = audienceSize > 0 || num(c.sent) > 0 || num(c.opened) > 0 || num(c.responded) > 0 || booked > 0 || revenue > 0;
+      const performanceView = executionLifecycle || hasRecordedResults;
+      const nextAction = ({
+        draft: 'Prepare draft in campaign workspace',
+        approval_required: 'Review approval requirements',
+        scheduled: 'Review scheduled campaign',
+        active: 'Review active campaign',
+        paused: 'Review paused campaign',
+        completed: 'Review completed campaign',
+        cancelled: 'Review cancelled campaign',
+        failed: 'Review failed campaign',
+      } as Record<string, string>)[status] ?? 'Review campaign record';
       return {
         id: String(c.id), name: String(c.name ?? 'Campaign'), status,
         audienceSize, booked, revenue, conversionRate,
-        estimatedAudience: launched ? null : (num(c.estimatedAudience) || null),
-        estimatedRecoverable: launched ? null : (num(c.estimatedRecoverable) || null),
-        nextAction: launched ? 'Review performance' : status === 'draft' ? 'Generate & approve' : 'Approve to launch',
+        estimatedAudience: performanceView ? null : (num(c.estimatedAudience) || null),
+        estimatedRecoverable: performanceView ? null : (num(c.estimatedRecoverable) || null),
+        nextAction,
       };
     });
   },

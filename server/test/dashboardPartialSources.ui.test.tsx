@@ -24,6 +24,7 @@ vi.mock('../../src/hooks/useApiResource', () => ({
 }));
 
 import Dashboard from '../../src/pages/Dashboard';
+import CommandDeck from '../../src/components/dashboard/CommandDeck';
 
 afterEach(() => {
   cleanup();
@@ -31,9 +32,31 @@ afterEach(() => {
 });
 
 describe('dashboard per-source failure propagation', () => {
+  it('labels an old revenue snapshot with its actual period and never as this month', () => {
+    render(<CommandDeck
+      summary={{
+        generatedAt: '2026-08-01T12:00:00.000Z', scope: 'branch', todayDefinition: 'clinic_local_by_active_branch',
+        revenueSnapshotPeriod: '2026-01-01T00:00:00.000Z',
+        networkRevenue: 100, networkRevenueTrend: null, revenueRecovered: 25,
+        activeCustomers: 0, todaysAppointments: 0, riskOrNoShowAppointments: 2,
+        aiHandledCallRecords: 0, unreadCallRecords: 1, recordedOpportunityEstimate: 50,
+        openOpportunityApprovalFlags: 0,
+        capabilities: { revenueVisible: true, opportunityEstimateVisible: true, opportunityApprovalFlagsVisible: true },
+      }}
+      spark={[]}
+      onNavigate={vi.fn()}
+    />);
+
+    expect(screen.getAllByText(/Jan 2026/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/this month/i)).toBeNull();
+    expect(screen.getByText(/2 risk\/no-show appointment records · 1 unread call records/i)).toBeTruthy();
+    expect(screen.queryByText(/High|Elevated|Low/)).toBeNull();
+  });
+
   it('shows branch, provider, campaign, and revenue panels as unavailable rather than empty', async () => {
     serviceMocks.getSummary.mockResolvedValueOnce({
       generatedAt: '2026-08-01T12:00:00.000Z', scope: 'tenant', todayDefinition: 'clinic_local_by_active_branch',
+      revenueSnapshotPeriod: null,
       networkRevenue: null, revenueRecovered: null, activeCustomers: 0, todaysAppointments: 0,
       riskOrNoShowAppointments: 0, aiHandledCallRecords: 0, unreadCallRecords: 0,
       recordedOpportunityEstimate: null, openOpportunityApprovalFlags: null,
@@ -55,6 +78,7 @@ describe('dashboard per-source failure propagation', () => {
   it('propagates failed priority sources into the rendered rail instead of an empty-state claim', async () => {
     serviceMocks.getSummary.mockResolvedValueOnce({
       generatedAt: '2026-08-01T12:00:00.000Z', scope: 'tenant', todayDefinition: 'clinic_local_by_active_branch',
+      revenueSnapshotPeriod: null,
       networkRevenue: null, revenueRecovered: null, activeCustomers: 0, todaysAppointments: 0,
       riskOrNoShowAppointments: 0, aiHandledCallRecords: 0, unreadCallRecords: 0,
       recordedOpportunityEstimate: null, openOpportunityApprovalFlags: null,

@@ -16,12 +16,8 @@ function formatEvidence(input: AdvisorPromptInput) {
     `Summary: ${input.analysis.summary}`,
     `Diagnosis: ${input.analysis.diagnosis}`,
     `Recommended action: ${input.analysis.recommendedAction}`,
-    // HONEST framing: these two numbers are templated rule-based arithmetic over
-    // real backend counts — NOT AI-model confidence or a model-predicted dollar
-    // figure. Labelled as such so the model (and any downstream reader) never
-    // presents them as model reasoning.
-    `Rule-based expected-impact estimate: $${Math.round(input.analysis.expectedImpact).toLocaleString('en-US')}`,
-    `Heuristic confidence (rule-based, not model-derived): ${input.analysis.confidence}%`,
+    'Expected-impact estimate: unavailable; the contributing records do not share a recorded currency or validated outcome methodology.',
+    'Confidence: unavailable; no governed confidence model was executed.',
     'Evidence:',
     lines,
     'Actions:',

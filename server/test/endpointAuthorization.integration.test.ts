@@ -385,6 +385,7 @@ describe('cross-module endpoint authorization', () => {
     expect(branchDashboard.json()).toMatchObject({
       scope: 'branch',
       todayDefinition: 'clinic_local_by_active_branch',
+      revenueSnapshotPeriod: '2026-01-01T00:00:00.000Z',
       networkRevenue: 1,
       recordedOpportunityEstimate: 0,
       openOpportunityApprovalFlags: 0,
