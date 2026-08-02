@@ -183,6 +183,7 @@ export interface LabOrder {
   reviewedBy?: string;
   updatedAt: string;
   branchTimezone: string;
+  reviewEligible: boolean;
 }
 
 export interface Review {

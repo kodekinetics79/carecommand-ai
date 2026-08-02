@@ -30,6 +30,7 @@ type GuardedRoute = {
   url: string;
   permission: string;
   payload?: Record<string, unknown>;
+  allowedRole?: Role;
 };
 
 let app: FastifyInstance;
@@ -48,10 +49,17 @@ async function makeTenant(): Promise<TenantFixture> {
   const users = {} as Record<Role, string>;
   for (const role of ['OWNER', 'ADMIN', 'MANAGER', 'BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR'] as const) {
     const user = await db.user.create({
-      data: { tenantId: id, role, active: true, email: `${role}-${id.slice(0, 8)}@endpoint-auth.test`, displayName: role },
+      data: {
+        tenantId: id, role, active: true,
+        branchId: role === 'PROVIDER' ? branchA.id : undefined,
+        email: `${role}-${id.slice(0, 8)}@endpoint-auth.test`, displayName: role,
+      },
     });
     users[role] = user.id;
   }
+  await db.providerProfile.create({ data: {
+    tenantId: id, branchId: branchA.id, userId: users.PROVIDER, specialty: 'Synthetic clinician',
+  } });
   return { id, branchA: branchA.id, branchB: branchB.id, users };
 }
 
@@ -95,7 +103,7 @@ const guardedRoutes: GuardedRoute[] = [
   { method: 'GET', url: '/v1/partner-reports', permission: 'partner-report:read' },
   { method: 'POST', url: '/v1/partner-reports', permission: 'partner-report:write', payload: {} },
   { method: 'PATCH', url: `/v1/partner-reports/${fixedId}/status`, permission: 'partner-report:write', payload: { status: 'result-received', expectedUpdatedAt: new Date(0).toISOString(), evidence: { source: 'staff_observation', reference: 'Synthetic route guard' } } },
-  { method: 'PATCH', url: `/v1/partner-reports/${fixedId}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed' } },
+  { method: 'PATCH', url: `/v1/partner-reports/${fixedId}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed' }, allowedRole: 'PROVIDER' },
   { method: 'POST', url: `/v1/partner-reports/${fixedId}/reconcile-legacy`, permission: 'partner-report:reconcile', payload: {} },
   { method: 'GET', url: '/v1/integrations', permission: 'integrations:read' },
   { method: 'PATCH', url: `/v1/integrations/${fixedId}`, permission: 'integrations:manage', payload: { status: 'DISCONNECTED' } },
@@ -131,7 +139,7 @@ describe('cross-module endpoint authorization', () => {
         error: 'insufficient_permission', permission: route.permission,
       });
 
-      const allowed = await inject(tenant, 'OWNER', route);
+      const allowed = await inject(tenant, route.allowedRole ?? 'OWNER', route);
       expect(allowed.statusCode, `${route.method} ${route.url}`).not.toBe(403);
       expect(allowed.statusCode, `${route.method} ${route.url}`).toBeLessThan(500);
     }
@@ -164,7 +172,7 @@ describe('cross-module endpoint authorization', () => {
     [{ method: 'POST', url: '/v1/inventory', payload: {}, permission: 'inventory:manage' }, ['OWNER', 'ADMIN', 'MANAGER'], ['BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'POST', url: '/v1/partner-reports', payload: {}, permission: 'partner-report:write' }, ['OWNER', 'ADMIN', 'MANAGER', 'FRONT_DESK'], ['BILLING', 'PROVIDER', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'PATCH', url: `/v1/partner-reports/${fixedId}/status`, payload: { status: 'result-received', expectedUpdatedAt: new Date(0).toISOString(), evidence: { source: 'staff_observation', reference: 'Synthetic route guard' } }, permission: 'partner-report:write' }, ['OWNER', 'ADMIN', 'MANAGER', 'FRONT_DESK'], ['BILLING', 'PROVIDER', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
-    [{ method: 'PATCH', url: `/v1/partner-reports/${fixedId}/review`, payload: { status: 'doctor-reviewed' }, permission: 'partner-report:review' }, ['OWNER', 'ADMIN', 'PROVIDER'], ['MANAGER', 'BILLING', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
+    [{ method: 'PATCH', url: `/v1/partner-reports/${fixedId}/review`, payload: { status: 'doctor-reviewed' }, permission: 'partner-report:review' }, ['PROVIDER'], ['OWNER', 'ADMIN', 'MANAGER', 'BILLING', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'POST', url: `/v1/partner-reports/${fixedId}/reconcile-legacy`, payload: {}, permission: 'partner-report:reconcile' }, ['OWNER', 'ADMIN'], ['MANAGER', 'BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'PATCH', url: `/v1/integrations/${fixedId}`, payload: { status: 'DISCONNECTED' }, permission: 'integrations:manage' }, ['OWNER', 'ADMIN', 'MANAGER'], ['BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
     [{ method: 'POST', url: '/v1/tasks', payload: {}, permission: 'staff:write' }, ['OWNER', 'ADMIN', 'MANAGER'], ['BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR']],
@@ -178,9 +186,9 @@ describe('cross-module endpoint authorization', () => {
     }
   });
 
-  it('reserves doctor review for OWNER, ADMIN, and PROVIDER by default and denies FRONT_DESK and MANAGER', async () => {
+  it('requires a governed active provider profile for doctor review and denies non-clinical owner/admin accounts', async () => {
     const tenant = await makeTenant();
-    for (const role of ['OWNER', 'ADMIN', 'PROVIDER'] as const) {
+    for (const role of ['OWNER', 'ADMIN'] as const) {
       const report = await db.partnerReport.create({ data: {
         tenantId: tenant.id, branchId: tenant.branchA, reportType: 'Partner document', partner: 'Reference partner', urgency: 'routine', status: 'result-received', summary: 'Internal workflow note',
       } });
@@ -188,19 +196,19 @@ describe('cross-module endpoint authorization', () => {
         method: 'PATCH', url: `/v1/partner-reports/${report.id}/review`, headers: headers(tenant, role),
         payload: { status: 'doctor-reviewed', summary: `Reviewed by ${role}`, expectedUpdatedAt: report.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } },
       });
-      expect(response.statusCode, role).toBe(200);
+      expect(response.statusCode, role).toBe(403);
+      expect(response.json(), role).toMatchObject({ error: 'clinical_reviewer_authority_required' });
+      expect((await db.partnerReport.findUniqueOrThrow({ where: { id: report.id } })).status).toBe('result-received');
     }
-    const deniedReport = await db.partnerReport.create({ data: {
+    const reviewable = await db.partnerReport.create({ data: {
       tenantId: tenant.id, branchId: tenant.branchA, reportType: 'Partner document', partner: 'Reference partner', urgency: 'routine', status: 'result-received',
     } });
-    for (const role of ['FRONT_DESK', 'MANAGER'] as const) {
-      const response = await app.inject({
-        method: 'PATCH', url: `/v1/partner-reports/${deniedReport.id}/review`, headers: headers(tenant, role),
-        payload: { status: 'doctor-reviewed', expectedUpdatedAt: deniedReport.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } },
-      });
-      expect(response.statusCode, role).toBe(403);
-      expect(response.json(), role).toMatchObject({ permission: 'partner-report:review' });
-    }
+    const reviewed = await app.inject({
+      method: 'PATCH', url: `/v1/partner-reports/${reviewable.id}/review`, headers: headers(tenant, 'PROVIDER'),
+      payload: { status: 'doctor-reviewed', expectedUpdatedAt: reviewable.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } },
+    });
+    expect(reviewed.statusCode).toBe(200);
+    expect(reviewed.json()).toMatchObject({ status: 'doctor-reviewed', reviewedByUserId: tenant.users.PROVIDER });
   });
 
   it('keeps new permission overrides tenant-bound', async () => {
@@ -249,7 +257,7 @@ describe('cross-module endpoint authorization', () => {
     expect(integrations.map(row => row.id)).not.toContain(integrationA.id);
 
     const crossTenantReview = await app.inject({
-      method: 'PATCH', url: `/v1/partner-reports/${reportA.id}/review`, headers: headers(tenantB, 'OWNER'), payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportA.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } },
+      method: 'PATCH', url: `/v1/partner-reports/${reportA.id}/review`, headers: headers(tenantB, 'PROVIDER'), payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportA.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } },
     });
     expect(crossTenantReview.statusCode).toBe(404);
     expect((await db.partnerReport.findUniqueOrThrow({ where: { id: reportA.id } })).status).toBe('result-received');
@@ -373,11 +381,11 @@ describe('cross-module endpoint authorization', () => {
     const mutations: GuardedRoute[] = [
       { method: 'PATCH', url: `/v1/reviews/${reviewB.id}/respond`, permission: 'crm:write', payload: { response: 'Cross branch' } },
       { method: 'PATCH', url: `/v1/inventory/${inventoryB.id}`, permission: 'inventory:write', payload: { restockBy: 1 } },
-      { method: 'PATCH', url: `/v1/partner-reports/${reportB.id}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportB.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } } },
+      { method: 'PATCH', url: `/v1/partner-reports/${reportB.id}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportB.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } }, allowedRole: 'PROVIDER' },
       { method: 'POST', url: `/v1/conversations/${conversationB.id}/reply`, permission: 'crm:write', payload: { message: 'Cross branch', status: 'escalated' } },
     ];
     for (const route of mutations) {
-      const response = await inject(tenant, 'OWNER', route);
+      const response = await inject(tenant, route.allowedRole ?? 'OWNER', route);
       expect(response.statusCode, `${route.method} ${route.url}`).toBe(403);
       expect(response.json().message, `${route.method} ${route.url}`).toMatch(/another branch/i);
     }

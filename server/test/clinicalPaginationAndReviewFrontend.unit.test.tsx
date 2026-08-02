@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const loadMore = vi.fn(async () => undefined);
 const reload = vi.fn(async () => undefined);
 const useApiResource = vi.fn();
+const apiRequest = vi.hoisted(() => vi.fn(async () => ({})));
 vi.mock('../../src/hooks/useApiResource', () => ({ useApiResource }));
-vi.mock('../../src/lib/api', () => ({ apiRequest: vi.fn(async () => ({})) }));
+vi.mock('../../src/lib/api', () => ({ apiRequest }));
 
 const { default: Labs } = await import('../../src/pages/Labs');
 const { default: Telehealth } = await import('../../src/pages/Telehealth');
@@ -18,6 +19,8 @@ afterEach(() => {
   loadMore.mockClear();
   reload.mockClear();
   useApiResource.mockReset();
+  apiRequest.mockReset();
+  apiRequest.mockResolvedValue({});
 });
 
 describe('clinical cursor and review controls', () => {
@@ -85,7 +88,7 @@ describe('clinical cursor and review controls', () => {
     const received = {
       id: 'received', patientId: '', patientName: 'Synthetic Patient', doctorId: '', doctorName: null,
       branchId: 'branch', branchName: 'Clinic', testName: 'Received report', orderedAt: '2026-08-01T00:00:00.000Z',
-      status: 'result-received', lab: 'Partner', urgency: 'routine', updatedAt: '2026-08-01T01:00:00.000Z', branchTimezone: 'UTC',
+      status: 'result-received', lab: 'Partner', urgency: 'routine', updatedAt: '2026-08-01T01:00:00.000Z', branchTimezone: 'UTC', reviewEligible: true,
     };
     const quarantined = {
       ...received, id: 'quarantined', testName: 'Legacy report', status: 'legacy-quarantined', urgency: 'unknown',
@@ -124,5 +127,42 @@ describe('clinical cursor and review controls', () => {
     expect(within(reconcileDialog).getByLabelText(/checked the original source record/i)).toBeTruthy();
     expect(within(reconcileDialog).getByLabelText('Verified urgency')).toBeTruthy();
     expect(within(reconcileDialog).getByLabelText('Evidence reason')).toBeTruthy();
+  });
+
+  it('announces failed review and reconciliation inside the active modal and moves focus to the error', async () => {
+    const received = {
+      id: 'received', patientId: '', patientName: 'Synthetic Patient', doctorId: '', doctorName: null,
+      branchId: 'branch', branchName: 'Clinic', testName: 'Received report', orderedAt: '2026-08-01T00:00:00.000Z',
+      status: 'result-received', lab: 'Partner', urgency: 'routine', updatedAt: '2026-08-01T01:00:00.000Z', branchTimezone: 'UTC', reviewEligible: true,
+    };
+    const quarantined = {
+      ...received, id: 'quarantined', testName: 'Legacy report', status: 'legacy-quarantined', urgency: 'unknown',
+    };
+    useApiResource.mockReturnValue({
+      data: [received, quarantined], source: 'live', loading: false, error: null,
+      metadata: { totals: { all: 2, open: 2, urgent: 0, received: 1, reviewed: 0 }, capabilities: { canReview: true, canReconcileLegacy: true } },
+      hasMore: false, loadingMore: false, loadMore, reload,
+    });
+    render(<Labs />);
+
+    apiRequest.mockRejectedValueOnce(new Error('Synthetic stale review'));
+    fireEvent.click(screen.getByRole('button', { name: 'Attest review' }));
+    let dialog = screen.getByRole('dialog', { name: 'Final review attestation' });
+    fireEvent.click(within(dialog).getByRole('checkbox'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm final review' }));
+    const reviewAlert = await within(dialog).findByRole('alert');
+    expect(reviewAlert.textContent).toContain('Synthetic stale review');
+    await waitFor(() => expect(document.activeElement).toBe(reviewAlert));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Final review attestation' })).toBeNull());
+
+    apiRequest.mockRejectedValueOnce(new Error('Synthetic reconciliation failure'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reconcile legacy evidence' }));
+    dialog = screen.getByRole('dialog', { name: 'Reconcile quarantined legacy evidence' });
+    fireEvent.click(within(dialog).getByRole('checkbox'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm audited reconciliation' }));
+    const reconcileAlert = await within(dialog).findByRole('alert');
+    expect(reconcileAlert.textContent).toContain('Synthetic reconciliation failure');
+    await waitFor(() => expect(document.activeElement).toBe(reconcileAlert));
   });
 });

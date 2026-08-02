@@ -28,6 +28,7 @@ export default function Labs() {
   const [reconciliationReason, setReconciliationReason] = useState<'source_record_verified' | 'partner_confirmed' | 'administrative_correction'>('source_record_verified');
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstDialogControlRef = useRef<HTMLInputElement | null>(null);
+  const dialogErrorRef = useRef<HTMLDivElement | null>(null);
   const returnFocusRef = useRef<HTMLButtonElement | null>(null);
   const { data: reportRecords, source, loading, error, reload, metadata, hasMore, loadingMore, loadMore } = useApiResource<ApiPartnerReport, ReturnType<typeof mapPartnerReport>>('/v1/partner-reports?limit=100', [], mapPartnerReport);
   const loadError = error;
@@ -82,6 +83,10 @@ export default function Labs() {
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [activeDialogId, busyId]);
+
+  useEffect(() => {
+    if (activeDialogId && mutationError) dialogErrorRef.current?.focus();
+  }, [activeDialogId, mutationError]);
 
   async function markReviewed(orderId: string, summary?: string) {
     setBusyId(orderId);
@@ -210,7 +215,7 @@ export default function Labs() {
                     <p className="text-[10px] text-t3">Provider reference: {order.doctorName ?? 'Not recorded'}</p>
                     <div className="flex items-center gap-2">
                       {order.status === 'result-received' && (
-                        canReview ? <button
+                        canReview && order.reviewEligible ? <button
                           type="button"
                           disabled={busyId === order.id}
                           onClick={(event) => { returnFocusRef.current = event.currentTarget; setReconcilingId(null); setConfirmingId(order.id); setSourceAttested(false); setMutationError(null); setSuccessMessage(null); }}
@@ -300,6 +305,11 @@ export default function Labs() {
         >
           <h3 id={`review-title-${activeReport.id}`} className="text-sm font-bold text-slate-900">Final review attestation</h3>
           <p id={`review-description-${activeReport.id}`} className="mt-1 text-xs text-slate-700">This action is irreversible. It records your identity and freezes the reviewed report evidence.</p>
+          {mutationError && (
+            <div ref={dialogErrorRef} tabIndex={-1} role="alert" aria-live="assertive" className="mt-3 rounded-lg border border-red-300 bg-red-100 px-3 py-2 text-xs font-semibold text-red-800">
+              Review was not saved: {mutationError}
+            </div>
+          )}
           <label className="mt-3 flex items-start gap-2 text-xs font-semibold text-slate-800">
             <input ref={firstDialogControlRef} type="checkbox" checked={sourceAttested} onChange={event => setSourceAttested(event.target.checked)} className="mt-0.5" />
             <span>I attest that I opened and reviewed the source document and understand this review record becomes final.</span>
@@ -330,6 +340,11 @@ export default function Labs() {
         >
           <h3 id={`reconcile-title-${activeReport.id}`} className="text-sm font-bold text-slate-900">Reconcile quarantined legacy evidence</h3>
           <p id={`reconcile-description-${activeReport.id}`} className="mt-1 text-xs text-slate-700">Use the original source record. This administrative action is audited and must not infer missing clinical meaning.</p>
+          {mutationError && (
+            <div ref={dialogErrorRef} tabIndex={-1} role="alert" aria-live="assertive" className="mt-3 rounded-lg border border-red-300 bg-red-100 px-3 py-2 text-xs font-semibold text-red-800">
+              Reconciliation was not saved: {mutationError}
+            </div>
+          )}
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <label className="text-xs font-semibold text-slate-800">Verified urgency
               <select value={reconciliationUrgency} onChange={event => setReconciliationUrgency(event.target.value as typeof reconciliationUrgency)} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5">

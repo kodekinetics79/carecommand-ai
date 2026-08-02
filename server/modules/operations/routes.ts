@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { createHmac } from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../../config/env';
@@ -36,6 +36,51 @@ const partnerReportReview = requirePermission('partner-report:review');
 const partnerReportReconcile = requirePermission('partner-report:reconcile');
 const staffTaskRead = requirePermission('staff:read');
 const staffTaskWrite = requirePermission('staff:write');
+
+// `doctor-reviewed` is a clinical assertion, not an administrative approval.
+// A permission grant alone is therefore insufficient: the persisted actor must
+// be an active PROVIDER with an active-branch ProviderProfile and current access
+// to that same branch. The database primitive independently enforces the same
+// contract so this helper is capability/UI truth, not the security boundary.
+async function governedClinicalReviewerBranch(request: FastifyRequest): Promise<string | null> {
+  const actor = await db.user.findFirst({
+    where: {
+      id: request.auth.userId,
+      tenantId: request.auth.tenantId,
+      active: true,
+      role: 'PROVIDER',
+    },
+    select: {
+      branchId: true,
+      clinicAccesses: { select: { branchId: true } },
+      providerProfile: {
+        select: {
+          tenantId: true,
+          branchId: true,
+          branch: { select: { tenantId: true, active: true } },
+        },
+      },
+    },
+  });
+  const profile = actor?.providerProfile;
+  if (!actor || !profile
+      || profile.tenantId !== request.auth.tenantId
+      || profile.branch.tenantId !== request.auth.tenantId
+      || !profile.branch.active) return null;
+  const hasBranchAccess = actor.branchId === profile.branchId
+    || actor.clinicAccesses.some(access => access.branchId === profile.branchId);
+  return hasBranchAccess ? profile.branchId : null;
+}
+
+async function requireGovernedClinicalReviewer(request: FastifyRequest, reply: FastifyReply) {
+  if (await governedClinicalReviewerBranch(request) === null) {
+    return reply.code(403).send({
+      error: 'clinical_reviewer_authority_required',
+      permission: 'partner-report:review',
+      message: 'Final doctor review requires an active provider profile with current branch access.',
+    });
+  }
+}
 
 type IntegrationCatalogEntry = {
   key: string;
@@ -661,13 +706,17 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return row;
   });
 
-  // Partner-report policy: read OWNER/ADMIN/MANAGER/PROVIDER; create preserves
-  // OWNER/ADMIN/MANAGER/FRONT_DESK; clinical review is OWNER/ADMIN/PROVIDER only.
+  // Partner-report policy: OWNER/ADMIN/MANAGER/PROVIDER may read and
+  // OWNER/ADMIN/MANAGER/FRONT_DESK may register workflow metadata. A final
+  // doctor review additionally requires governed active-provider authority.
   // operations:write does not satisfy any of these clinical guards.
   app.get('/partner-reports', { preHandler: partnerReportRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional(), cursor: uuid.optional() }).parse(request.query);
     const where = { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) };
     const permissions = await getRequestPermissions(request);
+    const reviewerBranchId = permissions.has('partner-report:review')
+      ? await governedClinicalReviewerBranch(request)
+      : null;
     const [rows, totalCount, urgentCount, receivedCount, reviewedCount] = await Promise.all([
       db.partnerReport.findMany({
       where,
@@ -687,7 +736,11 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       db.partnerReport.count({ where: { ...where, status: 'doctor-reviewed' } }),
     ]);
     const hasMore = rows.length > query.limit;
-    const data = hasMore ? rows.slice(0, query.limit) : rows;
+    const pageRows = hasMore ? rows.slice(0, query.limit) : rows;
+    const data = pageRows.map(row => ({
+      ...row,
+      reviewEligible: reviewerBranchId === row.branchId,
+    }));
     return {
       data,
       nextCursor: hasMore ? data.at(-1)?.id : undefined,
@@ -699,7 +752,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
         reviewed: reviewedCount,
       },
       capabilities: {
-        canReview: permissions.has('partner-report:review'),
+        canReview: reviewerBranchId !== null,
         canReconcileLegacy: permissions.has('partner-report:reconcile'),
         reviewIsFinal: true,
         reviewRequiresSourceDocumentAttestation: true,
@@ -789,7 +842,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return updated;
   });
 
-  app.patch('/partner-reports/:id/review', { preHandler: partnerReportReview }, async (request, reply) => {
+  app.patch('/partner-reports/:id/review', { preHandler: [partnerReportReview, requireGovernedClinicalReviewer] }, async (request, reply) => {
     const params = z.object({ id: uuid }).parse(request.params);
     const body = z.object({
       status: z.literal('doctor-reviewed').optional().default('doctor-reviewed'),
@@ -803,6 +856,14 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     const row = await db.partnerReport.findFirst({ where: { id: params.id, tenantId: request.auth.tenantId } });
     if (!row) throw request.server.httpErrors.notFound('Partner report not found');
     assertBranchAccess(request, row.branchId);
+    const reviewerBranchId = await governedClinicalReviewerBranch(request);
+    if (reviewerBranchId !== row.branchId) {
+      return reply.code(403).send({
+        error: 'clinical_reviewer_authority_required',
+        permission: 'partner-report:review',
+        message: 'Final doctor review requires an active provider profile with current access to this branch.',
+      });
+    }
     if (row.status !== 'result-received' || row.reviewedAt) {
       return reply.code(409).send({
         error: row.status === 'doctor-reviewed' ? 'report_already_reviewed' : 'report_not_ready_for_review',

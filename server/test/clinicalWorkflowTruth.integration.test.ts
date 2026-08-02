@@ -200,26 +200,39 @@ describe('clinical workflow truth and integrity', () => {
     expect((otherAudit.metadata as Record<string, unknown>).evidenceReferenceHmac).not.toBe((statusAudit.metadata as Record<string, unknown>).evidenceReferenceHmac);
 
     const missingAttestation = await app.inject({
-      method: 'PATCH', url: `/v1/partner-reports/${created.id}/review`, headers: t.headers,
+      method: 'PATCH', url: `/v1/partner-reports/${created.id}/review`, headers: t.providerHeaders,
       payload: { status: 'doctor-reviewed', expectedUpdatedAt: received.updatedAt },
     });
     expect(missingAttestation.statusCode).toBe(400);
+
+    const nonClinicianOwner = await app.inject({
+      method: 'PATCH', url: `/v1/partner-reports/${created.id}/review`, headers: t.headers,
+      payload: {
+        status: 'doctor-reviewed', expectedUpdatedAt: received.updatedAt,
+        attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true },
+      },
+    });
+    expect(nonClinicianOwner.statusCode).toBe(403);
+    expect(nonClinicianOwner.json()).toMatchObject({ error: 'clinical_reviewer_authority_required' });
 
     const reviewPayload = {
       status: 'doctor-reviewed', expectedUpdatedAt: received.updatedAt, summary: 'Synthetic review attestation',
       attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true },
     };
     const [first, duplicate] = await Promise.all([
-      app.inject({ method: 'PATCH', url: `/v1/partner-reports/${created.id}/review`, headers: t.headers, payload: reviewPayload }),
-      app.inject({ method: 'PATCH', url: `/v1/partner-reports/${created.id}/review`, headers: t.headers, payload: reviewPayload }),
+      app.inject({ method: 'PATCH', url: `/v1/partner-reports/${created.id}/review`, headers: t.providerHeaders, payload: reviewPayload }),
+      app.inject({ method: 'PATCH', url: `/v1/partner-reports/${created.id}/review`, headers: t.providerHeaders, payload: reviewPayload }),
     ]);
     expect([first.statusCode, duplicate.statusCode].sort()).toEqual([200, 409]);
     const stored = await db.partnerReport.findUniqueOrThrow({ where: { id: created.id } });
-    expect(stored).toMatchObject({ status: 'doctor-reviewed', reviewedByUserId: t.owner.id, summary: 'Synthetic review attestation' });
+    expect(stored).toMatchObject({ status: 'doctor-reviewed', reviewedByUserId: t.providerUser.id, summary: 'Synthetic review attestation' });
     expect(stored.reviewedAt).not.toBeNull();
     const reviewAudit = await db.auditEvent.findMany({ where: { tenantId: t.tenantId, resourceId: created.id, action: 'partnerReport.reviewed' } });
     expect(reviewAudit).toHaveLength(1);
-    expect(reviewAudit[0]?.metadata).toMatchObject({ attestationVersion: 'partner-report-review-v2', sourceDocumentReviewed: true, finalityAcknowledged: true });
+    expect(reviewAudit[0]?.metadata).toMatchObject({
+      attestationVersion: 'partner-report-review-v3', reviewerAuthority: 'active_provider_profile',
+      sourceDocumentReviewed: true, finalityAcknowledged: true,
+    });
     await expect(db.partnerReport.update({ where: { id: created.id }, data: { status: 'ordered' } })).rejects.toThrow(/immutable/i);
   });
 
@@ -234,13 +247,15 @@ describe('clinical workflow truth and integrity', () => {
     expect(ownerPage.json()).toMatchObject({
       data: expect.any(Array), nextCursor: expect.any(String),
       totals: { all: 105, open: 105, urgent: 5, received: 0, reviewed: 0 },
-      capabilities: { canReview: true, reviewIsFinal: true, reviewRequiresSourceDocumentAttestation: true },
+      capabilities: { canReview: false, reviewIsFinal: true, reviewRequiresSourceDocumentAttestation: true },
     });
+    expect(ownerPage.json().data.every((row: { reviewEligible: boolean }) => row.reviewEligible === false)).toBe(true);
     expect(ownerPage.json().data).toHaveLength(100);
     const second = await app.inject({ method: 'GET', url: `/v1/partner-reports?limit=100&cursor=${ownerPage.json().nextCursor}`, headers: t.headers });
     expect(second.json().data).toHaveLength(5);
     const providerPage = await app.inject({ method: 'GET', url: '/v1/partner-reports?limit=1', headers: t.providerHeaders });
     expect(providerPage.json().capabilities).toMatchObject({ canReview: true, canReconcileLegacy: false });
+    expect(providerPage.json().data[0]).toMatchObject({ reviewEligible: true });
   });
 
   it('requires the restricted audited path to reconcile a quarantined legacy report', async () => {

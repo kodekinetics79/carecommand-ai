@@ -27,7 +27,7 @@ describe('clinical UI adapters preserve API truth', () => {
     });
     expect(row).toMatchObject({
       patientName: null, doctorName: null, status: 'unknown', urgency: 'unknown',
-      updatedAt: '2026-08-01T00:01:00.000Z', branchTimezone: 'America/New_York',
+      updatedAt: '2026-08-01T00:01:00.000Z', branchTimezone: 'America/New_York', reviewEligible: false,
     });
   });
 

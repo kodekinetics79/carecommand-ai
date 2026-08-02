@@ -18,6 +18,7 @@ const COHERENT_PREFLIGHT_MIGRATION = '20260731095800_partner_report_preflight_co
 const PRIOR_MIGRATION = '20260731100000_partner_report_lifecycle_integrity';
 const HARDENING_MIGRATION = '20260801000000_partner_report_atomic_workflow';
 const BRANCH_GUARD_MIGRATION = '20260801010000_partner_report_branch_preflight_guard';
+const CLINICIAN_AUTHORITY_MIGRATION = '20260801140000_partner_report_clinician_review_authority';
 const MIGRATIONS = join(process.cwd(), 'prisma', 'migrations');
 function invariant(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 
@@ -196,7 +197,7 @@ try {
   const tenantA = randomUUID(); const tenantB = randomUUID();
   const branchA = randomUUID(); const branchB = randomUUID();
   const ownerA = randomUUID(); const providerUser = randomUUID(); const reviewerA = randomUUID(); const frontDeskUser = randomUUID(); const reviewerB = randomUUID();
-  const patientA = randomUUID(); const providerId = randomUUID();
+  const patientA = randomUUID(); const providerId = randomUUID(); const reviewerProviderId = randomUUID();
   const branchRestrictedOwner = randomUUID(); const clinicAccessOwner = randomUUID(); const tenantWideOwner = randomUUID();
   const unknown = randomUUID(); const missingReviewer = randomUUID(); const validReviewed = randomUUID();
   const received = randomUUID(); const auditFailureReport = randomUUID(); const transitionReport = randomUUID();
@@ -214,6 +215,7 @@ try {
     VALUES (gen_random_uuid(),$1,$2,$3,false,now())`, [tenantA, clinicAccessOwner, branchA]);
   await owner.query(`INSERT INTO "Patient" (id,"tenantId","branchId","firstName","lastName",tags,"updatedAt") VALUES ($1,$2,$3,'Synthetic','Patient',ARRAY[]::text[],now())`, [patientA, tenantA, branchA]);
   await owner.query(`INSERT INTO "ProviderProfile" (id,"tenantId","branchId","userId",specialty,"updatedAt") VALUES ($1,$2,$3,$4,'Primary Care',now())`, [providerId, tenantA, branchA, providerUser]);
+  await owner.query(`INSERT INTO "ProviderProfile" (id,"tenantId","branchId","userId",specialty,"updatedAt") VALUES ($1,$2,$3,$4,'Review Clinician',now())`, [reviewerProviderId, tenantA, branchA, reviewerA]);
   await owner.query(`INSERT INTO "Appointment" (id,"tenantId","branchId","patientId","providerProfileId",service,"startsAt","endsAt",channel,"updatedAt") VALUES
     (gen_random_uuid(),$1,$2,$3,$4,'Historical',now(),now()+interval '30 minutes','VIDEO',now())`, [tenantA, branchA, patientA, providerId]);
   await owner.query(`INSERT INTO "PartnerReport" (id,"tenantId","branchId","reportType",partner,urgency,status,"reviewedAt","reviewedByUserId","updatedAt") VALUES
@@ -242,6 +244,7 @@ try {
   invariant(!/modified since it was applied/i.test(deployOutput), 'Prisma reported a modified historical migration');
   invariant(deployOutput.includes(HARDENING_MIGRATION), 'Real Prisma deploy did not install the additive hardening migration');
   invariant(deployOutput.includes(BRANCH_GUARD_MIGRATION), 'Real Prisma deploy did not install the branch/preflight guard migration');
+  invariant(deployOutput.includes(CLINICIAN_AUTHORITY_MIGRATION), 'Real Prisma deploy did not install the clinician-authority migration');
   const ledger = await owner.query<{ checksum: string }>('SELECT checksum FROM "_prisma_migrations" WHERE migration_name=$1 AND finished_at IS NOT NULL', [PRIOR_MIGRATION]);
   invariant(ledger.rows[0]?.checksum === priorChecksum, 'Historical migration checksum changed during deploy');
   const primitiveCatalog = await owner.query<{ name: string; securityDefiner: boolean; config: string[] | null }>(`
@@ -354,6 +357,14 @@ try {
   invariant(quarantined.rows[0]?.status === 'legacy-quarantined' && quarantined.rows[0]?.urgency === 'legacy-unclassified', 'Surviving ambiguous review evidence was not quarantined');
   const quarantineAudit = await owner.query<{ metadata: unknown }>(`SELECT metadata FROM "AuditEvent" WHERE "resourceId"=$1 AND action='partnerReport.legacyQuarantined'`, [missingReviewer]);
   invariant(quarantineAudit.rowCount === 1 && !JSON.stringify(quarantineAudit.rows).includes('Legacy missing reviewer'), 'Quarantine audit was missing or copied source content');
+  const nonClinicianPrior = await owner.query<{ status: string; urgency: string }>('SELECT status,urgency FROM "PartnerReport" WHERE id=$1', [validReviewed]);
+  invariant(nonClinicianPrior.rows[0]?.status === 'legacy-quarantined' && nonClinicianPrior.rows[0]?.urgency === 'legacy-unclassified',
+    'Historical non-clinician doctor review was not quarantined');
+  const authorityQuarantineAudit = await owner.query<{ metadata: unknown }>(`SELECT metadata FROM "AuditEvent" WHERE "resourceId"=$1 AND action='partnerReport.reviewerAuthorityQuarantined'`, [validReviewed]);
+  invariant(authorityQuarantineAudit.rowCount === 1
+    && JSON.stringify(authorityQuarantineAudit.rows).includes('governedProviderAuthorityProven')
+    && JSON.stringify(authorityQuarantineAudit.rows).includes(ownerA),
+  'Historical non-clinician review quarantine audit was missing');
 
   const runtimePrivileges = await owner.query<{ privilege_type: string }>(`SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee='app_rls' AND table_name='PartnerReport' ORDER BY privilege_type`);
   invariant(runtimePrivileges.rows.every(row => row.privilege_type === 'SELECT'), 'app_rls retained direct PartnerReport mutation privileges');
@@ -444,11 +455,18 @@ try {
   invariant(reconciledAudit.rowCount === 1, 'Authorized reconciliation did not write its mandatory audit');
 
   const receivedTime = (await owner.query<{ updatedAt: Date }>('SELECT "updatedAt" FROM "PartnerReport" WHERE id=$1', [received])).rows[0]!.updatedAt;
+  const nonClinicianReview = await runtimeRejection(owner, { tenantId: tenantA, actorId: ownerA, claimedRole: 'OWNER' }, client =>
+    client.query(`SELECT app_review_partner_report($1,$2,$3,$4::timestamp,NULL,true,true,'verify-owner-denied','127.0.0.1','verifier')`, [tenantA, ownerA, received, receivedTime]));
+  invariant(nonClinicianReview.code === '42501' && nonClinicianReview.message.includes('not authorized'),
+    'Non-clinician OWNER created a doctor-reviewed report through the SQL primitive');
   const reviewed = await runtimeTransaction(owner, { tenantId: tenantA, actorId: reviewerA, claimedRole: 'PROVIDER' }, client =>
     client.query<{ id: string | null }>(`SELECT app_review_partner_report($1,$2,$3,$4::timestamp,NULL,true,true,'verify-review','127.0.0.1','verifier') id`, [tenantA, reviewerA, received, receivedTime]));
   invariant(reviewed.rows[0]?.id === received, 'Authorized atomic review did not complete');
   const reviewEvidence = await owner.query<{ reviewedByUserId: string; metadata: unknown }>(`SELECT report."reviewedByUserId",event.metadata FROM "PartnerReport" report JOIN "AuditEvent" event ON event."resourceId"=report.id::text AND event.action='partnerReport.reviewed' WHERE report.id=$1`, [received]);
-  invariant(reviewEvidence.rows[0]?.reviewedByUserId === reviewerA && JSON.stringify(reviewEvidence.rows[0]?.metadata).includes('sourceDocumentReviewed'), 'Review identity or mandatory attestation audit was missing');
+  invariant(reviewEvidence.rows[0]?.reviewedByUserId === reviewerA
+    && JSON.stringify(reviewEvidence.rows[0]?.metadata).includes('sourceDocumentReviewed')
+    && JSON.stringify(reviewEvidence.rows[0]?.metadata).includes('active_provider_profile'),
+  'Review identity, governed provider authority, or mandatory attestation audit was missing');
 
   rejected = false;
   try {
@@ -474,7 +492,7 @@ try {
   try { await owner.query('DELETE FROM "User" WHERE id=$1', [reviewerA]); } catch { reviewerDeleteRejected = true; }
   invariant(reviewerDeleteRejected, 'Reviewer provenance was erased by user deletion');
   let immutableMessage = '';
-  try { await owner.query(`UPDATE "PartnerReport" SET status='ordered' WHERE id=$1`, [validReviewed]); } catch (error) { immutableMessage = String(error); }
+  try { await owner.query(`UPDATE "PartnerReport" SET status='ordered' WHERE id=$1`, [received]); } catch (error) { immutableMessage = String(error); }
   invariant(/Reviewed PartnerReport evidence is immutable/i.test(immutableMessage), 'Reviewed evidence did not fail with the precise immutability invariant');
 
   await owner.query('UPDATE "ProviderProfile" SET "branchId"=$1 WHERE id=$2', [branchB, providerId]);

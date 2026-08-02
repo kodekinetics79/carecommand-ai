@@ -179,6 +179,7 @@ export interface ApiPartnerReport {
   reviewedByUser?: { displayName: string } | null;
   branch?: { name: string; timezone: string } | null;
   patient?: { firstName: string; lastName: string } | null;
+  reviewEligible?: boolean;
 }
 
 export interface ApiStaffTask {
@@ -449,6 +450,7 @@ export function mapPartnerReport(row: ApiPartnerReport): LabOrder {
     reviewedBy: row.reviewedByUser?.displayName ?? undefined,
     updatedAt: row.updatedAt,
     branchTimezone: row.branch?.timezone ?? 'UTC',
+    reviewEligible: row.reviewEligible === true,
   };
 }
 

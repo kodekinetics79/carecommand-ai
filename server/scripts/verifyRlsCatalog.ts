@@ -90,6 +90,21 @@ const TENANT_MUTABLE_NO_DELETE_TABLES = new Set([
 ]);
 
 const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
+  PartnerReport: tenantFunctionOwned(
+    'Clinical partner-report workflow; direct runtime mutation is prohibited.',
+    'TenantContext-scoped SELECT; create, lifecycle, clinician review, and reconciliation writes use governed SECURITY DEFINER functions.',
+    'Same-tenant SELECT and governed-function mutation proof; cross/no-context denial; direct INSERT/UPDATE/DELETE privilege denial.',
+  ),
+  User: tenantFunctionOwned(
+    'Tenant workforce identities and authority assignments; direct runtime mutation is prohibited.',
+    'TenantContext-scoped SELECT; create, role, activation, and access changes use governed administration functions.',
+    'Same-tenant SELECT and governed administration proof; cross/no-context denial; direct INSERT/UPDATE/DELETE privilege denial.',
+  ),
+  UserClinicAccess: tenantFunctionOwned(
+    'Tenant user-to-branch authority bindings; direct runtime mutation is prohibited.',
+    'TenantContext-scoped SELECT; replacement uses the governed administration function.',
+    'Same-tenant SELECT and governed replacement proof; cross/no-context denial; direct INSERT/UPDATE/DELETE privilege denial.',
+  ),
   _carecommand_partner_report_preflight_run: sealedMigrationEvidence('Migration-owned sealed PartnerReport preflight run evidence.'),
   _carecommand_partner_report_preflight_run_v2: sealedMigrationEvidence('Migration-owned sealed PartnerReport coherent-preflight run evidence.'),
   _carecommand_partner_report_legacy_capture: sealedMigrationEvidence('Migration-owned sealed legacy PartnerReport capture.'),
@@ -154,6 +169,26 @@ const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
     expectedPrivileges: NO_PRIVILEGES,
   },
 };
+
+function tenantFunctionOwned(
+  purpose: string,
+  accessPath: string,
+  requiredTest: string,
+): Classification {
+  return {
+    category: 'A',
+    purpose,
+    tenantOwned: true,
+    phi: true,
+    ownership: 'Direct non-null tenantId; tenant-consistent foreign keys where applicable.',
+    directlyQueryable: true,
+    accessPath,
+    supportBehavior: 'Only explicit, reasoned, time-bounded support context; governed mutation functions retain actor and audit controls.',
+    requiredTest,
+    exemption: '',
+    expectedPrivileges: READ_ONLY,
+  };
+}
 
 function globalReference(category: string, purpose: string, expectedPrivileges: ReadonlySet<string>): Classification {
   return {
