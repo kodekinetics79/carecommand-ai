@@ -11,6 +11,8 @@ import { assertSchedulerTick, validateTenantJobEnvelope } from '../lib/jobEnvelo
 import { resolveActiveJobTenantIds } from '../lib/jobTenantResolver';
 import { runWithJobTenantContext } from '../lib/tenantContext';
 import { dispatchDueAppointmentConfirmations } from '../lib/receptionist/confirmationOutbox';
+import { purgeDueReceptionistArtifacts } from '../lib/receptionist/privacyLifecycle';
+import { db } from '../lib/db';
 import {
   runReadinessRecalc,
   runEvidenceExpiry,
@@ -31,6 +33,7 @@ const COMPLIANCE_SCHEDULERS: Record<ComplianceJobName, string> = {
   'vendor-review-reminder': 'compliance-vendor-review',
   'security-scan-placeholder': 'compliance-security-scan',
   'receptionist-confirmation-dispatch': 'receptionist-confirmation-dispatch',
+  'receptionist-artifact-purge': 'receptionist-artifact-purge',
 };
 
 function isComplianceJobName(name: string): name is ComplianceJobName {
@@ -53,6 +56,23 @@ export async function runTenantComplianceJob(operation: ComplianceJobName, tenan
         async () => { await dispatchDueAppointmentConfirmations(tenantId); },
         'worker:receptionist-confirmation',
       );
+      break;
+    case 'receptionist-artifact-purge':
+      await runWithJobTenantContext(tenantId, async () => {
+        try {
+          const summary = await purgeDueReceptionistArtifacts({ tenantId, limit: 100 });
+          await db.auditEvent.create({ data: {
+            tenantId, action: 'receptionist.artifactPurge.completed', resource: 'receptionistPrivacyLifecycle',
+            resourceId: tenantId, userAgent: 'compliance-worker', metadata: summary,
+          } });
+        } catch (error) {
+          await db.auditEvent.create({ data: {
+            tenantId, action: 'receptionist.artifactPurge.failed', resource: 'receptionistPrivacyLifecycle',
+            resourceId: tenantId, userAgent: 'compliance-worker', metadata: { retryRequired: true, errorClass: error instanceof Error ? error.name : 'unknown' },
+          } }).catch(() => undefined);
+          throw error;
+        }
+      }, 'worker:receptionist-artifact-purge');
       break;
   }
 }

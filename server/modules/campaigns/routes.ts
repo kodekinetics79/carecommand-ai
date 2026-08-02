@@ -810,6 +810,9 @@ export const crmRoutes: FastifyPluginAsync = async app => {
         disclosureTextHash: input.disclosureTextHash!, evidenceReference: input.evidenceReference!,
         captureMethod: input.captureMethod!, source: input.evidenceSource!, actorUserId: request.auth.userId,
         jurisdiction: input.jurisdiction!, occurredAt, expiresAt: input.expiresAt,
+        // Use one database-derived clock for both sides of the immutable time
+        // invariant. Application/test clock skew must not create invalid rows.
+        createdAt: databaseNow,
       } });
       await tx.auditEvent.create({ data: {
         tenantId: request.auth.tenantId, actorUserId: request.auth.userId,

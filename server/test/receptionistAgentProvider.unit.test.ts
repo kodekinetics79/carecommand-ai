@@ -394,6 +394,7 @@ describe('Retell agent provider contract', () => {
 
   it('uses the authenticated legacy direct-array fallback only on v2 404 and blocks unavailable or ambiguous metadata', async () => {
     env.RETELL_API_KEY = 'real-key';
+    env.RETELL_BASE_URL = 'https://api.retellai.com';
     let listMode: 'array' | 'unavailable' | 'ambiguous' = 'array';
     const fetchMock = vi.fn<typeof fetch>(async url => {
       const value = String(url);

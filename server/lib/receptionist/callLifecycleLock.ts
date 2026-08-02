@@ -12,6 +12,8 @@ export type ReceptionistCallLifecycleLockParticipant =
   | 'webhook_bootstrap'
   | 'privacy_consent'
   | 'privacy_artifacts'
+  | 'privacy_vendor_delete'
+  | 'legal_hold'
   | 'provider_intent_recovery'
   | 'analysis_handoff';
 

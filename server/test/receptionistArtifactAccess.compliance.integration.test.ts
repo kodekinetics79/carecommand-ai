@@ -85,6 +85,7 @@ async function makeTenant() {
 
 const token = (tenantId: string, userId: string) => app.jwt.sign({ userId, tenantId, role: 'OWNER', type: 'access' });
 const auth = (tenantId: string, userId: string) => ({ authorization: `Bearer ${token(tenantId, userId)}` });
+const roleAuth = (tenantId: string, userId: string, role: Role) => ({ authorization: `Bearer ${app.jwt.sign({ userId, tenantId, role, type: 'access' })}` });
 
 async function override(tenantId: string, name: string, permissions: string[]) {
   const roleKey = ({ 'Front Desk': 'FRONT_DESK', Auditor: 'AUDITOR', Admin: 'ADMIN', Billing: 'BILLING' } as const)[name as 'Front Desk' | 'Auditor' | 'Admin' | 'Billing'];
@@ -105,6 +106,30 @@ afterAll(async () => {
 });
 
 describe('AI receptionist call-artifact least privilege', () => {
+  it('governs tenant-scoped legal-hold placement and optimistic release with immutable audit evidence', async () => {
+    const tenant = await makeTenant();
+    const other = await makeTenant();
+    const placed = await app.inject({
+      method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds`, headers: roleAuth(tenant.id, tenant.users.ADMIN, 'ADMIN'),
+      payload: { scope: null, reason: 'Preserve for active legal matter', authority: 'Privacy Officer MATTER-1', policyVersion: 'LEGAL-HOLD-1' },
+    });
+    expect(placed.statusCode).toBe(201);
+    const hold = placed.json() as { id: string; version: number };
+    expect(hold.version).toBe(1);
+    const duplicate = await app.inject({
+      method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds`, headers: roleAuth(tenant.id, tenant.users.ADMIN, 'ADMIN'),
+      payload: { scope: null, reason: 'Preserve for active legal matter', authority: 'Privacy Officer MATTER-1', policyVersion: 'LEGAL-HOLD-1' },
+    });
+    expect(duplicate.json().id).toBe(hold.id);
+    expect((await app.inject({ method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds/${hold.id}/release`, headers: roleAuth(tenant.id, tenant.users.FRONT_DESK, 'FRONT_DESK'), payload: { expectedVersion: 1, reason: 'Unauthorized attempted release' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds/${hold.id}/release`, headers: roleAuth(other.id, other.users.ADMIN, 'ADMIN'), payload: { expectedVersion: 1, reason: 'Cross tenant attempted release' } })).statusCode).toBe(404);
+    const released = await app.inject({ method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds/${hold.id}/release`, headers: roleAuth(tenant.id, tenant.users.ADMIN, 'ADMIN'), payload: { expectedVersion: 1, reason: 'Matter closed by authorized counsel' } });
+    expect(released.statusCode).toBe(200);
+    expect(released.json()).toMatchObject({ status: 'RELEASED', version: 2 });
+    expect((await app.inject({ method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds/${hold.id}/release`, headers: roleAuth(tenant.id, tenant.users.ADMIN, 'ADMIN'), payload: { expectedVersion: 1, reason: 'Stale release must be rejected' } })).statusCode).toBe(409);
+    expect(await db.auditEvent.count({ where: { tenantId: tenant.id, resourceId: hold.id, action: { in: ['receptionist.legalHold.placed', 'receptionist.legalHold.released'] } } })).toBe(2);
+  });
+
   it('allows front desk to read call artifacts but redacts provider recording URLs', async () => {
     const tenant = await makeTenant();
     const response = await app.inject({

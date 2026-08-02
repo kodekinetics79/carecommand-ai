@@ -29,6 +29,11 @@ describe('receptionist confirmation worker integration', () => {
       { pattern: '* * * * *' },
       { name: 'receptionist-confirmation-dispatch', data: {} },
     );
+    expect(upsert).toHaveBeenCalledWith(
+      'receptionist-artifact-purge',
+      { pattern: '*/5 * * * *' },
+      { name: 'receptionist-artifact-purge', data: {} },
+    );
   });
 
   it('executes dispatch only inside the validated job tenant context', async () => {

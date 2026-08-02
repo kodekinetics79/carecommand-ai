@@ -170,14 +170,17 @@ export async function ingestCallArtifacts(input: {
   });
 }
 
-export async function purgeDueReceptionistArtifacts(options: { now?: Date; limit?: number } = {}) {
+export async function purgeDueReceptionistArtifacts(options: { now?: Date; limit?: number; tenantId?: string } = {}) {
   const now = options.now ?? new Date();
   const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
   const calls = await db.receptionistCallLog.findMany({
     where: {
+      ...(options.tenantId ? { tenantId: options.tenantId } : {}),
       OR: [
         { recordingUrl: { not: null }, recordingRetentionExpiresAt: { lte: now } },
         { transcriptSummary: { not: null }, transcriptRetentionExpiresAt: { lte: now } },
+        { retellCallId: { not: null }, vendorDeletionConfirmedAt: null, recordingPurgedAt: { not: null } },
+        { retellCallId: { not: null }, vendorDeletionConfirmedAt: null, transcriptPurgedAt: { not: null } },
       ],
     },
     orderBy: { updatedAt: 'asc' },
@@ -186,45 +189,85 @@ export async function purgeDueReceptionistArtifacts(options: { now?: Date; limit
   let localPurges = 0;
   let vendorConfirmed = 0;
   for (const candidate of calls) {
-    const holds = await db.receptionistCallLegalHold.findMany({
-      where: { tenantId: candidate.tenantId, callLogId: candidate.id, status: 'ACTIVE' },
-      select: { scope: true },
-    });
-    const held = (type: 'RECORDING' | 'TRANSCRIPT') => holds.some(hold => hold.scope === null || hold.scope === type);
-    const purgeRecording = Boolean(candidate.recordingUrl && candidate.recordingRetentionExpiresAt && candidate.recordingRetentionExpiresAt <= now && !held('RECORDING'));
-    const purgeTranscript = Boolean(candidate.transcriptSummary && candidate.transcriptRetentionExpiresAt && candidate.transcriptRetentionExpiresAt <= now && !held('TRANSCRIPT'));
-    if (!purgeRecording && !purgeTranscript) continue;
-
-    await db.$transaction(async tx => {
+    // The lifecycle advisory lock is shared with legal-hold mutations. The call
+    // and active holds are re-read only after the lock is held; discovery is
+    // never authority to delete. Concurrent workers therefore converge on the
+    // first committed purge and cannot emit duplicate local purge evidence.
+    const local = await db.$transaction(async tx => {
+      await acquireReceptionistCallLifecycleLock(tx, {
+        tenantId: candidate.tenantId,
+        providerCallId: candidate.retellCallId ?? candidate.id,
+        participant: 'privacy_artifacts',
+      });
+      await tx.$queryRaw`SELECT id FROM "ReceptionistCallLog" WHERE id = ${candidate.id}::uuid AND "tenantId" = ${candidate.tenantId}::uuid FOR UPDATE`;
+      const current = await tx.receptionistCallLog.findFirst({ where: { id: candidate.id, tenantId: candidate.tenantId } });
+      if (!current) return { purged: 0, types: [] as Array<'RECORDING' | 'TRANSCRIPT'> };
+      const holds = await tx.receptionistCallLegalHold.findMany({
+        where: { tenantId: candidate.tenantId, callLogId: candidate.id, status: 'ACTIVE' }, select: { scope: true },
+      });
+      const held = (type: 'RECORDING' | 'TRANSCRIPT') => holds.some(hold => hold.scope === null || hold.scope === type);
+      const purgeRecording = Boolean(current.recordingUrl && current.recordingRetentionExpiresAt && current.recordingRetentionExpiresAt <= now && !held('RECORDING'));
+      const purgeTranscript = Boolean(current.transcriptSummary && current.transcriptRetentionExpiresAt && current.transcriptRetentionExpiresAt <= now && !held('TRANSCRIPT'));
+      const types: Array<'RECORDING' | 'TRANSCRIPT'> = [];
       if (purgeRecording) {
         await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType: 'RECORDING', action: 'PURGE_REQUESTED' } });
         await tx.receptionistCallLog.update({ where: { id: candidate.id }, data: { recordingUrl: null, recordingPurgedAt: now } });
         await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType: 'RECORDING', action: 'PURGED' } });
-        localPurges += 1;
+        types.push('RECORDING');
       }
       if (purgeTranscript) {
         await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType: 'TRANSCRIPT', action: 'PURGE_REQUESTED' } });
         await tx.receptionistCallLog.update({ where: { id: candidate.id }, data: { transcriptSummary: null, transcriptPurgedAt: now } });
         await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType: 'TRANSCRIPT', action: 'PURGED' } });
-        localPurges += 1;
+        types.push('TRANSCRIPT');
       }
+      const vendorTypes = types.length > 0 ? types : [
+        current.recordingPurgedAt ? 'RECORDING' : null,
+        current.transcriptPurgedAt ? 'TRANSCRIPT' : null,
+      ].filter((value): value is 'RECORDING' | 'TRANSCRIPT' => value !== null);
+      return { purged: types.length, types: vendorTypes };
     });
+    localPurges += local.purged;
 
-    // Retell deletes the whole call, not one artifact. Request vendor deletion
-    // only when no unexpired or held local artifact remains.
-    const remaining = await db.receptionistCallLog.findUnique({ where: { id: candidate.id }, select: { recordingUrl: true, transcriptSummary: true } });
-    if (!remaining?.recordingUrl && !remaining?.transcriptSummary && candidate.retellCallId && holds.length === 0) {
-      const types = [purgeRecording ? 'RECORDING' : null, purgeTranscript ? 'TRANSCRIPT' : null].filter(Boolean) as Array<'RECORDING' | 'TRANSCRIPT'>;
-      for (const artifactType of types) await db.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType, action: 'VENDOR_DELETE_REQUESTED', provider: 'retell' } });
+    if (local.types.length === 0 || !candidate.retellCallId) continue;
+    // Claim provider deletion durably under the same lock. The latest request
+    // remains an in-flight fence until it is followed by confirmed/failed
+    // evidence; concurrent workers never submit the same deletion together.
+    const vendorClaim = await db.$transaction(async tx => {
+      await acquireReceptionistCallLifecycleLock(tx, {
+        tenantId: candidate.tenantId, providerCallId: candidate.retellCallId!, participant: 'privacy_vendor_delete',
+      });
+      const current = await tx.receptionistCallLog.findFirst({ where: { id: candidate.id, tenantId: candidate.tenantId } });
+      const holds = await tx.receptionistCallLegalHold.count({ where: { tenantId: candidate.tenantId, callLogId: candidate.id, status: 'ACTIVE' } });
+      if (!current || current.recordingUrl || current.transcriptSummary || holds > 0 || current.vendorDeletionConfirmedAt) return false;
+      const latest = await tx.receptionistArtifactLifecycleEvent.findFirst({
+        where: { tenantId: candidate.tenantId, callLogId: candidate.id, provider: 'retell', action: { in: ['VENDOR_DELETE_REQUESTED', 'VENDOR_DELETE_CONFIRMED', 'VENDOR_DELETE_FAILED'] } },
+        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }], select: { action: true, occurredAt: true, artifactType: true },
+      });
+      if (latest?.action === 'VENDOR_DELETE_CONFIRMED') return false;
+      if (latest?.action === 'VENDOR_DELETE_REQUESTED') {
+        if (latest.occurredAt.getTime() > now.getTime() - 15 * 60_000) return false;
+        await tx.receptionistArtifactLifecycleEvent.create({ data: {
+          tenantId: candidate.tenantId, callLogId: candidate.id, artifactType: latest.artifactType,
+          action: 'VENDOR_DELETE_FAILED', provider: 'retell', errorCode: 'request_timeout_ambiguous',
+          metadata: { retryRequired: true, priorRequestAt: latest.occurredAt.toISOString() },
+        } });
+      }
+      if (latest?.action === 'VENDOR_DELETE_FAILED' && latest.occurredAt.getTime() > now.getTime() - 5 * 60_000) return false;
+      await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType: local.types[0]!, action: 'VENDOR_DELETE_REQUESTED', provider: 'retell' } });
+      return true;
+    });
+    if (vendorClaim) {
       const result = await deleteCallData(candidate.retellCallId);
       const action = result.ok && result.applied ? 'VENDOR_DELETE_CONFIRMED' : 'VENDOR_DELETE_FAILED';
-      for (const artifactType of types) await db.receptionistArtifactLifecycleEvent.create({
+      await db.$transaction(async tx => {
+        await acquireReceptionistCallLifecycleLock(tx, { tenantId: candidate.tenantId, providerCallId: candidate.retellCallId!, participant: 'privacy_vendor_delete' });
+        for (const artifactType of local.types) await tx.receptionistArtifactLifecycleEvent.create({
         data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType, action, provider: 'retell', errorCode: action === 'VENDOR_DELETE_FAILED' ? (result.ok ? 'mock_not_applied' : result.error) : undefined },
+        });
+        if (action === 'VENDOR_DELETE_CONFIRMED') await tx.receptionistCallLog.update({ where: { id: candidate.id }, data: { vendorDeletionConfirmedAt: now } });
       });
-      if (action === 'VENDOR_DELETE_CONFIRMED') {
-        await db.receptionistCallLog.update({ where: { id: candidate.id }, data: { vendorDeletionConfirmedAt: now } });
-        vendorConfirmed += 1;
-      }
+      if (action === 'VENDOR_DELETE_CONFIRMED') vendorConfirmed += 1;
     }
   }
   return { scanned: calls.length, localPurges, vendorConfirmed };
