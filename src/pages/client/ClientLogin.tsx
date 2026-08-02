@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { Loader2, Mail, Building2, KeyRound } from 'lucide-react';
 import Logo from '../../components/ui/Logo';
 import { portalClient, setPortalToken } from '../../lib/portalClient';
 
 export default function ClientLogin() {
   const navigate = useNavigate();
+  const location = useLocation();
   const defaultClinicSlug = import.meta.env.VITE_DEFAULT_CLINIC_SLUG?.trim().toLowerCase() ?? '';
   const [step, setStep] = useState<'request' | 'verify'>('request');
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
@@ -31,7 +32,17 @@ export default function ClientLogin() {
   }
   async function verify() {
     setBusy(true); setError(null);
-    try { const r = await portalClient.verify(token.trim()); setPortalToken(r.token); navigate('/client'); }
+    try {
+      const r = await portalClient.verify(token.trim());
+      setPortalToken(r.token);
+      const candidate = (location.state as { from?: unknown } | null)?.from;
+      const destination = typeof candidate === 'string'
+        && (candidate === '/client' || candidate.startsWith('/client/'))
+        && !candidate.startsWith('/client/login')
+        ? candidate
+        : '/client';
+      navigate(destination, { replace: true });
+    }
     catch (e) { setError(e instanceof Error ? e.message : 'Invalid or expired link'); }
     finally { setBusy(false); }
   }

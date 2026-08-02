@@ -9,7 +9,7 @@ import {
   TRANSPORT_AMBIGUITY_STORAGE_UNAVAILABLE, writeTransportAmbiguityToken,
   type OutboundReconciliationEvidence,
 } from '../../src/lib/receptionist';
-import { platformAdmin, setPlatformToken } from '../../src/lib/platformAdmin';
+import { platformAdmin } from '../../src/lib/platformAdmin';
 
 const realFetch = globalThis.fetch;
 
@@ -127,22 +127,17 @@ describe('front-desk launch response contract', () => {
 
 describe('platform kill-switch cancellation truthfulness', () => {
   it('types and retains the full active-cancellation receipt for prominent operator review', async () => {
-    const storage = new Map<string, string>();
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => storage.get(key) ?? null,
-      setItem: (key: string, value: string) => { storage.set(key, value); },
-      removeItem: (key: string) => { storage.delete(key); },
-    });
-    setPlatformToken('platform-token');
     const receipt = {
       activeCalls: 3, requested: 2, confirmed: 1, failed: 1, unconfirmed: 0,
       unboundIntentsQuarantined: 1, preIntentReservationsCancelled: 2,
       reconciliationRequired: 2, signalRecorded: 1, reviewRecorded: 1,
       auditRecorded: true, businessEventRecorded: false,
     };
-    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
-      killSwitch: true, activeCancellation: receipt,
-    }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+    globalThis.fetch = vi.fn(async url => new Response(JSON.stringify(
+      String(url).endsWith('/v1/platform/auth/csrf')
+        ? { csrfToken: 'platform-unit-csrf' }
+        : { killSwitch: true, activeCancellation: receipt },
+    ), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
     await expect(platformAdmin.aiKillSwitch('tenant-1', true, 'Pilot safety stop')).resolves.toEqual({
       killSwitch: true, activeCancellation: receipt,
     });

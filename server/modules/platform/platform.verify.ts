@@ -26,12 +26,15 @@ async function main() {
     payload: { email: PLATFORM_OWNER_EMAIL, password: PLATFORM_OWNER_PASSWORD },
   });
   const platformLoginBody = JSON.parse(platformLogin.body);
-  if (platformLogin.statusCode !== 200 || !platformLoginBody.token) {
+  const setCookie = platformLogin.headers['set-cookie'];
+  const platformCookies = (Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [])
+    .map(value => value.split(';', 1)[0])
+    .join('; ');
+  if (platformLogin.statusCode !== 200 || !platformCookies || !platformLoginBody.csrfToken) {
     throw new Error('PlatformUser login failed or requires MFA; run this verifier with a dedicated non-MFA test operator.');
   }
-  const platformToken = platformLoginBody.token as string;
   const plat = (m: 'GET' | 'PATCH' | 'POST', url: string, payload?: unknown) =>
-    app.inject({ method: m, url, headers: { authorization: `Bearer ${platformToken}`, 'x-forwarded-for': ip() }, payload: payload as object });
+    app.inject({ method: m, url, headers: { cookie: platformCookies, ...(m === 'GET' ? {} : { 'x-csrf-token': platformLoginBody.csrfToken }), 'x-forwarded-for': ip() }, payload: payload as object });
   const tenantTok = (userId: string, tenantId: string) => app.jwt.sign({ userId, tenantId, role: 'OWNER', type: 'access' });
   const tcall = (m: 'GET' | 'PATCH' | 'POST', url: string, t: string, payload?: unknown) =>
     app.inject({ method: m, url, headers: { authorization: `Bearer ${t}`, 'x-forwarded-for': ip() }, payload: payload as object });

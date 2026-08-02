@@ -410,6 +410,11 @@ describe('platform privileged audit durability', () => {
   it('creates the first platform owner and its seed evidence atomically', async () => {
     const suffix = randomUUID().replaceAll('-', '');
     const email = `seed-audit-${suffix}@carecommand.test`;
+    // Earlier last-owner tests deliberately leave one owner until afterAll.
+    // Move those disposable fixtures out of the owner role so this test truly
+    // exercises the initial-owner-only contract, then restore them in finally.
+    const existingOwners = await db.platformUser.findMany({ where: { role: 'PLATFORM_OWNER' }, select: { id: true } });
+    await db.platformUser.updateMany({ where: { id: { in: existingOwners.map(owner => owner.id) } }, data: { role: 'PLATFORM_ADMIN' } });
     const originalEnv = {
       email: env.PLATFORM_OWNER_EMAIL,
       password: env.PLATFORM_OWNER_PASSWORD,
@@ -453,6 +458,7 @@ describe('platform privileged audit durability', () => {
       faultActive = false;
       await expect(ensurePlatformOwnerSeed()).resolves.toEqual({ seeded: true, reason: 'created' });
       const owner = await db.platformUser.findUniqueOrThrow({ where: { email } });
+      await expect(ensurePlatformOwnerSeed()).resolves.toEqual({ seeded: false, reason: 'already_exists' });
       cleanup.push(async () => {
         await db.platformAuditEvent.deleteMany({ where: { platformUserId: owner.id } });
         await db.platformUser.delete({ where: { id: owner.id } });
@@ -468,6 +474,7 @@ describe('platform privileged audit durability', () => {
         metadata: { source: 'environment' },
       });
     } finally {
+      await db.platformUser.updateMany({ where: { id: { in: existingOwners.map(owner => owner.id) } }, data: { role: 'PLATFORM_OWNER' } });
       env.PLATFORM_OWNER_EMAIL = originalEnv.email;
       env.PLATFORM_OWNER_PASSWORD = originalEnv.password;
       env.PLATFORM_OWNER_NAME = originalEnv.name;

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const signIn = vi.hoisted(() => vi.fn());
@@ -10,6 +10,7 @@ const requestLink = vi.hoisted(() => vi.fn());
 const signup = vi.hoisted(() => vi.fn());
 const verifyPortal = vi.hoisted(() => vi.fn());
 const setPortalToken = vi.hoisted(() => vi.fn());
+const getPortalToken = vi.hoisted(() => vi.fn());
 
 vi.mock('../../src/hooks/useSession', () => ({
   useSession: () => ({ signIn }),
@@ -21,12 +22,14 @@ vi.mock('../../src/lib/session', () => ({
   confirmPasswordReset: vi.fn(),
 }));
 vi.mock('../../src/lib/portalClient', () => ({
-  portalClient: { requestLink, signup, verify: verifyPortal },
+  portalClient: { requestLink, signup, verify: verifyPortal, me: vi.fn(), logout: vi.fn() },
   setPortalToken,
+  getPortalToken,
 }));
 
 import Login from '../../src/pages/Login';
 import ClientLogin from '../../src/pages/client/ClientLogin';
+import ClientLayout from '../../src/pages/client/ClientLayout';
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -37,6 +40,7 @@ beforeEach(() => {
   signup.mockReset();
   verifyPortal.mockReset();
   setPortalToken.mockReset();
+  getPortalToken.mockReset();
 });
 
 afterEach(cleanup);
@@ -133,4 +137,60 @@ describe('rendered patient portal sign-in contract', () => {
     await waitFor(() => expect(requestLink).toHaveBeenCalledWith('syn-functional-1', 'synthetic.patient.1@example.test'));
     expect((await screen.findByLabelText('Sign-in code') as HTMLInputElement).value).toBe('dev-one-time-code');
   });
+
+  it('returns to a protected patient deep link after verification', async () => {
+    verifyPortal.mockResolvedValue({ token: 'portal-memory-token' });
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/client/login', state: { from: '/client/insurance?tab=coverage#card' } }]}>
+        <Routes>
+          <Route path="/client/login" element={<ClientLogin />} />
+          <Route path="/client/insurance" element={<p>Insurance destination</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.change(screen.getByLabelText(/^Clinic/), { target: { value: 'syn-functional-1' } });
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'patient@example.test' } });
+    requestLink.mockResolvedValue({ message: 'sent', devToken: 'one-time-code' });
+    fireEvent.click(screen.getByRole('button', { name: 'Send sign-in link' }));
+    await screen.findByLabelText('Sign-in code');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByText('Insurance destination')).toBeTruthy();
+  });
+
+  it('carries the current protected destination into login state', async () => {
+    getPortalToken.mockReturnValue(null);
+    render(
+      <MemoryRouter initialEntries={['/client/insurance?tab=coverage#card']}>
+        <Routes>
+          <Route path="/client/login" element={<LoginStateProbe />} />
+          <Route path="/client/*" element={<ClientLayout />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('/client/insurance?tab=coverage#card')).toBeTruthy();
+  });
+
+  it('rejects a non-portal return destination after verification', async () => {
+    requestLink.mockResolvedValue({ message: 'sent', devToken: 'one-time-code' });
+    verifyPortal.mockResolvedValue({ token: 'portal-memory-token' });
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/client/login', state: { from: 'https://attacker.example/steal' } }]}>
+        <Routes>
+          <Route path="/client/login" element={<ClientLogin />} />
+          <Route path="/client" element={<p>Safe portal home</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.change(screen.getByLabelText(/^Clinic/), { target: { value: 'syn-functional-1' } });
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'patient@example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send sign-in link' }));
+    await screen.findByLabelText('Sign-in code');
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByText('Safe portal home')).toBeTruthy();
+  });
 });
+
+function LoginStateProbe() {
+  const location = useLocation();
+  return <p>{String((location.state as { from?: unknown } | null)?.from ?? '')}</p>;
+}
