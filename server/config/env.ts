@@ -88,6 +88,10 @@ const baseEnvSchema = z.object({
   // runtime DATABASE_URL can be the restricted `app_rls` role while schema
   // changes and seeding keep running as the owner. Falls back to DATABASE_URL.
   DATABASE_MIGRATION_URL: z.string().optional(),
+  // Guarded local integration-test scope. These are emitted only by the
+  // disposable database wrapper and are never a production escape hatch.
+  RLS_DISPOSABLE_DB: z.string().max(63).regex(/^carecommand_rls_behavior_[a-z0-9_]+$/).optional(),
+  CONFIRM_SYNTHETIC_DATABASE: z.string().optional(),
   REDIS_URL: z.string().url().default('redis://localhost:6379'),
   // Set false on Redis-less deploys (e.g. serverless). The app boots and all
   // request routes work; background jobs are simply not enqueued.
@@ -249,12 +253,33 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
   // preserves isolated env-schema tests and tooling that never load platform.
   if (cfg.PLATFORM_DATABASE_URL) {
     try {
-      const platformUser = new URL(cfg.PLATFORM_DATABASE_URL).username;
-      const tenantUser = new URL(cfg.DATABASE_URL).username;
-      if (!platformUser || platformUser !== 'app_platform') {
+      const platformUrl = new URL(cfg.PLATFORM_DATABASE_URL);
+      const tenantUrl = new URL(cfg.DATABASE_URL);
+      const migrationUrl = cfg.DATABASE_MIGRATION_URL ? new URL(cfg.DATABASE_MIGRATION_URL) : null;
+      const platformUser = platformUrl.username;
+      const tenantUser = tenantUrl.username;
+      const localDatabaseHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+      const sharesMigrationEndpoint = migrationUrl !== null
+        && [tenantUrl, platformUrl].every(url => url.protocol === migrationUrl.protocol
+          && url.hostname === migrationUrl.hostname
+          && url.port === migrationUrl.port
+          && url.username === migrationUrl.username
+          && url.password === migrationUrl.password);
+      const disposableRoleAssumption = cfg.NODE_ENV !== 'production'
+        && Boolean(cfg.RLS_DISPOSABLE_DB)
+        && cfg.CONFIRM_SYNTHETIC_DATABASE === cfg.RLS_DISPOSABLE_DB
+        && migrationUrl !== null
+        && localDatabaseHosts.has(migrationUrl.hostname)
+        && sharesMigrationEndpoint
+        && decodeURIComponent(migrationUrl.pathname.slice(1)) === cfg.RLS_DISPOSABLE_DB
+        && decodeURIComponent(platformUrl.pathname.slice(1)) === cfg.RLS_DISPOSABLE_DB
+        && decodeURIComponent(tenantUrl.pathname.slice(1)) === cfg.RLS_DISPOSABLE_DB
+        && platformUrl.searchParams.get('options') === '-c role=app_platform'
+        && tenantUrl.searchParams.get('options') === '-c role=app_rls';
+      if (!disposableRoleAssumption && (!platformUser || platformUser !== 'app_platform')) {
         ctx.addIssue({ code: 'custom', path: ['PLATFORM_DATABASE_URL'], message: 'PLATFORM_DATABASE_URL must authenticate as app_platform.' });
       }
-      if (platformUser === tenantUser) {
+      if (!disposableRoleAssumption && platformUser === tenantUser) {
         ctx.addIssue({ code: 'custom', path: ['PLATFORM_DATABASE_URL'], message: 'PLATFORM_DATABASE_URL must use a principal distinct from DATABASE_URL.' });
       }
     } catch {

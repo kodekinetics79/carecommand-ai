@@ -48,6 +48,40 @@ describe('env schema — copied local quickstart', () => {
   });
 });
 
+describe('env schema — disposable role assumption', () => {
+  const disposable = 'carecommand_rls_behavior_env_schema';
+  const owner = `postgresql://owner:secret@127.0.0.1:5432/${disposable}`;
+
+  it('accepts owner-authenticated SET ROLE URLs only for a coherent non-production disposable scope', () => {
+    const result = envSchema.safeParse({
+      ...base,
+      NODE_ENV: 'test',
+      DATABASE_URL: `${owner}?options=-c+role%3Dapp_rls`,
+      DATABASE_MIGRATION_URL: owner,
+      PLATFORM_DATABASE_URL: `${owner}?options=-c+role%3Dapp_platform`,
+      RLS_DISPOSABLE_DB: disposable,
+      CONFIRM_SYNTHETIC_DATABASE: disposable,
+    });
+    expect(result.success, result.success ? undefined : result.error.message).toBe(true);
+  });
+
+  it('rejects the same principal in production or without a coherent disposable scope', () => {
+    for (const overrides of [
+      { NODE_ENV: 'production', RLS_DISPOSABLE_DB: disposable, CONFIRM_SYNTHETIC_DATABASE: disposable },
+      { NODE_ENV: 'test', RLS_DISPOSABLE_DB: disposable, CONFIRM_SYNTHETIC_DATABASE: 'another_database' },
+      { NODE_ENV: 'test', RLS_DISPOSABLE_DB: disposable, CONFIRM_SYNTHETIC_DATABASE: disposable, DATABASE_MIGRATION_URL: undefined },
+    ]) {
+      expect(envSchema.safeParse({
+        ...productionProfile,
+        DATABASE_URL: `${owner}?options=-c+role%3Dapp_rls`,
+        DATABASE_MIGRATION_URL: owner,
+        PLATFORM_DATABASE_URL: `${owner}?options=-c+role%3Dapp_platform`,
+        ...overrides,
+      }).success).toBe(false);
+    }
+  });
+});
+
 describe('env schema — ingress proxy posture', () => {
   it('keeps direct-origin mode safe by default and marks unconfigured trusted-proxy mode not ready', () => {
     const direct = envSchema.parse(base);

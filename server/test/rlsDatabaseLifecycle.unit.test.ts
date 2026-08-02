@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
+  assertDisposableChildScope,
   assertGeneratedDisposableName,
   assertLocalServerAddress,
+  buildDisposableChildEnvironment,
   buildDisposableDatabasePlan,
   DISPOSABLE_ACK,
   DISPOSABLE_PREFIX,
@@ -20,7 +24,54 @@ describe('guarded disposable RLS database lifecycle', () => {
     expect(plan.databaseName).toBe(`${DISPOSABLE_PREFIX}unit_123`);
     expect(new URL(plan.ownerUrl).pathname).toBe(`/${plan.databaseName}`);
     expect(new URL(plan.runtimeUrl).searchParams.get('options')).toBe('-c role=app_rls');
+    expect(new URL(plan.platformUrl).pathname).toBe(`/${plan.databaseName}`);
+    expect(new URL(plan.platformUrl).username).toBe('owner');
+    expect(new URL(plan.platformUrl).searchParams.get('options')).toBe('-c role=app_platform');
     expect(new URL(plan.adminUrl).pathname).toBe('/carecommand');
+  });
+
+  it('overwrites a configured non-disposable platform URL and rejects every scope escape', () => {
+    const plan = buildDisposableDatabasePlan({
+      migrationUrl: localUrl,
+      acknowledgement: DISPOSABLE_ACK,
+      nodeEnv: 'test',
+      suffix: 'env_fence',
+    });
+    const inheritedPlatform = 'postgresql://app_platform:real-secret@127.0.0.1:5432/carecommand';
+    const child = buildDisposableChildEnvironment(plan, {
+      NODE_ENV: 'test',
+      RLS_DISPOSABLE_DB_ACK: DISPOSABLE_ACK,
+      PLATFORM_DATABASE_URL: inheritedPlatform,
+    });
+    expect(child.PLATFORM_DATABASE_URL).not.toBe(inheritedPlatform);
+    expect(new URL(child.PLATFORM_DATABASE_URL!).pathname).toBe(`/${plan.databaseName}`);
+    expect(new URL(child.PLATFORM_DATABASE_URL!).searchParams.get('options')).toBe('-c role=app_platform');
+    expect(() => assertDisposableChildScope(child)).not.toThrow();
+
+    expect(() => assertDisposableChildScope({
+      ...child,
+      RLS_DISPOSABLE_DB_ACK: undefined,
+    })).toThrow('RLS_DISPOSABLE_DB_ACK');
+
+    expect(() => assertDisposableChildScope({
+      ...child,
+      PLATFORM_DATABASE_URL: inheritedPlatform,
+    })).toThrow('PLATFORM_DATABASE_URL escapes disposable database scope');
+    expect(() => assertDisposableChildScope({
+      ...child,
+      RLS_DISPOSABLE_DB: undefined,
+    })).toThrow('RLS_DISPOSABLE_DB is required');
+    expect(() => assertDisposableChildScope({
+      ...child,
+      PLATFORM_DATABASE_URL: child.PLATFORM_DATABASE_URL!.replace(':5432/', ':6543/'),
+    })).toThrow('must share the migration connection endpoint');
+  });
+
+  it('keeps the operations verifier behind the disposable guard without role-password mutation', () => {
+    const source = readFileSync(join(process.cwd(), 'server/modules/operations/operations.verify.ts'), 'utf8');
+    expect(source).toContain('assertDisposableChildScope(process.env)');
+    expect(source).toContain('withDisposableRlsDatabase.ts -- npx tsx');
+    expect(source).not.toMatch(/ALTER ROLE|PASSWORD NULL|synthetic-operations-verify-only/);
   });
 
   it('accepts bracketed IPv6 loopback URLs and verified loopback server addresses', () => {

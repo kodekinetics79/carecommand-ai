@@ -15,6 +15,7 @@ export type DisposableDatabasePlan = {
   adminUrl: string;
   ownerUrl: string;
   runtimeUrl: string;
+  platformUrl: string;
   databaseName: string;
 };
 
@@ -49,11 +50,17 @@ export function buildDisposableDatabasePlan(input: {
   owner.searchParams.delete('options');
   const runtime = new URL(owner);
   runtime.searchParams.set('options', '-c role=app_rls');
+  // Authenticate with the disposable schema owner and immediately assume the
+  // least-privilege platform role. This never provisions or rotates a shared
+  // app_platform password, while current_user remains app_platform.
+  const platform = new URL(owner);
+  platform.searchParams.set('options', '-c role=app_platform');
 
   return {
     adminUrl: admin.toString(),
     ownerUrl: owner.toString(),
     runtimeUrl: runtime.toString(),
+    platformUrl: platform.toString(),
     databaseName,
   };
 }
@@ -77,6 +84,60 @@ export function assertLocalServerAddress(serverAddress: string | null): void {
   if (!privateIpv4 && !localIpv6) {
     throw new Error(`Refusing database lifecycle on non-local/private PostgreSQL server "${serverAddress ?? 'unknown'}"`);
   }
+}
+
+function validatedDisposableUrl(value: string, label: string): URL {
+  const parsed = new URL(value);
+  if (!['postgres:', 'postgresql:'].includes(parsed.protocol)) throw new Error(`${label} must be PostgreSQL`);
+  if (!LOCAL_HOSTS.has(normalizedHostname(parsed.hostname))) throw new Error(`${label} must target a local server`);
+  return parsed;
+}
+
+export function buildDisposableChildEnvironment(
+  plan: DisposableDatabasePlan,
+  baseEnv: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  assertGeneratedDisposableName(plan.databaseName);
+  return {
+    ...baseEnv,
+    DATABASE_URL: plan.runtimeUrl,
+    DATABASE_MIGRATION_URL: plan.ownerUrl,
+    // Always overwrite an inherited/configured platform URL. A dotenv value
+    // for a normal development or production database must not escape scope.
+    PLATFORM_DATABASE_URL: plan.platformUrl,
+    SYNTHETIC_DATABASE_URL: plan.ownerUrl,
+    CONFIRM_SYNTHETIC_DATABASE: plan.databaseName,
+    RLS_DISPOSABLE_DB: plan.databaseName,
+  };
+}
+
+/** Fail-closed child-process boundary used by destructive/integration verifiers. */
+export function assertDisposableChildScope(env: NodeJS.ProcessEnv): string {
+  if (env.NODE_ENV === 'production') throw new Error('Refusing disposable child scope in NODE_ENV=production');
+  const expected = env.RLS_DISPOSABLE_DB;
+  if (!expected) throw new Error('RLS_DISPOSABLE_DB is required; invoke through withDisposableRlsDatabase');
+  assertGeneratedDisposableName(expected);
+  if (env.RLS_DISPOSABLE_DB_ACK !== DISPOSABLE_ACK) throw new Error(`RLS_DISPOSABLE_DB_ACK=${DISPOSABLE_ACK} is required`);
+  if (env.CONFIRM_SYNTHETIC_DATABASE !== expected) throw new Error('CONFIRM_SYNTHETIC_DATABASE does not match RLS_DISPOSABLE_DB');
+
+  const requiredUrls = ['DATABASE_URL', 'DATABASE_MIGRATION_URL', 'PLATFORM_DATABASE_URL', 'SYNTHETIC_DATABASE_URL'] as const;
+  const parsedUrls: URL[] = [];
+  for (const key of requiredUrls) {
+    const value = env[key];
+    if (!value) throw new Error(`${key} is required in disposable child scope`);
+    const parsed = validatedDisposableUrl(value, key);
+    if (decodeURIComponent(parsed.pathname.slice(1)) !== expected) throw new Error(`${key} escapes disposable database scope`);
+    parsedUrls.push(parsed);
+  }
+  const [runtime, migration, platform, synthetic] = parsedUrls as [URL, URL, URL, URL];
+  const connectionIdentity = (url: URL) => [url.protocol, url.hostname, url.port, url.username, url.password].join('|');
+  if ([runtime, platform, synthetic].some(url => connectionIdentity(url) !== connectionIdentity(migration))) {
+    throw new Error('Disposable child URLs must share the migration connection endpoint and owner credentials');
+  }
+  if (runtime.searchParams.get('options') !== '-c role=app_rls') throw new Error('DATABASE_URL must assume app_rls in disposable child scope');
+  if (platform.searchParams.get('options') !== '-c role=app_platform') throw new Error('PLATFORM_DATABASE_URL must assume app_platform in disposable child scope');
+  if (migration.searchParams.has('options') || synthetic.searchParams.has('options')) throw new Error('Owner URLs must not assume a runtime role');
+  return expected;
 }
 
 function run(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<void> {
@@ -116,16 +177,16 @@ export async function withDisposableRlsDatabase(
     assertLocalServerAddress(connected.rows[0]?.server ?? null);
     await admin.query(`CREATE DATABASE "${plan.databaseName}"`);
     created = true;
-    const ownerEnv = { ...baseEnv, DATABASE_URL: plan.ownerUrl, DATABASE_MIGRATION_URL: plan.ownerUrl };
-    await run(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['prisma', 'migrate', 'deploy'], ownerEnv);
-    await run(command, args, {
+    const ownerEnv = {
       ...baseEnv,
-      DATABASE_URL: plan.runtimeUrl,
+      DATABASE_URL: plan.ownerUrl,
       DATABASE_MIGRATION_URL: plan.ownerUrl,
-      SYNTHETIC_DATABASE_URL: plan.ownerUrl,
-      CONFIRM_SYNTHETIC_DATABASE: plan.databaseName,
-      RLS_DISPOSABLE_DB: plan.databaseName,
-    });
+      PLATFORM_DATABASE_URL: plan.platformUrl,
+    };
+    await run(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['prisma', 'migrate', 'deploy'], ownerEnv);
+    const childEnv = buildDisposableChildEnvironment(plan, baseEnv);
+    assertDisposableChildScope(childEnv);
+    await run(command, args, childEnv);
   } catch (error) {
     operationError = error;
   }

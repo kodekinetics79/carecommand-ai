@@ -17,8 +17,11 @@ let app: FastifyInstance;
 beforeAll(async () => {
   const platform = new URL(process.env.PLATFORM_DATABASE_URL!);
   const migration = new URL(process.env.DATABASE_MIGRATION_URL!);
-  expect(platform.username).toBe('app_platform');
   expect(platform.pathname).toBe(migration.pathname);
+  expect(
+    platform.username === 'app_platform'
+    || platform.searchParams.get('options') === '-c role=app_platform',
+  ).toBe(true);
 
   const { buildApp } = await import('../app');
   app = await buildApp();

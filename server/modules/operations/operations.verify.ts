@@ -1,7 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- dev verification script */
 /**
  * Core operations + intelligence + risk-closure verification.
- *   npx tsx server/modules/operations/operations.verify.ts
+ *   RLS_DISPOSABLE_DB_ACK=CREATE_AND_DROP_LOCAL_RLS_TEST_DATABASE \
+ *   DATABASE_MIGRATION_URL="$LOCAL_ADMIN_DATABASE_URL" npx tsx \
+ *   server/scripts/withDisposableRlsDatabase.ts -- npx tsx \
+ *   server/modules/operations/operations.verify.ts
  *
  * Proves the REAL existing operational flow: appointment create/cancel/
  * reschedule with deposit wiring, service catalog CRUD, rule-based intelligence
@@ -11,16 +14,11 @@
  */
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
+import { assertDisposableChildScope } from '../../scripts/withDisposableRlsDatabase';
 
-// This verifier runs only against the disposable synthetic database created by
-// withDisposableRlsDatabase. Keep the platform plane explicit while pointing
-// it at that same isolated fixture; production fallback remains forbidden.
-if (!process.env.PLATFORM_DATABASE_URL && process.env.DATABASE_MIGRATION_URL) {
-  const platformUrl = new URL(process.env.DATABASE_MIGRATION_URL);
-  platformUrl.username = 'app_platform';
-  platformUrl.password = 'synthetic-operations-verify-only';
-  process.env.PLATFORM_DATABASE_URL = platformUrl.toString();
-}
+// Refuse direct execution and any inherited URL that escapes the generated
+// disposable database. The wrapper supplies runtime/owner/platform URLs.
+assertDisposableChildScope(process.env);
 // This verifier exercises synchronous request/transaction contracts only.
 // Disable BullMQ before app imports so it neither mutates nor retains shared
 // Redis state and the disposable process exits deterministically.
@@ -35,7 +33,7 @@ const { db: runtimeDb } = await import('../../lib/db');
 const { platformDb } = await import('../../lib/platformDb');
 const { runInTenantContext } = await import('../../lib/tenantContextStore');
 
-const ownerDb = new PrismaClient({ adapter: createPrismaPgAdapter(process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL) });
+const ownerDb = new PrismaClient({ adapter: createPrismaPgAdapter(process.env.DATABASE_MIGRATION_URL!) });
 let fail = 0;
 const check = (l: string, ok: boolean) => { console.log(`${ok ? '✓' : '✗'} ${l}`); if (!ok) fail++; };
 
@@ -68,7 +66,6 @@ async function setupTenant(tag: string, planKey: string) {
 }
 
 async function main() {
-  await ownerDb.$executeRawUnsafe(`ALTER ROLE app_platform PASSWORD 'synthetic-operations-verify-only'`);
   const tenantIds: string[] = [];
   let app!: Awaited<ReturnType<typeof buildApp>>;
   try {
@@ -192,7 +189,6 @@ async function main() {
   } finally {
     if (app) await app.close().catch(() => {});
     for (const id of tenantIds) await ownerDb.tenant.delete({ where: { id } }).catch(() => {});
-    await ownerDb.$executeRawUnsafe('ALTER ROLE app_platform PASSWORD NULL').catch(() => {});
     await runtimeDb.$disconnect();
     await platformDb.$disconnect();
     await ownerDb.$disconnect();

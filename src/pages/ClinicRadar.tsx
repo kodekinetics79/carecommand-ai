@@ -129,9 +129,15 @@ export default function ClinicRadar() {
       apiRequest<ApiCompetitorRadar[]>(`/v1/competitors/radar?limit=10${branchQuery}`),
     ]).then(([reputationResult, competitorResult]) => {
       if (!active) return;
-      if (reputationResult.status === 'fulfilled') setReputation(reputationResult.value);
+      if (reputationResult.status === 'fulfilled') {
+        setReputation(reputationResult.value);
+        setReputationError(null);
+      }
       else setReputationError(reputationResult.reason instanceof Error ? reputationResult.reason.message : 'Unable to load reputation records');
-      if (competitorResult.status === 'fulfilled') setCompetitors(competitorResult.value);
+      if (competitorResult.status === 'fulfilled') {
+        setCompetitors(competitorResult.value);
+        setCompetitorError(null);
+      }
       else setCompetitorError(competitorResult.reason instanceof Error ? competitorResult.reason.message : 'Unable to load competitor records');
       setReputationLoading(false);
       setCompetitorLoading(false);

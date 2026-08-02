@@ -17,6 +17,8 @@ Candidate scope: M16-F01 through M16-F06, M16-F08, and M16-F09. M16-F07 remains 
 - `BusinessEvent` remains best-effort internal telemetry. It is not treated as an authoritative audit/compliance record, and M16-F07 remains incomplete pending catalog-wide schemas, delivery/replay guarantees, and consumer contracts.
 - Advisory opportunity facts exclude deferred, dismissed, snoozed and terminal opportunity states, so inactive records cannot become a top opportunity, opportunity value, or recommended action.
 - Each multi-source page names partial source failure and preserves successful data rather than displaying an error as an empty/zero result. Dashboard branch, provider, campaign, revenue, and priority-action surfaces retain separate availability state and render `unavailable` when their own source fails.
+- ClinicRadar begins every retry and clinic-scope change with fresh loading/error state; a successful response removes stale unavailable and partial-source claims.
+- The operations verifier refuses direct execution, production mode, missing/malformed generated disposable names, URL/database mismatches, or wrong runtime roles. The wrapper overwrites any inherited `PLATFORM_DATABASE_URL` with a URL for the generated disposable database that assumes `app_platform`; neither the verifier nor the disposable test setup changes the cluster-global role password.
 
 ## Executed evidence
 
@@ -28,7 +30,8 @@ All values below were produced in the isolated M16 worktree with synthetic recor
 | Dirty legacy competitor-rating upgrade (`0`, `0.5`, `4.25`, `6`) | passed; invalid values became `NULL`, `4.25` survived, nullable/default/check contract verified |
 | Prisma drift guard on fresh disposable PostgreSQL | passed; only 122 migration-owned composite FKs and 136 migration-owned indexes differ |
 | Advisory governance + endpoint authorization on fresh disposable DB | 34/34 passed |
-| Dashboard service/UI + ClinicRadar + Opportunity Center focused tests | 16/16 passed |
+| Dashboard service/UI + ClinicRadar + Opportunity Center focused tests | 18/18 passed |
+| Disposable lifecycle + environment-schema guards | 45/45 passed, including inherited platform URL escape regression |
 | Forced-RLS behavioral coverage on fresh disposable DB | 1052/1052 passed |
 | Core operations verification on fresh disposable DB | 18/18 checks passed, including forced-RLS fixture visibility |
 | API TypeScript check + application TypeScript check | passed |
@@ -40,10 +43,11 @@ Focused command manifest:
 
 ```text
 npx vitest run server/test/dashboardClinicalTruth.unit.test.ts server/test/dashboardClinicalTruth.ui.test.tsx server/test/dashboardPartialSources.ui.test.tsx server/test/clinicRadarTruthfulness.unit.test.tsx server/test/opportunityCenterGovernance.unit.test.tsx
+npx vitest run server/test/rlsDatabaseLifecycle.unit.test.ts server/test/envSchema.test.ts
 npm run verify:competitor-rating-migration-upgrade
 npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run server/test/advisoryGovernance.test.ts server/test/endpointAuthorization.integration.test.ts
 npm run test:rls:behavior
-npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx tsx server/modules/operations/operations.verify.ts
+RLS_DISPOSABLE_DB_ACK=CREATE_AND_DROP_LOCAL_RLS_TEST_DATABASE DATABASE_MIGRATION_URL="$LOCAL_ADMIN_DATABASE_URL" npx tsx server/scripts/withDisposableRlsDatabase.ts -- npx tsx server/modules/operations/operations.verify.ts
 npx tsx server/scripts/withDisposableRlsDatabase.ts -- npm run verify:prisma-drift
 npm run api:typecheck
 npx tsc -p tsconfig.app.json --noEmit
