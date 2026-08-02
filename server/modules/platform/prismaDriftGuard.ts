@@ -8,7 +8,7 @@ import type { PrismaClient } from '../../generated/prisma/client';
 export const TENANT_INTEGRITY_MANIFEST = Object.freeze({
   // Release-catalog invariants. Update only with an additive migration and its
   // corresponding RLS/restore verification.
-  releaseMigrations: 116,
+  releaseMigrations: 117,
   // Includes the Tenant root plus 134 tenant-scoped Prisma adapters.
   forcedRlsTables: 135,
   // One generated branch companion was promoted to the stable Prisma-owned

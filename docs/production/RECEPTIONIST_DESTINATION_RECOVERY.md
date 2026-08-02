@@ -1,168 +1,145 @@
 # Receptionist Destination Failed-Migration Recovery
 
-This is the fail-closed DBA procedure for an unresolved failed attempt of
-`20260730143000_receptionist_configuration_integrity`. It does not authorize a
-deployment, certify HIPAA/SOC 2/GDPR compliance, choose a destination winner,
-or activate telephony. Treat the failed migration as a P0 release blocker until
-the ordered procedure and independent review are complete.
+This is the fail-closed DBA procedure for any historical attempt of
+`20260730143000_receptionist_configuration_integrity` whose log contains
+`receptionist_destination_invalid_e164` or
+`receptionist_destination_duplicate_active`. Rolled-back or otherwise resolved
+attempts remain in scope. This control does not authorize release, certify
+HIPAA/SOC 2/GDPR compliance, select a routing winner, or activate telephony.
 
 ## Safety contract
 
-- Never edit the protected migration. Its SHA-256 is
+- Do not edit the protected migration. Its SHA-256 is
   `37bb36418f1accb884ed70b22a0e86a35fd1a61867729167751ee1328e74fbe4`.
-- Never run `prisma migrate resolve` before backup, analysis, approved apply,
-  immutable-receipt verification, and pre-deploy review.
-- Never manually update `_prisma_migrations`. The recovery control does not
-  modify or auto-resolve the Prisma ledger.
-- Recovery deactivates every active clinic row in every ambiguous canonical
-  phone group. It deletes nothing and selects no winner.
-- Use a dedicated database owner session. `DATABASE_MIGRATION_PRINCIPAL` must
-  exactly match `current_user`, `session_user`, and the owner of
-  `ReceptionistClinic` and the receipt objects.
-- Keep database URLs, dump paths, clinic/tenant IDs, raw phone numbers, and PHI
-  out of tickets and command output. CLI output exposes counts and SHA-256
-  evidence only. Owner-only database row receipts retain clinic/tenant resource
-  identifiers plus canonical-phone hashes and must remain restricted evidence.
+- Do not resolve the Prisma ledger until source-bound backup verification,
+  approved recovery, receipt verification, and independent review pass.
+- Do not manually edit `_prisma_migrations` or destination rows.
+- Use the exact database-owner principal. Runtime principals cannot run this
+  workflow or access its five private evidence tables/functions.
+- The first historical hazard opens a durable recovery epoch. Destination and
+  activation mutations are blocked until the protected migration completes,
+  except for the exact evidence-bound recovery transitions.
+- CLI output is bounded. Keep URLs, dump/fix paths, IDs, raw phone numbers, and
+  PHI out of tickets, terminals, and source control.
 
-## 1. Stop and preserve
-
-Stop release/deploy activity and receptionist traffic changes. Record the
-incident/change ticket, approvers, commit SHA, database environment, and UTC
-times in the restricted evidence system. Do not activate, delete, merge, or
-pick a clinic destination while the ambiguity exists.
-
-Create an encrypted, access-controlled PostgreSQL custom-format dump before
-changing any destination row:
+Generate a canonical versioned evidence key from 32 random bytes and store it
+only in the approved secret manager. Repeated, non-canonical, or low-diversity
+values are rejected.
 
 ```sh
-pg_dump --format=custom --no-owner --no-privileges \
-  --file /restricted/recovery/before-reconciliation.dump \
-  "$DATABASE_MIGRATION_URL"
-# macOS/BSD:
-shasum -a 256 /restricted/recovery/before-reconciliation.dump
-# Linux equivalent: sha256sum /restricted/recovery/before-reconciliation.dump
-pg_restore --list /restricted/recovery/before-reconciliation.dump >/dev/null
-```
-
-`pg_restore --list` proves only that the CLI can read the custom archive. It is
-not a restore test. A DBA must separately restore this artifact into an
-isolated, access-controlled database, run integrity checks, and record the UTC
-test time and the SHA-256 of the approved restore-test attestation. The recovery
-CLI verifies the local artifact digest and archive readability; it treats the
-restore-test evidence as an operator attestation and does not independently
-restore the database.
-
-Prepare an owner-readable, mode-0600 metadata file with exactly these fields:
-
-```json
-{
-  "schemaVersion": "carecommand-receptionist-reconciliation-backup-v1",
-  "archiveFormat": "postgresql-custom",
-  "backupIdSha256": "<64 lowercase hex characters>",
-  "artifactSha256": "<independently calculated dump SHA-256>",
-  "createdAt": "<ISO-8601 UTC timestamp>",
-  "operatorRestoreTestAttestedAt": "<ISO-8601 UTC timestamp>",
-  "operatorRestoreTestAttestationSha256": "<64 lowercase hex characters>"
-}
-```
-
-Independently calculate the SHA-256 of the canonical JSON metadata. Do not put
-the dump, metadata, URLs, or PHI in the repository.
-
-## 2. Analyze without mutation
-
-From the reviewed release commit, with only the owner connection exported:
-
-```sh
+export RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY="v1.$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
 export DATABASE_MIGRATION_PRINCIPAL='<exact database owner role>'
+```
+
+## 1. Analyze without mutation
+
+Stop deploy and receptionist destination changes, then run:
+
+```sh
 npm run db:receptionist-destination-recovery -- analyze
 ```
 
-The output is bounded to invalid-phone count, collision-group count, ambiguous
-active-row count, protected failed-migration count, plan SHA-256, and
-`mutationCount: 0`. Review the counts against separately restricted DBA queries.
-Do not proceed if any invalid E.164 row exists, if the observed scope is
-unexpected, or if the plan changes during review.
+Review the bounded invalid-row, collision-group, ambiguous-row, full historical
+hazard-attempt, and plan SHA-256 values. `mutationCount` must be zero. The plan
+uses keyed HMAC evidence, not plain phone hashes.
 
-## 3. Apply the reviewed plan
+If invalid E.164 rows exist, two authorized reviewers must prepare a regular,
+owner-matched mode-0600 JSON file covering the exact invalid clinic IDs once:
 
-Two authorized reviewers must approve the deactivate-all scope, the backup and
-restore-test attestation, and the exact plan SHA-256. Then export the evidence
-without printing it:
+```json
+[
+  { "clinicId": "<reviewed UUID>", "replacementE164": "+12025550123" }
+]
+```
+
+Every replacement must be a canonical E.164 value and unique within the file.
+Do not invent placeholder destinations. The raw file is read only during the
+owner workflow; persisted authority retains keyed old/new phone HMACs.
+
+## 2. Create and verify the exact-target backup
+
+Provision a distinct, pre-existing, truly empty restore database on the same
+PostgreSQL server version. It must contain no non-system schema, user object, or
+non-default extension. Choose a new restricted artifact path that does not yet
+exist, then run:
+
+```sh
+export RECEPTIONIST_RECONCILIATION_BACKUP_ARTIFACT_PATH='/restricted/recovery/before-reconciliation.dump'
+export RECEPTIONIST_RECONCILIATION_RESTORE_DATABASE_URL='<distinct empty owner URL>'
+export RECEPTIONIST_RECONCILIATION_BACKUP_VERIFY_ACK='CREATE_RESTORE_AND_VERIFY_EXACT_TARGET_BACKUP'
+# Required only when analyze reported invalid E.164 rows:
+export RECEPTIONIST_RECONCILIATION_INVALID_E164_FIXES_PATH='/restricted/recovery/invalid-e164-fixes.json'
+npm run db:receptionist-destination-recovery -- backup-verify
+```
+
+The tool creates a random, immutable target/plan/history/fix binding under the
+recovery lock, runs `pg_dump` itself against the exact migration URL, restores
+that custom archive, and verifies the restored database identity, binding,
+plan, full hazard history, and invalid-repair authority. It then seals the
+artifact hash and database-clock time in immutable evidence. Operator-supplied
+metadata or timestamps are not trusted. Failed or expired binding attempts stay
+immutable; a retry creates a new binding.
+
+Managed retention, encryption, access review, and an independent restore drill
+remain required external release evidence.
+
+## 3. Apply the exact reviewed plan
 
 ```sh
 export RECEPTIONIST_RECONCILIATION_ACK='DEACTIVATE_ALL_AMBIGUOUS_RECEPTIONIST_DESTINATIONS'
 export RECEPTIONIST_RECONCILIATION_PLAN_SHA256='<reviewed analyze SHA-256>'
-export RECEPTIONIST_RECONCILIATION_BACKUP_METADATA_PATH='/restricted/recovery/metadata.json'
-export RECEPTIONIST_RECONCILIATION_BACKUP_ARTIFACT_PATH='/restricted/recovery/before-reconciliation.dump'
-export RECEPTIONIST_RECONCILIATION_BACKUP_METADATA_SHA256='<reviewed canonical metadata SHA-256>'
+# Keep the artifact and, when applicable, fix-file variables from Step 2.
 npm run db:receptionist-destination-recovery -- apply
-```
-
-Apply uses a serializable transaction, transaction advisory lock, table lock,
-fresh plan comparison, exact owner/receipt-shape checks, and immutable hashed
-run/row receipts. Concurrent drift, invalid E.164, malformed receipt objects,
-backup mismatch, or a changed plan rolls back all destination and receipt work.
-A valid replay performs no new mutation and verifies the original receipt.
-
-Run the pre-deploy gate and retain only its bounded result:
-
-```sh
 npm run db:receptionist-destination-preflight
 ```
 
-It must report no invalid/colliding active destinations and a coherent completed
-receipt for the unresolved failed attempt. PUBLIC, `app_rls`, and `app_platform`
-must have no receipt-table/function access.
+Apply uses a serializable transaction, advisory lock, table lock, current-plan
+comparison, exact owner/schema/constraint/trigger/function/ACL checks, artifact
+verification, and immutable relational receipts. It deactivates every active
+row in each ambiguous group. For invalid rows it permits only the approved
+phone replacement plus deactivation, with all other fields unchanged. No row is
+deleted and no routing winner is selected. Concurrent execution yields one
+mutation and one receipt-verified replay.
 
-## 4. Explicit ledger resolution, then reviewed deploy
+Predeploy must pass after recovery, after ledger resolution, and after deploy.
+It validates receipts for the full historical hazard set even when attempts are
+rolled back or resolved. A same-named weak object or arbitrary/effective-owner
+grantee is a stop condition and is not silently repaired.
 
-Only after Steps 1–3 pass, take the explicit, ticket-approved DBA action:
+## 4. Explicit ledger resolution and reviewed deploy
+
+Only after Steps 1–3 and independent review pass:
 
 ```sh
 npx prisma migrate resolve --rolled-back 20260730143000_receptionist_configuration_integrity
-```
-
-Immediately re-run the destination preflight. Then run the normal reviewed
-migration path, which runs destination and legacy-data preflights before Prisma:
-
-```sh
+npm run db:receptionist-destination-preflight
+export RELEASE_MIGRATION_ACK='APPLY_REVIEWED_CARECOMMAND_MIGRATIONS'
 npm run release:migrate
+npm run db:receptionist-destination-preflight
 ```
 
-Verify the protected migration is finished, the destination unique index is
-present, the later receipt-standardization migration is finished, all recovery
-receipts remain coherent/immutable, and the application still shows ambiguous
-destinations as inactive. A failed check is a stop condition; restore or roll
-forward under the incident commander rather than editing migration history.
+The release wrapper is required to be safe on an empty database and idempotent
+after all migrations are applied. Verify the protected migration is finished,
+its partial unique index exists, all five recovery evidence objects remain
+owner-only and immutable, and the reconciled destinations remain inactive.
 
-## 5. Controlled reactivation after recovery
+## 5. Controlled reactivation
 
-Recovery intentionally leaves every ambiguous destination inactive. For each
-canonical phone group, the clinic owner and telephony/provider administrator
-must independently verify number ownership, routing, tenant, clinic, environment,
-and provider configuration. Through the audited configuration workflow, an
-authorized operator may then explicitly activate exactly one provider-verified
-destination. Keep every competing row inactive. Never bulk-reactivate, infer a
-winner from row age/ID, or activate directly in SQL.
+Recovery intentionally leaves ambiguous/repaired destinations inactive. The
+clinic owner and telephony administrator must independently verify number
+ownership, tenant/clinic routing, environment, and provider configuration.
+Reactivate at most one verified destination per canonical group through the
+audited application workflow. Never bulk-reactivate or use direct SQL.
 
-Before pilot traffic, repeat unique-destination, signed inbound routing,
-outbound-originating-number, kill-switch, human handoff, audit, and provider
-contract checks. Managed backup retention, real restore evidence, vendor
-agreements, privacy/legal approval, access review, incident response, and live
-provider validation remain external release evidence—not conclusions produced
-by this repository control.
+Before pilot traffic, repeat signed inbound routing, outbound originating
+number, booking, notes/data capture, consent, kill switch, human handoff, audit,
+and provider-contract tests. Legal/privacy, clinical-safety, security, vendor,
+backup, incident-response, and business approvals remain external gates.
 
-## Severity and exit criteria
+## Exit criteria
 
-- **P0:** unresolved failed migration; invalid/colliding active destination;
-  absent/incoherent receipt; unverified backup; owner/ACL/shape failure; or any
-  attempted deployment before the ordered control completes.
-- **P1:** missing independent approval, restore-test attestation, post-deploy
-  evidence, provider ownership check, or pilot stop-path rehearsal.
-- **P2:** evidence-linkage/documentation defect that does not weaken the P0/P1
-  control. Correct it before release sign-off.
-
-Exit requires P0/P1/P2 = 0 for this recovery scope plus separate release,
-security, privacy, clinical-safety, provider, and business approval. Repository
-tests demonstrate technical readiness only.
+P0 includes unresolved or historically unreceipted hazards, remaining invalid
+or colliding destinations, stale/unverified backup evidence, owner/ACL/shape
+failure, raw evidence leakage, or bypass of the recovery epoch. Exit requires
+P0/P1/P2 = 0 for this scope and separate release approvals. Repository tests
+demonstrate technical behavior only; they do not certify compliance.

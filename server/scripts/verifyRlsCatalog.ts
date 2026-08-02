@@ -111,6 +111,9 @@ const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
   _carecommand_partner_report_legacy_capture_v2: sealedMigrationEvidence('Migration-owned sealed coherent legacy PartnerReport capture.'),
   _carecommand_receptionist_destination_reconciliation_run: sealedMigrationEvidence('Migration-owner-only immutable receptionist destination recovery run receipts.'),
   _carecommand_receptionist_destination_reconciliation_row: sealedMigrationEvidence('Migration-owner-only immutable per-clinic receptionist destination recovery receipts.'),
+  _carecommand_receptionist_destination_backup_binding: sealedMigrationEvidence('Migration-owner-only immutable source-bound receptionist destination backup bindings.'),
+  _carecommand_receptionist_destination_backup_verification: sealedMigrationEvidence('Migration-owner-only immutable receptionist destination restore-verification evidence.'),
+  _carecommand_receptionist_destination_invalid_repair_authority: sealedMigrationEvidence('Migration-owner-only immutable keyed authority for exact invalid receptionist destination repairs.'),
   CampaignDeliveryCallbackEvent: {
     category: 'F',
     purpose: 'Tenant-scoped append-only provider callback evidence; runtime table writes are function-owned.',

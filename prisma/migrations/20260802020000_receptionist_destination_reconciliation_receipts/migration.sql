@@ -65,13 +65,13 @@ BEGIN
       'cc_rec_destination_row_result_check:c:CHECK (NOT "resultingActive")',
       'cc_rec_destination_row_run_fkey:f:FOREIGN KEY ("runId") REFERENCES _carecommand_receptionist_destination_reconciliation_run(id) ON DELETE RESTRICT',
       'cc_rec_destination_run_artifact_sha_check:c:CHECK ("backupArtifactSha256" ~ ''^[0-9a-f]{64}$''::text)',
-      'cc_rec_destination_run_group_count_check:c:CHECK ("collisionGroupCount" > 0)',
+      'cc_rec_destination_run_group_count_check:c:CHECK ("collisionGroupCount" >= 0)',
       'cc_rec_destination_run_metadata_sha_check:c:CHECK ("backupMetadataSha256" ~ ''^[0-9a-f]{64}$''::text)',
       'cc_rec_destination_run_pkey:p:PRIMARY KEY (id)',
       'cc_rec_destination_run_plan_key:u:UNIQUE ("planSha256")',
       'cc_rec_destination_run_plan_sha_check:c:CHECK ("planSha256" ~ ''^[0-9a-f]{64}$''::text)',
       'cc_rec_destination_run_receipt_sha_check:c:CHECK ("receiptSha256" ~ ''^[0-9a-f]{64}$''::text)',
-      'cc_rec_destination_run_row_count_check:c:CHECK ("ambiguousRowCount" > 1)',
+      'cc_rec_destination_run_row_count_check:c:CHECK ("ambiguousRowCount" > 0)',
       'cc_rec_destination_run_set_sha_check:c:CHECK ("rowReceiptSetSha256" ~ ''^[0-9a-f]{64}$''::text)'
     ] THEN RAISE EXCEPTION 'receptionist_destination_preexisting_constraints_invalid'; END IF;
 
@@ -105,8 +105,8 @@ CREATE TABLE IF NOT EXISTS "_carecommand_receptionist_destination_reconciliation
     CONSTRAINT cc_rec_destination_run_plan_sha_check CHECK ("planSha256" ~ '^[0-9a-f]{64}$'),
   "backupMetadataSha256" text NOT NULL CONSTRAINT cc_rec_destination_run_metadata_sha_check CHECK ("backupMetadataSha256" ~ '^[0-9a-f]{64}$'),
   "backupArtifactSha256" text NOT NULL CONSTRAINT cc_rec_destination_run_artifact_sha_check CHECK ("backupArtifactSha256" ~ '^[0-9a-f]{64}$'),
-  "collisionGroupCount" integer NOT NULL CONSTRAINT cc_rec_destination_run_group_count_check CHECK ("collisionGroupCount" > 0),
-  "ambiguousRowCount" integer NOT NULL CONSTRAINT cc_rec_destination_run_row_count_check CHECK ("ambiguousRowCount" > 1),
+  "collisionGroupCount" integer NOT NULL CONSTRAINT cc_rec_destination_run_group_count_check CHECK ("collisionGroupCount" >= 0),
+  "ambiguousRowCount" integer NOT NULL CONSTRAINT cc_rec_destination_run_row_count_check CHECK ("ambiguousRowCount" > 0),
   "rowReceiptSetSha256" text NOT NULL CONSTRAINT cc_rec_destination_run_set_sha_check CHECK ("rowReceiptSetSha256" ~ '^[0-9a-f]{64}$'),
   "receiptSha256" text NOT NULL CONSTRAINT cc_rec_destination_run_receipt_sha_check CHECK ("receiptSha256" ~ '^[0-9a-f]{64}$'),
   "completedAt" timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -220,13 +220,13 @@ BEGIN
     'cc_rec_destination_row_result_check:c:CHECK (NOT "resultingActive")',
     'cc_rec_destination_row_run_fkey:f:FOREIGN KEY ("runId") REFERENCES _carecommand_receptionist_destination_reconciliation_run(id) ON DELETE RESTRICT',
     'cc_rec_destination_run_artifact_sha_check:c:CHECK ("backupArtifactSha256" ~ ''^[0-9a-f]{64}$''::text)',
-    'cc_rec_destination_run_group_count_check:c:CHECK ("collisionGroupCount" > 0)',
+    'cc_rec_destination_run_group_count_check:c:CHECK ("collisionGroupCount" >= 0)',
     'cc_rec_destination_run_metadata_sha_check:c:CHECK ("backupMetadataSha256" ~ ''^[0-9a-f]{64}$''::text)',
     'cc_rec_destination_run_pkey:p:PRIMARY KEY (id)',
     'cc_rec_destination_run_plan_key:u:UNIQUE ("planSha256")',
     'cc_rec_destination_run_plan_sha_check:c:CHECK ("planSha256" ~ ''^[0-9a-f]{64}$''::text)',
     'cc_rec_destination_run_receipt_sha_check:c:CHECK ("receiptSha256" ~ ''^[0-9a-f]{64}$''::text)',
-    'cc_rec_destination_run_row_count_check:c:CHECK ("ambiguousRowCount" > 1)',
+    'cc_rec_destination_run_row_count_check:c:CHECK ("ambiguousRowCount" > 0)',
     'cc_rec_destination_run_set_sha_check:c:CHECK ("rowReceiptSetSha256" ~ ''^[0-9a-f]{64}$''::text)'
   ] THEN RAISE EXCEPTION 'receptionist_destination_receipt_constraints_invalid'; END IF;
 

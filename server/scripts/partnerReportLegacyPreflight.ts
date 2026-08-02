@@ -70,6 +70,12 @@ export async function runPartnerReportLegacyPreflight(databaseUrl: string): Prom
   const pool = new Pool({ connectionString: databaseUrl, max: 1 });
   const client = await pool.connect();
   try {
+    const bootstrapState = await client.query<{ ledger: boolean; partnerReport: boolean }>(`SELECT
+      to_regclass('public."_prisma_migrations"') IS NOT NULL AS ledger,
+      to_regclass('public."PartnerReport"') IS NOT NULL AS "partnerReport"`);
+    if (!bootstrapState.rows[0]?.ledger && !bootstrapState.rows[0]?.partnerReport) {
+      return { anomalies: 0, priorApplied: false };
+    }
     await client.query('BEGIN');
     await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('carecommand:partner-report-legacy-preflight',0))`);
     await client.query(STRUCTURE_SQL);

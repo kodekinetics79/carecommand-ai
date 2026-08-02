@@ -58,7 +58,12 @@ const COMPLIANCE_MIGRATION_ONLY_STATEMENTS = new Set([
 ]);
 
 const RECEPTIONIST_DESTINATION_RECOVERY_STATEMENTS = new Set([
+  'ALTER TABLE "_carecommand_receptionist_destination_backup_verification" DROP CONSTRAINT "cc_rec_destination_backup_binding_fkey"',
+  'ALTER TABLE "_carecommand_receptionist_destination_invalid_repair_authority" DROP CONSTRAINT "cc_rec_destination_invalid_binding_fkey"',
   'ALTER TABLE "_carecommand_receptionist_destination_reconciliation_row" DROP CONSTRAINT "cc_rec_destination_row_run_fkey"',
+  'DROP TABLE "_carecommand_receptionist_destination_backup_binding"',
+  'DROP TABLE "_carecommand_receptionist_destination_backup_verification"',
+  'DROP TABLE "_carecommand_receptionist_destination_invalid_repair_authority"',
   'DROP TABLE "_carecommand_receptionist_destination_reconciliation_row"',
   'DROP TABLE "_carecommand_receptionist_destination_reconciliation_run"',
 ]);
