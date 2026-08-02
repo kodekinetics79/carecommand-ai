@@ -130,6 +130,55 @@ describe('AI receptionist call-artifact least privilege', () => {
     expect(await db.auditEvent.count({ where: { tenantId: tenant.id, resourceId: hold.id, action: { in: ['receptionist.legalHold.placed', 'receptionist.legalHold.released'] } } })).toBe(2);
   });
 
+  it('fails closed on quarantined legacy holds until fresh authority is reconciled', async () => {
+    const tenant = await makeTenant();
+    const other = await makeTenant();
+    const legacy = await db.receptionistCallLegalHold.create({ data: {
+      tenantId: tenant.id, callLogId: tenant.callId, scope: null,
+      reason: 'Legacy preservation basis pending authorized reconciliation.',
+      authority: 'UNVERIFIED_LEGACY_AUTHORITY', policyVersion: 'legacy-v1',
+      reconciliationRequired: true,
+    } });
+    await db.staffTask.create({ data: {
+      tenantId: tenant.id, title: 'Reconcile legacy AI Receptionist legal hold', priority: 'URGENT',
+      metadata: { legalHoldId: legacy.id, migration: '20260802010000_receptionist_pilot_gate_hardening' },
+    } });
+    expect((await app.inject({
+      method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds/${legacy.id}/release`,
+      headers: roleAuth(tenant.id, tenant.users.ADMIN, 'ADMIN'), payload: { expectedVersion: 1, reason: 'Release without reconciliation is denied' },
+    })).statusCode).toBe(409);
+    expect((await app.inject({
+      method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds/${legacy.id}/reconcile`,
+      headers: roleAuth(tenant.id, tenant.users.FRONT_DESK, 'FRONT_DESK'),
+      payload: { expectedVersion: 1, reason: 'Verified preservation requirement', authority: 'Privacy Officer MATTER-2', policyVersion: 'LEGAL-HOLD-2', disposition: 'RETAIN_ACTIVE' },
+    })).statusCode).toBe(403);
+    expect((await app.inject({
+      method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds/${legacy.id}/reconcile`,
+      headers: roleAuth(other.id, other.users.ADMIN, 'ADMIN'),
+      payload: { expectedVersion: 1, reason: 'Cross tenant attempted reconciliation', authority: 'Privacy Officer MATTER-2', policyVersion: 'LEGAL-HOLD-2', disposition: 'RETAIN_ACTIVE' },
+    })).statusCode).toBe(404);
+    expect((await app.inject({
+      method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds/${legacy.id}/reconcile`,
+      headers: roleAuth(tenant.id, tenant.users.ADMIN, 'ADMIN'),
+      payload: {
+        expectedVersion: 1,
+        reason: 'Legacy preservation basis pending authorized reconciliation.',
+        authority: 'UNVERIFIED_LEGACY_AUTHORITY',
+        policyVersion: 'LEGAL-HOLD-2',
+        disposition: 'RETAIN_ACTIVE',
+      },
+    })).statusCode).toBe(400);
+    const reconciled = await app.inject({
+      method: 'POST', url: `/v1/receptionist/call-logs/${tenant.callId}/legal-holds/${legacy.id}/reconcile`,
+      headers: roleAuth(tenant.id, tenant.users.ADMIN, 'ADMIN'),
+      payload: { expectedVersion: 1, reason: 'Verified preservation requirement', authority: 'Privacy Officer MATTER-2', policyVersion: 'LEGAL-HOLD-2', disposition: 'RETAIN_ACTIVE' },
+    });
+    expect(reconciled.statusCode).toBe(200);
+    expect(reconciled.json()).toMatchObject({ status: 'ACTIVE', reconciliationRequired: false, version: 2, policyVersion: 'LEGAL-HOLD-2' });
+    expect(await db.staffTask.count({ where: { tenantId: tenant.id, status: 'COMPLETED', metadata: { path: ['legalHoldId'], equals: legacy.id } } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: tenant.id, resourceId: legacy.id, action: 'receptionist.legalHold.legacyReconciled' } })).toBe(1);
+  });
+
   it('allows front desk to read call artifacts but redacts provider recording URLs', async () => {
     const tenant = await makeTenant();
     const response = await app.inject({

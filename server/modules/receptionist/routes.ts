@@ -1585,6 +1585,27 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
     reason: z.string().trim().min(10).max(1000),
     expectedVersion: z.number().int().positive(),
   }).strict();
+  const legalHoldReconcile = z.object({
+    expectedVersion: z.number().int().positive(),
+    reason: z.string().trim().min(10).max(1000).refine(
+      value => value !== 'Legacy preservation basis pending authorized reconciliation.',
+      'A fresh verified preservation reason is required',
+    ),
+    authority: z.string().trim().min(3).max(200).refine(
+      value => value !== 'UNVERIFIED_LEGACY_AUTHORITY',
+      'A fresh verified authority is required',
+    ),
+    policyVersion: z.string().trim().min(1).max(100).refine(
+      value => value !== 'legacy-v1',
+      'legacy-v1 cannot attest reconciled authority',
+    ),
+    disposition: z.enum(['RETAIN_ACTIVE', 'CONFIRM_RELEASED']),
+    releaseReason: z.string().trim().min(10).max(1000).optional(),
+  }).strict().superRefine((value, ctx) => {
+    if (value.disposition === 'CONFIRM_RELEASED' && !value.releaseReason) {
+      ctx.addIssue({ code: 'custom', path: ['releaseReason'], message: 'A confirmed release requires an authorized release reason' });
+    }
+  });
 
   app.get('/call-logs/:id/legal-holds', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
@@ -1632,15 +1653,62 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       await acquireReceptionistCallLifecycleLock(tx, { tenantId: request.auth.tenantId, providerCallId: call.retellCallId ?? call.id, participant: 'legal_hold' });
       await tx.$queryRaw`SELECT id FROM "ReceptionistCallLog" WHERE id = ${params.callId}::uuid AND "tenantId" = ${request.auth.tenantId}::uuid FOR UPDATE`;
       const changed = await tx.receptionistCallLegalHold.updateMany({
-        where: { id: params.holdId, tenantId: request.auth.tenantId, callLogId: params.callId, status: 'ACTIVE', version: input.expectedVersion },
+        where: { id: params.holdId, tenantId: request.auth.tenantId, callLogId: params.callId, status: 'ACTIVE', reconciliationRequired: false, version: input.expectedVersion },
         data: { status: 'RELEASED', releasedAt: new Date(), releasedByUserId: request.auth.userId, releaseReason: input.reason, version: { increment: 1 } },
       });
-      if (changed.count !== 1) throw app.httpErrors.conflict('Legal hold changed, was already released, or does not belong to this call. Refresh before retrying.');
+      if (changed.count !== 1) throw app.httpErrors.conflict('Legal hold changed, was already released, requires legacy reconciliation, or does not belong to this call. Refresh before retrying.');
       const row = await tx.receptionistCallLegalHold.findUniqueOrThrow({ where: { id: params.holdId } });
       await auditReceptionistMutation(tx, request, { action: 'receptionist.legalHold.released', resource: 'receptionistCallLegalHold', resourceId: row.id, metadata: { callLogId: params.callId, priorVersion: input.expectedVersion, version: row.version } });
       return row;
     });
     return reply.code(200).send(released);
+  });
+
+  app.post('/call-logs/:callId/legal-holds/:holdId/reconcile', { preHandler: ownerAdminRoles }, async (request, reply) => {
+    const params = z.object({ callId: uuid, holdId: uuid }).parse(request.params);
+    const input = legalHoldReconcile.parse(request.body);
+    const reconciled = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const call = await tx.receptionistCallLog.findFirst({ where: { id: params.callId, tenantId: request.auth.tenantId }, select: { id: true, retellCallId: true } });
+      if (!call) throw app.httpErrors.notFound('Call log not found');
+      await acquireReceptionistCallLifecycleLock(tx, { tenantId: request.auth.tenantId, providerCallId: call.retellCallId ?? call.id, participant: 'legal_hold' });
+      await tx.$queryRaw`SELECT id FROM "ReceptionistCallLog" WHERE id = ${params.callId}::uuid AND "tenantId" = ${request.auth.tenantId}::uuid FOR UPDATE`;
+      const confirmingRelease = input.disposition === 'CONFIRM_RELEASED';
+      const changed = await tx.receptionistCallLegalHold.updateMany({
+        where: {
+          id: params.holdId, tenantId: request.auth.tenantId, callLogId: params.callId,
+          status: 'ACTIVE', reconciliationRequired: true, version: input.expectedVersion,
+        },
+        data: {
+          reason: input.reason,
+          authority: input.authority,
+          policyVersion: input.policyVersion,
+          reconciliationRequired: false,
+          status: confirmingRelease ? 'RELEASED' : 'ACTIVE',
+          releasedAt: confirmingRelease ? new Date() : null,
+          releasedByUserId: confirmingRelease ? request.auth.userId : null,
+          releaseReason: confirmingRelease ? input.releaseReason! : null,
+          version: { increment: 1 },
+        },
+      });
+      if (changed.count !== 1) throw app.httpErrors.conflict('Legacy legal hold changed, was already reconciled, or does not belong to this call. Refresh before retrying.');
+      const row = await tx.receptionistCallLegalHold.findUniqueOrThrow({ where: { id: params.holdId } });
+      await tx.staffTask.updateMany({
+        where: {
+          tenantId: request.auth.tenantId, status: 'OPEN',
+          AND: [
+            { metadata: { path: ['legalHoldId'], equals: params.holdId } },
+            { metadata: { path: ['migration'], equals: '20260802010000_receptionist_pilot_gate_hardening' } },
+          ],
+        },
+        data: { status: 'COMPLETED' },
+      });
+      await auditReceptionistMutation(tx, request, {
+        action: 'receptionist.legalHold.legacyReconciled', resource: 'receptionistCallLegalHold', resourceId: row.id,
+        metadata: { callLogId: params.callId, priorVersion: input.expectedVersion, version: row.version, disposition: input.disposition, policyVersion: input.policyVersion },
+      });
+      return row;
+    });
+    return reply.code(200).send(reconciled);
   });
 
   // ===== Opt-outs =========================================================

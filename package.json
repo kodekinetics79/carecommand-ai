@@ -35,6 +35,7 @@
     "verify:intake-migration-upgrade": "tsx server/scripts/verifyIntakeLifecycleMigration.ts",
     "verify:device-enrollment-migration-upgrade": "tsx server/scripts/verifyDeviceEnrollmentExternalRefMigration.ts",
     "verify:compliance-migration-upgrade": "tsx server/scripts/verifyComplianceLifecycleMigration.ts",
+    "verify:receptionist-migration-upgrade": "tsx server/scripts/verifyReceptionistPilotGateMigration.ts",
     "verify:payment-migration-upgrade": "tsx server/scripts/verifyPaymentIntegrityMigrationUpgrade.ts",
     "verify:clean-clone": "bash scripts/verify-clean-clone.sh",
     "verify:production-engineering": "vitest run server/test/productionEngineering.test.ts server/test/envSchema.test.ts",
