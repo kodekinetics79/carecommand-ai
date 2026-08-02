@@ -517,6 +517,147 @@ describe('independent revenue/payments findings closure', () => {
     }
   });
 
+  it('never downgrades a transport-uncertain refund to a releasable manual failure when provider configuration disappears before retry', async () => {
+    const t = await tenant();
+    const charge = `ch_${randomUUID()}`;
+    const payment = await db.paymentRequest.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      amount: 100,
+      currency: 'USD',
+      status: 'collected',
+      reason: 'Transport-uncertain refund retry loses configuration',
+      mode: 'live',
+      providerReference: charge,
+    } });
+    await db.paymentTransaction.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      paymentRequestId: payment.id,
+      amount: 100,
+      currency: 'USD',
+      status: 'succeeded',
+      mode: 'live',
+      providerReference: charge,
+    } });
+    const operation = await db.paymentOperationCase.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      paymentRequestId: payment.id,
+      kind: 'refund',
+      status: 'approved',
+      amount: 60,
+      currency: 'USD',
+      reason: 'Retry must retain indeterminate provider dispatch evidence.',
+      evidence: { references: ['transport-uncertain-config-loss'] },
+      requestedByUserId: t.ownerId,
+      approvedByUserId: t.reviewerId,
+      approvedAt: new Date(),
+      paymentLedgerVersion: payment.ledgerVersion,
+      providerTargetAmount: 60,
+    } });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorKey = env.STRIPE_SECRET_KEY;
+    const priorFetch = globalThis.fetch;
+    let providerCalls = 0;
+    try {
+      env.PAYMENT_PROVIDER = 'stripe';
+      env.STRIPE_SECRET_KEY = 'sk_test_transport_uncertain_config_loss';
+      globalThis.fetch = vi.fn(async () => {
+        providerCalls += 1;
+        throw new Error('synthetic indeterminate Stripe transport failure');
+      });
+      const failed = await app.inject({
+        method: 'POST',
+        url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`,
+        headers: headers(t, t.reviewerId),
+        payload: { version: operation.version },
+      });
+      expect(failed.statusCode).toBe(503);
+      expect(failed.json()).toMatchObject({
+        status: 'provider_failed',
+        lastErrorCode: 'PROVIDER_OPERATION_FAILED',
+        retryable: true,
+        refundReservationHeld: true,
+        refundReservationReleaseAllowed: false,
+      });
+      const uncertainEvidence = (await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } })).evidence as {
+        providerDispatchAttempted?: boolean;
+        providerRequestAccepted?: boolean;
+      };
+      expect(uncertainEvidence.providerDispatchAttempted).toBe(true);
+      expect(uncertainEvidence.providerRequestAccepted).not.toBe(true);
+
+      env.STRIPE_SECRET_KEY = undefined;
+      const retryWithoutConfiguration = await app.inject({
+        method: 'POST',
+        url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`,
+        headers: headers(t, t.reviewerId),
+        payload: { version: failed.json().version },
+      });
+      expect(retryWithoutConfiguration.statusCode).toBe(409);
+      expect(retryWithoutConfiguration.json()).toMatchObject({
+        status: 'provider_failed',
+        lastErrorCode: 'PROVIDER_REFUND_RECONCILIATION_REQUIRED',
+        providerLifecycleState: 'reconciliation_required',
+        providerReconciliationRequired: true,
+        retryable: false,
+        refundReservationHeld: true,
+        refundReservationReleaseAllowed: false,
+        followUpDeliveryFailed: false,
+      });
+      expect(retryWithoutConfiguration.json().providerLifecycleMessage).toContain('cannot be cancelled or replaced');
+      expect(providerCalls).toBe(1);
+
+      const retained = await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } });
+      expect(retained).toMatchObject({
+        status: 'provider_failed',
+        lastErrorCode: 'PROVIDER_REFUND_RECONCILIATION_REQUIRED',
+        fanoutStatus: 'not_required',
+      });
+      expect(Number(retained.providerTargetAmount)).toBe(60);
+      expect(retained.evidence).toMatchObject({
+        providerDispatchAttempted: true,
+        providerRequestAccepted: false,
+        providerReconciliationRequired: true,
+      });
+      const detail = await app.inject({ method: 'GET', url: `/v1/revenue-protection/payment-operations/${operation.id}`, headers: headers(t, t.ownerId) });
+      expect(detail.statusCode).toBe(200);
+      expect(detail.json()).toMatchObject({
+        providerLifecycleState: 'reconciliation_required',
+        providerReconciliationRequired: true,
+        refundReservationHeld: true,
+        refundReservationReleaseAllowed: false,
+      });
+
+      const cancelled = await app.inject({
+        method: 'POST',
+        url: `/v1/revenue-protection/payment-operations/${operation.id}/cancel`,
+        headers: headers(t, t.reviewerId),
+        payload: { version: retained.version, note: 'Indeterminate provider dispatch must not release capacity.' },
+      });
+      expect(cancelled.statusCode).toBe(409);
+      const replacement = await app.inject({
+        method: 'POST',
+        url: `/v1/revenue-protection/payment/${payment.id}/refunds`,
+        headers: headers(t, t.ownerId),
+        payload: { amount: 41, reason: 'Replacement cannot consume the retained uncertain allocation.', evidenceReferences: ['blocked-uncertain-replacement'] },
+      });
+      expect(replacement.statusCode).toBe(409);
+      const exactUnreservedRemainder = await app.inject({
+        method: 'POST',
+        url: `/v1/revenue-protection/payment/${payment.id}/refunds`,
+        headers: headers(t, t.ownerId),
+        payload: { amount: 40, reason: 'Only the genuinely unreserved settlement remainder may be reviewed.', evidenceReferences: ['exact-uncertain-remainder'] },
+      });
+      expect(exactUnreservedRemainder.statusCode).toBe(201);
+    } finally {
+      env.PAYMENT_PROVIDER = priorProvider;
+      env.STRIPE_SECRET_KEY = priorKey;
+      globalThis.fetch = priorFetch;
+    }
+  });
+
   it('compacts cancelled refund allocations so later cumulative confirmations cannot be stranded, including a cancel/webhook race', async () => {
     const t = await tenant();
     const charge = `ch_${randomUUID()}`;

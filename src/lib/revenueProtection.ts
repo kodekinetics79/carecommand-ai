@@ -57,8 +57,9 @@ export interface PaymentOperationCase {
   lastErrorCode?: string | null;
   refundReservationHeld: boolean;
   refundReservationReleaseAllowed: boolean;
-  providerLifecycleState?: 'action_required' | 'status_unknown' | null;
+  providerLifecycleState?: 'action_required' | 'status_unknown' | 'reconciliation_required' | null;
   providerLifecycleMessage?: string | null;
+  providerReconciliationRequired: boolean;
   followUpDeliveryFailed: boolean;
   version: number;
   paymentLedgerVersion: number;

@@ -3450,7 +3450,9 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       ? 'action_required'
       : row.lastErrorCode === 'PROVIDER_REFUND_STATUS_UNKNOWN'
         ? 'status_unknown'
-        : null;
+        : row.lastErrorCode === 'PROVIDER_REFUND_RECONCILIATION_REQUIRED'
+          ? 'reconciliation_required'
+          : null;
     const refundReservationReleaseAllowed = row.kind === 'refund' && (
       ['requested', 'approved'].includes(row.status)
       || isNeverDispatchedManualRefundFailure(row)
@@ -3468,10 +3470,13 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         && ['requested', 'approved', 'provider_dispatching', 'provider_pending', 'provider_failed'].includes(row.status),
       refundReservationReleaseAllowed,
       providerLifecycleState,
+      providerReconciliationRequired: providerLifecycleState === 'reconciliation_required',
       providerLifecycleMessage: providerLifecycleState === 'action_required'
         ? 'The provider accepted this refund but requires action. Its allocation remains reserved until authenticated terminal failure/cancellation or cumulative refund accounting confirms it.'
         : providerLifecycleState === 'status_unknown'
           ? 'The provider accepted this refund with an unrecognized lifecycle status. Its allocation remains reserved pending authenticated terminal resolution or cumulative refund accounting.'
+          : providerLifecycleState === 'reconciliation_required'
+            ? 'A provider dispatch was attempted, but the provider configuration or actionable reference is now unavailable. Its allocation remains reserved pending authenticated provider reconciliation and cannot be cancelled or replaced.'
           : null,
       followUpDeliveryFailed: row.fanoutStatus === 'failed' && row.lastErrorCode === 'DISPUTE_ALERT_FANOUT_FAILED',
     };
@@ -3679,8 +3684,15 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
           && providerConfigured
           && isActionableStripeReference(providerOperationKind, reference);
         if (!providerActionable) {
+          const priorEvidence = asRecord(current.evidence);
+          const providerDispatchAttempted = priorEvidence.providerDispatchAttempted === true
+            || current.lastErrorCode === 'PROVIDER_OPERATION_FAILED';
+          const refundPreviouslyDispatched = current.kind === 'refund' && (
+            providerDispatchAttempted
+            || priorEvidence.providerRequestAccepted === true
+          );
           const lastErrorCode = current.kind === 'refund'
-            ? 'MANUAL_PROVIDER_REFUND_REQUIRED'
+            ? (refundPreviouslyDispatched ? 'PROVIDER_REFUND_RECONCILIATION_REQUIRED' : 'MANUAL_PROVIDER_REFUND_REQUIRED')
             : 'MANUAL_PROVIDER_SESSION_DEACTIVATION_REQUIRED';
           const updated = await tx.paymentOperationCase.update({ where: { id }, data: {
             status: 'provider_failed',
@@ -3688,22 +3700,29 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
             lastErrorCode,
             initiatedAt: new Date(),
             evidence: {
-              ...asRecord(current.evidence),
+              ...priorEvidence,
               providerActionable: false,
-              providerDispatchAttempted: false,
-              providerRequestAccepted: false,
+              // Dispatch and acceptance facts are monotonic. A later loss of
+              // configuration/reference can require reconciliation, but can
+              // never make an indeterminate provider request "undispatched".
+              providerDispatchAttempted,
+              providerRequestAccepted: priorEvidence.providerRequestAccepted === true,
+              providerReconciliationRequired: refundPreviouslyDispatched,
               manualProviderActionRequired: true,
               paymentMode: payment.mode,
               providerReferencePresent: Boolean(reference),
             },
             version: { increment: 1 },
           } });
-          await tx.auditEvent.create({ data: paymentAuditData(request, `payment.${current.kind}.manual_provider_action.required`, 'paymentOperationCase', id, {
+          await tx.auditEvent.create({ data: paymentAuditData(request, refundPreviouslyDispatched
+            ? 'payment.refund.provider_reconciliation.required'
+            : `payment.${current.kind}.manual_provider_action.required`, 'paymentOperationCase', id, {
             paymentRequestId: current.paymentRequestId,
             paymentMode: payment.mode,
             providerReferencePresent: Boolean(reference),
             errorCode: lastErrorCode,
           }) });
+          if (refundPreviouslyDispatched) return { outcome: 'reconciliation_required' as const, row: updated };
           return { outcome: 'manual_required' as const, row: updated };
         }
         return { outcome: 'provider_ready' as const, row: current, payment, providerReference: reference };
@@ -3711,12 +3730,14 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
 
       throw new Error('UNREACHABLE_PAYMENT_OPERATION_KIND');
     });
-    if (prepared.outcome === 'manual_required') {
+    if (prepared.outcome === 'manual_required' || prepared.outcome === 'reconciliation_required') {
       return reply.code(409).send({
         ...operationCaseView(prepared.row),
         providerOperationRequired: false,
         providerOperationSucceeded: false,
         manualProviderActionRequired: true,
+        providerReconciliationRequired: prepared.outcome === 'reconciliation_required',
+        retryable: false,
       });
     }
 
