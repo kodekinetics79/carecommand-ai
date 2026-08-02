@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { z } from 'zod';
+import { Prisma } from '../../generated/prisma/client';
 import { env } from '../../config/env';
 import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
@@ -353,95 +354,145 @@ function deliveryMessage(delivered: boolean, deliveryStatus: string): string {
   }
 }
 
+type InventoryApiRow = {
+  creationReferenceHash?: string | null;
+  expiryDate: Date | null;
+  updatedAt: Date;
+  branch: { timezone: string };
+};
+
+function dateKeyInTimeZone(date: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(item => item.type === type)?.value ?? '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function inventoryResponse<Row extends InventoryApiRow>(row: Row, now = new Date()) {
+  const { creationReferenceHash, branch, expiryDate, ...response } = row;
+  void creationReferenceHash;
+  const expiryDateKey = expiryDate?.toISOString().slice(0, 10) ?? null;
+  const today = dateKeyInTimeZone(now, branch.timezone);
+  const horizon = new Date(`${today}T00:00:00.000Z`);
+  horizon.setUTCDate(horizon.getUTCDate() + 30);
+  const horizonKey = horizon.toISOString().slice(0, 10);
+  const expiryStatus = expiryDateKey === null ? null
+    : expiryDateKey < today ? 'expired'
+      : expiryDateKey <= horizonKey ? 'expiring' : 'current';
+  return {
+    ...response,
+    expiryDate: expiryDateKey,
+    expiryStatus,
+    branchTimezone: branch.timezone,
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function integrationResponse<Row extends { config?: Prisma.JsonValue | null }>(row: Row) {
+  const config = row.config && typeof row.config === 'object' && !Array.isArray(row.config)
+    ? row.config as Prisma.JsonObject : null;
+  return { ...row, config: null, hasConfiguration: Boolean(config && Object.keys(config).length > 0) };
+}
+
+const INVENTORY_QUANTITY_MAX = 1_000_000;
+const INVENTORY_UNIT_COST_MAX = 9_999_999_999.99;
+
+function stableInventoryReference(tenantId: string, branchId: string, key: string) {
+  return `v2:${createHash('sha256').update('inventory.create\0').update(tenantId).update('\0').update(branchId).update('\0').update(key).digest('hex')}`;
+}
+
+function legacyInventoryReference(tenantId: string, branchId: string, key: string, secret: string) {
+  return createHmac('sha256', secret)
+    .update('inventory.create\0').update(tenantId).update('\0').update(branchId).update('\0').update(key).digest('hex');
+}
+
+function legacyInventoryReferences(tenantId: string, branchId: string, key: string) {
+  const previousSecrets = env.INVENTORY_IDEMPOTENCY_LEGACY_SECRETS
+    .split(',').map(value => value.trim()).filter(Boolean);
+  return [...new Set([env.JWT_SECRET, ...previousSecrets])]
+    .map(secret => legacyInventoryReference(tenantId, branchId, key, secret));
+}
+
 function isEnvSet(name: string) {
   return typeof process.env[name] === 'string' && process.env[name]!.length > 0;
 }
 
 function integrationModeLabel(mode: 'mock' | 'sandbox' | 'live', configured: boolean) {
   if (!configured && mode === 'live') return 'Live Not Configured';
-  if (!configured && mode === 'sandbox') return 'Sandbox Ready';
-  if (mode === 'mock') return 'Mock Mode';
-  if (mode === 'live') return 'Live Active';
-  return 'Sandbox Active';
+  if (!configured && mode === 'sandbox') return 'Sandbox Not Configured';
+  if (mode === 'mock') return 'Not Configured';
+  if (mode === 'live') return 'Live Configured — Not Verified';
+  return 'Sandbox Configured — Not Verified';
 }
 
 async function buildIntegrationStatuses(tenantId: string) {
   type IntegrationRow = { id: string; key: string; status: string; lastSyncAt: Date | null };
   type PaymentConnectionRow = { id: string; providerKey: string; status: string; mode: string; lastSyncAt: Date | null };
-  type IntegrationLogRow = { provider: string; createdAt: Date };
-
-  const [dbIntegrations, paymentConnections, logs] = await Promise.all([
+  const [dbIntegrations, paymentConnections] = await Promise.all([
     db.integration.findMany({ where: { tenantId } }),
     db.paymentProviderConnection.findMany({ where: { tenantId } }),
-    db.integrationRunLog.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-    }),
-  ]) as [IntegrationRow[], PaymentConnectionRow[], IntegrationLogRow[]];
+  ]) as [IntegrationRow[], PaymentConnectionRow[]];
 
   return integrationCatalog.map(entry => {
     const integrationRow = dbIntegrations.find(row => row.key === entry.key);
     const paymentRow = paymentConnections.find(row => row.providerKey === entry.key);
-    const latestLog = logs.find((log: IntegrationLogRow) => log.provider === entry.key || log.provider === entry.name.toLowerCase());
-
     const missingEnvVars = entry.envVars.filter((name: string) => !isEnvSet(name));
 
     let mode: 'mock' | 'sandbox' | 'live' = 'mock';
     let configured = false;
-    let health: 'healthy' | 'degraded' | 'disconnected' | 'not_configured' = 'not_configured';
+    let health: 'degraded' | 'disconnected' | 'not_configured' | 'not_verified' = 'not_configured';
     let lastSyncAt: string | null = null;
     let label: string;
 
     if (entry.key === 'whatsapp-business') {
       configured = integrationRow?.status === 'CONNECTED';
       mode = configured ? 'live' : 'mock';
-      health = integrationRow?.status === 'ERROR' ? 'degraded' : configured ? 'healthy' : 'disconnected';
+      health = integrationRow?.status === 'ERROR' ? 'degraded' : configured ? 'not_verified' : 'disconnected';
       lastSyncAt = integrationRow?.lastSyncAt?.toISOString() ?? null;
     } else if (entry.key === 'stedi') {
-      configured = env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY);
+      const credentialsReady = env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY);
+      configured = credentialsReady && (!integrationRow || integrationRow.status === 'CONNECTED');
       mode = configured ? (env.STEDI_TEST_MODE ? 'sandbox' : 'live') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
+      health = credentialsReady && integrationRow && integrationRow.status !== 'CONNECTED' ? 'degraded' : configured ? 'not_verified' : 'not_configured';
+      lastSyncAt = integrationRow?.lastSyncAt?.toISOString() ?? null;
     } else if (entry.key === 'stripe') {
-      const liveConfigured = env.PAYMENT_PROVIDER === 'stripe' && Boolean(env.STRIPE_SECRET_KEY);
-      configured = liveConfigured || Boolean(paymentRow);
+      const liveConfigured = env.PAYMENT_PROVIDER === 'stripe' && Boolean(env.STRIPE_SECRET_KEY) && Boolean(env.STRIPE_WEBHOOK_SECRET);
+      const expectedMode = env.STRIPE_SECRET_KEY?.startsWith('sk_live_') ? 'live' : 'sandbox';
+      const connectionCurrent = !paymentRow || (paymentRow.status === 'connected' && paymentRow.mode === expectedMode);
+      configured = liveConfigured && connectionCurrent;
       mode = configured ? ((env.STRIPE_SECRET_KEY?.startsWith('sk_live_') ?? false) ? 'live' : 'sandbox') : 'mock';
-      health = configured ? (paymentRow?.status === 'connected' ? 'healthy' : 'degraded') : 'not_configured';
-      lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
+      health = liveConfigured && !connectionCurrent ? 'degraded' : configured ? 'not_verified' : 'not_configured';
+      lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? null;
     } else if (entry.key === 'ollama') {
       configured = env.AI_PROVIDER === 'ollama' && Boolean(env.OLLAMA_BASE_URL);
       mode = configured ? 'sandbox' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
+      health = configured ? 'not_verified' : 'not_configured';
     } else if (entry.key === 'openai') {
       configured = env.AI_PROVIDER === 'openai' && Boolean(env.OPENAI_API_KEY);
       mode = configured ? 'live' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
+      health = configured ? 'not_verified' : 'not_configured';
     } else if (entry.key === 'claude') {
       configured = env.AI_PROVIDER === 'claude' && Boolean(env.CLAUDE_API_KEY);
       mode = configured ? 'live' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
+      health = configured ? 'not_verified' : 'not_configured';
     } else if (entry.key === 'retell') {
       configured = Boolean(env.RETELL_API_KEY && env.RETELL_FROM_NUMBER);
       mode = !configured ? 'mock' : env.RETELL_API_KEY!.startsWith('mock') ? 'sandbox' : 'live';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
+      health = configured ? 'not_verified' : 'not_configured';
     } else if (entry.providerType === 'placeholder') {
       configured = false;
       mode = 'mock';
       health = 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
+      lastSyncAt = null;
     }
 
     if (entry.providerType === 'payments' && entry.key !== 'stripe') {
       const connection = paymentConnections.find((row: PaymentConnectionRow) => row.providerKey === entry.key);
       configured = Boolean(connection?.status === 'connected');
       mode = configured ? (connection?.mode === 'live' ? 'live' : 'sandbox') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = connection?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
+      health = configured ? 'not_verified' : 'not_configured';
+      lastSyncAt = connection?.lastSyncAt?.toISOString() ?? null;
     }
 
     if (!configured && entry.providerType === 'placeholder') {
@@ -462,8 +513,8 @@ async function buildIntegrationStatuses(tenantId: string) {
       health,
       lastSyncAt,
       missingEnvVars,
-      riskLevel: !configured ? 'high' : health === 'degraded' ? 'medium' : 'low',
-      action: 'Test connection',
+      riskLevel: !configured || health === 'degraded' ? 'high' : health === 'not_verified' ? 'medium' : 'low',
+      action: 'Check configuration',
       integrationId: integrationRow?.id ?? null,
       providerConnectionId: paymentRow?.id ?? null,
       databaseStatus: integrationRow?.status ?? paymentRow?.status ?? null,
@@ -695,28 +746,87 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
 
   app.get('/inventory', { preHandler: inventoryRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
-    return db.inventoryItem.findMany({ where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) }, take: query.limit, orderBy: { name: 'asc' } });
+    const rows = await db.inventoryItem.findMany({
+      where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) },
+      take: query.limit, orderBy: { name: 'asc' }, include: { branch: { select: { timezone: true } } },
+    });
+    return rows.map(row => inventoryResponse(row));
   });
   // Inventory creation preserves the former OWNER/ADMIN/MANAGER gate; stock
   // updates preserve the former FRONT_DESK operational membership separately.
   app.post('/inventory', { preHandler: inventoryManage }, async (request, reply) => {
     const input = z.object({
-      branchId: uuid, name: z.string().min(2).max(160), category: z.string().min(2).max(100),
-      currentStock: z.coerce.number().int().min(0), unit: z.string().min(1).max(40), reorderLevel: z.coerce.number().int().min(0),
-      expiryDate: z.coerce.date().optional(), unitCost: z.coerce.number().min(0), usagePerWeek: z.coerce.number().int().min(0), supplier: z.string().min(2).max(160),
-    }).parse(request.body);
+      branchId: uuid, name: z.string().trim().min(2).max(160), category: z.string().trim().min(2).max(100),
+      currentStock: z.coerce.number().int().min(0).max(INVENTORY_QUANTITY_MAX), unit: z.string().trim().min(1).max(40), reorderLevel: z.coerce.number().int().min(0).max(INVENTORY_QUANTITY_MAX),
+      expiryDate: z.coerce.date().optional(),
+      unitCost: z.coerce.number().min(0).max(INVENTORY_UNIT_COST_MAX).refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8, 'Unit cost supports at most two decimal places'),
+      usagePerWeek: z.coerce.number().int().min(0).max(INVENTORY_QUANTITY_MAX), supplier: z.string().trim().min(2).max(160),
+    }).strict().parse(request.body);
     await requireTenantBranch(request, input.branchId);
-    const row = await db.inventoryItem.create({ data: { tenantId: request.auth.tenantId, ...input } });
-    await audit(request, { action: 'inventory.created', resource: 'inventoryItem', resourceId: row.id });
-    return reply.code(201).send(row);
+    const rawKey = Array.isArray(request.headers['idempotency-key']) ? request.headers['idempotency-key'][0] : request.headers['idempotency-key'];
+    const key = z.string().trim().min(8).max(160).regex(/^[A-Za-z0-9._:-]+$/).safeParse(rawKey);
+    if (!key.success) throw app.httpErrors.badRequest('A valid Idempotency-Key header is required to create an inventory item');
+    const stableHash = stableInventoryReference(request.auth.tenantId, input.branchId, key.data);
+    const legacyHashes = legacyInventoryReferences(request.auth.tenantId, input.branchId, key.data);
+    const sameCreation = (row: { branchId: string; name: string; category: string; currentStock: number; unit: string; reorderLevel: number; expiryDate: Date | null; unitCost: unknown; usagePerWeek: number; supplier: string }) =>
+      row.branchId === input.branchId && row.name === input.name && row.category === input.category
+      && row.currentStock === input.currentStock && row.unit === input.unit && row.reorderLevel === input.reorderLevel
+      && (row.expiryDate?.toISOString() ?? null) === (input.expiryDate?.toISOString() ?? null)
+      && Number(row.unitCost) === input.unitCost && row.usagePerWeek === input.usagePerWeek && row.supplier === input.supplier;
+    const referenceCandidates = [stableHash, ...legacyHashes];
+    const execute = () => runWithTenantContext(request.auth.tenantId, async tx => {
+      // A transaction-scoped lock serializes new creates, legacy upgrades, and
+      // compatibility-collision cleanup for this tenant/branch/key only.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${stableHash}, 0))`;
+      const matches = await tx.inventoryItem.findMany({
+        where: { tenantId: request.auth.tenantId, branchId: input.branchId, creationReferenceHash: { in: referenceCandidates } },
+        orderBy: { createdAt: 'asc' }, include: { branch: { select: { timezone: true } } },
+      });
+      if (matches.some(row => !sameCreation(row))) {
+        throw app.httpErrors.conflict('Idempotency-Key was already used for a different inventory item');
+      }
+      if (matches.length > 1) {
+        // Multiple historical rows represent an unresolved business-state
+        // collision, not an idempotency success. Preserve every receipt and
+        // stock row for governed reconciliation; never silently unlink either.
+        throw app.httpErrors.conflict('Multiple inventory items are linked to this Idempotency-Key; governed reconciliation is required');
+      }
+      const stable = matches.find(row => row.creationReferenceHash === stableHash);
+      if (stable) {
+        return { row: stable, created: false };
+      }
+      const legacy = matches[0];
+      if (legacy) {
+        const upgraded = await tx.inventoryItem.update({ where: { id: legacy.id }, data: { creationReferenceHash: stableHash }, include: { branch: { select: { timezone: true } } } });
+        await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: 'inventory.idempotencyReferenceUpgraded', resource: 'inventoryItem', resourceId: upgraded.id, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { branchId: input.branchId, legacyReceiptCount: matches.length, idempotencyVersion: 'v2' } } });
+        return { row: upgraded, created: false };
+      }
+      const created = await tx.inventoryItem.create({ data: { tenantId: request.auth.tenantId, ...input, creationReferenceHash: stableHash }, include: { branch: { select: { timezone: true } } } });
+      await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: 'inventory.created', resource: 'inventoryItem', resourceId: created.id, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { branchId: input.branchId, category: input.category, idempotencyVersion: 'v2' } } });
+      return { row: created, created: true };
+    }, undefined, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    let result: Awaited<ReturnType<typeof execute>>;
+    try {
+      result = await execute();
+    } catch (error) {
+      // Serializable conflicts are retried once after the advisory-lock winner
+      // commits. P2002 also covers a rolling deployment with a pre-lock node.
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || !['P2002', 'P2034'].includes(error.code)) throw error;
+      result = await execute();
+    }
+    return reply.code(result.created ? 201 : 200).send({ ...inventoryResponse(result.row), idempotentReplay: !result.created });
   });
   app.patch('/inventory/:id', { preHandler: inventoryWrite }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     // Either set an absolute stock level or add a restock amount.
     const input = z.object({
-      currentStock: z.coerce.number().int().min(0).optional(),
-      restockBy: z.coerce.number().int().min(1).optional(),
-      reorderLevel: z.coerce.number().int().min(0).optional(),
+      currentStock: z.coerce.number().int().min(0).max(INVENTORY_QUANTITY_MAX).optional(),
+      restockBy: z.coerce.number().int().min(1).max(INVENTORY_QUANTITY_MAX).optional(),
+      reorderLevel: z.coerce.number().int().min(0).max(INVENTORY_QUANTITY_MAX).optional(),
+      expectedUpdatedAt: z.string().datetime({ offset: true }), reason: z.string().trim().min(3).max(500),
+    }).strict().superRefine((value, ctx) => {
+      if (value.currentStock === undefined && value.restockBy === undefined && value.reorderLevel === undefined) ctx.addIssue({ code: 'custom', message: 'A stock or reorder policy change is required' });
+      if (value.currentStock !== undefined && value.restockBy !== undefined) ctx.addIssue({ code: 'custom', message: 'Set currentStock or restockBy, not both' });
     }).parse(request.body);
     if (input.currentStock !== undefined || input.reorderLevel !== undefined) {
       const permissions = await getRequestPermissions(request);
@@ -728,16 +838,16 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
         });
       }
     }
-    const existing = await db.inventoryItem.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Inventory item not found');
-    assertBranchAccess(request, existing.branchId);
-    const nextStock = input.currentStock ?? (input.restockBy ? existing.currentStock + input.restockBy : existing.currentStock);
-    const row = await db.inventoryItem.update({
-      where: { id },
-      data: { currentStock: nextStock, reorderLevel: input.reorderLevel ?? existing.reorderLevel },
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await tx.inventoryItem.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Inventory item not found');
+      assertBranchAccess(request, existing.branchId);
+      const changed = await tx.inventoryItem.updateMany({ where: { id, tenantId: request.auth.tenantId, updatedAt: new Date(input.expectedUpdatedAt), ...(input.restockBy !== undefined ? { currentStock: { lte: INVENTORY_QUANTITY_MAX - input.restockBy } } : {}) }, data: { ...(input.currentStock !== undefined ? { currentStock: input.currentStock } : {}), ...(input.restockBy !== undefined ? { currentStock: { increment: input.restockBy } } : {}), ...(input.reorderLevel !== undefined ? { reorderLevel: input.reorderLevel } : {}) } });
+      if (changed.count !== 1) throw app.httpErrors.conflict('Inventory item changed; reload before retrying');
+      const row = await tx.inventoryItem.findUniqueOrThrow({ where: { id }, include: { branch: { select: { timezone: true } } } });
+      await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: input.reorderLevel !== undefined ? 'inventory.stockAndPolicyUpdated' : 'inventory.stockAdjusted', resource: 'inventoryItem', resourceId: id, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { reason: input.reason, previousStock: existing.currentStock, currentStock: row.currentStock, stockChange: input.restockBy ?? (input.currentStock !== undefined ? input.currentStock - existing.currentStock : 0), previousReorderLevel: existing.reorderLevel, reorderLevel: row.reorderLevel } } });
+      return inventoryResponse(row);
     });
-    await audit(request, { action: 'inventory.restocked', resource: 'inventoryItem', resourceId: id, metadata: { from: existing.currentStock, to: nextStock } });
-    return row;
   });
 
   // Partner-report policy: OWNER/ADMIN/MANAGER/PROVIDER may read and
@@ -959,21 +1069,25 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   });
 
   app.get('/integrations', { preHandler: integrationsRead }, async request => {
-    return db.integration.findMany({ where: { tenantId: request.auth.tenantId }, orderBy: { name: 'asc' } });
+    const rows = await db.integration.findMany({ where: { tenantId: request.auth.tenantId }, orderBy: { name: 'asc' } });
+    return rows.map(integrationResponse);
   });
   app.patch('/integrations/:id', { preHandler: integrationsManage }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({
-      status: z.enum(['CONNECTED', 'DISCONNECTED', 'ERROR', 'COMING_SOON']),
-    }).parse(request.body);
-    const existing = await db.integration.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Integration not found');
-    const row = await db.integration.update({
-      where: { id },
-      data: { status: input.status, lastSyncAt: input.status === 'CONNECTED' ? new Date() : existing.lastSyncAt },
+      status: z.literal('DISCONNECTED'), expectedUpdatedAt: z.string().datetime({ offset: true }), reason: z.string().trim().min(3).max(500),
+    }).strict().parse(request.body);
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await tx.integration.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Integration not found');
+      if (existing.updatedAt.getTime() !== new Date(input.expectedUpdatedAt).getTime()) throw app.httpErrors.conflict('Integration changed; reload before retrying');
+      if (existing.status === input.status) return { ...integrationResponse(existing), idempotent: true };
+      const changed = await tx.integration.updateMany({ where: { id, tenantId: request.auth.tenantId, updatedAt: new Date(input.expectedUpdatedAt) }, data: { status: input.status } });
+      if (changed.count !== 1) throw app.httpErrors.conflict('Integration changed; reload before retrying');
+      const row = await tx.integration.findUniqueOrThrow({ where: { id } });
+      await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: 'integration.disconnected', resource: 'integration', resourceId: id, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { previousStatus: existing.status, status: input.status, reason: input.reason } } });
+      return integrationResponse(row);
     });
-    await audit(request, { action: 'integration.statusChanged', resource: 'integration', resourceId: id, metadata: { status: input.status } });
-    return row;
   });
 
   app.get('/integrations/status', { preHandler: integrationsRead }, async request => {
@@ -986,14 +1100,13 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     const selected = statuses.find(entry => entry.key === provider);
     if (!selected) throw app.httpErrors.notFound('Integration provider not found');
 
-    await db.integrationRunLog.create({
-      data: {
+    await runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.integrationRunLog.create({ data: {
         tenantId: request.auth.tenantId,
         branchId: request.auth.branchId ?? undefined,
         provider: selected.key,
         providerMode: selected.mode,
-        operation: 'connection.test',
-        status: selected.configured ? 'success' : 'not_configured',
+        operation: 'configuration.readiness', status: selected.configured ? 'configuration_ready' : 'not_configured',
         requestSummary: {
           provider: selected.key,
           category: selected.category,
@@ -1001,30 +1114,11 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
         responseSummary: {
           mode: selected.modeLabel,
           health: selected.health,
-          configured: selected.configured,
+          configured: selected.configured, providerContacted: false,
         },
         errorMessage: selected.configured ? null : 'Provider not configured',
-      },
-    });
-
-    if (selected.integrationId) {
-      await db.integration.update({
-        where: { id: selected.integrationId },
-        data: { lastSyncAt: new Date() },
-      });
-    }
-    if (selected.providerConnectionId) {
-      await db.paymentProviderConnection.update({
-        where: { id: selected.providerConnectionId },
-        data: { lastSyncAt: new Date() },
-      });
-    }
-
-    await audit(request, {
-      action: 'integration.tested',
-      resource: 'integration',
-      resourceId: selected.integrationId ?? selected.providerConnectionId ?? selected.key,
-      metadata: { provider: selected.key, configured: selected.configured, mode: selected.mode },
+      } });
+      await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: 'integration.configurationReadinessChecked', resource: 'integration', resourceId: selected.integrationId ?? selected.providerConnectionId ?? selected.key, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { provider: selected.key, configured: selected.configured, mode: selected.mode, providerContacted: false } } });
     });
 
     return reply.send({
@@ -1035,7 +1129,8 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       modeLabel: selected.modeLabel,
       configured: selected.configured,
       health: selected.health,
-      message: selected.configured ? 'Connection test recorded.' : 'Provider is not configured yet.',
+      checkType: 'configuration_readiness', providerContacted: false,
+      message: selected.configured ? 'Required local configuration is present. No provider connection was attempted or verified.' : 'Required local configuration is incomplete. No provider connection was attempted.',
       lastCheckedAt: new Date().toISOString(),
       supportedWorkflows: selected.supportedWorkflows,
       missingEnvVars: selected.missingEnvVars,

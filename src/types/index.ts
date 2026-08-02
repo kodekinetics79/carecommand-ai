@@ -161,8 +161,10 @@ export interface InventoryItem {
   expiryDate?: string;
   unitCost: number;
   usagePerWeek: number;
-  status: 'ok' | 'low' | 'critical' | 'expiring';
+  status: 'ok' | 'low' | 'critical' | 'expiring' | 'expired';
   supplier: string;
+  branchTimezone: string;
+  updatedAt: string;
 }
 
 export interface LabOrder {
@@ -443,7 +445,7 @@ export interface IntegrationStatus {
   mode: 'mock' | 'sandbox' | 'live';
   modeLabel: string;
   configured: boolean;
-  health: 'healthy' | 'degraded' | 'disconnected' | 'not_configured';
+  health: 'healthy' | 'degraded' | 'disconnected' | 'not_configured' | 'not_verified';
   lastSyncAt: string | null;
   missingEnvVars: string[];
   riskLevel: 'low' | 'medium' | 'high' | string;

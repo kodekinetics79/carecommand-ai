@@ -70,6 +70,9 @@ export interface ApiInventoryItem {
   unitCost: string;
   usagePerWeek: number;
   supplier: string;
+  expiryStatus: 'expired' | 'expiring' | 'current' | null;
+  branchTimezone: string;
+  updatedAt: string;
 }
 
 export interface ApiCampaign {
@@ -322,8 +325,7 @@ export function mapPatient(row: ApiPatient): Patient {
 }
 
 export function mapInventoryItem(row: ApiInventoryItem): InventoryItem {
-  const expiring = row.expiryDate && new Date(row.expiryDate) < new Date(Date.now() + 30 * 86400000);
-  const status = row.currentStock === 0 ? 'critical' : row.currentStock <= row.reorderLevel ? 'low' : expiring ? 'expiring' : 'ok';
+  const status = row.expiryStatus === 'expired' ? 'expired' : row.currentStock === 0 ? 'critical' : row.currentStock <= row.reorderLevel ? 'low' : row.expiryStatus === 'expiring' ? 'expiring' : 'ok';
   return {
     ...row,
     expiryDate: row.expiryDate?.slice(0, 10),

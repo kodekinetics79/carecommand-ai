@@ -1,0 +1,33 @@
+# M18 Inventory, Partner Reports and Tenant Integrations — Remediation Evidence
+
+Date: 2026-08-02
+
+Authoritative base: `ce89fedb36e71f73e3112b52577cbeab523e4847`
+
+Scope: inventory correctness/governance, provider-readiness truth, run-log disclosure controls, and preservation of accepted partner-report/RLS behavior. No live provider was contacted and no regulatory certification is claimed.
+
+| Area | Implemented control | Evidence | Result |
+|---|---|---|---|
+| Inventory create | Required bounded idempotency key; JWT-independent, domain-separated v2 receipt; bounded previous-secret compatibility ring; advisory lock + Serializable transaction; exactly-one legacy upgrade with atomic audit; multi-match state fails closed without mutation | `endpointAuthorization.integration.test.ts` | PASS, including replay, JWT rotation, collision preservation, conflict and audit assertions |
+| Inventory mutation | Branch scope, separate `inventory:write`/`inventory:manage`, strict bounded payloads, optimistic concurrency, atomic change/audit | `endpointAuthorization.integration.test.ts` | PASS |
+| Expiry/UI truth | Date-only expiry derived by server in the branch IANA timezone; deterministic thresholds; no AI/supplier-order/currency claims; loading/error/empty truth; governed modal focus trap, Escape, inert background and focus restoration | Endpoint integration test + `inventoryIntegrationReadiness.unit.test.ts` | PASS |
+| Provider readiness | A disconnected or mode-mismatched payment row cannot produce configured/healthy; health requires a fresh explicit probe bound to provider, mode and a fingerprint of current configuration | Endpoint integration test + focused unit contracts | PASS |
+| Provider history privacy | Generic, insurance and finance history return operational metadata only; raw request/response summaries and error strings are never returned | `endpointAuthorization.integration.test.ts` | PASS |
+| Accepted clinical/partner-report baseline | Existing governed clinical reviewer and clinical truth/hardening behavior preserved | Combined disposable-database integration run | PASS |
+| Partner-report migration lifecycle | Provenance-blocked deploy, branch-scoped atomic audit, and `app_rls` adversarial paths | Verifier executed in a secret-free sibling Node container sharing only the disposable PostgreSQL network namespace | PASS |
+| Database isolation | Fresh migration deployment; exact catalog classification; runtime principal; behavioral cross-tenant matrix | Disposable PostgreSQL only | PASS: 115 migrations; catalog `147/1/135/12/558`, enabled/forced `135/135`; runtime `app_rls` non-superuser/non-bypass; 1085 behavioral assertions |
+| Schema integrity | Prisma schema validation and drift guard | Disposable PostgreSQL only | PASS: schema valid; only 122 migration-owned composite FKs and 135 migration-owned indexes differ |
+
+Executed test totals:
+
+- Focused unit/env contracts: 28/28 passed.
+- Endpoint authorization + clinical truth/hardening: 58/58 passed.
+- RLS behavioral coverage: 1085/1085 passed.
+- API typecheck, ESLint, production build, schema validation and diff hygiene: passed.
+
+Residual release gates:
+
+- Independent consultant acceptance remains outside this implementation commit.
+- Browser/assistive-technology acceptance for the inventory dialog is still required.
+- Generic integration configuration CRUD, encrypted tenant-managed secrets, queue retry/dead-letter/circuit-breaker evidence, and each real provider’s sandbox/live acceptance matrix are not implemented or claimed here.
+- Provider configuration checks are not connectivity proofs. Only the explicit Stripe probe contacts a provider, and no such call was made during this remediation.

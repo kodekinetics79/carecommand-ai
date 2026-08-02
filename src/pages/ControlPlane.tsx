@@ -420,7 +420,7 @@ export default function ControlPlane() {
     { title: 'Active users', value: overview?.summary.activeUsers ?? 0, subtitle: 'Signed in and active', icon: <CheckCircle2 className="w-4 h-4" />, accent: 'emerald' as const },
     { title: 'Admin users', value: overview?.summary.adminUsers ?? 0, subtitle: 'OWNER / ADMIN', icon: <ShieldCheck className="w-4 h-4" />, accent: 'violet' as const },
     { title: 'Clinics', value: overview?.summary.clinics ?? 0, subtitle: 'Branches in tenant', icon: <Building2 className="w-4 h-4" />, accent: 'amber' as const },
-    { title: 'Integration health', value: `${overview?.summary.activeIntegrations ?? 0}/${overview?.integrations.length ?? 0}`, subtitle: 'Active integrations', icon: <Network className="w-4 h-4" />, accent: 'indigo' as const },
+    { title: 'Provider probes', value: `${overview?.summary.activeIntegrations ?? 0}/${overview?.integrations.length ?? 0}`, subtitle: 'Fresh probes currently passing', icon: <Network className="w-4 h-4" />, accent: 'indigo' as const },
     { title: 'Readiness', value: `${overview?.summary.productionReadinessScore ?? 0}%`, subtitle: 'Production readiness', icon: <BadgeCheck className="w-4 h-4" />, accent: 'emerald' as const },
   ];
 
@@ -1044,8 +1044,8 @@ export default function ControlPlane() {
       {activeTab === 'integrations' && (
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard title="Active" value={overview?.summary.activeIntegrations ?? 0} subtitle="Configured and healthy" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-            <StatCard title="Sandbox" value={overview?.summary.sandboxIntegrations ?? 0} subtitle="Sandbox ready/active" icon={<Sparkles className="w-4 h-4" />} accent="violet" />
+            <StatCard title="Probe passed" value={overview?.summary.activeIntegrations ?? 0} subtitle="Recent provider probe passed" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
+            <StatCard title="Sandbox configured" value={overview?.summary.sandboxIntegrations ?? 0} subtitle="Configuration may still need verification" icon={<Sparkles className="w-4 h-4" />} accent="violet" />
             <StatCard title="Mock" value={overview?.summary.mockIntegrations ?? 0} subtitle="Not configured" icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
             <StatCard title="Failed" value={overview?.summary.failedIntegrations ?? 0} subtitle="Needs attention" icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
           </div>
@@ -1063,7 +1063,7 @@ export default function ControlPlane() {
                   <p className="mt-2 text-[11px] text-t3">{row.description}</p>
                   <div className="mt-2 flex flex-wrap gap-1.5">{row.supportedWorkflows.map(workflow => <span key={workflow} className="badge badge-indigo">{workflow}</span>)}</div>
                   {row.missingEnvVars.length > 0 && <p className="mt-2 text-[11px] text-t3">Missing env: {row.missingEnvVars.join(', ')}</p>}
-                  <button type="button" onClick={() => void testIntegration(row.key)} disabled={!canManage} className="mt-3 inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40">Test connection</button>
+                  <button type="button" onClick={() => void testIntegration(row.key)} disabled={!canManage} className="mt-3 inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40">{row.key === 'stripe' && row.configured ? 'Probe provider' : 'Check configuration'}</button>
                 </div>
               ))}
             </div>

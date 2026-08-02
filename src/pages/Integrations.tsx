@@ -71,7 +71,7 @@ export default function Integrations() {
   }, [category, search, statusRows]);
 
   const configuredCount = statusRows.filter(row => row.configured).length;
-  const healthyCount = statusRows.filter(row => row.health === 'healthy').length;
+  const notVerifiedCount = statusRows.filter(row => row.health === 'not_verified').length;
   const mockCount = statusRows.filter(row => row.mode === 'mock').length;
   const sandboxCount = statusRows.filter(row => row.mode === 'sandbox').length;
 
@@ -110,7 +110,7 @@ export default function Integrations() {
       <PageHeader
         title="Integrations Hub"
         subtitle="Operational status for insurance, payments, communication, reputation, and AI providers."
-        badge={`${configuredCount} configured · ${loading ? 'Loading…' : 'Live status'}`}
+        badge={`${configuredCount} configured · ${loading ? 'Loading…' : 'provider health requires a fresh bound probe'}`}
         badgeColor="blue"
         actions={
           <button
@@ -130,14 +130,14 @@ export default function Integrations() {
       )}
 
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
-        <StatCard title="Configured" value={configuredCount} subtitle="Providers ready" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Healthy" value={healthyCount} subtitle="Healthy connections" icon={<ShieldCheck className="w-4 h-4" />} accent="blue" />
+        <StatCard title="Configured" value={configuredCount} subtitle="Current local requirements present" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
+        <StatCard title="Not verified" value={notVerifiedCount} subtitle="No current bound provider probe" icon={<ShieldCheck className="w-4 h-4" />} accent="blue" />
         <StatCard title="Sandbox" value={sandboxCount} subtitle="Sandbox-ready or active" icon={<RefreshCw className="w-4 h-4" />} accent="violet" />
         <StatCard title="Mock" value={mockCount} subtitle="Fallback / not configured" icon={<AlertCircle className="w-4 h-4" />} accent="amber" />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[1fr_320px]">
-        <BentoCard title="Integration Status" subtitle="Honest provider readiness and health" headerRight={<Cloud className="w-4 h-4 text-t3" />}>
+        <BentoCard title="Integration readiness" subtitle="Configuration evidence; provider connectivity is not tested by this screen" headerRight={<Cloud className="w-4 h-4 text-t3" />}>
           <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-t3" />
@@ -237,7 +237,7 @@ export default function Integrations() {
                     className="mt-3 inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    {testingKey === row.key ? 'Testing…' : 'Test connection'}
+                    {testingKey === row.key ? 'Checking…' : 'Check configuration'}
                   </button>
                 </div>
               );
@@ -250,10 +250,10 @@ export default function Integrations() {
             <div className="space-y-2">
               {[
                 { title: 'Mock Mode', text: 'Safe fallback when a provider is not configured.' },
-                { title: 'Sandbox Ready', text: 'Credentials are present but not actively connected.' },
-                { title: 'Sandbox Active', text: 'Configured and ready for test transactions or sandbox calls.' },
+                { title: 'Sandbox Not Configured', text: 'The provider is selected for sandbox use but current requirements are incomplete.' },
+                { title: 'Sandbox Configured — Not Verified', text: 'Current local requirements are present; provider connectivity still needs a fresh bound probe.' },
                 { title: 'Live Not Configured', text: 'Production credentials or activation are not configured.' },
-                { title: 'Live Active', text: 'Provider is live and health checks are passing.' },
+                { title: 'Live Configured — Not Verified', text: 'Current local requirements are present; activation and provider health remain unverified.' },
               ].map(item => (
                 <div key={item.title} className="rounded-xl border border-[var(--b1)] p-3">
                   <p className="text-sm font-semibold text-t1">{item.title}</p>

@@ -104,6 +104,15 @@ const baseEnvSchema = z.object({
   RLS_ENFORCE_RUNTIME_ROLE: booleanString(false),
   JWT_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
+  // Transitional compatibility ring for inventory idempotency receipts that
+  // were historically HMACed with JWT_SECRET. List at most three previously
+  // active JWT secrets, newest first. New receipts use an unkeyed, domain-
+  // separated v2 digest and are therefore independent of future JWT rotation.
+  INVENTORY_IDEMPOTENCY_LEGACY_SECRETS: z.string().max(3072).default('').superRefine((raw, ctx) => {
+    const secrets = raw.split(',').map(value => value.trim()).filter(Boolean);
+    if (secrets.length > 3) ctx.addIssue({ code: 'custom', message: 'At most three legacy inventory idempotency secrets are supported' });
+    if (secrets.some(secret => secret.length < 32)) ctx.addIssue({ code: 'custom', message: 'Each legacy inventory idempotency secret must contain at least 32 characters' });
+  }),
   // Dedicated HMAC key for tenant-scoped BullMQ envelopes. Optional for a
   // staged rollout; JWT_REFRESH_SECRET is used with domain separation if unset.
   // The secret never appears in queue payloads.

@@ -93,6 +93,15 @@ describe('env schema — ingress proxy posture', () => {
   });
 });
 
+describe('env schema — inventory idempotency legacy-secret ring', () => {
+  it('accepts at most three prior secrets and rejects short or unbounded compatibility input', () => {
+    const secret = (marker: string) => marker.repeat(32);
+    expect(envSchema.safeParse({ ...base, INVENTORY_IDEMPOTENCY_LEGACY_SECRETS: [secret('a'), secret('b'), secret('c')].join(',') }).success).toBe(true);
+    expect(envSchema.safeParse({ ...base, INVENTORY_IDEMPOTENCY_LEGACY_SECRETS: [secret('a'), secret('b'), secret('c'), secret('d')].join(',') }).success).toBe(false);
+    expect(envSchema.safeParse({ ...base, INVENTORY_IDEMPOTENCY_LEGACY_SECRETS: 'too-short' }).success).toBe(false);
+  });
+});
+
 describe('env schema — PORTAL_TOKEN_OUTBOX_PATH production guard', () => {
   it('rejects production + outbox path without the E2E escape hatch (boot fails closed)', () => {
     const res = envSchema.safeParse({ ...base, NODE_ENV: 'production', PORTAL_TOKEN_OUTBOX_PATH: '.playwright/portal-outbox.jsonl' });

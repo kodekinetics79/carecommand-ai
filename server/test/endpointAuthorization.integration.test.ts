@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +15,7 @@ vi.mock('../workers/queues', () => ({
 
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
+const { env } = await import('../config/env');
 
 type Role = 'OWNER' | 'ADMIN' | 'MANAGER' | 'BILLING' | 'PROVIDER' | 'FRONT_DESK' | 'ANALYST' | 'COMPLIANCE_OFFICER' | 'AUDITOR';
 
@@ -312,12 +313,13 @@ describe('cross-module endpoint authorization', () => {
     });
 
     const restock = await app.inject({
-      method: 'PATCH', url: `/v1/inventory/${item.id}`, headers: headers(tenant, 'FRONT_DESK'), payload: { restockBy: 3 },
+      method: 'PATCH', url: `/v1/inventory/${item.id}`, headers: headers(tenant, 'FRONT_DESK'), payload: { restockBy: 3, expectedUpdatedAt: item.updatedAt.toISOString(), reason: 'Synthetic stock receipt' },
     });
     expect(restock.statusCode).toBe(200);
     expect(restock.json()).toMatchObject({ currentStock: 5, reorderLevel: 1 });
 
-    for (const payload of [{ currentStock: 99 }, { reorderLevel: 99 }]) {
+    const afterRestock = await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } });
+    for (const payload of [{ currentStock: 99, expectedUpdatedAt: afterRestock.updatedAt.toISOString(), reason: 'Synthetic correction' }, { reorderLevel: 99, expectedUpdatedAt: afterRestock.updatedAt.toISOString(), reason: 'Synthetic policy correction' }]) {
       const denied = await app.inject({
         method: 'PATCH', url: `/v1/inventory/${item.id}`, headers: headers(tenant, 'FRONT_DESK'), payload,
       });
@@ -325,6 +327,115 @@ describe('cross-module endpoint authorization', () => {
       expect(denied.json()).toMatchObject({ error: 'insufficient_permission', permission: 'inventory:manage' });
     }
     expect(await db.inventoryItem.findUniqueOrThrow({ where: { id: item.id } })).toMatchObject({ currentStock: 5, reorderLevel: 1 });
+  });
+
+  it('derives date-only inventory expiry from the branch calendar on the server', async () => {
+    const tenant = await makeTenant();
+    const timezone = 'Pacific/Kiritimati';
+    await db.branch.update({ where: { id: tenant.branchA }, data: { timezone } });
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+    const value = (type: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === type)?.value ?? '';
+    const today = `${value('year')}-${value('month')}-${value('day')}`;
+    const prior = new Date(`${today}T00:00:00.000Z`); prior.setUTCDate(prior.getUTCDate() - 1);
+    await Promise.all([
+      db.inventoryItem.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, name: 'Expires today', category: 'supply', currentStock: 1, unit: 'box', reorderLevel: 1, supplier: 'Synthetic', expiryDate: new Date(`${today}T00:00:00.000Z`) } }),
+      db.inventoryItem.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, name: 'Expired yesterday', category: 'supply', currentStock: 1, unit: 'box', reorderLevel: 1, supplier: 'Synthetic', expiryDate: prior } }),
+    ]);
+    const response = await app.inject({ method: 'GET', url: `/v1/inventory?branchId=${tenant.branchA}`, headers: headers(tenant, 'OWNER') });
+    expect(response.statusCode).toBe(200);
+    const rows = response.json() as Array<{ name: string; expiryDate: string; expiryStatus: string; branchTimezone: string }>;
+    expect(rows.find(row => row.name === 'Expires today')).toMatchObject({ expiryDate: today, expiryStatus: 'expiring', branchTimezone: timezone });
+    expect(rows.find(row => row.name === 'Expired yesterday')).toMatchObject({ expiryStatus: 'expired', branchTimezone: timezone });
+  });
+
+  it('keeps inventory creation replay-safe and stores only a stable versioned reference', async () => {
+    const tenant = await makeTenant();
+    const payload = { branchId: tenant.branchA, name: 'Replay item', category: 'supply', currentStock: 4, unit: 'box', reorderLevel: 2, unitCost: 7.5, usagePerWeek: 1, supplier: 'Synthetic supplier' };
+    const requestHeaders = { ...headers(tenant, 'OWNER'), 'idempotency-key': `inventory-${randomUUID()}` };
+    const first = await app.inject({ method: 'POST', url: '/v1/inventory', headers: requestHeaders, payload });
+    const replay = await app.inject({ method: 'POST', url: '/v1/inventory', headers: requestHeaders, payload });
+    expect(first.statusCode).toBe(201); expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ id: first.json().id, idempotentReplay: true });
+    const stored = await db.inventoryItem.findUniqueOrThrow({ where: { id: first.json().id } });
+    expect(stored.creationReferenceHash).toMatch(/^v2:[0-9a-f]{64}$/);
+    expect(first.body).not.toContain('creationReferenceHash');
+    expect(await db.auditEvent.count({ where: { tenantId: tenant.id, action: 'inventory.created', resourceId: stored.id } })).toBe(1);
+    const conflict = await app.inject({ method: 'POST', url: '/v1/inventory', headers: requestHeaders, payload: { ...payload, currentStock: 8 } });
+    expect(conflict.statusCode).toBe(409);
+  });
+
+  it('replays and atomically upgrades a legacy inventory receipt after JWT rotation', async () => {
+    const tenant = await makeTenant();
+    const key = `inventory-${randomUUID()}`;
+    const previousJwtSecret = 'previous-inventory-jwt-secret-00000000000000000001';
+    const legacyHash = createHmac('sha256', previousJwtSecret)
+      .update('inventory.create\0').update(tenant.id).update('\0').update(tenant.branchA).update('\0').update(key).digest('hex');
+    const payload = { branchId: tenant.branchA, name: 'Rotated receipt', category: 'supply', currentStock: 4, unit: 'box', reorderLevel: 2, unitCost: 7.5, usagePerWeek: 1, supplier: 'Synthetic supplier' };
+    const legacy = await db.inventoryItem.create({ data: { tenantId: tenant.id, ...payload, creationReferenceHash: legacyHash } });
+    const originalRing = env.INVENTORY_IDEMPOTENCY_LEGACY_SECRETS;
+    env.INVENTORY_IDEMPOTENCY_LEGACY_SECRETS = previousJwtSecret;
+    try {
+      const replay = await app.inject({ method: 'POST', url: '/v1/inventory', headers: { ...headers(tenant, 'OWNER'), 'idempotency-key': key }, payload });
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json()).toMatchObject({ id: legacy.id, idempotentReplay: true });
+      expect(await db.inventoryItem.count({ where: { tenantId: tenant.id, name: payload.name } })).toBe(1);
+      expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: legacy.id } })).creationReferenceHash).toMatch(/^v2:[0-9a-f]{64}$/);
+      expect(await db.auditEvent.count({ where: { tenantId: tenant.id, action: 'inventory.idempotencyReferenceUpgraded', resourceId: legacy.id } })).toBe(1);
+    } finally {
+      env.INVENTORY_IDEMPOTENCY_LEGACY_SECRETS = originalRing;
+    }
+  });
+
+  it('fails closed on an existing stable/legacy collision without mutating either stock receipt', async () => {
+    const tenant = await makeTenant();
+    const key = `inventory-${randomUUID()}`;
+    const previousJwtSecret = 'previous-inventory-jwt-secret-00000000000000000002';
+    const stableHash = `v2:${createHash('sha256').update('inventory.create\0').update(tenant.id).update('\0').update(tenant.branchA).update('\0').update(key).digest('hex')}`;
+    const legacyHash = createHmac('sha256', previousJwtSecret)
+      .update('inventory.create\0').update(tenant.id).update('\0').update(tenant.branchA).update('\0').update(key).digest('hex');
+    const payload = { branchId: tenant.branchA, name: 'Compatibility collision', category: 'supply', currentStock: 4, unit: 'box', reorderLevel: 2, unitCost: 7.5, usagePerWeek: 1, supplier: 'Synthetic supplier' };
+    const stable = await db.inventoryItem.create({ data: { tenantId: tenant.id, ...payload, creationReferenceHash: stableHash } });
+    const legacy = await db.inventoryItem.create({ data: { tenantId: tenant.id, ...payload, creationReferenceHash: legacyHash } });
+    const originalRing = env.INVENTORY_IDEMPOTENCY_LEGACY_SECRETS;
+    env.INVENTORY_IDEMPOTENCY_LEGACY_SECRETS = previousJwtSecret;
+    try {
+      const replay = await app.inject({ method: 'POST', url: '/v1/inventory', headers: { ...headers(tenant, 'OWNER'), 'idempotency-key': key }, payload });
+      expect(replay.statusCode).toBe(409);
+      expect(replay.json().message).toContain('governed reconciliation');
+      expect(replay.body).not.toContain('creationReferenceHash');
+      expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: stable.id } })).creationReferenceHash).toBe(stableHash);
+      expect((await db.inventoryItem.findUniqueOrThrow({ where: { id: legacy.id } })).creationReferenceHash).toBe(legacyHash);
+      expect(await db.auditEvent.count({ where: { tenantId: tenant.id, resource: 'inventoryItem', resourceId: { in: [stable.id, legacy.id] } } })).toBe(0);
+    } finally {
+      env.INVENTORY_IDEMPOTENCY_LEGACY_SECRETS = originalRing;
+    }
+  });
+
+  it('does not treat a disconnected payment row as configured integration readiness', async () => {
+    const tenant = await makeTenant();
+    await db.paymentProviderConnection.create({ data: { tenantId: tenant.id, providerKey: 'stripe', displayName: 'Stripe', mode: 'sandbox', status: 'disconnected' } });
+    const response = await app.inject({ method: 'GET', url: '/v1/integrations/status', headers: headers(tenant, 'OWNER') });
+    expect(response.statusCode).toBe(200);
+    expect((response.json() as Array<{ key: string; configured: boolean }>).find(row => row.key === 'stripe')).toMatchObject({ configured: false });
+  });
+
+  it('never exposes raw insurance, finance, or integration run summaries through control-plane history', async () => {
+    const tenant = await makeTenant();
+    const patientMarker = `patient-${randomUUID()}`;
+    const paymentMarker = `https://payments.invalid/${randomUUID()}`;
+    await Promise.all([
+      db.integrationRunLog.create({ data: { tenantId: tenant.id, provider: 'stedi', providerMode: 'live', operation: 'eligibility', status: 'error', requestSummary: { patientId: patientMarker }, responseSummary: { benefits: 'restricted' }, errorMessage: `restricted-${patientMarker}` } }),
+      db.integrationRunLog.create({ data: { tenantId: tenant.id, provider: 'stripe', providerMode: 'live', operation: 'payment-link', status: 'error', requestSummary: { appointmentId: patientMarker }, responseSummary: { paymentUrl: paymentMarker }, errorMessage: paymentMarker } }),
+    ]);
+    for (const url of ['/v1/control-plane/insurance-rails/logs', '/v1/control-plane/finance-rails/logs', '/v1/control-plane/integrations/stripe/runs']) {
+      const response = await app.inject({ method: 'GET', url, headers: headers(tenant, 'OWNER') });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).not.toContain(patientMarker);
+      expect(response.body).not.toContain(paymentMarker);
+      expect(response.body).not.toContain('requestSummary');
+      expect(response.body).not.toContain('responseSummary');
+      expect(response.body).not.toContain('errorMessage');
+    }
   });
 
   it('keeps branch-bound reads and mutations inside the authenticated branch even when another branch is requested', async () => {
@@ -398,7 +509,7 @@ describe('cross-module endpoint authorization', () => {
 
     const mutations: GuardedRoute[] = [
       { method: 'PATCH', url: `/v1/reviews/${reviewB.id}/respond`, permission: 'crm:write', payload: { response: 'Cross branch' } },
-      { method: 'PATCH', url: `/v1/inventory/${inventoryB.id}`, permission: 'inventory:write', payload: { restockBy: 1 } },
+      { method: 'PATCH', url: `/v1/inventory/${inventoryB.id}`, permission: 'inventory:write', payload: { restockBy: 1, expectedUpdatedAt: inventoryB.updatedAt.toISOString(), reason: 'Cross branch attempt' } },
       { method: 'PATCH', url: `/v1/partner-reports/${reportB.id}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportB.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } }, allowedRole: 'PROVIDER' },
       { method: 'POST', url: `/v1/conversations/${conversationB.id}/reply`, permission: 'crm:write', payload: { message: 'Cross branch', status: 'escalated' } },
     ];

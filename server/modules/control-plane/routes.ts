@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import { db } from '../../lib/db';
@@ -118,11 +119,66 @@ function sameDayRange(now = new Date()) {
 
 function formatMode(mode: string, configured: boolean) {
   if (!configured && mode === 'live') return 'Live Not Configured';
-  if (!configured && mode === 'sandbox') return 'Sandbox Ready';
-  if (!configured) return 'Mock Mode';
-  if (mode === 'live') return 'Live Active';
-  if (mode === 'sandbox') return 'Sandbox Active';
-  return 'Mock Mode';
+  if (!configured && mode === 'sandbox') return 'Sandbox Not Configured';
+  if (!configured) return 'Not Configured';
+  if (mode === 'live') return 'Live Configured — Not Verified';
+  if (mode === 'sandbox') return 'Sandbox Configured — Not Verified';
+  return 'Mock / Synthetic';
+}
+
+const INTEGRATION_PROBE_MAX_AGE_MS = 15 * 60 * 1000;
+
+export function integrationFingerprint(input: {
+  tenantId: string;
+  provider: string;
+  mode: string;
+  configured: boolean;
+  integration?: { id: string; status: string; updatedAt: Date };
+  payment?: { id: string; status: string; mode: string; updatedAt: Date };
+  environment: Array<string | undefined>;
+}) {
+  const environmentFingerprints = input.environment.map(value => value
+    ? createHash('sha256').update(value).digest('hex') : null);
+  return createHash('sha256').update(JSON.stringify({
+    version: 'integration-probe-v1', tenantId: input.tenantId, provider: input.provider,
+    mode: input.mode, configured: input.configured,
+    integration: input.integration ? { id: input.integration.id, status: input.integration.status, updatedAt: input.integration.updatedAt.toISOString() } : null,
+    payment: input.payment ? { id: input.payment.id, status: input.payment.status, mode: input.payment.mode, updatedAt: input.payment.updatedAt.toISOString() } : null,
+    environmentFingerprints,
+  })).digest('hex');
+}
+
+export function probeFingerprint(summary: Prisma.JsonValue | null): string | null {
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return null;
+  const value = (summary as Prisma.JsonObject).configurationFingerprint;
+  return typeof value === 'string' ? value : null;
+}
+
+export function isCurrentIntegrationProbe(log: {
+  provider: string;
+  operation: string;
+  status: string;
+  providerMode: string;
+  responseSummary: Prisma.JsonValue | null;
+  createdAt: Date;
+}, expected: { provider: string; providerAlias?: string; mode: string; configurationFingerprint: string; now?: Date }) {
+  const now = expected.now ?? new Date();
+  return (log.provider === expected.provider || log.provider === expected.providerAlias)
+    && log.operation === 'test-connection'
+    && ['success', 'error'].includes(log.status)
+    && log.providerMode === expected.mode
+    && probeFingerprint(log.responseSummary) === expected.configurationFingerprint
+    && log.createdAt.getTime() >= now.getTime() - INTEGRATION_PROBE_MAX_AGE_MS
+    && log.createdAt.getTime() <= now.getTime();
+}
+
+function formatIntegrationMode(mode: string, configured: boolean, health: string) {
+  if (!configured && mode === 'live') return 'Live Not Configured';
+  if (!configured && mode === 'sandbox') return 'Sandbox Not Configured';
+  if (!configured) return 'Not Configured';
+  if (health === 'healthy') return mode === 'live' ? 'Live Probe Passed' : 'Sandbox Probe Passed';
+  if (health === 'degraded') return mode === 'live' ? 'Live Probe Failed' : 'Sandbox Probe Failed';
+  return mode === 'live' ? 'Live Configured — Not Verified' : 'Sandbox Configured — Not Verified';
 }
 
 async function loadUsers(tenantId: string) {
@@ -180,45 +236,61 @@ async function buildIntegrationRows(tenantId: string) {
   return integrationDefinitions.map(definition => {
     const integrationRow = integrationRows.find(row => row.key === definition.key);
     const paymentRow = paymentConnections.find(row => row.providerKey === definition.key);
-    const latestLog = logs.find(log => log.provider === definition.key || log.provider === definition.name.toLowerCase());
     const missingEnvVars = definition.envVars.filter(name => !process.env[name]);
 
     let mode: 'mock' | 'sandbox' | 'live';
     let configured: boolean;
-    let health: 'healthy' | 'degraded' | 'disconnected' | 'not_configured';
+    let health: 'healthy' | 'degraded' | 'disconnected' | 'not_configured' | 'not_verified';
     let lastSyncAt: string | null;
 
     if (definition.key === 'stedi') {
-      configured = env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY);
+      configured = env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY) && (!integrationRow || integrationRow.status === 'CONNECTED');
       mode = configured ? (env.STEDI_TEST_MODE ? 'sandbox' : 'live') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
+      health = integrationRow && integrationRow.status !== 'CONNECTED' && env.INSURANCE_PROVIDER === 'stedi' ? 'degraded' : configured ? 'not_verified' : 'not_configured';
+      lastSyncAt = integrationRow?.lastSyncAt?.toISOString() ?? null;
     } else if (definition.key === 'stripe') {
-      configured = env.PAYMENT_PROVIDER === 'stripe' && Boolean(env.STRIPE_SECRET_KEY);
-      mode = configured ? (env.STRIPE_SECRET_KEY?.startsWith('sk_live_') ? 'live' : 'sandbox') : 'mock';
-      health = configured ? (paymentRow?.status === 'connected' ? 'healthy' : 'degraded') : 'not_configured';
-      lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
+      const expectedMode = env.STRIPE_SECRET_KEY?.startsWith('sk_live_') ? 'live' : 'sandbox';
+      const credentialsReady = env.PAYMENT_PROVIDER === 'stripe' && Boolean(env.STRIPE_SECRET_KEY) && Boolean(env.STRIPE_WEBHOOK_SECRET);
+      const connectionCurrent = !paymentRow || (paymentRow.status === 'connected' && paymentRow.mode === expectedMode);
+      configured = credentialsReady && connectionCurrent;
+      mode = configured ? expectedMode : 'mock';
+      health = credentialsReady && !connectionCurrent ? 'degraded' : configured ? 'not_verified' : 'not_configured';
+      lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? null;
     } else if (definition.providerType === 'insurance') {
-      configured = Boolean(integrationRow?.status === 'CONNECTED');
+      configured = env.INSURANCE_PROVIDER === definition.key && missingEnvVars.length === 0 && Boolean(integrationRow?.status === 'CONNECTED');
       mode = configured ? 'sandbox' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = integrationRow?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
+      health = integrationRow?.status === 'ERROR' ? 'degraded' : configured ? 'not_verified' : 'not_configured';
+      lastSyncAt = integrationRow?.lastSyncAt?.toISOString() ?? null;
     } else if (definition.providerType === 'payments') {
-      configured = Boolean(paymentRow?.status === 'connected');
+      configured = env.PAYMENT_PROVIDER === definition.key && missingEnvVars.length === 0 && Boolean(paymentRow?.status === 'connected');
       mode = configured ? (paymentRow?.mode === 'live' ? 'live' : 'sandbox') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
+      health = paymentRow && paymentRow.status !== 'connected' ? 'degraded' : configured ? 'not_verified' : 'not_configured';
+      lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? null;
     } else if (definition.providerType === 'ai') {
       configured = (env.AI_PROVIDER === definition.key) && Boolean(process.env[`${definition.key.toUpperCase()}_API_KEY`] || process.env.OLLAMA_BASE_URL);
       mode = configured ? (definition.key === 'ollama' ? 'sandbox' : 'live') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
+      health = configured ? 'not_verified' : 'not_configured';
+      lastSyncAt = null;
     } else {
       configured = Boolean(integrationRow?.status === 'CONNECTED');
       mode = configured ? 'live' : 'mock';
-      health = configured ? 'healthy' : 'disconnected';
+      health = integrationRow?.status === 'ERROR' ? 'degraded' : configured ? 'not_verified' : 'disconnected';
       lastSyncAt = integrationRow?.lastSyncAt?.toISOString() ?? null;
     }
+
+    const configurationFingerprint = integrationFingerprint({
+      tenantId, provider: definition.key, mode, configured,
+      integration: integrationRow ? { id: integrationRow.id, status: integrationRow.status, updatedAt: integrationRow.updatedAt } : undefined,
+      payment: paymentRow ? { id: paymentRow.id, status: paymentRow.status, mode: paymentRow.mode, updatedAt: paymentRow.updatedAt } : undefined,
+      environment: definition.envVars.map(name => process.env[name]),
+    });
+    const latestProbe = logs.find(log => isCurrentIntegrationProbe(log, {
+      provider: definition.key,
+      providerAlias: definition.name.toLowerCase(),
+      mode,
+      configurationFingerprint,
+    }));
+    if (configured && latestProbe) health = latestProbe.status === 'success' ? 'healthy' : 'degraded';
 
     return {
       key: definition.key,
@@ -235,13 +307,14 @@ async function buildIntegrationRows(tenantId: string) {
               ? ['Advisory brief', 'Summaries', 'Workflow suggestions']
               : ['Monitoring'],
       mode,
-      modeLabel: formatMode(mode, configured),
+      modeLabel: formatIntegrationMode(mode, configured, health),
       configured,
       health,
       lastSyncAt,
       missingEnvVars,
-      riskLevel: !configured ? 'high' : health === 'degraded' ? 'medium' : 'low',
-      action: 'Test connection',
+      riskLevel: !configured || health === 'degraded' ? 'high' : health === 'healthy' ? 'low' : 'medium',
+      action: definition.key === 'stripe' && configured ? 'Probe provider' : 'Check configuration',
+      configurationFingerprint,
       integrationId: integrationRow?.id ?? null,
       providerConnectionId: paymentRow?.id ?? null,
       databaseStatus: integrationRow?.status ?? paymentRow?.status ?? null,
@@ -298,7 +371,7 @@ async function buildInsuranceRails(tenantId: string) {
       name: provider === 'optum' ? 'Optum / Change Healthcare' : provider[0].toUpperCase() + provider.slice(1),
       configured,
       mode: configured ? (runtime.mock ? 'sandbox' : 'live') : 'mock',
-      modeLabel: configured ? (runtime.mock ? 'Synthetic Sandbox' : 'Live Configured') : implemented ? 'Setup Required' : 'Adapter Not Implemented',
+      modeLabel: configured ? (runtime.mock ? 'Synthetic Sandbox' : 'Live Configured — Not Verified') : implemented ? 'Setup Required' : 'Adapter Not Implemented',
       eligibilitySupported: implemented,
       benefitsSupported: implemented,
       priorAuthSupported: false,
@@ -355,8 +428,11 @@ async function buildFinanceRails(tenantId: string) {
     const providerTransactions = transactions.filter(transaction => transaction.paymentProviderConnection?.providerKey === provider || transaction.mode === provider || transaction.paymentProviderConnectionId != null && connection?.id === transaction.paymentProviderConnectionId);
     const providerLogs = logs.filter(log => log.provider === provider);
     const implementationAvailable = provider === 'stripe';
-    const configured = implementationAvailable && Boolean(env.STRIPE_SECRET_KEY);
-    const mode = configured && connection?.mode === 'live' ? 'live' : configured ? 'sandbox' : 'mock';
+    const expectedMode = env.STRIPE_SECRET_KEY?.startsWith('sk_live_') ? 'live' : 'sandbox';
+    const connectionCurrent = !connection || (connection.status === 'connected' && connection.mode === expectedMode);
+    const configured = implementationAvailable && env.PAYMENT_PROVIDER === 'stripe'
+      && Boolean(env.STRIPE_SECRET_KEY) && Boolean(env.STRIPE_WEBHOOK_SECRET) && connectionCurrent;
+    const mode = configured ? expectedMode : 'mock';
 
     return {
       provider,
@@ -371,7 +447,7 @@ async function buildFinanceRails(tenantId: string) {
       webhooksConfigured: implementationAvailable && Boolean(env.STRIPE_WEBHOOK_SECRET),
       lastPaymentRequest: providerRequests[0]?.createdAt.toISOString() ?? null,
       failedPaymentCount: providerTransactions.filter(transaction => transaction.status !== 'paid' && transaction.status !== 'succeeded').length,
-      health: configured ? 'healthy' : 'not_configured',
+      health: configured ? 'not_verified' : connection && connection.status !== 'connected' ? 'degraded' : 'not_configured',
       logs: providerLogs.map(log => ({
         id: log.id,
         operation: log.operation,
@@ -1070,19 +1146,16 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       health: selected.health, supportedWorkflows: selected.supportedWorkflows,
       missingEnvVars: selected.missingEnvVars, riskLevel: selected.riskLevel,
     };
+    const recordCheck = async (input: { operation: string; status: string; responseSummary?: Prisma.InputJsonObject; errorMessage?: string | null; auditAction: string; auditMetadata: Prisma.InputJsonObject }) => runWithTenantContext(request.auth.tenantId, async tx => {
+      await tx.integrationRunLog.create({ data: { tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode, operation: input.operation, status: input.status, requestSummary: { provider }, responseSummary: input.responseSummary, errorMessage: input.errorMessage } });
+      await tx.auditEvent.create({ data: { tenantId: request.auth.tenantId, actorUserId: request.auth.userId, action: input.auditAction, resource: 'integration', resourceId: provider, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: input.auditMetadata } });
+    });
 
     // Not configured → honest not_configured; never claim a successful test.
     if (!selected.configured) {
       const note = `${selected.name} is not configured; no live connection test was performed.${selected.missingEnvVars?.length ? ` Missing: ${selected.missingEnvVars.join(', ')}.` : ''}`;
-      await db.integrationRunLog.create({
-        data: {
-          tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
-          operation: 'test-connection', status: 'not_configured',
-          requestSummary: { provider }, responseSummary: { status: 'not_configured', note },
-        },
-      });
-      await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: 'not_configured' } });
-      return reply.send({ ...commonFields, status: 'not_configured', configured: false, verified: false, note, message: note });
+      await recordCheck({ operation: 'configuration.readiness', status: 'not_configured', responseSummary: { status: 'not_configured', providerContacted: false }, auditAction: 'controlPlane.integration.configurationReadinessChecked', auditMetadata: { status: 'not_configured', providerContacted: false } });
+      return reply.send({ ...commonFields, status: 'not_configured', configured: false, verified: false, providerContacted: false, note, message: note });
     }
 
     // Configured + we have a live adapter → make a REAL reachability probe (Stripe).
@@ -1093,25 +1166,12 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
         const res = await fetch('https://api.stripe.com/v1/balance', { headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}` }, signal: controller.signal });
         const ok = res.ok;
         const note = ok ? 'Live Stripe API reachable (GET /v1/balance).' : `Stripe API returned HTTP ${res.status}.`;
-        await db.integrationRunLog.create({
-          data: {
-            tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
-            operation: 'test-connection', status: ok ? 'success' : 'error',
-            requestSummary: { provider }, responseSummary: { status: ok ? 'success' : 'error', note },
-          },
-        });
-        await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: ok ? 'success' : 'error' } });
-        return reply.code(ok ? 200 : 502).send({ ...commonFields, status: ok ? 'success' : 'error', configured: true, verified: ok, note, message: note });
+        await recordCheck({ operation: 'test-connection', status: ok ? 'success' : 'error', responseSummary: { status: ok ? 'success' : 'error', providerContacted: true, probeVersion: 'integration-probe-v1', configurationFingerprint: selected.configurationFingerprint }, auditAction: 'controlPlane.integration.providerProbed', auditMetadata: { status: ok ? 'success' : 'error', providerContacted: true } });
+        return reply.code(ok ? 200 : 502).send({ ...commonFields, status: ok ? 'success' : 'error', configured: true, verified: ok, providerContacted: true, note, message: note });
       } catch (error) {
         const note = `Stripe API unreachable: ${(error as Error).message?.slice(0, 200) ?? 'network error'}.`;
-        await db.integrationRunLog.create({
-          data: {
-            tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
-            operation: 'test-connection', status: 'error', requestSummary: { provider }, errorMessage: note,
-          },
-        });
-        await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: 'error' } });
-        return reply.code(502).send({ ...commonFields, status: 'error', configured: true, verified: false, note, message: note });
+        await recordCheck({ operation: 'test-connection', status: 'error', errorMessage: note, responseSummary: { status: 'error', providerContacted: true, probeVersion: 'integration-probe-v1', configurationFingerprint: selected.configurationFingerprint }, auditAction: 'controlPlane.integration.providerProbed', auditMetadata: { status: 'error', providerContacted: true } });
+        return reply.code(502).send({ ...commonFields, status: 'error', configured: true, verified: false, providerContacted: true, note, message: note });
       } finally {
         clearTimeout(timer);
       }
@@ -1120,15 +1180,8 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
     // Configured, but no live connectivity probe is implemented for this provider —
     // report configuration presence honestly (NOT a verified live connection).
     const note = `${selected.name} is configured. A live connectivity probe is not implemented for this provider, so configuration presence is reported rather than verified reachability.`;
-    await db.integrationRunLog.create({
-      data: {
-        tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
-        operation: 'test-connection', status: 'configured',
-        requestSummary: { provider }, responseSummary: { status: 'configured', verified: false, note },
-      },
-    });
-    await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: 'configured' } });
-    return reply.send({ ...commonFields, status: 'configured', configured: true, verified: false, note, message: note });
+    await recordCheck({ operation: 'configuration.readiness', status: 'configuration_ready', responseSummary: { status: 'configuration_ready', verified: false, providerContacted: false }, auditAction: 'controlPlane.integration.configurationReadinessChecked', auditMetadata: { status: 'configuration_ready', providerContacted: false } });
+    return reply.send({ ...commonFields, status: 'configuration_ready', configured: true, verified: false, providerContacted: false, note, message: note });
   });
 
   app.get('/integrations/:provider/runs', { preHandler: ownerAdminRoles }, async request => {
@@ -1144,9 +1197,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       providerMode: run.providerMode,
       operation: run.operation,
       status: run.status,
-      requestSummary: run.requestSummary ?? null,
-      responseSummary: run.responseSummary ?? null,
-      errorMessage: run.errorMessage ?? null,
+      hasError: Boolean(run.errorMessage),
       createdAt: run.createdAt.toISOString(),
     }));
   });
@@ -1199,9 +1250,8 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       providerMode: log.providerMode,
       operation: log.operation,
       status: log.status,
-      requestSummary: log.requestSummary ?? null,
-      responseSummary: log.responseSummary ?? null,
-      errorMessage: log.errorMessage ?? null,
+      hasError: Boolean(log.errorMessage),
+      detailsRestricted: true,
       createdAt: log.createdAt.toISOString(),
     }));
   });
@@ -1268,9 +1318,8 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       providerMode: log.providerMode,
       operation: log.operation,
       status: log.status,
-      requestSummary: log.requestSummary ?? null,
-      responseSummary: log.responseSummary ?? null,
-      errorMessage: log.errorMessage ?? null,
+      hasError: Boolean(log.errorMessage),
+      detailsRestricted: true,
       createdAt: log.createdAt.toISOString(),
     }));
   });
