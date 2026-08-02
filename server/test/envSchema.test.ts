@@ -19,11 +19,14 @@ const base = {
 const productionProfile = {
   ...base,
   NODE_ENV: 'production' as const,
+  DATABASE_URL: 'postgresql://tenant_runtime:pass@db.carecommand.example.com:5432/db?sslmode=verify-full',
   PLATFORM_DATABASE_URL: 'postgresql://app_platform:pass@db.carecommand.example.com:5432/db',
   PUBLIC_API_URL: 'https://api.pilot.carecommand.example.com',
   CORS_ORIGINS: 'https://pilot.carecommand.example.com',
   COOKIE_SAMESITE: 'none' as const,
   METRICS_TOKEN: 'metrics-test-token',
+  WORKER_DATABASE_URL: 'postgresql://review_worker:pass@db.carecommand.example.com:5432/db?sslmode=verify-full',
+  WEBHOOK_DATABASE_URL: 'postgresql://review_webhook:pass@db.carecommand.example.com:5432/db?sslmode=verify-full',
 };
 
 describe('env schema — copied local quickstart', () => {
@@ -131,6 +134,50 @@ describe('env schema — PORTAL_TOKEN_OUTBOX_PATH production guard', () => {
 // runs NODE_ENV=production under the default 'demo' profile.
 
 describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
+  it('requires only the purpose-specific delivery credential for split API and worker services', () => {
+    expect(envSchema.safeParse({
+      ...productionProfile, SERVICE_KIND: 'api', WORKER_DATABASE_URL: undefined,
+      DEPLOYMENT_PROFILE: 'pilot', ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+    }).success).toBe(true);
+    expect(envSchema.safeParse({
+      ...productionProfile, SERVICE_KIND: 'worker', WEBHOOK_DATABASE_URL: undefined,
+      DEPLOYMENT_PROFILE: 'pilot', ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+    }).success).toBe(true);
+    expect(envSchema.safeParse({
+      ...productionProfile, SERVICE_KIND: 'api', WORKER_DATABASE_URL: undefined, WEBHOOK_DATABASE_URL: undefined,
+      DEPLOYMENT_PROFILE: 'pilot', ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+    }).success).toBe(false);
+  });
+  it('rejects remote worker/webhook credentials without certificate-verifying TLS', () => {
+    const result = envSchema.safeParse({
+      ...productionProfile,
+      DEPLOYMENT_PROFILE: 'pilot',
+      ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+      WORKER_DATABASE_URL: 'postgresql://review_worker:pass@db.carecommand.example.com:5432/db?sslmode=require',
+    });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.issues.some(issue => issue.path.includes('WORKER_DATABASE_URL')
+      && issue.message.includes('sslmode=verify-full'))).toBe(true);
+  });
+  it.each([
+    ['scheme', 'https://review_worker:pass@db.carecommand.example.com:5432/db?sslmode=verify-full', 'postgres or postgresql'],
+    ['host', 'postgresql://review_worker:pass@other.carecommand.example.com:5432/db?sslmode=verify-full', 'exact DATABASE_URL'],
+    ['port', 'postgresql://review_worker:pass@db.carecommand.example.com:6543/db?sslmode=verify-full', 'exact DATABASE_URL'],
+    ['database', 'postgresql://review_worker:pass@db.carecommand.example.com:5432/other?sslmode=verify-full', 'exact DATABASE_URL'],
+    ['unsafe target override', 'postgresql://review_worker:pass@db.carecommand.example.com:5432/db?sslmode=verify-full&host=other', 'unsupported connection parameter'],
+  ])('rejects dedicated database URL %s mismatch', (_label, url, message) => {
+    const result = envSchema.safeParse({
+      ...productionProfile,
+      DEPLOYMENT_PROFILE: 'pilot',
+      ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+      WORKER_DATABASE_URL: url,
+    });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.issues.some(issue => issue.path.includes('WORKER_DATABASE_URL')
+      && issue.message.includes(message))).toBe(true);
+  });
   it('demo profile (default) boots with all providers mock — including under NODE_ENV=production (E2E harness)', () => {
     expect(envSchema.safeParse({ ...base }).success).toBe(true);
     expect(envSchema.safeParse({ ...base, NODE_ENV: 'production' }).success).toBe(true);

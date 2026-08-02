@@ -82,11 +82,13 @@ const APPEND_ONLY = new Set([
   'CampaignInboundEvent',
   'ComplianceEvidenceVersion',
   'PaymentProviderReference',
+  'Review',
 ]);
 const READ_ONLY_EVIDENCE = new Set([
   'CampaignLegacyIntegrityEvent',
   'CampaignLegacyApprovalSnapshot',
   'CampaignDeliveryCallbackEvent',
+  'ReputationLegacyIntegrityEvent',
   // Runtime PartnerReport writes are function-only so each workflow mutation
   // and its AuditEvent commit atomically. Direct table DML is intentionally
   // read-only even though the registry remains tenant-visible through RLS.
@@ -96,6 +98,11 @@ const READ_ONLY_EVIDENCE = new Set([
   // auth integration tests, but generic tenant CRUD must not own authority.
   'User',
   'UserClinicAccess',
+  'ReputationCase',
+  'ReviewRequest',
+  'ReviewRequestDeliveryIntent',
+  'ReviewRequestDeliveryCallbackEvent',
+  'ReviewRequestDeliveryDisposition',
 ]);
 export const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
 const MUTABLE_NO_DELETE = new Set([
@@ -998,6 +1005,49 @@ export class RlsBehaviorHarness {
       values.set('operation', 'deactivate');
       values.set('status', 'pending');
       values.set('provider', 'mock');
+    }
+    if (table === 'ReputationCase') values.set('workflowStatus', 'new');
+    if (table === 'ReviewRequest') {
+      values.set('channel', 'SMS');
+      values.set('status', 'PENDING');
+      values.delete('sentAt');
+      values.delete('respondedAt');
+      values.delete('ratingReceived');
+    }
+    if (table === 'ReviewRequestDeliveryIntent') {
+      values.set('channel', 'sms');
+      values.set('purpose', 'REPUTATION_REVIEW_REQUEST');
+      values.set('provider', 'dev_mock');
+      values.set('idempotencyKey', createHash('sha256').update(`review-intent:${tenantId}`).digest('hex'));
+      values.set('destinationHash', createHash('sha256').update(`review-destination:${tenantId}`).digest('hex'));
+      values.set('contentHash', createHash('sha256').update(`review-content:${tenantId}`).digest('hex'));
+      values.set('state', 'QUEUED');
+      values.set('attemptCount', 0);
+      values.set('maxAttempts', 3);
+    }
+    if (table === 'ReviewRequestDeliveryCallbackEvent') {
+      values.set('provider', 'twilio');
+      values.set('providerAccountId', `AC${tenantId.replaceAll('-', '').slice(0, 18)}`);
+      values.set('providerEventId', `SM${tenantId.replaceAll('-', '').slice(0, 18)}:delivered`);
+      values.set('providerMessageId', `SM${tenantId.replaceAll('-', '').slice(0, 18)}`);
+      values.set('payloadHash', createHash('sha256').update(`review-callback:${tenantId}`).digest('hex'));
+      values.set('statusCode', 'delivered');
+    }
+    if (table === 'ReviewRequestDeliveryDisposition') {
+      values.set('version', 1);
+      values.set('disposition', 'outcome_unknown');
+      values.set('reasonCode', 'internal_incident_verified');
+      values.set('attestationVersion', 'review-delivery-disposition-v1');
+      values.set('evidenceReference', `incident:${tenantId.replaceAll('-', '').slice(0, 16)}`);
+    }
+    if (table === 'Review') {
+      values.set('platform', 'internal');
+      values.set('responseStatus', 'unresponded');
+      values.set('responded', false);
+      values.delete('responseText');
+      values.delete('responseEvidenceReference');
+      values.delete('responseRecordedAt');
+      values.delete('aiDraftResponse');
     }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver

@@ -25,6 +25,7 @@ import { reconcileStrandedAutopilotDispatches } from './autopilotRecovery';
 import { createCampaignWorker } from './campaign.worker';
 import { createComplianceWorker } from './compliance.worker';
 import { createMonitoringWorker } from './monitoring.worker';
+import { disconnectReviewDeliveryDatabases } from '../lib/reviewDeliveryDb';
 
 // ===========================================================================
 // Unified background-worker runtime.
@@ -134,6 +135,7 @@ export async function startWorkers(): Promise<WorkerRuntime> {
     await Promise.allSettled([autopilotQueue.close(), complianceQueue.close(), campaignQueue.close(), monitoringQueue.close()]);
     if (metricsServer) await new Promise(resolve => metricsServer.close(() => resolve(null)));
     await db.$disconnect();
+    await disconnectReviewDeliveryDatabases();
     // Last, so spans emitted while draining still flush to the exporter.
     await shutdownTracing();
   };

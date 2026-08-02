@@ -148,6 +148,10 @@ model Tenant {
   competitorReviewInsights            CompetitorReviewInsight[]
   reputationCases                     ReputationCase[]
   reviewRequests                      ReviewRequest[]
+  reviewRequestDeliveryIntents        ReviewRequestDeliveryIntent[]
+  reviewRequestDeliveryCallbackEvents ReviewRequestDeliveryCallbackEvent[]
+  reviewRequestDeliveryDispositions   ReviewRequestDeliveryDisposition[]
+  reputationLegacyIntegrityEvents     ReputationLegacyIntegrityEvent[]
   notificationTemplates               NotificationTemplate[]
   aiGuardrails                        AiGuardrail[]
   customerPreferences                 CustomerPreference[]
@@ -274,6 +278,7 @@ model User {
   paymentReconciliationsReviewed  PaymentReconciliationCase[] @relation("PaymentReconciliationReviewer")
   paymentOperationsRequested      PaymentOperationCase[] @relation("PaymentOperationRequester")
   paymentOperationsApproved       PaymentOperationCase[] @relation("PaymentOperationApprover")
+  reviewRequestDeliveryDispositions ReviewRequestDeliveryDisposition[]
 
   @@unique([tenantId, email])
   @@unique([tenantId, id])
@@ -320,6 +325,9 @@ model Branch {
   staffProfiles                  StaffProfile[]
   reputationCases                ReputationCase[]
   reviewRequests                 ReviewRequest[]
+  reviewRequestDeliveryIntents   ReviewRequestDeliveryIntent[]
+  reviewRequestDeliveryCallbackEvents ReviewRequestDeliveryCallbackEvent[]
+  reviewRequestDeliveryDispositions ReviewRequestDeliveryDisposition[]
   userClinicAccesses             UserClinicAccess[]
   appointmentRequests            AppointmentRequest[]
   devices                        Device[]
@@ -377,6 +385,7 @@ model Patient {
   revenueProtectionAlerts        RevenueProtectionAlert[]
   reputationCases                ReputationCase[]
   reviewRequests                 ReviewRequest[]
+  reviewRequestDeliveryIntents   ReviewRequestDeliveryIntent[]
 
   communicationConsents CommunicationConsent[]
   receptionistVoiceConsentEvents ReceptionistVoiceConsentEvent[]
@@ -597,24 +606,33 @@ model Campaign {
 }
 
 model Review {
-  id              String   @id @default(uuid()) @db.Uuid
-  tenantId        String   @db.Uuid
-  patientId       String?  @db.Uuid
-  branchId        String?  @db.Uuid
-  rating          Int
-  text            String
-  platform        String
-  sentiment       String
-  responded       Boolean  @default(false)
-  aiDraftResponse String?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  patient         Patient? @relation(fields: [patientId], references: [id], onDelete: SetNull)
-  branch          Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  id                        String   @id @default(uuid()) @db.Uuid
+  tenantId                  String   @db.Uuid
+  patientId                 String?  @db.Uuid
+  branchId                  String?  @db.Uuid
+  rating                    Int
+  text                      String
+  platform                  String
+  sourceReferenceHash       String?
+  sentiment                 String
+  // Legacy compatibility fields. New workflows use the explicit response
+  // evidence fields below so a saved local draft cannot be called published.
+  responded                 Boolean  @default(false)
+  aiDraftResponse           String?
+  responseStatus            String   @default("unresponded")
+  responseText              String?
+  responseEvidenceReference String?
+  responseRecordedAt        DateTime?
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+  tenant                    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  patient                   Patient? @relation(fields: [tenantId, branchId, patientId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "Review_patient_branch_scope_fkey")
+  branch                    Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, branchId, createdAt])
   @@index([tenantId, responded, rating])
+  @@index([tenantId, responseStatus, updatedAt])
+  @@unique([tenantId, platform, sourceReferenceHash])
 }
 
 model InventoryItem {
@@ -1434,7 +1452,7 @@ model ReputationCase {
   updatedAt              DateTime @updatedAt
   tenant                 Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch                 Branch   @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  patient                Patient? @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  patient                Patient? @relation(fields: [tenantId, branchId, patientId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "ReputationCase_patient_branch_scope_fkey")
 
   @@index([tenantId, branchId, badReviewRisk])
   @@index([tenantId, workflowStatus, publicTrend])
@@ -1457,10 +1475,113 @@ model ReviewRequest {
   updatedAt      DateTime  @updatedAt
   tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch         Branch    @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  patient        Patient?  @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  patient        Patient?  @relation(fields: [tenantId, branchId, patientId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "ReviewRequest_patient_branch_scope_fkey")
+  deliveryIntent ReviewRequestDeliveryIntent?
 
+  @@unique([tenantId, branchId, id])
   @@index([tenantId, branchId, status])
   @@index([tenantId, channel, createdAt])
+}
+
+/// Durable, hash-only outbox for purpose-specific review-request delivery.
+/// Provider acceptance is SUBMITTED; only an authenticated callback is DELIVERED.
+model ReviewRequestDeliveryIntent {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @db.Uuid
+  branchId          String    @db.Uuid
+  reviewRequestId   String    @unique @db.Uuid
+  patientId         String    @db.Uuid
+  channel           String
+  purpose           String    @default("REPUTATION_REVIEW_REQUEST")
+  provider          String
+  idempotencyKey    String
+  destinationHash   String
+  contentHash       String
+  state             String    @default("QUEUED")
+  attemptCount      Int       @default(0)
+  maxAttempts       Int       @default(3)
+  nextAttemptAt     DateTime  @default(now())
+  providerMessageId String?
+  lastFailureCode   String?
+  claimedAt         DateTime?
+  submittedAt       DateTime?
+  completedAt       DateTime?
+  deadLetteredAt    DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @default(now()) @updatedAt
+  tenant            Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch            Branch    @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  reviewRequest     ReviewRequest @relation(fields: [tenantId, branchId, reviewRequestId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+  patient           Patient   @relation(fields: [tenantId, branchId, patientId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+  callbackEvents    ReviewRequestDeliveryCallbackEvent[]
+  providerAttempts  CampaignProviderIntent[]
+  dispositions      ReviewRequestDeliveryDisposition[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, branchId, id])
+  @@unique([tenantId, branchId, reviewRequestId])
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, state, nextAttemptAt])
+}
+
+/// Immutable replay/collision evidence for authenticated provider callbacks.
+model ReviewRequestDeliveryCallbackEvent {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @db.Uuid
+  branchId          String   @db.Uuid
+  intentId          String   @db.Uuid
+  provider          String
+  providerAccountId String
+  providerEventId   String
+  providerMessageId String
+  payloadHash       String
+  statusCode        String
+  receivedAt        DateTime @default(now())
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch            Branch   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  intent            ReviewRequestDeliveryIntent @relation(fields: [tenantId, branchId, intentId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([provider, providerAccountId, providerEventId])
+  @@unique([tenantId, id])
+  @@index([tenantId, intentId, receivedAt(sort: Desc)])
+}
+
+/// Immutable, structured staff evidence for ambiguous provider outcomes.
+model ReviewRequestDeliveryDisposition {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @db.Uuid
+  branchId           String   @db.Uuid
+  intentId           String   @db.Uuid
+  actorUserId        String   @db.Uuid
+  version            Int
+  disposition        String
+  reasonCode         String
+  attestationVersion String
+  evidenceReference  String
+  createdAt          DateTime @default(now())
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch             Branch   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  intent             ReviewRequestDeliveryIntent @relation(fields: [tenantId, branchId, intentId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+  actor              User     @relation(fields: [tenantId, actorUserId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([intentId, version])
+  @@unique([tenantId, id])
+}
+
+model ReputationLegacyIntegrityEvent {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  resourceType String
+  resourceId   String   @db.Uuid
+  issueCode    String
+  receiptVersion String @default("reputation-integrity-v2")
+  evidenceHash String
+  observedAt   DateTime @default(now())
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "ReputationLegacyIntegrityEvent_tenant_fkey")
+
+  @@unique([resourceType, resourceId, issueCode], map: "ReputationLegacyIntegrityEvent_resource_issue_key")
+  @@unique([tenantId, id])
+  @@index([tenantId, issueCode, observedAt(sort: Desc)], map: "ReputationLegacyIntegrityEvent_tenant_issue_idx")
 }
 
 model NotificationTemplate {
@@ -2966,6 +3087,8 @@ model CampaignProviderIntent {
   id                 String    @id @default(uuid()) @db.Uuid
   tenantId           String    @db.Uuid
   campaignDeliveryId String?   @db.Uuid
+  reviewRequestDeliveryIntentId String? @db.Uuid
+  attemptNumber      Int?
   patientId          String?   @db.Uuid
   leadId             String?   @db.Uuid
   channel            String
@@ -2984,10 +3107,12 @@ model CampaignProviderIntent {
   updatedAt          DateTime  @updatedAt
   tenant             Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   campaignDelivery   CampaignDelivery? @relation(fields: [tenantId, campaignDeliveryId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_campaignDeliveryId_fkey")
+  reviewRequestDeliveryIntent ReviewRequestDeliveryIntent? @relation(fields: [tenantId, reviewRequestDeliveryIntentId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_review_request_intent_fkey")
   patient            Patient? @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_patient_scope_fkey")
   lead               Lead? @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_lead_scope_fkey")
 
   @@unique([tenantId, idempotencyKey])
+  @@unique([reviewRequestDeliveryIntentId, attemptNumber], map: "CampaignProviderIntent_review_attempt_key")
   @@index([tenantId, channel, destinationHash, state], map: "CampaignProviderIntent_tenantId_channel_destinationHash_state_i")
   @@index([campaignDeliveryId])
 }

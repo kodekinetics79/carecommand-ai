@@ -63,6 +63,10 @@ const baseEnvSchema = z.object({
   // below (docs/INTEGRATION_MODE_REGISTER.md): mock integrations must be
   // explicitly acknowledged, and enterprise never allows mock payments.
   DEPLOYMENT_PROFILE: z.enum(['demo', 'pilot', 'enterprise']).default('demo'),
+  // Controls which dedicated delivery credential the process is permitted to
+  // receive. Render runs separate API and worker processes; `combined` is only
+  // for deliberate single-process/self-hosted operation.
+  SERVICE_KIND: z.enum(['api', 'worker', 'combined']).default('combined'),
   // Comma-separated ack list for the profile gate, e.g. "ai,insurance".
   // Valid tokens: payments | insurance | ai. Listing an integration here is a
   // deliberate, buyer-visible statement that this pilot/enterprise environment
@@ -80,6 +84,12 @@ const baseEnvSchema = z.object({
   // never use blanket `trustProxy: true` on a directly reachable origin.
   TRUSTED_PROXY_CIDRS: z.string().default(''),
   DATABASE_URL: z.string().min(1),
+  // Dedicated LOGIN principals for the reputation delivery worker and signed
+  // provider callback ingress. They are members of exactly one NOLOGIN group
+  // role (app_worker/app_webhook); owner credentials and SET ROLE URLs are
+  // rejected by runtime posture checks.
+  WORKER_DATABASE_URL: z.string().url().optional(),
+  WEBHOOK_DATABASE_URL: z.string().url().optional(),
   // Dedicated least-privilege control-plane role. Production requires this
   // unless the local E2E harness is explicitly enabled; it must not reuse the
   // tenant runtime principal.
@@ -332,6 +342,67 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
         'PLATFORM_DATABASE_URL',
         `${cfg.DEPLOYMENT_PROFILE} deployments require the dedicated app_platform database principal.`,
       );
+    }
+    if (cfg.SERVICE_KIND !== 'api' && !cfg.WORKER_DATABASE_URL) {
+      addProfileIssue('WORKER_DATABASE_URL', `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated app_worker database principal.`);
+    }
+    if (cfg.SERVICE_KIND !== 'worker' && !cfg.WEBHOOK_DATABASE_URL) {
+      addProfileIssue('WEBHOOK_DATABASE_URL', `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated app_webhook database principal.`);
+    }
+    if (cfg.WORKER_DATABASE_URL || cfg.WEBHOOK_DATABASE_URL) {
+      try {
+        const runtime = new URL(cfg.DATABASE_URL);
+        const dedicated = [
+          ...(cfg.WORKER_DATABASE_URL ? [{ key: 'WORKER_DATABASE_URL', url: new URL(cfg.WORKER_DATABASE_URL) }] : []),
+          ...(cfg.WEBHOOK_DATABASE_URL ? [{ key: 'WEBHOOK_DATABASE_URL', url: new URL(cfg.WEBHOOK_DATABASE_URL) }] : []),
+        ];
+        const allowedDedicatedParameters = new Set([
+          'application_name', 'channel_binding', 'connect_timeout',
+          'sslcert', 'sslkey', 'sslmode', 'sslrootcert',
+        ]);
+        const target = (url: URL) => ({
+          host: url.hostname.toLowerCase(),
+          port: url.port || '5432',
+          database: decodeURIComponent(url.pathname.replace(/^\/+/, '')),
+        });
+        const runtimeTarget = target(runtime);
+        if (!['postgres:', 'postgresql:'].includes(runtime.protocol) || !runtimeTarget.database) {
+          addProfileIssue('DATABASE_URL', 'DATABASE_URL must be a PostgreSQL URL with an explicit database name.');
+        }
+        const migration = cfg.DATABASE_MIGRATION_URL ? new URL(cfg.DATABASE_MIGRATION_URL) : null;
+        const principals = [runtime.username, ...dedicated.map(item => item.url.username)];
+        if (dedicated.some(item => !item.url.username) || new Set(principals).size !== principals.length) {
+          addProfileIssue('WORKER_DATABASE_URL', 'Runtime, worker, and webhook database principals must be distinct.');
+        }
+        if (dedicated.some(item => item.url.searchParams.has('options'))) {
+          addProfileIssue('WORKER_DATABASE_URL', 'Worker/webhook URLs must authenticate directly and must not use SET ROLE options.');
+        }
+        for (const item of dedicated) {
+          if (!['postgres:', 'postgresql:'].includes(item.url.protocol)) {
+            addProfileIssue(item.key, `${item.key} must use the postgres or postgresql protocol.`);
+          }
+          const itemTarget = target(item.url);
+          if (!itemTarget.database || itemTarget.host !== runtimeTarget.host
+            || itemTarget.port !== runtimeTarget.port || itemTarget.database !== runtimeTarget.database) {
+            addProfileIssue(item.key, `${item.key} must target the exact DATABASE_URL host, port, and database.`);
+          }
+          const unsafeParameters = [...item.url.searchParams.keys()]
+            .filter(parameter => !allowedDedicatedParameters.has(parameter));
+          if (unsafeParameters.length > 0) {
+            addProfileIssue(item.key, `${item.key} contains unsupported connection parameter(s): ${unsafeParameters.join(', ')}.`);
+          }
+          const host = item.url.hostname.toLowerCase();
+          const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(host);
+          if (!loopback && item.url.searchParams.get('sslmode') !== 'verify-full') {
+            addProfileIssue(item.key, `${item.key} must use sslmode=verify-full outside local loopback development.`);
+          }
+        }
+        if (migration && dedicated.some(item => item.url.username === migration.username)) {
+          addProfileIssue('WORKER_DATABASE_URL', 'Worker/webhook principals must not reuse migration-owner credentials.');
+        }
+      } catch {
+        addProfileIssue('WORKER_DATABASE_URL', 'Worker/webhook database URLs must be valid PostgreSQL URLs.');
+      }
     }
     if (!cfg.QUEUES_ENABLED) {
       addProfileIssue(

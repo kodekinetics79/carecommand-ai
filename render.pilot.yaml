@@ -23,6 +23,8 @@ services:
       - fromGroup: carecommand-pilot-shared
       - key: OTEL_SERVICE_NAME
         value: carecommand-api
+      - key: SERVICE_KIND
+        value: api
       - key: REDIS_URL
         fromService:
           type: keyvalue
@@ -31,6 +33,8 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: PLATFORM_DATABASE_URL
+        sync: false
+      - key: WEBHOOK_DATABASE_URL
         sync: false
       - key: CORS_ORIGINS
         sync: false
@@ -87,6 +91,8 @@ services:
       - fromGroup: carecommand-pilot-shared
       - key: OTEL_SERVICE_NAME
         value: carecommand-worker
+      - key: SERVICE_KIND
+        value: worker
       - key: REDIS_URL
         fromService:
           type: keyvalue
@@ -95,6 +101,8 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: PLATFORM_DATABASE_URL
+        sync: false
+      - key: WORKER_DATABASE_URL
         sync: false
       - key: CORS_ORIGINS
         sync: false

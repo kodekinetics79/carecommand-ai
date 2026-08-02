@@ -38,7 +38,7 @@ const REGULATED_PATIENT_RECORDS = [
   'PaymentRequest', 'PaymentTransaction', 'DepositRequirement',
   'PaymentProviderReference', 'PaymentAuthorityIntent',
   'PaymentReconciliationCase', 'PaymentOperationCase',
-  'RevenueProtectionAlert', 'ReputationCase', 'ReviewRequest',
+  'RevenueProtectionAlert', 'ReputationCase', 'ReviewRequest', 'ReviewRequestDeliveryIntent',
   'ReceptionistAppointmentRequest', 'ReceptionistOutboundProviderIntent',
   'ReceptionistOutboundProviderSubmission', 'ReceptionistCallTarget',
   'AppointmentRequest', 'OperationalSignal', 'AIRecommendation',
@@ -56,6 +56,10 @@ const CONSENT_AND_SUPPRESSION_EVIDENCE = [
   'PatientConsentRecord', 'PatientConsent',
 ] as const;
 
+const PATIENT_LINKED_DELIVERY_EVIDENCE = [
+  'ReviewRequestDeliveryDisposition',
+] as const;
+
 const AUDIT_AND_COMPLIANCE_EVIDENCE = [
   'AuditEvent', 'ReceptionistArtifactLifecycleEvent', 'ReceptionistCallLegalHold',
   'ComplianceFramework', 'ComplianceControl', 'ComplianceEvidence',
@@ -64,6 +68,7 @@ const AUDIT_AND_COMPLIANCE_EVIDENCE = [
   'SecurityIncident', 'AccessReview', 'DataRetentionPolicy', 'BackupVerification',
   'SecurityScanResult', 'BusinessEvent', 'CampaignInboundEvent',
   'CampaignLegacyIntegrityEvent', 'CampaignLegacyApprovalSnapshot',
+  'ReputationLegacyIntegrityEvent', 'ReviewRequestDeliveryCallbackEvent',
   'PlatformAuditEvent', 'DeviceEvent', 'DeviceProviderSyncLog', 'AIUsageLog',
   'AIEvaluation',
 ] as const;
@@ -118,6 +123,13 @@ export const DATA_LIFECYCLE_INVENTORY: readonly DataLifecycleInventoryEntry[] = 
     automation: 'none',
     patientErasureDisposition: 'review_required',
     notes: 'Consent, withdrawal, opt-out, and suppression evidence is preserved so erasure cannot reactivate outreach or destroy accountability.',
+  }),
+  ...entries(PATIENT_LINKED_DELIVERY_EVIDENCE, {
+    policyClasses: ['patient', 'audit', 'evidence'],
+    action: 'APPEND_ONLY_PRESERVE',
+    automation: 'none',
+    patientErasureDisposition: 'review_required',
+    notes: 'Immutable review-delivery disposition evidence is linked to a patient through its governed delivery intent and is exported with bounded provenance; erasure requires legal, safety, and accountability review.',
   }),
   ...entries(AUDIT_AND_COMPLIANCE_EVIDENCE, {
     policyClasses: ['audit', 'evidence', 'security'],

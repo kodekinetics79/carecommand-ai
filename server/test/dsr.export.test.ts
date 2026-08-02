@@ -77,7 +77,7 @@ describe('technical patient data-access export — least-privilege, tenant-isola
       expect(res.statusCode).toBe(200);
       const body = res.json();
       expect(body.exportType).toBe('patient_data_access');
-      expect(body.schemaVersion).toBe('2026-08-01.4');
+      expect(body.schemaVersion).toBe('2026-08-01.5');
       expect(body.patient.id).toBe(t.patientId);
       expect(body.records.consentEvents.length).toBe(1); // the seeded consent
       expect(body.counts.consentEvents).toBe(1);
@@ -303,6 +303,21 @@ describe('technical patient data-access export — least-privilege, tenant-isola
       amount: 25, status: 'pending', mode: 'sandbox', providerReference: 'transaction-ref-private',
       rawResponse: { clientSecret: 'processor-secret', status: 'pending' },
     } });
+    const reviewRequest = await db.reviewRequest.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId, channel: 'SMS',
+      requestType: 'post_visit', status: 'DLQ', message: 'Please tell us about your visit.',
+    } });
+    const deliveryIntent = await db.reviewRequestDeliveryIntent.create({ data: {
+      tenantId: t.id, branchId: t.branchId, reviewRequestId: reviewRequest.id, patientId: t.patientId,
+      channel: 'sms', provider: 'twilio', idempotencyKey: 'a'.repeat(64),
+      destinationHash: 'b'.repeat(64), contentHash: 'c'.repeat(64), state: 'DLQ', attemptCount: 1,
+      lastFailureCode: 'AMBIGUOUS_PROVIDER_OUTCOME', deadLetteredAt: new Date(), completedAt: new Date(),
+    } });
+    const disposition = await db.reviewRequestDeliveryDisposition.create({ data: {
+      tenantId: t.id, branchId: t.branchId, intentId: deliveryIntent.id, actorUserId: t.users.ADMIN,
+      version: 1, disposition: 'outcome_unknown', reasonCode: 'provider_console_verified',
+      attestationVersion: 'review-delivery-disposition-v1', evidenceReference: 'provider:REFERENCE123',
+    } });
 
     const res = await app.inject({ method: 'GET', url: exportUrl(t.patientId), headers: auth(tok(t.id, t.users.ADMIN)) });
     expect(res.statusCode).toBe(200);
@@ -315,6 +330,22 @@ describe('technical patient data-access export — least-privilege, tenant-isola
     expect(body.records.deviceReadings[0].rawPayload).toBe('[REDACTED_INTERNAL_SECURITY_METADATA]');
     expect(body.records.patientConsentRecords[0].ipAddressHash).toBe('[REDACTED_INTERNAL_SECURITY_METADATA]');
     expect(body.records.patientConsentRecords[0].userAgentHash).toBe('[REDACTED_INTERNAL_SECURITY_METADATA]');
+    expect(body.records.reviewRequestDeliveryDispositions).toEqual([{
+      id: disposition.id,
+      intentId: deliveryIntent.id,
+      version: 1,
+      disposition: 'outcome_unknown',
+      reasonCode: 'provider_console_verified',
+      attestationVersion: 'review-delivery-disposition-v1',
+      evidenceReference: 'provider:REFERENCE123',
+      createdAt: expect.any(String),
+    }]);
+    expect(body.manifest.find((item: { key: string }) => item.key === 'reviewRequestDeliveryDispositions')).toMatchObject({
+      total: 1, exported: 1, truncated: false, unavailable: false,
+    });
+    expect(body.records.reviewRequestDeliveryDispositions[0]).not.toHaveProperty('actorUserId');
+    expect(body.records.reviewRequestDeliveryDispositions[0]).not.toHaveProperty('tenantId');
+    expect(body.records.reviewRequestDeliveryDispositions[0]).not.toHaveProperty('branchId');
     const serialized = res.body;
     expect(serialized).not.toContain(secretToken);
     expect(serialized).not.toContain('provider-secret');

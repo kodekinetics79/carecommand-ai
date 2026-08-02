@@ -23,11 +23,13 @@ const APPEND_ONLY_TABLES = new Set([
   'ReceptionistVoiceConsentEvent', 'ReceptionistOutboundProviderIntent',
   'CampaignConsentEvidenceEvent', 'CampaignInboundEvent',
   'PaymentProviderReference',
+  'Review',
 ]);
 const READ_ONLY_EVIDENCE_TABLES = new Set([
   'CampaignLegacyIntegrityEvent',
   'CampaignLegacyApprovalSnapshot',
   'CampaignDeliveryCallbackEvent',
+  'ReputationLegacyIntegrityEvent',
 ]);
 const MUTABLE_NO_DELETE_TABLES = new Set([
   'CampaignDestinationSuppression',

@@ -31,6 +31,8 @@ import { hashInboundPayload, processCampaignInboundEvent } from './inbound';
 import { campaignApprovalIsCurrent, claimCampaignExecution } from '../../lib/campaignLifecycle';
 import { campaignTenantTimezone, isWithinQuietHours } from './jobs';
 import { lockSuppressionFences } from '../../lib/receptionist/dncFence';
+import { reviewRequestCallbackPayloadDigest } from '../../lib/reviewRequestDelivery';
+import { runWithReviewWebhookContext } from '../../lib/reviewDeliveryDb';
 
 // ===========================================================================
 // CRM Campaign / Reactivation engine routes (mounted at /v1/crm — distinct from
@@ -706,7 +708,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     const input = z.object({
       patientId: uuid.optional(), leadId: uuid.optional(), channel: channelEnum,
       status: z.enum(['opted_in', 'opted_out', 'unknown']), source: z.string().trim().max(80).default('staff'),
-      purpose: z.union([voicePurpose, z.literal('MARKETING')]).optional(), policyVersion: z.string().trim().min(1).max(100).optional(),
+      purpose: z.union([voicePurpose, z.literal('MARKETING'), z.literal('REPUTATION_REVIEW_REQUEST')]).optional(), policyVersion: z.string().trim().min(1).max(100).optional(),
       disclosureTextHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
       evidenceReference: opaqueEvidenceReference.optional(),
       captureMethod: voiceCaptureMethod.optional(), evidenceSource: voiceEvidenceSource.optional(),
@@ -718,7 +720,11 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     if (input.channel !== 'voice') {
       if (input.status === 'unknown') throw app.httpErrors.badRequest('Marketing consent must be an explicit grant or revocation');
       const granting = input.status === 'opted_in';
-      if (granting && (input.purpose !== 'MARKETING' || !input.policyVersion || !input.disclosureTextHash
+      const communicationPurpose = input.purpose === 'REPUTATION_REVIEW_REQUEST' ? input.purpose : 'MARKETING';
+      if (communicationPurpose === 'REPUTATION_REVIEW_REQUEST' && (!input.patientId || input.leadId || !['sms', 'email'].includes(input.channel))) {
+        throw app.httpErrors.badRequest('Review-request consent requires one patient and an SMS or email channel');
+      }
+      if (granting && (!['MARKETING', 'REPUTATION_REVIEW_REQUEST'].includes(input.purpose ?? '') || !input.policyVersion || !input.disclosureTextHash
         || !input.evidenceReference || !input.captureMethod || !input.evidenceSource || !input.jurisdiction)) {
         throw app.httpErrors.badRequest('Marketing opt-in requires purpose, policyVersion, disclosureTextHash, evidenceReference, captureMethod, evidenceSource, and jurisdiction');
       }
@@ -741,7 +747,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
         if (!identity.exists) throw app.httpErrors.notFound('Consent identity not found in this tenant');
         const evidence = await tx.campaignConsentEvidenceEvent.create({ data: {
           tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
-          channel: input.channel, purpose: 'MARKETING', granted: granting,
+          channel: input.channel, purpose: communicationPurpose, granted: granting,
           policyVersion: granting ? input.policyVersion : null,
           disclosureTextHash: granting ? input.disclosureTextHash : null,
           evidenceReference: granting ? input.evidenceReference : null,
@@ -758,26 +764,28 @@ export const crmRoutes: FastifyPluginAsync = async app => {
         const consentData = {
           status: input.status, source: evidence.source, capturedAt: occurredAt,
           revokedAt: granting ? null : occurredAt,
-          metadata: { evidenceEventId: evidence.id, purpose: 'MARKETING', policyVersion: evidence.policyVersion },
+          metadata: { evidenceEventId: evidence.id, purpose: communicationPurpose, policyVersion: evidence.policyVersion },
         };
-        let row;
-        if (existing) {
-          await tx.communicationConsent.updateMany({ where: consentWhere, data: consentData });
-          row = await tx.communicationConsent.findFirstOrThrow({ where: consentWhere, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }] });
-        } else {
-          row = await tx.communicationConsent.create({ data: {
-            tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
-            channel: input.channel, ...consentData,
-          } });
+        let row = existing;
+        if (communicationPurpose === 'MARKETING') {
+          if (existing) {
+            await tx.communicationConsent.updateMany({ where: consentWhere, data: consentData });
+            row = await tx.communicationConsent.findFirstOrThrow({ where: consentWhere, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }] });
+          } else {
+            row = await tx.communicationConsent.create({ data: {
+              tenantId: request.auth.tenantId, patientId: input.patientId, leadId: input.leadId,
+              channel: input.channel, ...consentData,
+            } });
+          }
         }
         await tx.auditEvent.create({ data: {
           tenantId: request.auth.tenantId, actorUserId: request.auth.userId,
-          action: granting ? 'consent.marketing_granted' : 'consent.marketing_revoked',
+          action: granting ? 'consent.communication_granted' : 'consent.communication_revoked',
           resource: 'campaignConsentEvidenceEvent', resourceId: evidence.id,
           requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'],
-          metadata: { channel: input.channel, policyVersion: evidence.policyVersion, captureMethod: evidence.captureMethod },
+          metadata: { channel: input.channel, purpose: communicationPurpose, policyVersion: evidence.policyVersion, captureMethod: evidence.captureMethod },
         } });
-        return { consent: row, evidenceId: evidence.id };
+        return { consent: row, evidenceId: evidence.id, purposeEvidenceOnly: communicationPurpose === 'REPUTATION_REVIEW_REQUEST' };
       });
       return reply.code(201).send(result);
     }
@@ -1032,13 +1040,32 @@ export const crmWebhookRoutes: FastifyPluginAsync = async app => {
     }).passthrough().safeParse(request.body ?? {});
     const signatureRaw = request.headers['x-twilio-signature'];
     const signature = Array.isArray(signatureRaw) ? signatureRaw[0] : signatureRaw;
-    if (!fields.success || !verifyTwilioSignature('/v1/crm/webhooks/delivery/twilio', request.body as Record<string, string>, signature)) {
+    if (!fields.success || !verifyTwilioSignature(request.url, request.body as Record<string, string>, signature)) {
       request.log.warn({ ip: request.ip }, 'Twilio delivery callback signature verification failed');
       return reply.code(401).send({ error: 'INVALID_TWILIO_SIGNATURE' });
     }
     if (!env.TWILIO_ACCOUNT_SID || fields.data.AccountSid !== env.TWILIO_ACCOUNT_SID.trim()) {
       return reply.code(401).send({ error: 'TWILIO_ACCOUNT_MISMATCH' });
     }
+    const reviewBinding = z.object({ tenantId: uuid, reviewIntentId: uuid }).strict().safeParse(request.query);
+    if (reviewBinding.success) {
+      enterTenantContext({ tenantId: reviewBinding.data.tenantId, actorId: `webhook:twilio-review-delivery:${reviewBinding.data.reviewIntentId}`, actorRole: 'WEBHOOK', source: 'webhook', requestId: request.id });
+      const providerStatus = fields.data.MessageStatus.toLowerCase();
+      const statusCode = ['failed', 'undelivered'].includes(providerStatus) ? providerStatus
+        : providerStatus === 'delivered' ? 'delivered'
+          : providerStatus === 'sent' ? 'sent' : 'accepted';
+      const result = await runWithReviewWebhookContext(reviewBinding.data.tenantId, async tx => {
+        const rows = await tx.$queryRaw<Array<{ result: string }>>`
+          SELECT app_record_review_request_callback(${reviewBinding.data.tenantId}::uuid,${reviewBinding.data.reviewIntentId}::uuid,
+            'twilio'::text,${fields.data.AccountSid}::text,${`${fields.data.MessageSid}:${providerStatus}`}::text,
+            ${fields.data.MessageSid}::text,${reviewRequestCallbackPayloadDigest(request.rawBody!)}::text,${statusCode}::text,
+            ${request.id}::text,${request.ip}::text,${request.headers['user-agent'] ?? null}::text) AS result`;
+        return rows[0]?.result ?? 'unmatched';
+      });
+      if (result === 'collision') return reply.code(409).send({ error: 'CALLBACK_BINDING_COLLISION' });
+      return reply.code(200).send({ received: true, matched: result !== 'unmatched', duplicate: result === 'duplicate' });
+    }
+    if (Object.keys(request.query as object).length > 0) return reply.code(400).send({ error: 'INVALID_CALLBACK_BINDING' });
     const resolved = await resolveIngressTenant('campaign_provider_message', fields.data.MessageSid);
     if (!resolved) return reply.code(200).send({ received: true, matched: false });
     enterTenantContext({ tenantId: resolved.tenantId, actorId: `webhook:twilio-delivery:${resolved.resourceId}`, actorRole: 'WEBHOOK', source: 'webhook', requestId: request.id });

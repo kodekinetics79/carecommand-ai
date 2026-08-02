@@ -193,10 +193,16 @@ export interface Review {
   doctorId?: string;
   rating: number;
   text: string;
-  platform: 'google' | 'internal';
+  platform: string;
   date: string;
   responded: boolean;
   aiDraftResponse?: string;
+  responseStatus: 'unresponded' | 'draft_recorded' | 'external_response_attested' | 'reconciliation_required';
+  responseText: string | null;
+  responseEvidenceReference: string | null;
+  responseRecordedAt: string | null;
+  needsReconciliation: boolean;
+  updatedAt: string;
   sentiment: 'positive' | 'neutral' | 'negative';
 }
 

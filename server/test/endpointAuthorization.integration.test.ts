@@ -264,15 +264,15 @@ describe('cross-module endpoint authorization', () => {
     expect(crossTenantReview.statusCode).toBe(404);
     expect((await db.partnerReport.findUniqueOrThrow({ where: { id: reportA.id } })).status).toBe('result-received');
 
-    const crossTenantCreates: Array<{ url: string; payload: Record<string, unknown> }> = [
+    const crossTenantCreates: Array<{ url: string; payload: Record<string, unknown>; extraHeaders?: Record<string, string> }> = [
       { url: '/v1/leads', payload: { patientId: patientA.id, name: 'Foreign patient lead', channel: 'SMS', service: 'Consultation', stage: 'new', source: 'test' } },
-      { url: '/v1/reviews', payload: { patientId: patientA.id, branchId: tenantA.branchA, rating: 5, text: 'Foreign review', platform: 'test', sentiment: 'positive' } },
+      { url: '/v1/reviews', payload: { patientId: patientA.id, branchId: tenantA.branchA, rating: 5, text: 'Foreign review', platform: 'internal', sentiment: 'positive' }, extraHeaders: { 'idempotency-key': '4fbd38ee-e1e1-4d55-8b51-6b0b1e8e00b1' } },
       { url: '/v1/inventory', payload: { branchId: tenantA.branchA, name: 'Foreign inventory', category: 'supply', currentStock: 1, unit: 'box', reorderLevel: 1, unitCost: 1, usagePerWeek: 1, supplier: 'supplier' } },
       { url: '/v1/partner-reports', payload: { branchId: tenantA.branchA, patientId: patientA.id, reportType: 'Foreign report', partner: 'Foreign lab', urgency: 'routine', status: 'ordered' } },
       { url: '/v1/tasks', payload: { branchId: tenantB.branchA, assignedToId: tenantA.users.MANAGER, title: 'Foreign assignee', priority: 'high' } },
     ];
     for (const probe of crossTenantCreates) {
-      const response = await app.inject({ method: 'POST', url: probe.url, headers: headers(tenantB, 'OWNER'), payload: probe.payload });
+      const response = await app.inject({ method: 'POST', url: probe.url, headers: { ...headers(tenantB, 'OWNER'), ...probe.extraHeaders }, payload: probe.payload });
       expect(response.statusCode, probe.url).toBe(400);
       expect(response.json().message, probe.url).toMatch(/authenticated tenant/i);
     }
@@ -397,7 +397,7 @@ describe('cross-module endpoint authorization', () => {
     });
 
     const mutations: GuardedRoute[] = [
-      { method: 'PATCH', url: `/v1/reviews/${reviewB.id}/respond`, permission: 'crm:write', payload: { response: 'Cross branch' } },
+      { method: 'PATCH', url: `/v1/reviews/${reviewB.id}/respond`, permission: 'crm:write', payload: { action: 'save_draft', response: 'Cross branch', expectedUpdatedAt: reviewB.updatedAt.toISOString(), reason: 'Cross-branch mutation must fail' } },
       { method: 'PATCH', url: `/v1/inventory/${inventoryB.id}`, permission: 'inventory:write', payload: { restockBy: 1 } },
       { method: 'PATCH', url: `/v1/partner-reports/${reportB.id}/review`, permission: 'partner-report:review', payload: { status: 'doctor-reviewed', expectedUpdatedAt: reportB.updatedAt.toISOString(), attestation: { sourceDocumentReviewed: true, finalityAcknowledged: true } }, allowedRole: 'PROVIDER' },
       { method: 'POST', url: `/v1/conversations/${conversationB.id}/reply`, permission: 'crm:write', payload: { message: 'Cross branch', status: 'escalated' } },
@@ -610,6 +610,194 @@ describe('cross-module endpoint authorization', () => {
     });
     expect(events[2]?.metadata).toMatchObject({
       previousStatus: 'acknowledged', status: 'resolved', reason: 'Resolution evidence reviewed by operations',
+    });
+  });
+
+  it('keeps review drafts, external-response attestations, and reputation-case triage branch-bound and evidence truthful', async () => {
+    const tenant = await makeTenant();
+    await Promise.all([
+      db.user.update({ where: { id: tenant.users.OWNER }, data: { branchId: tenant.branchA } }),
+      db.user.update({ where: { id: tenant.users.MANAGER }, data: { branchId: tenant.branchB } }),
+    ]);
+    const [patientA, patientB] = await Promise.all([
+      db.patient.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, firstName: 'Review', lastName: 'A' } }),
+      db.patient.create({ data: { tenantId: tenant.id, branchId: tenant.branchB, firstName: 'Review', lastName: 'B' } }),
+    ]);
+
+    const lowEntropyKey = await app.inject({
+      method: 'POST', url: '/v1/reviews', headers: { ...headers(tenant, 'OWNER'), 'idempotency-key': 'guessable-review-key-000000000000' },
+      payload: { patientId: patientA.id, rating: 2, text: 'Must not be created', platform: 'internal', sentiment: 'negative' },
+    });
+    expect(lowEntropyKey.statusCode).toBe(400);
+
+    const created = await app.inject({
+      method: 'POST', url: '/v1/reviews', headers: { ...headers(tenant, 'OWNER'), 'idempotency-key': '4fbd38ee-e1e1-4d55-8b51-6b0b1e8e00a1' },
+      payload: { patientId: patientA.id, rating: 2, text: 'Synthetic internal feedback', platform: 'internal', sentiment: 'negative' },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({ branchId: tenant.branchA, patientId: patientA.id, responseStatus: 'unresponded', idempotentReplay: false });
+    expect(created.json()).not.toHaveProperty('sourceReferenceHash');
+
+    const replay = await app.inject({
+      method: 'POST', url: '/v1/reviews', headers: { ...headers(tenant, 'OWNER'), 'idempotency-key': '4fbd38ee-e1e1-4d55-8b51-6b0b1e8e00a1' },
+      payload: { patientId: patientA.id, rating: 2, text: 'Synthetic internal feedback', platform: 'internal', sentiment: 'negative' },
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json()).toMatchObject({ id: created.json().id, idempotentReplay: true });
+    expect(replay.json()).not.toHaveProperty('sourceReferenceHash');
+
+    const conflictingReplay = await app.inject({
+      method: 'POST', url: '/v1/reviews', headers: { ...headers(tenant, 'OWNER'), 'idempotency-key': '4fbd38ee-e1e1-4d55-8b51-6b0b1e8e00a1' },
+      payload: { patientId: patientA.id, rating: 5, text: 'Different payload', platform: 'internal', sentiment: 'positive' },
+    });
+    expect(conflictingReplay.statusCode).toBe(409);
+
+    const concurrentRequest = () => app.inject({
+      method: 'POST', url: '/v1/reviews', headers: { ...headers(tenant, 'OWNER'), 'idempotency-key': '4fbd38ee-e1e1-4d55-8b51-6b0b1e8e00a2' },
+      payload: { patientId: patientA.id, rating: 3, text: 'Concurrent synthetic feedback', platform: 'internal', sentiment: 'neutral' },
+    });
+    const concurrent = await Promise.all([concurrentRequest(), concurrentRequest()]);
+    expect(concurrent.map(response => response.statusCode).sort()).toEqual([200, 201]);
+    expect(new Set(concurrent.map(response => response.json().id)).size).toBe(1);
+    expect(await db.review.count({ where: { tenantId: tenant.id, text: 'Concurrent synthetic feedback' } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: tenant.id, resourceId: concurrent[0]!.json().id, action: 'review.created' } })).toBe(1);
+
+    await expect(db.review.create({ data: {
+      tenantId: tenant.id, branchId: tenant.branchA, patientId: patientA.id, rating: 1,
+      text: 'Invalid response evidence must fail', platform: 'internal', sentiment: 'negative',
+      responded: false, responseStatus: 'external_response_attested', responseText: 'Invalid',
+      responseEvidenceReference: null, responseRecordedAt: new Date(),
+    } })).rejects.toThrow();
+
+    const foreignPatient = await app.inject({
+      method: 'POST', url: '/v1/reviews', headers: headers(tenant, 'OWNER'),
+      payload: { patientId: patientB.id, rating: 3, text: 'Must fail branch binding', platform: 'internal', sentiment: 'neutral' },
+    });
+    expect(foreignPatient.statusCode).toBe(400);
+
+    const tenantWideDerived = await app.inject({
+      method: 'POST', url: '/v1/reviews', headers: { ...headers(tenant, 'ADMIN'), 'idempotency-key': '4fbd38ee-e1e1-4d55-8b51-6b0b1e8e00a3' },
+      payload: { patientId: patientA.id, rating: 4, text: 'Canonical branch is derived', platform: 'internal', sentiment: 'positive' },
+    });
+    expect(tenantWideDerived.statusCode).toBe(201);
+    expect(tenantWideDerived.json()).toMatchObject({ patientId: patientA.id, branchId: tenant.branchA });
+
+    const review = created.json() as { id: string; updatedAt: string };
+    const savedDraft = await app.inject({
+      method: 'PATCH', url: `/v1/reviews/${review.id}/respond`, headers: headers(tenant, 'OWNER'),
+      payload: {
+        action: 'save_draft', response: 'A local draft only', expectedUpdatedAt: review.updatedAt,
+        reason: 'Prepared for staff review',
+      },
+    });
+    expect(savedDraft.statusCode).toBe(200);
+    expect(savedDraft.json()).toMatchObject({
+      review: { id: review.id, responded: false, responseStatus: 'draft_recorded', responseText: 'A local draft only', responseEvidenceReference: null },
+      externalPublicationPerformed: false,
+      externalPublicationAttested: false,
+    });
+
+    const staleDraft = await app.inject({
+      method: 'PATCH', url: `/v1/reviews/${review.id}/respond`, headers: headers(tenant, 'OWNER'),
+      payload: { action: 'save_draft', response: 'Stale draft', expectedUpdatedAt: review.updatedAt, reason: 'Stale retry must fail' },
+    });
+    expect(staleDraft.statusCode).toBe(409);
+
+    const foreignReview = await db.review.create({ data: {
+      tenantId: tenant.id, branchId: tenant.branchB, patientId: patientB.id, rating: 4,
+      text: 'Branch B synthetic review', platform: 'internal', sentiment: 'positive',
+    } });
+    const foreignDraft = await app.inject({
+      method: 'PATCH', url: `/v1/reviews/${foreignReview.id}/respond`, headers: headers(tenant, 'OWNER'),
+      payload: { action: 'save_draft', response: 'Wrong branch', expectedUpdatedAt: foreignReview.updatedAt.toISOString(), reason: 'Must fail branch access' },
+    });
+    expect(foreignDraft.statusCode).toBe(403);
+
+    const draftRow = await db.review.findUniqueOrThrow({ where: { id: review.id } });
+    const internalAttestation = await app.inject({
+      method: 'PATCH', url: `/v1/reviews/${review.id}/respond`, headers: headers(tenant, 'ADMIN'),
+      payload: {
+        action: 'record_external_response', response: 'Externally posted response text',
+        expectedUpdatedAt: draftRow.updatedAt.toISOString(), reason: 'Staff verified the external platform record',
+        evidence: { kind: 'provider_receipt', reference: 'synthetic-provider-reference-001' }, attestation: true,
+      },
+    });
+    expect(internalAttestation.statusCode).toBe(400);
+    expect(internalAttestation.json().message).toMatch(/internal review records cannot attest/i);
+
+    const reputationCase = await db.reputationCase.create({ data: {
+      tenantId: tenant.id, branchId: tenant.branchA, patientId: patientA.id, badReviewRisk: 65,
+      complaintCategory: 'service', unresolvedComplaint: 'Synthetic complaint', workflowStatus: 'open',
+      recoveryWorkflow: 'Staff review', suggestedReply: 'Stored suggestion', npsScore: 4,
+      publicTrend: 'stored trend', staffComplaintDetected: false,
+    } });
+    const acknowledged = await app.inject({
+      method: 'PATCH', url: `/v1/reputation/cases/${reputationCase.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'acknowledged', expectedUpdatedAt: reputationCase.updatedAt.toISOString(), reason: 'Assigned for evidence review' },
+    });
+    expect(acknowledged.statusCode).toBe(200);
+    expect(acknowledged.json()).toMatchObject({ workflowStatus: 'acknowledged' });
+
+    const staleCase = await app.inject({
+      method: 'PATCH', url: `/v1/reputation/cases/${reputationCase.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'resolved', expectedUpdatedAt: reputationCase.updatedAt.toISOString(), reason: 'Stale case retry' },
+    });
+    expect(staleCase.statusCode).toBe(409);
+
+    const currentCase = await db.reputationCase.findUniqueOrThrow({ where: { id: reputationCase.id } });
+    const resolved = await app.inject({
+      method: 'PATCH', url: `/v1/reputation/cases/${reputationCase.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'resolved', expectedUpdatedAt: currentCase.updatedAt.toISOString(), reason: 'Evidence reviewed and internal case closed' },
+    });
+    expect(resolved.statusCode).toBe(200);
+    const terminalCaseRetry = await app.inject({
+      method: 'PATCH', url: `/v1/reputation/cases/${reputationCase.id}`, headers: headers(tenant, 'OWNER'),
+      payload: { status: 'escalated', expectedUpdatedAt: resolved.json().updatedAt, reason: 'Terminal retry must fail' },
+    });
+    expect(terminalCaseRetry.statusCode).toBe(409);
+
+    await Promise.all([
+      ...Array.from({ length: 12 }, (_, index) => db.reviewRequest.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, patientId: patientA.id, channel: 'SMS', requestType: `synthetic-${index}`, status: 'PENDING', message: 'Stored pending request' } })),
+      db.reviewRequest.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, patientId: patientA.id, channel: 'EMAIL', requestType: 'synthetic', status: 'SUBMITTED', message: 'Stored submitted request' } }),
+    ]);
+    const reputation = await app.inject({ method: 'GET', url: '/v1/reputation?limit=1', headers: headers(tenant, 'OWNER') });
+    expect(reputation.statusCode).toBe(200);
+    expect(reputation.json()).toMatchObject({
+      summary: { pendingReviewRequests: 12 },
+      contracts: {
+        caseFieldsAreStoredRecords: true,
+        requestDeliveryGovernedChannels: ['sms'],
+        requestDeliveryUnsupportedChannels: ['email', 'whatsapp', 'push', 'call', 'video'],
+        providerSubmissionIsNotDelivery: true,
+        deliveryRequiresAuthenticatedProviderCallback: true,
+        externalPublicationPerformed: false,
+      },
+    });
+
+    const audits = await db.auditEvent.findMany({
+      where: {
+        tenantId: tenant.id,
+        resourceId: { in: [review.id, reputationCase.id] },
+        action: { in: ['review.responseDraftSaved', 'reputationCase.triaged'] },
+      },
+      orderBy: { occurredAt: 'asc' },
+    });
+    expect(audits.map(event => event.action)).toEqual([
+      'review.responseDraftSaved', 'reputationCase.triaged', 'reputationCase.triaged',
+    ]);
+    expect(audits[0]?.metadata).toMatchObject({ externalPublicationPerformed: false, responseStatus: 'draft_recorded' });
+    expect(JSON.stringify(audits.map(event => event.metadata))).not.toContain('Externally posted response text');
+  });
+
+  it('returns truthful nullable reputation summary values for a legitimate empty scope', async () => {
+    const tenant = await makeTenant();
+    const response = await app.inject({ method: 'GET', url: '/v1/reputation', headers: headers(tenant, 'OWNER') });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      summary: { unresolvedCases: 0, avgBadReviewRisk: null, avgNpsScore: null, pendingReviewRequests: 0 },
+      cases: [], reviewRequests: [],
+      contracts: { requestDeliveryGovernedChannels: ['sms'], requestDeliveryUnsupportedChannels: ['email', 'whatsapp', 'push', 'call', 'video'],
+        providerSubmissionIsNotDelivery: true, deliveryRequiresAuthenticatedProviderCallback: true, externalPublicationPerformed: false },
     });
   });
 

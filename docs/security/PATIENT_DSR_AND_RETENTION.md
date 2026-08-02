@@ -11,7 +11,7 @@ tenant and assigned-branch scope, and returns the same non-oracular `404` for an
 unknown or foreign patient. Archived patient records remain exportable because
 archiving retains the designated data.
 
-Schema `2026-08-01.4` is generated in one PostgreSQL `REPEATABLE READ` transaction.
+Schema `2026-08-01.5` is generated in one PostgreSQL `REPEATABLE READ` transaction.
 Every allowlisted domain is ordered by its immutable identifier and read in
 250-row keyset pages. The inline response supports at most 2,000 rows per
 domain, 20,000 charged rows across the request, and 8 MiB of canonical serialized
