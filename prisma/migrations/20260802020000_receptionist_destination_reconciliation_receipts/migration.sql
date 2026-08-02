@@ -53,7 +53,7 @@ BEGIN
 
     SELECT array_agg(conname || ':' || contype::text || ':'
       || regexp_replace(pg_get_constraintdef(oid,true),'\s+',' ','g') ORDER BY conname)
-    INTO constraint_signature FROM pg_constraint WHERE conrelid IN (
+    INTO constraint_signature FROM pg_constraint WHERE contype <> 'n' AND conrelid IN (
       'public."_carecommand_receptionist_destination_reconciliation_run"'::regclass,
       'public."_carecommand_receptionist_destination_reconciliation_row"'::regclass
     );
@@ -208,7 +208,7 @@ BEGIN
 
   SELECT array_agg(conname || ':' || contype::text || ':'
     || regexp_replace(pg_get_constraintdef(oid,true),'\s+',' ','g') ORDER BY conname) INTO constraint_signature
-  FROM pg_constraint WHERE conrelid IN (
+  FROM pg_constraint WHERE contype <> 'n' AND conrelid IN (
     'public."_carecommand_receptionist_destination_reconciliation_run"'::regclass,
     'public."_carecommand_receptionist_destination_reconciliation_row"'::regclass
   );

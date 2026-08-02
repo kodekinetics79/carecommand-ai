@@ -695,7 +695,7 @@ async function assertReceiptSchema(client: PoolClient, allowAbsent: boolean): Pr
   const constraints = await client.query<{ name: string; type: string; definition: string }>(`
     SELECT conname AS name,contype::text AS type,
       regexp_replace(pg_get_constraintdef(oid,true),'\\s+',' ','g') AS definition FROM pg_constraint
-    WHERE conrelid=ANY($1::regclass[]) ORDER BY conname
+    WHERE contype <> 'n' AND conrelid=ANY($1::regclass[]) ORDER BY conname
   `, [RECEIPT_REGCLASSES]);
   const malformedConstraints = constraints.rows.filter(row => canonicalJson(EXPECTED_RECEIPT_CONSTRAINTS.get(row.name))
     !== canonicalJson([row.type, row.definition]));

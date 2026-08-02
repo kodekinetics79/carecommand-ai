@@ -106,6 +106,14 @@ It validates receipts for the full historical hazard set even when attempts are
 rolled back or resolved. A same-named weak object or arbitrary/effective-owner
 grantee is a stop condition and is not silently repaired.
 
+PostgreSQL 18 also publishes `NOT NULL` declarations in `pg_constraint` with
+constraint type `n`. Recovery shape checks exclude only that duplicated catalog
+representation from their structural constraint signatures; they continue to
+verify every column's exact nullability through `pg_attribute.attnotnull` and
+still require the exact check, primary-key, unique, and foreign-key constraints.
+The destructive verifier exercises both the PostgreSQL 18 catalog form and
+same-named structural-constraint tampering before this gate may pass.
+
 ## 4. Explicit ledger resolution and reviewed deploy
 
 Only after Steps 1–3 and independent review pass:

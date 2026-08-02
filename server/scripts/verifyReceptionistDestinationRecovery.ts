@@ -498,6 +498,19 @@ try {
       (SELECT count(*)::int FROM "${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.rowTable}") rows`);
     invariant(state.rows[0]?.migrations === 117 && state.rows[0]?.runs === 0 && state.rows[0]?.rows === 0,
       'Fresh deploy did not produce empty standardized recovery receipt tables');
+    const notNullCatalog = await fresh.query<{ serverVersion: number; constraints: number }>(`SELECT
+      current_setting('server_version_num')::int AS "serverVersion",
+      count(*)::int AS constraints
+      FROM pg_constraint WHERE contype='n' AND conrelid=ANY($1::regclass[])`, [[
+        `public."${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.runTable}"`,
+        `public."${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.rowTable}"`,
+        `public."${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.bindingTable}"`,
+        `public."${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.backupVerificationTable}"`,
+        `public."${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.invalidRepairAuthorityTable}"`,
+      ]]);
+    invariant((notNullCatalog.rows[0]?.serverVersion ?? 0) < 180000
+      || notNullCatalog.rows[0]?.constraints === 46,
+    'PostgreSQL 18 NOT NULL catalog entries were not present alongside accepted exact column nullability');
     const assertFinalTamperRejected = async (label: string) => {
       invariant((await runCli(freshPlan.ownerUrl,'verify-predeploy')).code !== 0,
         `Final predeploy accepted ${label}`);
@@ -601,6 +614,42 @@ try {
     await tamper.query(`ALTER TABLE "${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.runTable}"
       DROP CONSTRAINT cc_rec_destination_run_plan_sha_check,
       ADD CONSTRAINT cc_rec_destination_run_plan_sha_check CHECK ("planSha256" ~ '^[0-9a-f]{64}$')`);
+    const receiptMigrationSql = await readFile(join(MIGRATIONS,
+      '20260802020000_receptionist_destination_reconciliation_receipts', 'migration.sql'), 'utf8');
+    const assertStructuralConstraintRequired = async (input: {
+      table: string; name: string; type: 'primary key' | 'unique' | 'foreign key'; restoreSql: string;
+    }) => {
+      await tamper.query(`ALTER TABLE "${input.table}" DROP CONSTRAINT ${input.name}`);
+      let rejected = false;
+      try { await tamper.query(receiptMigrationSql); } catch (error) {
+        rejected = error instanceof Error
+          && error.message.includes('receptionist_destination_preexisting_constraints_invalid');
+      }
+      invariant(rejected, `Receipt standardization migration accepted a missing ${input.type} constraint`);
+      await tamper.query(input.restoreSql);
+    };
+    await assertStructuralConstraintRequired({
+      table: RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.rowTable,
+      name: 'cc_rec_destination_row_pkey',
+      type: 'primary key',
+      restoreSql: `ALTER TABLE "${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.rowTable}"
+        ADD CONSTRAINT cc_rec_destination_row_pkey PRIMARY KEY ("runId","clinicId")`,
+    });
+    await assertStructuralConstraintRequired({
+      table: RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.runTable,
+      name: 'cc_rec_destination_run_plan_key',
+      type: 'unique',
+      restoreSql: `ALTER TABLE "${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.runTable}"
+        ADD CONSTRAINT cc_rec_destination_run_plan_key UNIQUE ("planSha256")`,
+    });
+    await assertStructuralConstraintRequired({
+      table: RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.rowTable,
+      name: 'cc_rec_destination_row_run_fkey',
+      type: 'foreign key',
+      restoreSql: `ALTER TABLE "${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.rowTable}"
+        ADD CONSTRAINT cc_rec_destination_row_run_fkey FOREIGN KEY ("runId")
+        REFERENCES "${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.runTable}"(id) ON DELETE RESTRICT`,
+    });
     await tamper.query(`DROP TRIGGER trg_receptionist_destination_row_immutable
       ON "${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.rowTable}";
       CREATE TRIGGER trg_receptionist_destination_row_immutable BEFORE INSERT

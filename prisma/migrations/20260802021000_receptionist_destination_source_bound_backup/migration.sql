@@ -50,7 +50,7 @@ BEGIN
       RAISE EXCEPTION 'receptionist_destination_source_backup_columns_invalid'; END IF;
 
     SELECT array_agg(conname||':'||contype::text||':'||regexp_replace(pg_get_constraintdef(oid,true),'\s+',' ','g') ORDER BY conname)
-      INTO signature FROM pg_constraint WHERE conrelid IN (
+      INTO signature FROM pg_constraint WHERE contype <> 'n' AND conrelid IN (
         'public."_carecommand_receptionist_destination_backup_binding"'::regclass,
         'public."_carecommand_receptionist_destination_backup_verification"'::regclass,
         'public."_carecommand_receptionist_destination_invalid_repair_authority"'::regclass);
