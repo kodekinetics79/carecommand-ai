@@ -26,6 +26,7 @@ const { fixtureDb } = await import('./helpers/fixtureDb');
 const { encryptSecret, generatePasswordHash } = await import('../lib/security');
 const { generateTotp, generateTotpSecret } = await import('../lib/totp');
 const { hashV, signPlatformToken, platformSessionIdHash } = await import('../lib/platformAuth');
+const { env } = await import('../config/env');
 const {
   PLATFORM_AUTH_RATE_LIMIT,
   PLATFORM_LOGIN_DUMMY_HASH,
@@ -85,6 +86,10 @@ function setCookieHeaders(response: { headers: Record<string, string | string[] 
 function cookieValue(cookies: string[], name: string): string | null {
   const entry = cookies.find(cookie => cookie.startsWith(`${name}=`));
   return entry?.split(';', 1)[0]?.slice(name.length + 1) ?? null;
+}
+
+function auditMetadata(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
 describe('platform authentication enumeration resistance', () => {
@@ -256,6 +261,120 @@ describe('platform authentication enumeration resistance', () => {
       ipHash: hashV('203.0.113.104'),
       userAgentHash: hashV(`platform-auth-wrong-${suffix}`),
     });
+  });
+
+  it('serializes concurrent wrong-password attempts without losing authoritative increments', async () => {
+    const suffix = randomUUID();
+    const attempts = Math.max(1, env.AUTH_LOCKOUT_THRESHOLD - 1);
+    const user = await platformUser({
+      email: `concurrent-increments-${suffix}@platform.test`,
+      password: 'Correct-Concurrent-Increment-Password!',
+    });
+    const startedAt = new Date();
+
+    const responses = await Promise.all(Array.from({ length: attempts }, (_, index) => app.inject({
+      method: 'POST',
+      url: '/v1/platform/auth/login',
+      headers: { 'x-forwarded-for': `198.51.100.${index + 1}`, 'user-agent': `concurrent-increment-${suffix}-${index}` },
+      payload: { email: user.email, password: 'Wrong-Concurrent-Increment-Password!' },
+    })));
+    expect(responses.every(response => response.statusCode === 401)).toBe(true);
+
+    const after = await platformDb.platformUser.findUniqueOrThrow({ where: { id: user.id } });
+    expect(after.failedLoginCount).toBe(attempts);
+    expect(after.lockedUntil).toBeNull();
+    const events = await platformDb.platformAuditEvent.findMany({
+      where: { platformUserId: user.id, action: 'platform.login.failed', createdAt: { gte: startedAt } },
+    });
+    const counts = events
+      .map(event => auditMetadata(event.metadata))
+      .filter(metadata => metadata.reason === 'bad_password')
+      .map(metadata => metadata.authoritativeCount)
+      .sort((left, right) => Number(left) - Number(right));
+    expect(counts).toEqual(Array.from({ length: attempts }, (_, index) => index + 1));
+  });
+
+  it('locks and emits the threshold audit exactly once under concurrent wrong-password attempts', async () => {
+    const suffix = randomUUID();
+    const startingCount = Math.max(0, env.AUTH_LOCKOUT_THRESHOLD - 2);
+    const attempts = 4;
+    const user = await platformUser({
+      email: `concurrent-lock-${suffix}@platform.test`,
+      password: 'Correct-Concurrent-Lock-Password!',
+      failedLoginCount: startingCount,
+    });
+    const startedAt = new Date();
+
+    const responses = await Promise.all(Array.from({ length: attempts }, (_, index) => app.inject({
+      method: 'POST',
+      url: '/v1/platform/auth/login',
+      headers: { 'x-forwarded-for': `198.51.101.${index + 1}`, 'user-agent': `concurrent-lock-${suffix}-${index}` },
+      payload: { email: user.email, password: 'Wrong-Concurrent-Lock-Password!' },
+    })));
+    expect(responses.every(response => response.statusCode === 401)).toBe(true);
+
+    const after = await platformDb.platformUser.findUniqueOrThrow({ where: { id: user.id } });
+    expect(after.failedLoginCount).toBe(0);
+    expect(after.lockedUntil).not.toBeNull();
+    const events = await platformDb.platformAuditEvent.findMany({
+      where: { platformUserId: user.id, action: 'platform.login.failed', createdAt: { gte: startedAt } },
+    });
+    const thresholdEvents = events
+      .map(event => auditMetadata(event.metadata))
+      .filter(metadata => metadata.reason === 'bad_password' && metadata.locked === true);
+    expect(thresholdEvents).toEqual([expect.objectContaining({
+      authoritativeCount: env.AUTH_LOCKOUT_THRESHOLD,
+      locked: true,
+    })]);
+    expect(events.filter(event => auditMetadata(event.metadata).reason === 'locked')).toHaveLength(
+      attempts - (env.AUTH_LOCKOUT_THRESHOLD - startingCount),
+    );
+  });
+
+  it('serializes a successful reset racing the threshold wrong-password attempt', async () => {
+    const suffix = randomUUID();
+    const correctPassword = 'Correct-Success-Reset-Race-Password!';
+    const user = await platformUser({
+      email: `success-reset-race-${suffix}@platform.test`,
+      password: correctPassword,
+      failedLoginCount: env.AUTH_LOCKOUT_THRESHOLD - 1,
+    });
+    const startedAt = new Date();
+
+    const [successAttempt, failureAttempt] = await Promise.all([
+      app.inject({
+        method: 'POST', url: '/v1/platform/auth/login',
+        headers: { 'x-forwarded-for': '198.51.102.1', 'user-agent': `success-reset-race-success-${suffix}` },
+        payload: { email: user.email, password: correctPassword },
+      }),
+      app.inject({
+        method: 'POST', url: '/v1/platform/auth/login',
+        headers: { 'x-forwarded-for': '198.51.102.2', 'user-agent': `success-reset-race-failure-${suffix}` },
+        payload: { email: user.email, password: 'Wrong-Success-Reset-Race-Password!' },
+      }),
+    ]);
+    expect(failureAttempt.statusCode).toBe(401);
+
+    const after = await platformDb.platformUser.findUniqueOrThrow({ where: { id: user.id } });
+    const events = await platformDb.platformAuditEvent.findMany({
+      where: { platformUserId: user.id, createdAt: { gte: startedAt } },
+    });
+    const lockEvents = events.filter(event => {
+      const metadata = auditMetadata(event.metadata);
+      return event.action === 'platform.login.failed' && metadata.reason === 'bad_password' && metadata.locked === true;
+    });
+    if (successAttempt.statusCode === 200) {
+      expect(after.lockedUntil).toBeNull();
+      expect(after.failedLoginCount).toBe(1);
+      expect(events.filter(event => event.action === 'platform.login.success')).toHaveLength(1);
+      expect(lockEvents).toHaveLength(0);
+    } else {
+      expect(successAttempt.statusCode).toBe(401);
+      expect(after.lockedUntil).not.toBeNull();
+      expect(after.failedLoginCount).toBe(0);
+      expect(events.filter(event => event.action === 'platform.login.success')).toHaveLength(0);
+      expect(lockEvents).toHaveLength(1);
+    }
   });
 
   it('preserves actor and request metadata through MFA password, failure, and success audits', async () => {

@@ -21,8 +21,13 @@ The command fails before database work when acknowledgement or required
 configuration is missing, when E2E mode is enabled, when the legacy platform
 token is enabled in production, or when the dedicated platform database
 principal is absent. Creation and `platform.owner.seeded` audit evidence commit
-atomically. Re-running with the same canonical email is a no-op; if a different
-owner already exists the command refuses to create another initial owner.
+atomically. Re-running is accepted as idempotent only when that canonical email
+resolves to exactly one active `PLATFORM_OWNER`, the supplied password verifies
+against its stored credential, and exactly one versioned seed audit record
+binds the identity to its canonical email hash. Support-role, disabled,
+wrong-password, auditless, ambiguous, or non-canonical collision rows fail
+closed with a nonzero exit. If a different owner already exists, the command
+refuses to create another initial owner.
 
 After the command reports `created`, remove the bootstrap password variables
 from the runtime environment, sign in through `/platform/login`, enroll MFA,
