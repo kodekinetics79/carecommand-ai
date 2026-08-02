@@ -56,8 +56,6 @@ const askSchema = z.object({
 });
 
 export const advisoryRoutes: FastifyPluginAsync = async app => {
-  app.addHook('preHandler', requirePermission('advisory:read'));
-
   app.get('/brief', { preHandler: advisoryBriefRead }, async request => {
     const query = briefQuerySchema.parse(request.query);
     return getAdvisoryBrief(request, query.clinicId, { from: query.from, to: query.to });

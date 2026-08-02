@@ -60,7 +60,7 @@ afterAll(async () => {
 });
 
 describe('AI governance hardening', () => {
-  it('enforces separate advisory, AI, Autopilot read, and approval permissions', async () => {
+  it('enforces advisory source grants plus separate AI, Autopilot read, and approval permissions', async () => {
     const t = await tenantFixture();
     const auditor = headers(token({ tenantId: t.tenantId, userId: t.auditor.id, role: 'AUDITOR' }));
     expect((await app.inject({ method: 'GET', url: '/v1/advisory/brief', headers: auditor })).statusCode).toBe(403);
@@ -76,7 +76,9 @@ describe('AI governance hardening', () => {
       payload: { actionType: 'CREATE_STAFF_TASK', task: { title: 'Review queue', priority: 'NORMAL', branchId: t.branch.id } },
     } });
     const desk = headers(token({ tenantId: t.tenantId, userId: t.frontDesk.id, role: 'FRONT_DESK', branchId: t.branch.id }));
-    expect((await app.inject({ method: 'GET', url: '/v1/advisory/brief', headers: desk })).statusCode).toBe(200);
+    const advisory = await app.inject({ method: 'GET', url: '/v1/advisory/brief', headers: desk });
+    expect(advisory.statusCode).toBe(403);
+    expect(advisory.json()).toMatchObject({ error: 'insufficient_permission', permission: 'operations:read' });
     expect((await app.inject({ method: 'GET', url: '/v1/autopilot/playbooks', headers: desk })).statusCode).toBe(403);
     expect((await app.inject({ method: 'POST', url: `/v1/autopilot/approvals/${approval.id}/approve`, headers: desk })).statusCode).toBe(403);
   });
@@ -232,15 +234,15 @@ describe('AI governance hardening', () => {
     await db.campaign.create({ data: {
       tenantId: t.tenantId, name: 'Tenant-wide campaign', goal: 'Test', channels: ['EMAIL'], status: 'ACTIVE', audienceSize: 999, revenue: 99999,
     } });
-    const desk = headers(token({ tenantId: t.tenantId, userId: t.frontDesk.id, role: 'FRONT_DESK', branchId: t.branch.id }));
+    const owner = headers(token({ tenantId: t.tenantId, userId: t.owner.id, role: 'OWNER' }));
     const response = await app.inject({
-      method: 'POST', url: '/v1/advisory/ask', headers: desk,
-      payload: { advisorType: 'growth', question: 'How should this clinic improve operations?' },
+      method: 'POST', url: '/v1/advisory/ask', headers: owner,
+      payload: { advisorType: 'growth', clinicId: t.branch.id, question: 'How should this clinic improve operations?' },
     });
     expect(response.statusCode).toBe(200);
     const body = response.json();
     expect(body.clinicId).toBe(t.branch.id);
-    expect(body.evidence).toContain('No campaigns were returned for this clinic scope.');
+    expect(body.evidence).toContain('Campaign evidence is omitted for clinic scope because campaign records do not carry branch attribution.');
     expect(JSON.stringify(body)).not.toContain('Tenant-wide campaign');
     expect(JSON.stringify(body)).not.toContain('99,999');
   });
@@ -437,15 +439,20 @@ describe('AI governance hardening', () => {
       method: 'PATCH', url: `/v1/recommendations/${recommendation.id}`, headers: owner, payload: { status: 'executed' },
     });
     expect(fabricated.statusCode).toBe(400);
+    const expectedUpdatedAt = recommendation.updatedAt.toISOString();
     const decisions = await Promise.all([
-      app.inject({ method: 'PATCH', url: `/v1/recommendations/${recommendation.id}`, headers: owner, payload: { status: 'accepted' } }),
-      app.inject({ method: 'PATCH', url: `/v1/recommendations/${recommendation.id}`, headers: owner, payload: { status: 'dismissed' } }),
+      app.inject({ method: 'PATCH', url: `/v1/recommendations/${recommendation.id}`, headers: owner, payload: {
+        status: 'accepted', expectedUpdatedAt, reason: 'Accepted after reviewing the stored evidence',
+      } }),
+      app.inject({ method: 'PATCH', url: `/v1/recommendations/${recommendation.id}`, headers: owner, payload: {
+        status: 'dismissed', expectedUpdatedAt, reason: 'Dismissed after reviewing the stored evidence',
+      } }),
     ]);
     expect(decisions.map(item => item.statusCode).sort()).toEqual([200, 409]);
     const stored = await db.aIRecommendation.findUniqueOrThrow({ where: { id: recommendation.id } });
     expect(['accepted', 'dismissed']).toContain(stored.status);
     expect(stored.status).not.toBe('executed');
-    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'aiRecommendation.statusChanged', resourceId: recommendation.id } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { tenantId: t.tenantId, action: 'aiRecommendation.triaged', resourceId: recommendation.id } })).toBe(1);
   });
 
   it('rolls back guardrail and dismiss mutations when mandatory audit evidence fails', async () => {

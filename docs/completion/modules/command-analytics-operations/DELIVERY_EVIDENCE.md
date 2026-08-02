@@ -66,6 +66,26 @@ npm run build
 git diff --check
 ```
 
+## Release-integration reproduction
+
+The accepted M16 lineage through `ff493384489704e3aa4e3a5a41beb229f30f242a` was replayed onto authoritative base `3537407cdf81578f5d89264c5a9405c9ab871f98` in an isolated worktree. This is integration-author evidence, not a new independent acceptance decision.
+
+| Integration gate | Result |
+|---|---|
+| Fresh PostgreSQL migration deployment | 114/114 migrations applied |
+| Analytics UI/unit truthfulness | 81/81 passed |
+| Advisory governance + endpoint authorization | 43/43 passed |
+| M15 AI-governance compatibility | 21/21 passed after reconciling source-grant and CAS-triage expectations |
+| Representative portal, revenue, compliance, and clinical regressions | 71/71 passed |
+| Core operations verifier | 18/18 passed |
+| Forced-RLS behavioral coverage | 1085/1085 passed |
+| RLS catalog | 147 application tables; 135 protected and FORCE-enabled; 12 exemptions; 558 policies; passed |
+| Competitor-rating dirty upgrade | passed for legacy `0`, `0.5`, `4.25`, and `6` fixtures |
+| Prisma drift | passed; 122 migration-owned composite foreign keys and 135 migration-owned indexes |
+| Prisma validation, API typecheck, ESLint, production build, and `git diff --check` | passed |
+
+The guarded disposable-database wrapper was exercised through a localhost-only TCP proxy into a separately created and removed synthetic PostgreSQL container so PostgreSQL itself reported a loopback server address. The source loopback/RFC1918/ULA refusal control was not bypassed or weakened.
+
 ## Deliberate non-claims and remaining gates
 
 - No browser automation result is claimed. The in-app browser capability was unavailable under the current sandbox policy; React/JSDOM and server-injection tests are the available UI/API evidence.
