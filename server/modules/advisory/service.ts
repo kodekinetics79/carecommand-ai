@@ -56,6 +56,28 @@ function dateWindow(range?: AdvisoryDateRange) {
   };
 }
 
+async function loadPatientLifecycles(tenantId: string, branchId?: string) {
+  // Prisma's model delegate selects the primary key internally even when its
+  // public `select` contains only lifecycleStage. Use a bounded, parameterized
+  // projection so this cross-domain summary never reads patient identifiers.
+  return runWithTenantContext(tenantId, tx => branchId
+    ? tx.$queryRaw<Array<{ lifecycleStage: string }>>`
+        SELECT "lifecycleStage"::text AS "lifecycleStage"
+        FROM "Patient"
+        WHERE "tenantId" = ${tenantId}::uuid
+          AND "branchId" = ${branchId}::uuid
+          AND "deletedAt" IS NULL
+        ORDER BY "updatedAt" DESC
+        LIMIT 25`
+    : tx.$queryRaw<Array<{ lifecycleStage: string }>>`
+        SELECT "lifecycleStage"::text AS "lifecycleStage"
+        FROM "Patient"
+        WHERE "tenantId" = ${tenantId}::uuid
+          AND "deletedAt" IS NULL
+        ORDER BY "updatedAt" DESC
+        LIMIT 25`);
+}
+
 function clinicGuardrail(question?: string) {
   const blockedTerms = ['diagnos', 'treat', 'symptom', 'medication', 'prescrib', 'prescription', 'dosage', 'clinical', 'suicid', 'self-harm'];
   const lowerQuestion = question?.toLowerCase() ?? '';
@@ -87,22 +109,16 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
     db.branch.findMany({
       where: { tenantId: request.auth.tenantId, active: true, ...(branchId ? { id: branchId } : {}) },
       orderBy: { name: 'asc' },
-      select: { id: true, name: true, location: true },
+      select: { id: true, name: true },
     }),
-    db.patient.findMany({
-      where: { tenantId: request.auth.tenantId, deletedAt: null, ...branchWhere },
-      orderBy: { updatedAt: 'desc' },
-      take: 25,
-      select: { id: true, branchId: true, lifecycleStage: true },
-    }),
-    // Campaign has no branch key in the legacy data model. Do not blend
-    // tenant-wide campaign metrics into a branch-scoped answer; omission is
-    // truthful until a canonical branch attribution exists.
+    loadPatientLifecycles(request.auth.tenantId, branchId),
+    // Campaign has no branch attribution. A branch-scoped answer must not load
+    // or relabel tenant-wide campaign evidence as belonging to that clinic.
     branchId ? Promise.resolve([]) : db.campaign.findMany({
       where: { tenantId: request.auth.tenantId, ...(dateWhere ? { createdAt: dateWhere } : {}) },
       orderBy: { updatedAt: 'desc' },
       take: 20,
-      select: { id: true, name: true, status: true, audienceSize: true, sent: true, opened: true, booked: true, revenue: true, aiGenerated: true },
+      select: { name: true, status: true, audienceSize: true, revenue: true },
     }),
     // RLS (B-3): RevenueLeak is tenant-isolated — wrap only this read in tenant
     // context; the other advisory reads (non-RLS tables) are left untouched.
@@ -110,7 +126,11 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { createdAt: dateWhere } : {}) },
       orderBy: [{ confidence: 'desc' }, { estimatedValue: 'desc' }],
       take: 20,
-      include: {
+      select: {
+        status: true,
+        source: true,
+        estimatedValue: true,
+        confidence: true,
         branch: { select: { name: true } },
       },
     })),
@@ -123,7 +143,9 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       },
       orderBy: [{ confidence: 'desc' }, { expectedRevenue: 'desc' }],
       take: 20,
-      include: {
+      select: {
+        title: true,
+        expectedRevenue: true,
         branch: { select: { name: true } },
       },
     }),
@@ -131,30 +153,31 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       where: { tenantId: request.auth.tenantId, ...branchWhere },
       orderBy: [{ bookingConversionRate: 'desc' }, { responseTime: 'asc' }],
       take: 20,
-      include: { branch: { select: { name: true } }, user: { select: { displayName: true } } },
+      select: { responseTime: true, missedCalls: true, user: { select: { displayName: true } } },
     }),
     db.competitor.findMany({
       where: { tenantId: request.auth.tenantId, ...branchWhere },
       orderBy: [{ reviewVolume: 'desc' }, { googleRating: 'asc' }],
       take: 10,
-      include: { branch: { select: { name: true } }, insights: { orderBy: { complaintCount: 'desc' }, take: 3 } },
+      select: { name: true, googleRating: true, reviewVolume: true },
     }),
     db.competitorReviewInsight.findMany({
       where: { tenantId: request.auth.tenantId, ...(branchId ? { competitor: { branchId } } : {}) },
       orderBy: [{ complaintCount: 'desc' }, { createdAt: 'desc' }],
       take: 10,
+      select: { theme: true, complaintCount: true },
     }),
     db.reputationCase.findMany({
       where: { tenantId: request.auth.tenantId, ...branchWhere },
       orderBy: [{ badReviewRisk: 'desc' }, { createdAt: 'desc' }],
       take: 20,
-      include: { branch: { select: { name: true } } },
+      select: { badReviewRisk: true },
     }),
     db.reviewRequest.findMany({
       where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { createdAt: dateWhere } : {}) },
       orderBy: [{ createdAt: 'desc' }],
       take: 20,
-      include: { branch: { select: { name: true } } },
+      select: { status: true },
     }),
     db.conversation.findMany({
       where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { createdAt: dateWhere } : {}) },
@@ -172,13 +195,13 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
       where: { tenantId: request.auth.tenantId, ...branchWhere },
       orderBy: [{ dueAt: 'asc' }, { updatedAt: 'desc' }],
       take: 20,
-      include: { branch: { select: { name: true } }, assignedTo: { select: { displayName: true } } },
+      select: { branchId: true, status: true, dueAt: true },
     }),
     db.review.findMany({
       where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { createdAt: dateWhere } : {}) },
       orderBy: [{ createdAt: 'desc' }],
       take: 20,
-      include: { branch: { select: { name: true } } },
+      select: { rating: true },
     }),
     runWithTenantContext(request.auth.tenantId, tx => tx.aiGuardrail.findMany({
       where: { tenantId: request.auth.tenantId, active: true },
@@ -222,6 +245,11 @@ function buildRevenueAdvisor(context: Awaited<ReturnType<typeof loadContext>>, q
   const topOpportunity = context.opportunities[0];
   const inactivePatients = context.patients.filter(patient => patient.lifecycleStage === 'INACTIVE' || patient.lifecycleStage === 'AT_RISK').length;
   const activeCampaign = context.campaigns.find(campaign => String(campaign.status).toLowerCase() === 'active');
+  const campaignEvidence = context.branchId
+    ? 'Campaign evidence is omitted for clinic scope because campaign records do not carry branch attribution.'
+    : activeCampaign
+      ? `Active campaign record: ${activeCampaign.name} with ${activeCampaign.audienceSize} recorded audience.`
+      : 'No active campaigns were found in the tenant scope.';
   const summary = `Recoverable value is concentrated in ${openLeaks.length} open revenue leaks and ${inactivePatients} patients that need reactivation.`;
   const diagnosis = topLeak
     ? `${topLeak.branch.name} contains the first revenue-leak record in the stored confidence/value ordering; that ordering is source metadata, not a validated recovery forecast.`
@@ -239,7 +267,7 @@ function buildRevenueAdvisor(context: Awaited<ReturnType<typeof loadContext>>, q
     evidence: [
       topLeak ? `${topLeak.branch.name}: ${topLeak.source} at ${formatUnspecifiedAmount(Number(topLeak.estimatedValue))} (${topLeak.confidence}% stored record confidence; methodology not recorded).` : 'No open revenue leaks returned for the selected clinic scope.',
       topOpportunity ? `Top opportunity: ${topOpportunity.title} in ${topOpportunity.branch.name} with ${formatUnspecifiedAmount(Number(topOpportunity.expectedRevenue))} recorded as expected value.` : 'No open opportunities returned.',
-      activeCampaign ? `Active campaign record: ${activeCampaign.name} with ${activeCampaign.audienceSize} recorded audience.` : 'No active campaigns were found in the selected scope.',
+      campaignEvidence,
       `Inactive or at-risk patients in scope: ${inactivePatients}.`,
     ],
     recommendations: [
@@ -263,7 +291,15 @@ function buildGrowthAdvisor(context: Awaited<ReturnType<typeof loadContext>>, qu
   const diagnosis = `${inactivePatients.length} inactive or at-risk patient records are available for an authorized operator to review as a possible audience.`;
   const recommendedAction = 'Review the candidate records and prepare a reactivation draft; an authorized operator must validate audience eligibility and execution.';
   const totalCampaignAmount = activeCampaigns.reduce((sum, campaign) => sum + Number(campaign.revenue), 0);
-  const topCampaign = activeCampaigns[0] ?? context.campaigns[0];
+  const topCampaign = context.branchId ? undefined : activeCampaigns[0] ?? context.campaigns[0];
+  const campaignRecordEvidence = context.branchId
+    ? 'Campaign evidence is omitted for clinic scope because campaign records do not carry branch attribution.'
+    : topCampaign
+      ? `Current tenant campaign: ${topCampaign.name} (${topCampaign.status.toLowerCase()}) with ${topCampaign.audienceSize} audience.`
+      : 'No campaigns were returned for the tenant scope.';
+  const campaignAmountEvidence = context.branchId
+    ? 'Active campaign amounts are omitted for clinic scope because campaign records do not carry branch attribution.'
+    : `Total amount recorded on active tenant campaigns: ${formatUnspecifiedAmount(totalCampaignAmount)}; collection and attribution are not established here.`;
   return {
     advisorType: 'growth',
     summary,
@@ -272,13 +308,15 @@ function buildGrowthAdvisor(context: Awaited<ReturnType<typeof loadContext>>, qu
     expectedImpact: null,
     confidence: null,
     evidence: [
-      topCampaign ? `Current campaign: ${topCampaign.name} (${topCampaign.status.toLowerCase()}) with ${topCampaign.audienceSize} audience.` : 'No campaigns were returned for this clinic scope.',
+      campaignRecordEvidence,
       `Inactive or at-risk customers available for growth: ${inactivePatients.length}.`,
       `Open review / conversion signals in play: ${leadLikeMomentum}.`,
-      `Total amount recorded on active campaigns in scope: ${formatUnspecifiedAmount(totalCampaignAmount)}; collection and attribution are not established here.`,
+      campaignAmountEvidence,
     ],
     recommendations: [
-      'Review active campaign configuration before preparing another draft.',
+      context.branchId
+        ? 'Review campaign configuration only from an explicitly tenant-scoped campaign workspace.'
+        : 'Review active tenant campaign configuration before preparing another draft.',
       'Define the intended audience, consent basis, and measured outcome before execution.',
       'Measure recorded conversion by branch using an explicitly defined observation window.',
     ],

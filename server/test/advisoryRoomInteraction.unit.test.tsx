@@ -133,7 +133,10 @@ describe('Advisory Room request ordering and retry truth', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ask Advisor' }));
     await waitFor(() => expect(advisoryMocks.ask).toHaveBeenCalledTimes(1));
     expect((advisoryMocks.ask.mock.calls[0]?.[3] as AbortSignal).aborted).toBe(false);
-    await act(async () => undefined);
+    expect(await screen.findByText('Explicit newer ask answer')).toBeTruthy();
+    // The initial brief is still unresolved. A newer answer owns the visible
+    // panel and must not remain hidden behind that older loading skeleton.
+    expect(advisoryMocks.brief).toHaveBeenCalledTimes(1);
     await act(async () => pendingBrief.resolve(brief('Older brief')));
 
     expect(await screen.findByText('Explicit newer ask answer')).toBeTruthy();
@@ -183,10 +186,29 @@ describe('Advisory Room request ordering and retry truth', () => {
     fireEvent.change(screen.getByLabelText('Clinic scope'), { target: { value: 'clinic-b' } });
     const oldSignal = advisoryMocks.ask.mock.calls[0]?.[3] as AbortSignal;
     expect(oldSignal.aborted).toBe(true);
+    expect(screen.queryByText('Initial revenue answer')).toBeNull();
     expect(await screen.findByText('Clinic B scoped revenue answer')).toBeTruthy();
 
     await act(async () => staleAllClinic.resolve(answer('revenue', 'Stale all-clinic')));
     expect(screen.getByText('Clinic B scoped revenue answer')).toBeTruthy();
     expect(screen.queryByText('Stale all-clinic answer')).toBeNull();
+  });
+
+  it('quarantines the prior-clinic answer while the replacement brief is pending and after it fails', async () => {
+    const clinicB = deferred<AdvisoryBriefResponse>();
+    advisoryMocks.brief
+      .mockResolvedValueOnce(brief('Initial'))
+      .mockResolvedValueOnce(brief('Clinic A scoped', 'clinic-a'))
+      .mockReturnValueOnce(clinicB.promise);
+    await renderRoom();
+
+    fireEvent.change(screen.getByLabelText('Clinic scope'), { target: { value: 'clinic-a' } });
+    expect(await screen.findByText('Clinic A scoped revenue answer')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Clinic scope'), { target: { value: 'clinic-b' } });
+
+    expect(screen.queryByText('Clinic A scoped revenue answer')).toBeNull();
+    await act(async () => clinicB.reject(new Error('Clinic B brief unavailable')));
+    expect(await screen.findByText('Clinic B brief unavailable')).toBeTruthy();
+    expect(screen.queryByText('Clinic A scoped revenue answer')).toBeNull();
   });
 });

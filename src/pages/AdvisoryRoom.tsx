@@ -8,6 +8,8 @@ import { askAdvisory, fetchAdvisoryBrief, getAdvisorDisplay, getAdvisorSampleQue
 import type { AdvisorResponse, AdvisorType } from '../types';
 
 type BranchOption = { id: string; name: string; location: string };
+type ScopedBrief = { clinicKey: string; value: Awaited<ReturnType<typeof fetchAdvisoryBrief>> };
+type ScopedAnswer = { clinicKey: string; advisorType: AdvisorType; value: AdvisorResponse };
 
 const advisorMeta: Record<AdvisorType, { icon: ReactNode; accent: string; description: string }> = {
   revenue: { icon: <TrendingUp className="w-4 h-4" />, accent: 'emerald', description: 'Review stored leak, opportunity, missed-call, and patient counts.' },
@@ -27,14 +29,18 @@ export default function AdvisoryRoom() {
   const [selectedClinicId, setSelectedClinicId] = useState<'all' | string>('all');
   const [selectedAdvisor, setSelectedAdvisor] = useState<AdvisorType>(initialState?.advisorType ?? 'revenue');
   const [question, setQuestion] = useState(initialState?.question ?? 'What should I focus on first today?');
-  const [brief, setBrief] = useState<Awaited<ReturnType<typeof fetchAdvisoryBrief>> | null>(null);
-  const [activeAnswer, setActiveAnswer] = useState<AdvisorResponse | null>(null);
+  const [briefState, setBriefState] = useState<ScopedBrief | null>(null);
+  const [activeAnswerState, setActiveAnswerState] = useState<ScopedAnswer | null>(null);
   const [briefLoading, setBriefLoading] = useState(true);
   const [briefError, setBriefError] = useState<string | null>(null);
   const [askLoading, setAskLoading] = useState(false);
-  const selectedAdvisorRef = useRef(selectedAdvisor);
   const askRequestEpochRef = useRef(0);
   const askAbortControllerRef = useRef<AbortController | null>(null);
+  const brief = briefState?.clinicKey === selectedClinicId ? briefState.value : null;
+  const activeAnswer = activeAnswerState?.clinicKey === selectedClinicId
+    && activeAnswerState.advisorType === selectedAdvisor
+    ? activeAnswerState.value
+    : null;
 
   function invalidatePendingAsk() {
     askRequestEpochRef.current += 1;
@@ -42,10 +48,6 @@ export default function AdvisoryRoom() {
     askAbortControllerRef.current = null;
     setAskLoading(false);
   }
-
-  useEffect(() => {
-    selectedAdvisorRef.current = selectedAdvisor;
-  }, [selectedAdvisor]);
 
   useEffect(() => {
     if (!initialState) return;
@@ -73,14 +75,7 @@ export default function AdvisoryRoom() {
       try {
         const response = await fetchAdvisoryBrief(selectedClinicId === 'all' ? undefined : selectedClinicId);
         if (!active) return;
-        setBrief(response);
-        // Preserve a newer explicit answer if the user asked while the brief
-        // was still loading. The brief may refresh its cards, but never wins
-        // the active-answer race against a later user request.
-        if (askEpochAtLoad === askRequestEpochRef.current) {
-          const selected = response.advisors.find(advisor => advisor.advisorType === selectedAdvisorRef.current) ?? response.advisors[0] ?? null;
-          setActiveAnswer(selected);
-        }
+        setBriefState({ clinicKey: selectedClinicId, value: response });
       } catch (error) {
         // A newer explicit ask owns the visible answer/error state even when
         // this older brief fails after that ask has started or completed.
@@ -106,6 +101,7 @@ export default function AdvisoryRoom() {
   async function handleAsk(advisorType = selectedAdvisor, questionOverride?: string) {
     const nextQuestion = (questionOverride ?? question).trim();
     if (!nextQuestion) return;
+    const clinicKey = selectedClinicId;
     const requestEpoch = ++askRequestEpochRef.current;
     askAbortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -120,7 +116,7 @@ export default function AdvisoryRoom() {
         controller.signal,
       );
       if (requestEpoch !== askRequestEpochRef.current || controller.signal.aborted) return;
-      setActiveAnswer(response);
+      setActiveAnswerState({ clinicKey, advisorType, value: response });
       setSelectedAdvisor(advisorType);
       setBriefError(null);
     } catch (error) {
@@ -135,11 +131,10 @@ export default function AdvisoryRoom() {
   }
 
   function focusAdvisor(advisorType: AdvisorType) {
+    invalidatePendingAsk();
+    setBriefError(null);
+    setActiveAnswerState(null);
     setSelectedAdvisor(advisorType);
-    if (brief) {
-      const advisor = brief.advisors.find(item => item.advisorType === advisorType);
-      if (advisor) setActiveAnswer(advisor);
-    }
     const sample = getAdvisorSampleQuestions(advisorType)[0];
     if (!question.trim() || question === 'What should I focus on first today?') {
       setQuestion(sample);
@@ -214,6 +209,10 @@ export default function AdvisoryRoom() {
                   // Invalidate synchronously so a prior-scope request cannot
                   // settle between this change event and the scope effect.
                   invalidatePendingAsk();
+                  setBriefState(null);
+                  setActiveAnswerState(null);
+                  setBriefError(null);
+                  setBriefLoading(true);
                   setSelectedClinicId(e.target.value);
                 }}
                 className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t1 outline-none"
@@ -270,13 +269,7 @@ export default function AdvisoryRoom() {
 
         <div className="space-y-4">
           <BentoCard title={currentAnswer ? getAdvisorDisplay(currentAnswer.advisorType) : 'Advisor Answer'} subtitle="A clear answer connected to real actions">
-            {briefLoading && !brief ? (
-              <div className="space-y-3">
-                <div className="skeleton h-5 w-2/3 rounded-lg" />
-                <div className="skeleton h-24 rounded-2xl" />
-                <div className="skeleton h-16 rounded-2xl" />
-              </div>
-            ) : currentAnswer ? (
+            {currentAnswer ? (
               <div className="space-y-4">
                 <div>
                   <div className="flex items-center justify-between gap-3 mb-2">
@@ -328,6 +321,12 @@ export default function AdvisoryRoom() {
                     </div>
                   </div>
                 </div>
+              </div>
+            ) : briefLoading ? (
+              <div className="space-y-3">
+                <div className="skeleton h-5 w-2/3 rounded-lg" />
+                <div className="skeleton h-24 rounded-2xl" />
+                <div className="skeleton h-16 rounded-2xl" />
               </div>
             ) : (
               <p className="text-sm text-t3">Ask a question to load an advisory answer.</p>

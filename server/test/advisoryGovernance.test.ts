@@ -95,13 +95,77 @@ describe('Advisory — honest framing + governed AI path', () => {
     }
   });
 
-  it('uses minimum-necessary conversation and appointment fields for the joined summary', () => {
+  it('uses explicit minimum-necessary selects across every advisory source', () => {
     const source = readFileSync(join(process.cwd(), 'server/modules/advisory/service.ts'), 'utf8');
+    const query = (start: string, end: string) => {
+      const startIndex = source.indexOf(start);
+      const endIndex = source.indexOf(end, startIndex + start.length);
+      expect(startIndex, `missing query start marker: ${start}`).toBeGreaterThanOrEqual(0);
+      expect(endIndex, `missing query end marker: ${end}`).toBeGreaterThan(startIndex);
+      return source.slice(startIndex, endIndex);
+    };
+    const branchQuery = query('db.branch.findMany', 'loadPatientLifecycles(request.auth.tenantId');
+    const patientQuery = query('async function loadPatientLifecycles', 'function clinicGuardrail');
+    const campaignQuery = query('db.campaign.findMany', 'runWithTenantContext');
+    const leakQuery = query('tx.revenueLeak.findMany', 'db.opportunity.findMany');
+    const opportunityQuery = query('db.opportunity.findMany', 'db.staffProfile.findMany');
+    const staffQuery = query('db.staffProfile.findMany', 'db.competitor.findMany');
+    const competitorQuery = query('db.competitor.findMany', 'db.competitorReviewInsight.findMany');
+    const insightQuery = query('db.competitorReviewInsight.findMany', 'db.reputationCase.findMany');
+    const reputationQuery = query('db.reputationCase.findMany', 'db.reviewRequest.findMany');
+    const reviewRequestQuery = query('db.reviewRequest.findMany', 'db.conversation.findMany');
     const conversationQuery = source.slice(source.indexOf('db.conversation.findMany'), source.indexOf('db.appointment.findMany'));
     const appointmentQuery = source.slice(source.indexOf('db.appointment.findMany'), source.indexOf('db.staffTask.findMany'));
+    const taskQuery = query('db.staffTask.findMany', 'db.review.findMany');
+    const reviewQuery = query('db.review.findMany', ']);');
+
+    expect(branchQuery).toContain('select: { id: true, name: true }');
+    expect(patientQuery).toContain('SELECT "lifecycleStage"::text AS "lifecycleStage"');
+    expect(patientQuery).not.toMatch(/SELECT[\s\S]*"id"/);
+    expect(campaignQuery).toContain('select: { name: true, status: true, audienceSize: true, revenue: true }');
+    expect(leakQuery).toMatch(/select: \{[\s\S]*status: true,[\s\S]*source: true,[\s\S]*estimatedValue: true,[\s\S]*confidence: true,[\s\S]*branch: \{ select: \{ name: true \} \}/);
+    expect(opportunityQuery).toMatch(/select: \{[\s\S]*title: true,[\s\S]*expectedRevenue: true,[\s\S]*branch: \{ select: \{ name: true \} \}/);
+    expect(staffQuery).toContain('select: { responseTime: true, missedCalls: true, user: { select: { displayName: true } } }');
+    expect(competitorQuery).toContain('select: { name: true, googleRating: true, reviewVolume: true }');
+    expect(insightQuery).toContain('select: { theme: true, complaintCount: true }');
+    expect(reputationQuery).toContain('select: { badReviewRisk: true }');
+    expect(reviewRequestQuery).toContain('select: { status: true }');
     expect(conversationQuery).toContain('select: { status: true }');
     expect(appointmentQuery).toContain('select: { status: true, noShowRisk: true }');
-    expect(`${conversationQuery}\n${appointmentQuery}`).not.toMatch(/firstName|lastName|patient:|branch:/);
+    expect(taskQuery).toContain('select: { branchId: true, status: true, dueAt: true }');
+    expect(reviewQuery).toContain('select: { rating: true }');
+
+    const joined = [branchQuery, patientQuery, campaignQuery, leakQuery, opportunityQuery, staffQuery,
+      competitorQuery, insightQuery, reputationQuery, reviewRequestQuery, conversationQuery,
+      appointmentQuery, taskQuery, reviewQuery].join('\n');
+    expect(joined).not.toMatch(/firstName|lastName|patient:|patientId: true|ownerUserId: true|evidence: true|suggestedAction: true|automationSteps: true|actualRevenue: true|text: true|aiDraftResponse: true|include:/);
+    expect(branchQuery).not.toContain('location: true');
+    expect(staffQuery).not.toContain('branch:');
+    expect(competitorQuery).not.toMatch(/branch:|insights:/);
+    expect(reputationQuery).not.toContain('branch:');
+    expect(reviewRequestQuery).not.toContain('branch:');
+    expect(taskQuery).not.toMatch(/branch:|assignedTo:/);
+    expect(reviewQuery).not.toContain('branch:');
+  });
+
+  it('executes with runtime roles denied access to unused patient and review payload columns', async () => {
+    const t = await makeTenant();
+    // Column privileges make this a runtime query-shape proof: a full-model
+    // SELECT (or the former patient/review payload fields) fails immediately.
+    await db.$executeRawUnsafe('REVOKE SELECT ON TABLE "Patient" FROM app_rls');
+    await db.$executeRawUnsafe('GRANT SELECT ("tenantId", "deletedAt", "updatedAt", "lifecycleStage") ON TABLE "Patient" TO app_rls');
+    await db.$executeRawUnsafe('REVOKE SELECT ON TABLE "Review" FROM app_rls');
+    await db.$executeRawUnsafe('GRANT SELECT ("id", "tenantId", "branchId", "createdAt", "rating") ON TABLE "Review" TO app_rls');
+    try {
+      const res = await app.inject({
+        method: 'POST', url: '/v1/advisory/ask', headers: auth(tok(t.id, t.adminId, 'ADMIN')),
+        payload: { advisorType: 'operations', question: 'Summarize stored records.' },
+      });
+      expect(res.statusCode).toBe(200);
+    } finally {
+      await db.$executeRawUnsafe('GRANT SELECT ON TABLE "Patient" TO app_rls');
+      await db.$executeRawUnsafe('GRANT SELECT ON TABLE "Review" TO app_rls');
+    }
   });
 
   it('denies AUDITOR on both cross-domain advisory endpoints at the server boundary', async () => {
@@ -172,7 +236,35 @@ describe('Advisory — honest framing + governed AI path', () => {
     });
     expect(res.statusCode).toBe(200);
     const serialized = JSON.stringify(res.json());
-    expect(serialized).toContain('No active campaigns were found in the selected scope.');
+    expect(serialized).toContain('No active campaigns were found in the tenant scope.');
     expect(serialized).not.toMatch(/Active campaign momentum|Active campaign record: Cancelled lifecycle record/);
+  });
+
+  it('omits tenant-wide campaign names and amounts from a selected-clinic answer', async () => {
+    const t = await makeTenant();
+    const otherBranch = await db.branch.create({ data: { tenantId: t.id, name: 'Other clinic', location: 'Synthetic' } });
+    await db.patient.create({ data: {
+      tenantId: t.id, branchId: otherBranch.id, firstName: 'Other', lastName: 'Clinic', lifecycleStage: 'INACTIVE',
+    } });
+    await db.campaign.create({ data: {
+      tenantId: t.id,
+      name: 'Tenant-wide campaign must not appear in clinic answer',
+      goal: 'Synthetic scope proof',
+      channels: [],
+      status: 'ACTIVE',
+      audienceSize: 999,
+      revenue: 987654.32,
+    } });
+
+    for (const advisorType of ['revenue', 'growth'] as const) {
+      const res = await app.inject({
+        method: 'POST', url: '/v1/advisory/ask', headers: auth(tok(t.id, t.adminId, 'ADMIN')),
+        payload: { advisorType, clinicId: t.branchId, question: 'Summarize this clinic only.' },
+      });
+      expect(res.statusCode).toBe(200);
+      const serialized = JSON.stringify(res.json());
+      expect(serialized).toContain('Campaign evidence is omitted for clinic scope because campaign records do not carry branch attribution.');
+      expect(serialized).not.toMatch(/Tenant-wide campaign must not appear|987654|999 recorded audience|active tenant campaigns/i);
+    }
   });
 });
