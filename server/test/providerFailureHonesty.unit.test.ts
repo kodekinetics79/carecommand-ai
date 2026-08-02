@@ -36,4 +36,23 @@ describe('provider failure honesty', () => {
     const provider = createPaymentProvider();
     await expect(provider.createPaymentRequest(request)).rejects.toBeInstanceOf(ProviderOperationError);
   });
+
+  it('refuses an appointment Stripe dispatch without a pre-reserved local request id', async () => {
+    Object.assign(env, { PAYMENT_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_synthetic_not_a_real_secret' });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const provider = new StripePaymentProvider();
+    await expect(provider.createPaymentRequest({
+      ...request,
+      appointment: {
+        id: '22222222-2222-4222-8222-222222222222',
+        branchId: request.branchId,
+        service: 'Synthetic appointment',
+        startsAt: new Date('2030-01-01T12:00:00.000Z'),
+        value: 100,
+        noShowRisk: 0,
+      },
+    })).rejects.toBeInstanceOf(ProviderOperationError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

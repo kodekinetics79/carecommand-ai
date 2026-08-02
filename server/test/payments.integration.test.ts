@@ -505,6 +505,179 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
   });
 
   it.each([
+    { kind: 'canonical', url: (id: string) => `/v1/payments/appointments/${id}/payment-link`, payload: {} },
+    { kind: 'legacy request', url: () => '/v1/revenue-protection/payment/request', payload: { amount: 25, reason: 'Correlated request' } },
+    { kind: 'legacy link', url: () => '/v1/revenue-protection/payment-link', payload: { amount: 25, reason: 'Correlated link' } },
+  ])('binds the $kind Stripe form and idempotency header to the reserved local request', async ({ kind, url, payload }) => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Provider', lastName: 'Correlation' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Correlation contract', value: 100,
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CONFIRMED', channel: 'EMAIL',
+    } });
+    await db.depositRequirement.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id,
+      status: 'required', requiredAmount: 25, reason: 'Correlation deposit', mode: 'live',
+    } });
+    const providerReference = `cs_${randomUUID()}`;
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: providerReference, url: 'https://checkout.example.test/correlated', payment_status: 'unpaid' }),
+      text: async () => '',
+    });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorSecret = env.STRIPE_SECRET_KEY;
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      Object.assign(env, { PAYMENT_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_exact_provider_correlation' });
+      const response = await app.inject({
+        method: 'POST', url: url(appointment.id), headers: billingAuth(t),
+        payload: kind === 'canonical' ? payload : { ...payload, appointmentId: appointment.id },
+      });
+      expect([200, 201]).toContain(response.statusCode);
+      const row = await db.paymentRequest.findFirstOrThrow({ where: { tenantId: t.id, appointmentId: appointment.id } });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [providerUrl, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(new URL(providerUrl).pathname).toBe('/v1/checkout/sessions');
+      const headers = new Headers(init.headers);
+      const form = new URLSearchParams(String(init.body));
+      expect(headers.get('idempotency-key')).toBe(`carecommand-payment-request:${row.id}`);
+      expect(form.get('client_reference_id')).toBe(row.id);
+      expect(form.get('metadata[carecommand_payment_request_id]')).toBe(row.id);
+      expect(form.get('payment_intent_data[metadata][carecommand_payment_request_id]')).toBe(row.id);
+      expect(row).toMatchObject({ providerReference, status: kind === 'legacy request' ? 'pending' : 'link_sent' });
+    } finally {
+      Object.assign(env, { PAYMENT_PROVIDER: priorProvider, STRIPE_SECRET_KEY: priorSecret });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('serializes concurrent and repeated canonical/legacy calls to one provider session', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Single', lastName: 'Authority' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Cross-route authority', value: 100,
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CONFIRMED', channel: 'EMAIL',
+    } });
+    await db.depositRequirement.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id,
+      status: 'required', requiredAmount: 25, reason: 'Single authority deposit', mode: 'live',
+    } });
+    let providerStarted!: () => void;
+    const started = new Promise<void>(resolve => { providerStarted = resolve; });
+    let releaseProvider!: () => void;
+    const gate = new Promise<void>(resolve => { releaseProvider = resolve; });
+    const fetchMock = vi.fn(async () => {
+      providerStarted();
+      await gate;
+      return { ok: true, json: async () => ({ id: `cs_${randomUUID()}`, url: 'https://checkout.example.test/single', payment_status: 'unpaid' }), text: async () => '' };
+    });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorSecret = env.STRIPE_SECRET_KEY;
+    vi.stubGlobal('fetch', fetchMock);
+    const calls = [
+      () => app.inject({ method: 'POST', url: `/v1/payments/appointments/${appointment.id}/payment-link`, headers: billingAuth(t), payload: {} }),
+      () => app.inject({ method: 'POST', url: '/v1/revenue-protection/payment/request', headers: billingAuth(t), payload: { appointmentId: appointment.id, amount: 25, reason: 'Cross-route request' } }),
+      () => app.inject({ method: 'POST', url: '/v1/revenue-protection/payment-link', headers: billingAuth(t), payload: { appointmentId: appointment.id, amount: 25, reason: 'Cross-route link' } }),
+    ];
+    try {
+      Object.assign(env, { PAYMENT_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_cross_route_authority' });
+      const concurrent = Promise.all(calls.map(call => call()));
+      await started;
+      releaseProvider();
+      const firstResponses = await concurrent;
+      expect(firstResponses.every(response => [200, 201, 202, 409].includes(response.statusCode))).toBe(true);
+      const repeated = await Promise.all(calls.map(call => call()));
+      expect(repeated.every(response => [200, 201, 202, 409].includes(response.statusCode))).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const requests = await db.paymentRequest.findMany({ where: { tenantId: t.id, appointmentId: appointment.id } });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.providerReference).toMatch(/^cs_/);
+    } finally {
+      releaseProvider();
+      Object.assign(env, { PAYMENT_PROVIDER: priorProvider, STRIPE_SECRET_KEY: priorSecret });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['/v1/revenue-protection/payment/request', '/v1/revenue-protection/payment-link'])('blocks patient-only live authority before provider dispatch on %s', async url => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Patient', lastName: 'Only' } });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorSecret = env.STRIPE_SECRET_KEY;
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      Object.assign(env, { PAYMENT_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_patient_only_block' });
+      const response = await app.inject({ method: 'POST', url, headers: billingAuth(t), payload: { patientId: patient.id, amount: 25, reason: 'Patient-only live request' } });
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({ status: 'appointment_checkout_required', retryable: false });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await db.paymentRequest.count({ where: { tenantId: t.id, patientId: patient.id } })).toBe(0);
+    } finally {
+      Object.assign(env, { PAYMENT_PROVIDER: priorProvider, STRIPE_SECRET_KEY: priorSecret });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('retains recoverable local correlation when a legacy provider success cannot be persisted', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Persistence', lastName: 'Recovery' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Persistence recovery',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CONFIRMED', channel: 'EMAIL',
+    } });
+    const suffix = randomUUID().replaceAll('-', '');
+    const functionName = `test_provider_persist_fail_fn_${suffix}`;
+    const triggerName = `test_provider_persist_fail_trg_${suffix}`;
+    await db.$executeRawUnsafe(`
+      CREATE FUNCTION public."${functionName}"() RETURNS trigger
+      LANGUAGE plpgsql AS $fn$
+      BEGIN
+        IF NEW."tenantId" = '${t.id}'::uuid AND OLD.status = 'provider_pending' AND NEW.status LIKE 'reconciliation_required%' THEN
+          RAISE EXCEPTION 'injected provider outcome persistence failure';
+        END IF;
+        RETURN NEW;
+      END
+      $fn$
+    `);
+    await db.$executeRawUnsafe(`CREATE TRIGGER "${triggerName}" BEFORE UPDATE ON public."PaymentRequest" FOR EACH ROW EXECUTE FUNCTION public."${functionName}"()`);
+    const cleanup = async () => {
+      await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "${triggerName}" ON public."PaymentRequest"`);
+      await db.$executeRawUnsafe(`DROP FUNCTION IF EXISTS public."${functionName}"()`);
+    };
+    databaseCleanup.push(cleanup);
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: `cs_${randomUUID()}`, url: 'https://checkout.example.test/recoverable', payment_status: 'unpaid' }), text: async () => '' });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorSecret = env.STRIPE_SECRET_KEY;
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      Object.assign(env, { PAYMENT_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_persistence_recovery' });
+      const route = { method: 'POST' as const, url: '/v1/revenue-protection/payment-link', headers: billingAuth(t), payload: { appointmentId: appointment.id, amount: 25, reason: 'Recoverable provider success' } };
+      const first = await app.inject(route);
+      expect(first.statusCode).toBe(503);
+      expect(first.json()).toMatchObject({ status: 'reconciliation_required', error: 'payment_provider_outcome_persistence_failed', retryable: false });
+      const paymentRequestId = String(first.json().paymentRequestId);
+      expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: paymentRequestId } })).status).toBe('provider_pending');
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const form = new URLSearchParams(String(init.body));
+      expect(new Headers(init.headers).get('idempotency-key')).toBe(`carecommand-payment-request:${paymentRequestId}`);
+      expect(form.get('client_reference_id')).toBe(paymentRequestId);
+      expect(form.get('metadata[carecommand_payment_request_id]')).toBe(paymentRequestId);
+      expect(form.get('payment_intent_data[metadata][carecommand_payment_request_id]')).toBe(paymentRequestId);
+      const retry = await app.inject(route);
+      expect(retry.statusCode).toBe(202);
+      expect(retry.json()).toMatchObject({ paymentRequestId, status: 'link_creation_in_progress' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      await cleanup();
+      databaseCleanup.pop();
+      Object.assign(env, { PAYMENT_PROVIDER: priorProvider, STRIPE_SECRET_KEY: priorSecret });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
     { url: '/v1/revenue-protection/payment-link', referencePrefix: 'cs_', createPath: '/v1/checkout/sessions', reason: 'concurrent legacy link' },
     { url: '/v1/revenue-protection/payment/request', referencePrefix: 'cs_', createPath: '/v1/checkout/sessions', reason: 'concurrent legacy request' },
   ])('revokes the exact provider authority when cancellation wins during $url', async ({ url, referencePrefix, createPath, reason }) => {

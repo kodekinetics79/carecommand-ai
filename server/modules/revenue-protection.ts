@@ -1288,6 +1288,9 @@ export class StripePaymentProvider extends MockPaymentProvider {
 
   async createPaymentRequest(input: PaymentRequestContext): Promise<PaymentOutcome> {
     if (!env.STRIPE_SECRET_KEY) throw new ProviderOperationError(this.displayName, 'checkout session creation');
+    if (input.appointment && !input.paymentRequestId) {
+      throw new ProviderOperationError(this.displayName, 'appointment checkout without a reserved local payment request');
+    }
 
     try {
       const amount = roundMoney(input.amount);
@@ -1766,6 +1769,7 @@ function mapPaymentRequest(row: {
 }
 
 type AppointmentPaymentReservation = {
+  kind: 'claimed' | 'existing' | 'pending' | 'unknown';
   paymentRequestId: string;
   appointmentId: string;
 };
@@ -1786,6 +1790,40 @@ async function reserveAppointmentRevenuePayment(input: {
     if (appointment.branchId !== input.branchId || appointment.patientId !== input.patientId) {
       throw new Error('appointment_payment_scope_changed');
     }
+
+    // Every appointment payment entry point shares the appointment advisory
+    // fence. An already-active local request owns the sole provider authority;
+    // callers must reuse its completed link or fail closed while its provider
+    // outcome is pending/unknown. This prevents repeated and cross-route calls
+    // from minting multiple external Checkout Sessions.
+    const current = await tx.paymentRequest.findFirst({
+      where: {
+        tenantId: input.tenantId,
+        appointmentId: appointment.id,
+        status: { notIn: ['failed', 'expired', 'cancelled'] },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (current) {
+      if (current.status === 'provider_pending') {
+        if (Date.now() - current.createdAt.getTime() >= 2 * 60 * 1000) {
+          await tx.paymentRequest.update({ where: { id: current.id }, data: { status: 'provider_outcome_unknown' } });
+          return { kind: 'unknown', paymentRequestId: current.id, appointmentId: appointment.id };
+        }
+        return { kind: 'pending', paymentRequestId: current.id, appointmentId: appointment.id };
+      }
+      if (current.status === 'provider_outcome_unknown') {
+        return { kind: 'unknown', paymentRequestId: current.id, appointmentId: appointment.id };
+      }
+      if (current.paymentUrl && (!current.linkExpiresAt || current.linkExpiresAt.getTime() > Date.now())) {
+        return { kind: 'existing', paymentRequestId: current.id, appointmentId: appointment.id };
+      }
+      if (current.status === 'link_sent' && current.linkExpiresAt && current.linkExpiresAt.getTime() <= Date.now()) {
+        await tx.paymentRequest.update({ where: { id: current.id }, data: { status: 'expired' } });
+      } else {
+        return { kind: 'unknown', paymentRequestId: current.id, appointmentId: appointment.id };
+      }
+    }
     const reservation = await tx.paymentRequest.create({ data: {
       tenantId: input.tenantId,
       branchId: appointment.branchId,
@@ -1798,7 +1836,7 @@ async function reserveAppointmentRevenuePayment(input: {
       mode: input.mode,
       dueAt: input.dueAt,
     } });
-    return { paymentRequestId: reservation.id, appointmentId: appointment.id };
+    return { kind: 'claimed', paymentRequestId: reservation.id, appointmentId: appointment.id };
   });
 }
 
@@ -2950,6 +2988,16 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const entities = await resolveBranchIdAndEntities(request, { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined }, body);
     if (body.patientId && !entities.patient) throw app.httpErrors.notFound('Patient not found');
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');
+    if (!entities.appointment && !paymentStatus.mock) {
+      if (idempotencyKey) {
+        await db.idempotencyKey.deleteMany({ where: { scope: idempotencyScope, key: idempotencyKey, resultId: null } });
+      }
+      return reply.code(409).send({
+        status: 'appointment_checkout_required',
+        retryable: false,
+        message: 'Live processor requests require an appointment so CareCommand can reserve and fence one durable payment authority before provider dispatch.',
+      });
+    }
     const depositRule = await resolveDepositRuleForBranch(request, body.depositRuleId, entities.branchId);
     const provider = createPaymentProvider();
     const dueAt = body.dueAt ?? new Date();
@@ -2971,11 +3019,33 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       }
       return reply.code(409).send({ status: 'appointment_cancelled', error: 'payment_authority_revoked', retryable: false, message: 'A payment request cannot be created for a cancelled or deleted appointment.' });
     }
+    if (reservation && reservation.kind !== 'claimed') {
+      if (idempotencyKey) await recordIdempotencyResult(idempotencyScope, idempotencyKey, reservation.paymentRequestId);
+      if (reservation.kind === 'pending') {
+        return reply.code(202).send({ status: 'link_creation_in_progress', retryable: true, paymentRequestId: reservation.paymentRequestId });
+      }
+      if (reservation.kind === 'unknown') {
+        return reply.code(409).send({ status: 'reconciliation_required', retryable: false, paymentRequestId: reservation.paymentRequestId });
+      }
+      const existing = await db.paymentRequest.findFirst({
+        where: { id: reservation.paymentRequestId, tenantId: request.auth.tenantId, appointmentId: reservation.appointmentId },
+        include: {
+          branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } },
+          appointment: { select: { service: true } }, depositRequirements: { select: { id: true }, take: 1 },
+        },
+      });
+      if (!existing?.paymentUrl) {
+        return reply.code(409).send({ status: 'reconciliation_required', retryable: false, paymentRequestId: reservation.paymentRequestId });
+      }
+      assertBranchAccess(request, existing.branchId);
+      return reply.code(200).send({ ...mapPaymentRequest(existing), reused: true, depositRequirementId: existing.depositRequirements[0]?.id ?? null });
+    }
     let outcome: PaymentOutcome;
     try {
       outcome = await provider.createPaymentRequest({
           tenantId: request.auth.tenantId,
           branchId: entities.branchId,
+          paymentRequestId: reservation?.paymentRequestId,
           patient: entities.patient ?? undefined,
           appointment: entities.appointment ?? undefined,
           amount: body.amount,
@@ -3011,14 +3081,24 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     let requestRowId: string;
     let depositRequirement = null;
     if (reservation) {
-      const boundary = await persistAppointmentPaymentProviderOutcome(
-        request.auth.tenantId,
-        reservation.appointmentId,
-        reservation.paymentRequestId,
-        outcome,
-        new Date(Date.now() + 72 * 3600_000),
-        provider.providerKey,
-      );
+      let boundary;
+      try {
+        boundary = await persistAppointmentPaymentProviderOutcome(
+          request.auth.tenantId,
+          reservation.appointmentId,
+          reservation.paymentRequestId,
+          outcome,
+          new Date(Date.now() + 72 * 3600_000),
+          provider.providerKey,
+        );
+      } catch (error) {
+        request.log.error({ err: error, paymentRequestId: reservation.paymentRequestId }, 'Provider created a payment request but its local outcome could not be persisted');
+        if (idempotencyKey) await recordIdempotencyResult(idempotencyScope, idempotencyKey, reservation.paymentRequestId);
+        return reply.code(503).send({
+          status: 'reconciliation_required', error: 'payment_provider_outcome_persistence_failed', retryable: false,
+          paymentRequestId: reservation.paymentRequestId,
+        });
+      }
       if (idempotencyKey) await recordIdempotencyResult(idempotencyScope, idempotencyKey, reservation.paymentRequestId);
       if (boundary.appointmentIneligible) {
         return reply.code(409).send({ status: 'appointment_cancelled', error: 'provider_authority_revoked', retryable: false, paymentRequestId: reservation.paymentRequestId });
@@ -3157,6 +3237,13 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const entities = await resolveBranchIdAndEntities(request, { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined }, body);
     if (body.patientId && !entities.patient) throw app.httpErrors.notFound('Patient not found');
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');
+    if (!entities.appointment && !linkProviderStatus.mock) {
+      return reply.code(409).send({
+        status: 'appointment_checkout_required',
+        retryable: false,
+        message: 'Live processor links require an appointment so CareCommand can reserve and fence one durable payment authority before provider dispatch.',
+      });
+    }
     const depositRule = await resolveDepositRuleForBranch(request, body.depositRuleId, entities.branchId);
     const provider = createPaymentProvider();
     const dueAt = body.dueAt ?? new Date();
@@ -3175,11 +3262,32 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     if (entities.appointment && !reservation) {
       return reply.code(409).send({ status: 'appointment_cancelled', error: 'payment_authority_revoked', retryable: false, message: 'A payment link cannot be created for a cancelled or deleted appointment.' });
     }
+    if (reservation && reservation.kind !== 'claimed') {
+      if (reservation.kind === 'pending') {
+        return reply.code(202).send({ status: 'link_creation_in_progress', retryable: true, paymentRequestId: reservation.paymentRequestId });
+      }
+      if (reservation.kind === 'unknown') {
+        return reply.code(409).send({ status: 'reconciliation_required', retryable: false, paymentRequestId: reservation.paymentRequestId });
+      }
+      const existing = await db.paymentRequest.findFirst({
+        where: { id: reservation.paymentRequestId, tenantId: request.auth.tenantId, appointmentId: reservation.appointmentId },
+        include: {
+          branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } },
+          appointment: { select: { service: true } }, depositRequirements: { select: { id: true }, take: 1 },
+        },
+      });
+      if (!existing?.paymentUrl) {
+        return reply.code(409).send({ status: 'reconciliation_required', retryable: false, paymentRequestId: reservation.paymentRequestId });
+      }
+      assertBranchAccess(request, existing.branchId);
+      return reply.code(200).send({ ...mapPaymentRequest(existing), reused: true, depositRequirementId: existing.depositRequirements[0]?.id ?? null });
+    }
     let outcome: PaymentOutcome;
     try {
       outcome = await provider.createPaymentLink({
         tenantId: request.auth.tenantId,
         branchId: entities.branchId,
+        paymentRequestId: reservation?.paymentRequestId,
         patient: entities.patient ?? undefined,
         appointment: entities.appointment ?? undefined,
         amount: body.amount,
@@ -3214,14 +3322,23 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     let requestRowId: string;
     let depositRequirement = null;
     if (reservation) {
-      const boundary = await persistAppointmentPaymentProviderOutcome(
-        request.auth.tenantId,
-        reservation.appointmentId,
-        reservation.paymentRequestId,
-        outcome,
-        new Date(Date.now() + 72 * 3600_000),
-        provider.providerKey,
-      );
+      let boundary;
+      try {
+        boundary = await persistAppointmentPaymentProviderOutcome(
+          request.auth.tenantId,
+          reservation.appointmentId,
+          reservation.paymentRequestId,
+          outcome,
+          new Date(Date.now() + 72 * 3600_000),
+          provider.providerKey,
+        );
+      } catch (error) {
+        request.log.error({ err: error, paymentRequestId: reservation.paymentRequestId }, 'Provider created a payment link but its local outcome could not be persisted');
+        return reply.code(503).send({
+          status: 'reconciliation_required', error: 'payment_provider_outcome_persistence_failed', retryable: false,
+          paymentRequestId: reservation.paymentRequestId,
+        });
+      }
       if (boundary.appointmentIneligible) {
         return reply.code(409).send({ status: 'appointment_cancelled', error: 'provider_authority_revoked', retryable: false, paymentRequestId: reservation.paymentRequestId });
       }
