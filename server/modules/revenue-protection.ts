@@ -26,6 +26,8 @@ import {
   appointmentCanHoldPaymentAuthority,
   lockAppointmentPaymentState,
 } from '../lib/appointmentPaymentAuthorityFence';
+import { integrationCorrelationDigest, integrationRunLogWriter, serializeIntegrationRun } from '../lib/integrationRunLog';
+import { evaluateProviderReadiness, providerRuntimeConfiguration, publicProviderReadiness } from '../lib/integrationReadiness';
 export { isValidNpi } from '../lib/insuranceValidation';
 
 // --- Idempotency -----------------------------------------------------------
@@ -2274,17 +2276,9 @@ async function loadOverview(context: RevenueContext, branchId?: string) {
     depositRequirements: depositRequirements.map(mapDepositRequirement),
     revenueProtectionAlerts: revenueProtectionAlerts.map(mapAlert),
     integrationRunLogs: integrationRunLogs.map(row => ({
-      id: row.id,
+      ...serializeIntegrationRun(row),
       branchId: row.branchId ?? null,
       branchName: row.branch?.name ?? null,
-      provider: row.provider,
-      providerMode: row.providerMode,
-      operation: row.operation,
-      status: row.status,
-      requestSummary: row.requestSummary ?? null,
-      responseSummary: row.responseSummary ?? null,
-      errorMessage: row.errorMessage ?? null,
-      createdAt: row.createdAt.toISOString(),
     })),
   };
 }
@@ -2301,47 +2295,71 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
   app.get('/integration-status', { preHandler: billingRead }, async request => {
     const insuranceProvider = createInsuranceProvider();
     const paymentProvider = createPaymentProvider();
-    const insuranceConfigured = env.INSURANCE_PROVIDER === 'mock' || (env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY));
-    const providerReadiness = paymentProviderStatus();
-    const paymentConfigured = providerReadiness.operationallyReady;
-    const [recentRuns, payerList] = await Promise.all([
+    const paymentRuntime = providerRuntimeConfiguration(env.PAYMENT_PROVIDER);
+    const insuranceRuntime = providerRuntimeConfiguration(env.INSURANCE_PROVIDER);
+    const legacyPaymentReadiness = paymentProviderStatus();
+    const [recentRuns, attestations, payerList, paymentConnection, insuranceConnection] = await Promise.all([
       db.integrationRunLog.findMany({
         where: { tenantId: request.auth.tenantId, ...branchFilter(request, undefined) },
         orderBy: { createdAt: 'desc' },
         take: 8,
       }),
-      insuranceProvider.getPayerList({ tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined }),
+      db.integrationVerificationAttestation.findMany({
+        where: { tenantId: request.auth.tenantId, ...branchFilter(request, undefined) },
+        orderBy: { sequence: 'desc' },
+        take: 8,
+      }),
+      db.insurancePayer.count({ where: { tenantId: request.auth.tenantId, active: true } }),
+      db.paymentProviderConnection.findFirst({ where: { tenantId: request.auth.tenantId, providerKey: env.PAYMENT_PROVIDER }, select: { id: true, status: true, updatedAt: true } }),
+      db.integration.findFirst({ where: { tenantId: request.auth.tenantId, key: env.INSURANCE_PROVIDER }, select: { id: true, status: true, updatedAt: true } }),
     ]);
+    const paymentReadiness = evaluateProviderReadiness({
+      tenantId: request.auth.tenantId, provider: env.PAYMENT_PROVIDER, mode: paymentRuntime.mode,
+      implementation: 'payments', selected: paymentRuntime.selected,
+      credentialMaterial: paymentRuntime.credentialMaterial,
+      requiredCredentialCount: paymentRuntime.requiredCredentialCount, durableRow: paymentConnection,
+      latestRun: attestations.find(row => row.provider === env.PAYMENT_PROVIDER && row.providerMode === paymentRuntime.mode && row.operation === 'test-connection'),
+      fingerprintSecret: env.INTEGRATION_FINGERPRINT_SECRET,
+    });
+    const insuranceReadiness = evaluateProviderReadiness({
+      tenantId: request.auth.tenantId, provider: env.INSURANCE_PROVIDER, mode: insuranceRuntime.mode,
+      implementation: 'insurance', selected: insuranceRuntime.selected,
+      credentialMaterial: insuranceRuntime.credentialMaterial,
+      requiredCredentialCount: insuranceRuntime.requiredCredentialCount,
+      durableRow: insuranceConnection,
+      latestRun: attestations.find(row => row.provider === env.INSURANCE_PROVIDER && row.providerMode === insuranceRuntime.mode && row.operation === 'test-connection'),
+      fingerprintSecret: env.INTEGRATION_FINGERPRINT_SECRET,
+    });
 
     const result = {
       insurance: {
         provider: env.INSURANCE_PROVIDER,
         providerName: insuranceProvider.displayName,
-        mode: insuranceProvider.mode,
-        label: insuranceConfigured
+        mode: insuranceRuntime.mode,
+        label: insuranceReadiness.operational
           ? (insuranceProvider.providerKey === 'stedi'
-            ? `Stedi ${insuranceProvider.mode === 'live' ? 'Live Active' : 'Sandbox Active'}`
+            ? `Stedi ${insuranceRuntime.mode === 'live' ? 'Live Active' : 'Sandbox Active'}`
             : `${insuranceProvider.displayName} Active`)
-          : 'Mock Mode',
-        configured: insuranceConfigured,
+          : insuranceReadiness.configured ? 'Configured — provider reachability not freshly verified' : 'Not Configured',
+        ...publicProviderReadiness(insuranceReadiness),
       },
       payment: {
         provider: env.PAYMENT_PROVIDER,
         providerName: paymentProvider.displayName,
-        mode: paymentProvider.mode,
-        label: paymentConfigured
+        mode: paymentRuntime.mode,
+        label: paymentReadiness.operational
           ? (paymentProvider.providerKey === 'stripe'
-            ? `Stripe ${paymentProvider.mode === 'live' ? 'Live Active' : 'Test Mode Active'}`
+            ? `Stripe ${paymentRuntime.mode === 'live' ? 'Live Active' : 'Test Mode Active'}`
             : `${paymentProvider.displayName} Active`)
-          : 'Mock Mode',
-        configured: paymentConfigured,
-        apiConfigured: providerReadiness.configured,
-        webhookVerified: providerReadiness.webhookVerified,
-        operationallyReady: providerReadiness.operationallyReady,
+          : paymentReadiness.configured ? 'Configured — provider reachability not freshly verified' : 'Not Configured',
+        ...publicProviderReadiness(paymentReadiness),
+        apiConfigured: legacyPaymentReadiness.configured,
+        webhookVerified: legacyPaymentReadiness.webhookVerified,
+        operationallyReady: paymentReadiness.operational,
       },
-      payerCount: payerList.length,
+      payerCount: payerList,
       recentRuns: recentRuns.length,
-      latestRun: recentRuns[0] ?? null,
+      latestRun: recentRuns[0] ? serializeIntegrationRun(recentRuns[0]) : null,
     };
     await audit(request, { action: 'revenueProtection.integrationStatus.read', resource: 'integrationStatus', metadata: { recentRunCount: recentRuns.length } });
     return result;
@@ -2645,7 +2663,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       verification.id,
     );
 
-    await db.integrationRunLog.create({
+    await integrationRunLogWriter(db).create({
       data: {
         tenantId: request.auth.tenantId,
         branchId: entities.branchId,
@@ -3160,7 +3178,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } }, appointment: { select: { service: true } } },
     });
 
-    await db.integrationRunLog.create({
+    await integrationRunLogWriter(db).create({
       data: {
         tenantId: request.auth.tenantId,
         branchId: entities.branchId,
@@ -3399,7 +3417,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } }, appointment: { select: { service: true } } },
     });
 
-    await db.integrationRunLog.create({
+    await integrationRunLogWriter(db).create({
       data: {
         tenantId: request.auth.tenantId,
         branchId: entities.branchId,
@@ -4123,14 +4141,15 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
             lastErrorCode: null,
             version: { increment: 1 },
           } });
-          await tx.integrationRunLog.create({ data: {
+          await integrationRunLogWriter(tx).create({ data: {
             tenantId: prepared.payment.tenantId,
             branchId: prepared.payment.branchId,
             provider: 'stripe',
             providerMode: prepared.payment.mode,
             operation: 'refund.create',
             status: 'success',
-            requestSummary: { operationCaseId: id, paymentRequestId: prepared.payment.id, amount: toNumber(prepared.row.amount) },
+            correlationDigest: integrationCorrelationDigest(env.INTEGRATION_FINGERPRINT_SECRET ?? env.JWT_SECRET, prepared.payment.tenantId, 'refund.create', id),
+            requestSummary: { eventType: 'payment_operation_dispatch' },
             responseSummary: { providerReference: providerResult.providerReference, providerStatus: providerResult.status },
           } });
           await tx.auditEvent.create({ data: paymentAuditData(request, 'payment.refund.provider_request.accepted', 'paymentOperationCase', id, { paymentRequestId: prepared.payment.id, providerStatus: providerResult.status }) });
@@ -4167,14 +4186,15 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
             data: { status: 'cancelled', ledgerVersion: { increment: 1 } },
           });
         }
-        await tx.integrationRunLog.create({ data: {
+        await integrationRunLogWriter(tx).create({ data: {
           tenantId: prepared.payment.tenantId,
           branchId: prepared.payment.branchId,
           provider: 'stripe',
           providerMode: prepared.payment.mode,
           operation: 'checkout.session.expire',
           status: 'success',
-          requestSummary: { operationCaseId: id, paymentRequestId: prepared.payment.id },
+          correlationDigest: integrationCorrelationDigest(env.INTEGRATION_FINGERPRINT_SECRET ?? env.JWT_SECRET, prepared.payment.tenantId, 'checkout.session.expire', id),
+          requestSummary: { eventType: 'payment_operation_compensation' },
           responseSummary: { providerReference: providerResult.providerReference, providerStatus: providerResult.status },
         } });
         await tx.auditEvent.create({ data: paymentAuditData(request, 'payment.provider_session.deactivated', 'paymentOperationCase', id, { paymentRequestId: prepared.payment.id, providerStatus: providerResult.status }) });
@@ -4205,14 +4225,15 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
             ))
         );
         if (authenticatedProviderStateSuperseded) {
-          await tx.integrationRunLog.create({ data: {
+          await integrationRunLogWriter(tx).create({ data: {
             tenantId: prepared.payment.tenantId,
             branchId: prepared.payment.branchId,
             provider: 'stripe',
             providerMode: prepared.payment.mode,
             operation: prepared.row.kind === 'refund' ? 'refund.create' : 'checkout.session.expire',
             status: 'superseded',
-            requestSummary: { operationCaseId: id, paymentRequestId: prepared.payment.id },
+            correlationDigest: integrationCorrelationDigest(env.INTEGRATION_FINGERPRINT_SECRET ?? env.JWT_SECRET, prepared.payment.tenantId, prepared.row.kind === 'refund' ? 'refund.create' : 'checkout.session.expire', id),
+            requestSummary: { eventType: 'payment_operation_superseded' },
             responseSummary: { retainedStatus: row.status, retainedErrorCode: row.lastErrorCode, authenticatedProviderState: true },
             errorMessage: 'PROVIDER_TRANSPORT_ERROR_WEBHOOK_SUPERSEDED',
           } });
@@ -4224,14 +4245,15 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
           }) });
           return { row, webhookSuperseded: true };
         }
-        await tx.integrationRunLog.create({ data: {
+        await integrationRunLogWriter(tx).create({ data: {
           tenantId: prepared.payment.tenantId,
           branchId: prepared.payment.branchId,
           provider: 'stripe',
           providerMode: prepared.payment.mode,
           operation: prepared.row.kind === 'refund' ? 'refund.create' : 'checkout.session.expire',
           status: 'failed',
-          requestSummary: { operationCaseId: id, paymentRequestId: prepared.payment.id },
+          correlationDigest: integrationCorrelationDigest(env.INTEGRATION_FINGERPRINT_SECRET ?? env.JWT_SECRET, prepared.payment.tenantId, prepared.row.kind === 'refund' ? 'refund.create' : 'checkout.session.expire', id),
+          requestSummary: { eventType: 'payment_operation_failure' },
           errorMessage: 'PROVIDER_OPERATION_FAILED',
         } });
         await tx.auditEvent.create({ data: paymentAuditData(request, `payment.${prepared.row.kind}.provider_operation.failed`, 'paymentOperationCase', id, { paymentRequestId: prepared.payment.id, errorCode: 'PROVIDER_OPERATION_FAILED' }) });
@@ -4800,10 +4822,10 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             paymentRequestId: paymentRequest.id,
             providerReference: typeof object.id === 'string' ? object.id : paymentRequest.providerReference,
           });
-          await tx.integrationRunLog.create({ data: {
+          await integrationRunLogWriter(tx).create({ data: {
             tenantId: paymentRequest.tenantId, branchId: paymentRequest.branchId,
             provider: 'stripe', providerMode: paymentRequest.mode, operation: 'webhook.late_settlement', status: 'reconciliation_required',
-            requestSummary: { eventId: event.id, type: event.type }, responseSummary: { paymentRequestId: paymentRequest.id, settledAmount, quarantined: true },
+            requestSummary: { eventType: event.type }, responseSummary: { quarantined: true },
           } });
           await tx.auditEvent.create({ data: {
             tenantId: paymentRequest.tenantId, action: 'payment.late_settlement.quarantined', resource: 'paymentRequest', resourceId: paymentRequest.id,
@@ -4866,7 +4888,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
           const amountAppliedToAr = Math.min(settledAmount, requestedAmount);
           await tx.$executeRaw`UPDATE "Patient" SET "outstandingBalance" = GREATEST(0, "outstandingBalance" - ${amountAppliedToAr}::numeric) WHERE "id" = ${paymentRequest.patientId}::uuid AND "tenantId" = ${paymentRequest.tenantId}::uuid`;
         }
-        await tx.integrationRunLog.create({
+        await integrationRunLogWriter(tx).create({
           data: {
             tenantId: paymentRequest.tenantId,
             branchId: paymentRequest.branchId,
@@ -4874,18 +4896,19 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             providerMode: paymentRequest.mode,
             operation: 'webhook.payment',
             status: 'success',
-            requestSummary: { eventId: event.id, type: event.type },
-            responseSummary: { paymentRequestId: paymentRequest.id, settledAmount, requestedAmount, settlementDisposition },
+            requestSummary: { eventType: event.type },
+            responseSummary: { settlementDisposition },
           },
         });
-        await tx.integrationRunLog.create({ data: {
+        await integrationRunLogWriter(tx).create({ data: {
           tenantId: paymentRequest.tenantId,
           branchId: paymentRequest.branchId,
           provider: 'internal-workflow',
           providerMode: paymentRequest.mode,
           operation: 'payment.success.workflow_fanout',
           status: 'pending',
-          requestSummary: { eventId: event.id, paymentRequestId: paymentRequest.id },
+          requestSummary: { eventType: event.type },
+          correlationDigest: integrationCorrelationDigest(env.INTEGRATION_FINGERPRINT_SECRET ?? env.JWT_SECRET, paymentRequest.tenantId, 'payment.success.workflow_fanout', eventId),
         } });
         await tx.auditEvent.create({
           data: {
@@ -4915,10 +4938,10 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       // into a 500 that invites needless provider redelivery.
       try {
         await recordWorkflowEvent(paymentRequest.tenantId, { eventType: 'payment.succeeded', entityType: 'paymentRequest', entityId: paymentRequest.id, sourceModule: 'payments', payload: { appointmentId: paymentRequest.appointmentId } });
-        await db.integrationRunLog.updateMany({ where: { tenantId: paymentRequest.tenantId, operation: 'payment.success.workflow_fanout', status: 'pending', requestSummary: { path: ['eventId'], equals: event.id } }, data: { status: 'success', responseSummary: { delivered: true } } });
+        await integrationRunLogWriter(db).updateMany({ where: { tenantId: paymentRequest.tenantId, operation: 'payment.success.workflow_fanout', status: 'pending', correlationDigest: integrationCorrelationDigest(env.INTEGRATION_FINGERPRINT_SECRET ?? env.JWT_SECRET, paymentRequest.tenantId, 'payment.success.workflow_fanout', eventId) }, data: { status: 'success', responseSummary: { delivered: true } } });
       } catch (error) {
         request.log.warn({ err: error, eventId: event.id, operation: 'payment_success_workflow_event' }, 'Optional payment success workflow event fan-out failed');
-        await db.integrationRunLog.updateMany({ where: { tenantId: paymentRequest.tenantId, operation: 'payment.success.workflow_fanout', status: 'pending', requestSummary: { path: ['eventId'], equals: event.id } }, data: { status: 'failed', errorMessage: 'PAYMENT_SUCCESS_WORKFLOW_FANOUT_FAILED' } });
+        await integrationRunLogWriter(db).updateMany({ where: { tenantId: paymentRequest.tenantId, operation: 'payment.success.workflow_fanout', status: 'pending', correlationDigest: integrationCorrelationDigest(env.INTEGRATION_FINGERPRINT_SECRET ?? env.JWT_SECRET, paymentRequest.tenantId, 'payment.success.workflow_fanout', eventId) }, data: { status: 'failed', errorMessage: 'PAYMENT_SUCCESS_WORKFLOW_FANOUT_FAILED' } });
       }
       if (successResult === 'partial' || successResult === 'overpayment') {
         try {
@@ -5049,7 +5072,7 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             version: { increment: 1 },
           } });
         }
-        await tx.integrationRunLog.create({
+        await integrationRunLogWriter(tx).create({
           data: {
             tenantId: paymentRequest.tenantId,
             branchId: paymentRequest.branchId,
@@ -5057,8 +5080,8 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             providerMode: paymentRequest.mode,
             operation: 'webhook.refund',
             status: 'success',
-            requestSummary: { eventId: event.id, type: event.type },
-            responseSummary: { paymentRequestId: paymentRequest.id, refundDelta, providerCumulative: refundCumulativeAmount, netSettled },
+            requestSummary: { eventType: event.type },
+            responseSummary: { status: 'refund_accounted' },
           },
         });
         await tx.auditEvent.create({
@@ -5187,15 +5210,15 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             metadata: { eventId, type: event.type, providerStatus, refundReference, operationId, matchCount: matches.length },
           } });
         }
-        await tx.integrationRunLog.create({ data: {
+        await integrationRunLogWriter(tx).create({ data: {
           tenantId: paymentRequest.tenantId,
           branchId: paymentRequest.branchId,
           provider: 'stripe',
           providerMode: paymentRequest.mode,
           operation: 'webhook.refund_lifecycle',
           status: matches.length === 1 ? 'success' : 'failed',
-          requestSummary: { eventId, type: event.type },
-          responseSummary: { paymentRequestId: paymentRequest.id, providerStatus, matchCount: matches.length, accountingApplied: false },
+          requestSummary: { eventType: event.type },
+          responseSummary: { status: providerStatus, resultCode: 'AMBIGUOUS_MATCH' },
           ...(matches.length === 1 ? {} : { errorMessage: matches.length === 0 ? 'REFUND_OPERATION_NOT_FOUND' : 'REFUND_OPERATION_AMBIGUOUS' }),
         } });
         await tx.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId, type: event.type } } });
@@ -5264,11 +5287,11 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             completedAt: ['won', 'lost'].includes(disputeStatus) ? new Date() : null,
           } });
         }
-        await tx.integrationRunLog.create({
+        await integrationRunLogWriter(tx).create({
           data: {
             tenantId: paymentRequest.tenantId, branchId: paymentRequest.branchId,
             provider: 'stripe', providerMode: paymentRequest.mode, operation: 'webhook.dispute',
-            status: 'success', requestSummary: { eventId: event.id, type: event.type }, responseSummary: { paymentRequestId: paymentRequest.id },
+            status: 'success', requestSummary: { eventType: event.type }, responseSummary: { status: 'dispute_recorded' },
           },
         });
         await tx.auditEvent.create({

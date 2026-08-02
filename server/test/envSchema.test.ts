@@ -15,16 +15,25 @@ const base = {
   JWT_SECRET: 'x'.repeat(32),
   JWT_REFRESH_SECRET: 'y'.repeat(32),
 };
+const providerProbeUrl = 'postgresql://app_provider_probe:secret@db.carecommand.example.com:5432/db?sslmode=verify-full';
 
 const productionProfile = {
   ...base,
   NODE_ENV: 'production' as const,
-  PLATFORM_DATABASE_URL: 'postgresql://app_platform:pass@db.carecommand.example.com:5432/db',
+  DATABASE_URL: 'postgresql://tenant_runtime:pass@db.carecommand.example.com:5432/db?sslmode=verify-full',
+  PLATFORM_DATABASE_URL: 'postgresql://app_platform:pass@db.carecommand.example.com:5432/db?sslmode=verify-full',
+  PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
   PUBLIC_API_URL: 'https://api.pilot.carecommand.example.com',
   CORS_ORIGINS: 'https://pilot.carecommand.example.com',
   COOKIE_SAMESITE: 'none' as const,
   METRICS_TOKEN: 'metrics-test-token',
   RECEPTIONIST_BOOKING_TOKEN_SECRET: 'booking-token-test-secret-00000001',
+  RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY: 'v1.MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY',
+  INVENTORY_IDEMPOTENCY_KEYRING: 'v1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY',
+  INVENTORY_IDEMPOTENCY_ACTIVE_VERSION: 'v1',
+  INTEGRATION_FINGERPRINT_SECRET: 'v1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY',
+  WORKER_DATABASE_URL: 'postgresql://review_worker:pass@db.carecommand.example.com:5432/db?sslmode=verify-full',
+  WEBHOOK_DATABASE_URL: 'postgresql://review_webhook:pass@db.carecommand.example.com:5432/db?sslmode=verify-full',
 };
 
 describe('env schema — copied local quickstart', () => {
@@ -83,6 +92,129 @@ describe('env schema — disposable role assumption', () => {
   });
 });
 
+describe('env schema — provider probe principal', () => {
+  it('accepts only a distinct direct app_provider_probe login and rejects owner/role-assumption shortcuts', () => {
+    expect(envSchema.safeParse({ ...base, PROVIDER_PROBE_DATABASE_URL: 'postgresql://app_provider_probe:secret@localhost:5432/db' }).success).toBe(true);
+    for (const providerUrl of [
+      'postgresql://owner:secret@localhost:5432/db?options=-c+role%3Dapp_provider_probe',
+      'postgresql://app_provider_probe:secret@localhost:5432/db?options=-c+role%3Dapp_provider_probe',
+      'postgresql://user:secret@localhost:5432/db',
+      'postgresql://app_provider_probe:secret@other.example.com:5432/db',
+    ]) expect(envSchema.safeParse({ ...base, PROVIDER_PROBE_DATABASE_URL: providerUrl }).success).toBe(false);
+  });
+
+  it('requires the Stripe probe credential only for API processes, keeping workers least-privileged', () => {
+    const stripeProfile = {
+      ...productionProfile,
+      DEPLOYMENT_PROFILE: 'pilot' as const,
+      PAYMENT_PROVIDER: 'stripe' as const,
+      INSURANCE_PROVIDER: 'mock' as const,
+      AI_PROVIDER: 'mock' as const,
+      ALLOWED_MOCK_INTEGRATIONS: 'insurance,ai',
+      STRIPE_SECRET_KEY: 'sk_test_profile',
+      STRIPE_WEBHOOK_SECRET: 'whsec_profile',
+      STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
+      STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
+    };
+    const api = envSchema.safeParse({
+      ...stripeProfile,
+      SERVICE_KIND: 'api',
+      WORKER_DATABASE_URL: undefined,
+      PROVIDER_PROBE_DATABASE_URL: undefined,
+    });
+    expect(api.success).toBe(false);
+    if (!api.success) expect(api.error.issues.some(issue => issue.path.includes('PROVIDER_PROBE_DATABASE_URL'))).toBe(true);
+    expect(envSchema.safeParse({
+      ...stripeProfile,
+      SERVICE_KIND: 'worker',
+      WEBHOOK_DATABASE_URL: undefined,
+      PROVIDER_PROBE_DATABASE_URL: undefined,
+      RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY: undefined,
+    }).success).toBe(true);
+    const leaked = envSchema.safeParse({
+      ...stripeProfile,
+      SERVICE_KIND: 'worker',
+      WEBHOOK_DATABASE_URL: undefined,
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
+    });
+    expect(leaked.success).toBe(false);
+    if (!leaked.success) expect(leaked.error.issues.some(issue => issue.path.includes('PROVIDER_PROBE_DATABASE_URL'))).toBe(true);
+    expect(envSchema.safeParse({
+      ...stripeProfile,
+      SERVICE_KIND: 'api',
+      WORKER_DATABASE_URL: undefined,
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
+    }).success).toBe(true);
+  });
+
+  it('rejects the retired process-role switch instead of silently stripping it', () => {
+    const result = envSchema.safeParse({
+      ...base,
+      SERVICE_KIND: 'api',
+      CARECOMMAND_PROCESS_ROLE: 'worker',
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues.find(issue => issue.path.includes('CARECOMMAND_PROCESS_ROLE'))?.message)
+        .toContain('set SERVICE_KIND');
+    }
+  });
+});
+
+describe('Render pilot Blueprint environment contract', () => {
+  it('shares versioned HMAC material while scoping the direct probe credential to the API', () => {
+    const blueprint = readFileSync(new URL('../../render.pilot.yaml', import.meta.url), 'utf8');
+    const workerStart = blueprint.indexOf('name: carecommand-pilot-worker');
+    const sharedStart = blueprint.indexOf('envVarGroups:');
+    const api = blueprint.slice(0, workerStart);
+    const worker = blueprint.slice(workerStart, sharedStart);
+    const shared = blueprint.slice(sharedStart);
+    expect(api).toContain('key: SERVICE_KIND\n        value: api');
+    expect(api).toContain('key: PROVIDER_PROBE_DATABASE_URL');
+    expect(api).toContain('key: WEBHOOK_DATABASE_URL');
+    expect(api).toContain('key: RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY');
+    expect(worker).toContain('key: SERVICE_KIND\n        value: worker');
+    expect(worker).toContain('key: WORKER_DATABASE_URL');
+    expect(worker).not.toContain('key: PROVIDER_PROBE_DATABASE_URL');
+    expect(worker).not.toContain('key: RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY');
+    expect(shared).toContain('key: INVENTORY_IDEMPOTENCY_KEYRING\n        generateValue: true');
+    expect(shared).toContain('key: INVENTORY_IDEMPOTENCY_ACTIVE_VERSION\n        value: v1');
+    expect(shared).toContain('key: INTEGRATION_FINGERPRINT_SECRET\n        generateValue: true');
+  });
+
+  it('normalizes generated shared roots deterministically into distinct versioned secrets', () => {
+    const generatedRoot = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_';
+    const parsed = envSchema.parse({
+      ...base,
+      INVENTORY_IDEMPOTENCY_KEYRING: generatedRoot,
+      INVENTORY_IDEMPOTENCY_ACTIVE_VERSION: 'v1',
+      INTEGRATION_FINGERPRINT_SECRET: generatedRoot,
+    });
+    expect(parsed.INVENTORY_IDEMPOTENCY_KEYRING).toMatch(/^v1:[A-Za-z0-9_-]{43}$/);
+    expect(parsed.INTEGRATION_FINGERPRINT_SECRET).toMatch(/^v1:[A-Za-z0-9_-]{43}$/);
+    expect(parsed.INVENTORY_IDEMPOTENCY_KEYRING).not.toBe(parsed.INTEGRATION_FINGERPRINT_SECRET);
+    expect(envSchema.parse({
+      ...base,
+      INVENTORY_IDEMPOTENCY_KEYRING: generatedRoot,
+      INVENTORY_IDEMPOTENCY_ACTIVE_VERSION: 'v1',
+      INTEGRATION_FINGERPRINT_SECRET: generatedRoot,
+    })).toMatchObject({
+      INVENTORY_IDEMPOTENCY_KEYRING: parsed.INVENTORY_IDEMPOTENCY_KEYRING,
+      INTEGRATION_FINGERPRINT_SECRET: parsed.INTEGRATION_FINGERPRINT_SECRET,
+    });
+    const destination = envSchema.parse({
+      ...base,
+      RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY: generatedRoot,
+    }).RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY;
+    expect(destination).toMatch(/^v1\.[A-Za-z0-9_-]{43}$/);
+    expect(envSchema.parse({
+      ...base,
+      RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY: generatedRoot,
+    }).RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY).toBe(destination);
+    expect(destination).not.toContain(generatedRoot);
+  });
+});
+
 describe('env schema — ingress proxy posture', () => {
   it('keeps direct-origin mode safe by default and marks unconfigured trusted-proxy mode not ready', () => {
     const direct = envSchema.parse(base);
@@ -121,7 +253,12 @@ describe('env schema — PORTAL_TOKEN_OUTBOX_PATH production guard', () => {
   });
 
   it('production without the outbox path parses fine (no flag needed)', () => {
-    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production', RECEPTIONIST_BOOKING_TOKEN_SECRET: 'booking-token-test-secret-00000001' }).success).toBe(true);
+    expect(envSchema.safeParse({
+      ...base,
+      NODE_ENV: 'production',
+      RECEPTIONIST_BOOKING_TOKEN_SECRET: 'booking-token-test-secret-00000001',
+      PROVIDER_PROBE_DATABASE_URL: 'postgresql://app_provider_probe:secret@localhost:5432/db',
+    }).success).toBe(true);
   });
 });
 
@@ -132,6 +269,51 @@ describe('env schema — PORTAL_TOKEN_OUTBOX_PATH production guard', () => {
 // runs NODE_ENV=production under the default 'demo' profile.
 
 describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
+  it('requires only the purpose-specific delivery credential for split API and worker services', () => {
+    expect(envSchema.safeParse({
+      ...productionProfile, SERVICE_KIND: 'api', WORKER_DATABASE_URL: undefined,
+      DEPLOYMENT_PROFILE: 'pilot', ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+    }).success).toBe(true);
+    expect(envSchema.safeParse({
+      ...productionProfile, SERVICE_KIND: 'worker', WEBHOOK_DATABASE_URL: undefined,
+      PROVIDER_PROBE_DATABASE_URL: undefined,
+      DEPLOYMENT_PROFILE: 'pilot', ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+    }).success).toBe(true);
+    expect(envSchema.safeParse({
+      ...productionProfile, SERVICE_KIND: 'api', WORKER_DATABASE_URL: undefined, WEBHOOK_DATABASE_URL: undefined,
+      DEPLOYMENT_PROFILE: 'pilot', ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+    }).success).toBe(false);
+  });
+  it('rejects remote worker/webhook credentials without certificate-verifying TLS', () => {
+    const result = envSchema.safeParse({
+      ...productionProfile,
+      DEPLOYMENT_PROFILE: 'pilot',
+      ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+      WORKER_DATABASE_URL: 'postgresql://review_worker:pass@db.carecommand.example.com:5432/db?sslmode=require',
+    });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.issues.some(issue => issue.path.includes('WORKER_DATABASE_URL')
+      && issue.message.includes('sslmode=verify-full'))).toBe(true);
+  });
+  it.each([
+    ['scheme', 'https://review_worker:pass@db.carecommand.example.com:5432/db?sslmode=verify-full', 'postgres or postgresql'],
+    ['host', 'postgresql://review_worker:pass@other.carecommand.example.com:5432/db?sslmode=verify-full', 'exact DATABASE_URL'],
+    ['port', 'postgresql://review_worker:pass@db.carecommand.example.com:6543/db?sslmode=verify-full', 'exact DATABASE_URL'],
+    ['database', 'postgresql://review_worker:pass@db.carecommand.example.com:5432/other?sslmode=verify-full', 'exact DATABASE_URL'],
+    ['unsafe target override', 'postgresql://review_worker:pass@db.carecommand.example.com:5432/db?sslmode=verify-full&host=other', 'unsupported connection parameter'],
+  ])('rejects dedicated database URL %s mismatch', (_label, url, message) => {
+    const result = envSchema.safeParse({
+      ...productionProfile,
+      DEPLOYMENT_PROFILE: 'pilot',
+      ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+      WORKER_DATABASE_URL: url,
+    });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.issues.some(issue => issue.path.includes('WORKER_DATABASE_URL')
+      && issue.message.includes(message))).toBe(true);
+  });
   it('demo profile boots with mock providers; real production requires its booking-token key while E2E retains its explicit exception', () => {
     expect(envSchema.safeParse({ ...base }).success).toBe(true);
     const missing = envSchema.safeParse({ ...base, NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'demo' });
@@ -141,6 +323,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
     expect(envSchema.safeParse({
       ...base, NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'demo',
       RECEPTIONIST_BOOKING_TOKEN_SECRET: 'booking-token-test-secret-00000001',
+      PROVIDER_PROBE_DATABASE_URL: 'postgresql://app_provider_probe:secret@localhost:5432/db',
     }).success).toBe(true);
   });
 
@@ -253,6 +436,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
       STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
       CLAUDE_API_KEY: 'claude-test-key',
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
     }).success).toBe(true);
   });
 
@@ -277,6 +461,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
       STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
       ALLOWED_MOCK_INTEGRATIONS: 'insurance,ai',
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
     }).success).toBe(true);
   });
 
@@ -322,6 +507,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       PAYMENT_PROVIDER: 'stripe',
       INSURANCE_PROVIDER: 'stedi',
       AI_PROVIDER: 'openai',
+      PROVIDER_PROBE_DATABASE_URL: undefined,
     });
     expect(res.success).toBe(false);
     if (!res.success) {
@@ -330,6 +516,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       expect(paths).toContain('STRIPE_WEBHOOK_SECRET');
       expect(paths).toContain('STRIPE_SUCCESS_URL');
       expect(paths).toContain('STRIPE_CANCEL_URL');
+      expect(paths).toContain('PROVIDER_PROBE_DATABASE_URL');
       expect(paths).toContain('OPENAI_API_KEY');
     }
   });
@@ -368,6 +555,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       STRIPE_WEBHOOK_SECRET: 'whsec_profile',
       STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
       STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
     });
     expect(valid.success).toBe(true);
 

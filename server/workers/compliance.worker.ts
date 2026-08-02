@@ -20,6 +20,7 @@ import {
   runAccessReviewReminder,
   runVendorReviewReminder,
 } from '../modules/compliance/jobs';
+import { dispatchDueReviewRequests } from '../lib/reviewRequestDelivery';
 
 // Consumer for the compliance-maintenance queue. Each repeatable job runs across
 // all tenants (the job functions iterate tenants and scope every write by
@@ -34,6 +35,7 @@ const COMPLIANCE_SCHEDULERS: Record<ComplianceJobName, string> = {
   'security-scan-placeholder': 'compliance-security-scan',
   'receptionist-confirmation-dispatch': 'receptionist-confirmation-dispatch',
   'receptionist-artifact-purge': 'receptionist-artifact-purge',
+  'review-request-delivery-dispatch': 'review-request-delivery-dispatch',
 };
 
 function isComplianceJobName(name: string): name is ComplianceJobName {
@@ -73,6 +75,9 @@ export async function runTenantComplianceJob(operation: ComplianceJobName, tenan
           throw error;
         }
       }, 'worker:receptionist-artifact-purge');
+      break;
+    case 'review-request-delivery-dispatch':
+      await dispatchDueReviewRequests(tenantId);
       break;
   }
 }

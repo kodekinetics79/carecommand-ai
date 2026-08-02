@@ -24,6 +24,15 @@ export type DisposableDatabasePlan = {
   ownerUrl: string;
   runtimeUrl: string;
   platformUrl: string;
+  workerUrl: string;
+  webhookUrl: string;
+  appMemberUrl: string;
+  workerRoleName: string;
+  webhookRoleName: string;
+  appMemberRoleName: string;
+  workerPassword: string;
+  webhookPassword: string;
+  appMemberPassword: string;
   databaseName: string;
 };
 
@@ -63,12 +72,40 @@ export function buildDisposableDatabasePlan(input: {
   // app_platform password, while current_user remains app_platform.
   const platform = new URL(owner);
   platform.searchParams.set('options', '-c role=app_platform');
+  const principalSuffix = randomBytes(6).toString('hex');
+  const workerRoleName = `cc_rlsw_${principalSuffix}`;
+  const webhookRoleName = `cc_rlsh_${principalSuffix}`;
+  const appMemberRoleName = `cc_rlsa_${principalSuffix}`;
+  const workerPassword = randomBytes(24).toString('hex');
+  const webhookPassword = randomBytes(24).toString('hex');
+  const appMemberPassword = randomBytes(24).toString('hex');
+  const worker = new URL(owner);
+  worker.username = workerRoleName;
+  worker.password = workerPassword;
+  worker.searchParams.delete('options');
+  const webhook = new URL(owner);
+  webhook.username = webhookRoleName;
+  webhook.password = webhookPassword;
+  webhook.searchParams.delete('options');
+  const appMember = new URL(owner);
+  appMember.username = appMemberRoleName;
+  appMember.password = appMemberPassword;
+  appMember.searchParams.delete('options');
 
   return {
     adminUrl: admin.toString(),
     ownerUrl: owner.toString(),
     runtimeUrl: runtime.toString(),
     platformUrl: platform.toString(),
+    workerUrl: worker.toString(),
+    webhookUrl: webhook.toString(),
+    appMemberUrl: appMember.toString(),
+    workerRoleName,
+    webhookRoleName,
+    appMemberRoleName,
+    workerPassword,
+    webhookPassword,
+    appMemberPassword,
     databaseName,
   };
 }
@@ -110,6 +147,12 @@ export function buildDisposableChildEnvironment(
     // Always overwrite an inherited/configured platform URL. A dotenv value
     // for a normal development or production database must not escape scope.
     PLATFORM_DATABASE_URL: plan.platformUrl,
+    WORKER_DATABASE_URL: plan.workerUrl,
+    WEBHOOK_DATABASE_URL: plan.webhookUrl,
+    RLS_APP_MEMBER_DATABASE_URL: plan.appMemberUrl,
+    RLS_DISPOSABLE_WORKER_ROLE: plan.workerRoleName,
+    RLS_DISPOSABLE_WEBHOOK_ROLE: plan.webhookRoleName,
+    RLS_DISPOSABLE_APP_MEMBER_ROLE: plan.appMemberRoleName,
     SYNTHETIC_DATABASE_URL: plan.ownerUrl,
     CONFIRM_SYNTHETIC_DATABASE: plan.databaseName,
     RLS_DISPOSABLE_DB: plan.databaseName,
@@ -142,6 +185,26 @@ export function assertDisposableChildScope(env: NodeJS.ProcessEnv): string {
   if (runtime.searchParams.get('options') !== '-c role=app_rls') throw new Error('DATABASE_URL must assume app_rls in disposable child scope');
   if (platform.searchParams.get('options') !== '-c role=app_platform') throw new Error('PLATFORM_DATABASE_URL must assume app_platform in disposable child scope');
   if (migration.searchParams.has('options') || synthetic.searchParams.has('options')) throw new Error('Owner URLs must not assume a runtime role');
+  const worker = validatedDisposableUrl(env.WORKER_DATABASE_URL ?? '', 'WORKER_DATABASE_URL');
+  const webhook = validatedDisposableUrl(env.WEBHOOK_DATABASE_URL ?? '', 'WEBHOOK_DATABASE_URL');
+  const appMember = validatedDisposableUrl(env.RLS_APP_MEMBER_DATABASE_URL ?? '', 'RLS_APP_MEMBER_DATABASE_URL');
+  for (const [label, url] of [['WORKER_DATABASE_URL', worker], ['WEBHOOK_DATABASE_URL', webhook]] as const) {
+    if (decodeURIComponent(url.pathname.slice(1)) !== expected) throw new Error(`${label} escapes disposable database scope`);
+    if (url.hostname !== migration.hostname || url.port !== migration.port || url.protocol !== migration.protocol) {
+      throw new Error(`${label} must share the disposable database endpoint`);
+    }
+    if (url.searchParams.has('options')) throw new Error(`${label} must authenticate directly without SET ROLE options`);
+  }
+  if (worker.username !== env.RLS_DISPOSABLE_WORKER_ROLE || webhook.username !== env.RLS_DISPOSABLE_WEBHOOK_ROLE
+    || !worker.username.startsWith('cc_rlsw_') || !webhook.username.startsWith('cc_rlsh_')
+    || new Set([migration.username, worker.username, webhook.username]).size !== 3) {
+    throw new Error('Disposable worker/webhook principals are not distinct generated LOGIN roles');
+  }
+  if (decodeURIComponent(appMember.pathname.slice(1)) !== expected || appMember.username !== env.RLS_DISPOSABLE_APP_MEMBER_ROLE
+    || !appMember.username.startsWith('cc_rlsa_') || appMember.searchParams.has('options')
+    || new Set([migration.username, worker.username, webhook.username, appMember.username]).size !== 4) {
+    throw new Error('Disposable app member principal is not a distinct generated direct LOGIN role');
+  }
   return expected;
 }
 
@@ -171,6 +234,7 @@ export async function withDisposableRlsDatabase(
   const admin = new Pool({ connectionString: plan.adminUrl, max: 1 });
   let operationError: unknown;
   let created = false;
+  let probeRoleAbsentAtStart = false;
   try {
     const connected = await admin.query<{ database: string; server: string | null }>(
       `SELECT current_database() AS database, inet_server_addr()::text AS server`,
@@ -180,6 +244,13 @@ export async function withDisposableRlsDatabase(
       throw new Error(`Administrative connection database mismatch: expected "${expectedAdminDatabase}"`);
     }
     assertLocalServerAddress(connected.rows[0]?.server ?? null);
+    const existingProbe = await admin.query<{ present: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_provider_probe') present`,
+    );
+    if (existingProbe.rows[0]?.present) {
+      throw new Error('RLS behavioral verification requires a disposable cluster without app_provider_probe');
+    }
+    probeRoleAbsentAtStart = true;
     await admin.query(`CREATE DATABASE "${plan.databaseName}"`);
     created = true;
     const ownerEnv = {
@@ -189,28 +260,53 @@ export async function withDisposableRlsDatabase(
       PLATFORM_DATABASE_URL: plan.platformUrl,
     };
     await run(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['prisma', 'migrate', 'deploy'], ownerEnv);
+    if (!/^cc_rlsw_[a-f0-9]{12}$/.test(plan.workerRoleName) || !/^cc_rlsh_[a-f0-9]{12}$/.test(plan.webhookRoleName)
+      || !/^cc_rlsa_[a-f0-9]{12}$/.test(plan.appMemberRoleName)) {
+      throw new Error('Refusing unsafe disposable LOGIN role names');
+    }
+    await admin.query(`CREATE ROLE "${plan.workerRoleName}" LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE INHERIT PASSWORD '${plan.workerPassword}'`);
+    await admin.query(`CREATE ROLE "${plan.webhookRoleName}" LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE INHERIT PASSWORD '${plan.webhookPassword}'`);
+    await admin.query(`CREATE ROLE "${plan.appMemberRoleName}" LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE INHERIT PASSWORD '${plan.appMemberPassword}'`);
+    await admin.query(`GRANT app_worker TO "${plan.workerRoleName}" WITH INHERIT TRUE, SET FALSE`);
+    await admin.query(`GRANT app_webhook TO "${plan.webhookRoleName}" WITH INHERIT TRUE, SET FALSE`);
+    await admin.query(`GRANT app_rls TO "${plan.appMemberRoleName}"`);
     const childEnv = buildDisposableChildEnvironment(plan, baseEnv);
     assertDisposableChildScope(childEnv);
     await run(command, args, childEnv);
   } catch (error) {
     operationError = error;
   }
-  let cleanupError: unknown;
-  try {
-    if (created) {
+  const cleanupErrors: unknown[] = [];
+  if (created) {
+    try {
       assertGeneratedDisposableName(plan.databaseName);
       await admin.query(`DROP DATABASE "${plan.databaseName}" WITH (FORCE)`);
-    }
-  } catch (error) {
-    cleanupError = error;
-  } finally {
-    await admin.end();
+    } catch (error) { cleanupErrors.push(error); }
   }
-  if (operationError && cleanupError) {
-    throw new AggregateError([operationError, cleanupError], `RLS behavioral operation and cleanup both failed for ${plan.databaseName}`);
+  // Cluster-global scratch principals are independently attempted even when
+  // database cleanup fails, so a failed migration/test cannot leak access.
+  for (const roleName of [plan.workerRoleName, plan.webhookRoleName, plan.appMemberRoleName]) {
+    try {
+      if (!/^cc_rls[wha]_[a-f0-9]{12}$/.test(roleName)) throw new Error('Refusing unsafe disposable LOGIN role cleanup target');
+      await admin.query(`DROP ROLE IF EXISTS "${roleName}"`);
+    } catch (error) { cleanupErrors.push(error); }
+  }
+  if (probeRoleAbsentAtStart) {
+    try {
+      // The verifier owned this cluster-global role and its disposable
+      // database-local dependencies are gone. Preserve cleanup across both the
+      // M18 probe and M17 direct-login harnesses without masking either error.
+      await admin.query('DROP ROLE IF EXISTS app_provider_probe');
+    } catch (error) { cleanupErrors.push(error); }
+  }
+  try {
+    await admin.end();
+  } catch (error) { cleanupErrors.push(error); }
+  if (operationError && cleanupErrors.length > 0) {
+    throw new AggregateError([operationError, ...cleanupErrors], `RLS behavioral operation and cleanup both failed for ${plan.databaseName}`);
   }
   if (operationError) throw operationError;
-  if (cleanupError) throw new Error(`Failed to drop disposable database ${plan.databaseName}`, { cause: cleanupError });
+  if (cleanupErrors.length > 0) throw new AggregateError(cleanupErrors, `Failed to clean disposable database/principals for ${plan.databaseName}`);
 }
 
 async function main(): Promise<void> {

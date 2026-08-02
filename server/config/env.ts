@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { isIP } from 'node:net';
+import { createHash } from 'node:crypto';
 import { booleanString } from '../lib/booleanString';
+import { parseInventoryKeyring } from '../lib/inventoryIdempotency';
+import { parseIntegrationFingerprintKey } from '../lib/integrationReadiness';
+import {
+  normalizeReceptionistDestinationEvidenceKey,
+  parseReceptionistDestinationEvidenceKey,
+} from '../lib/receptionist/destinationEvidenceKey';
 
 // Security-sensitive subprocesses receive a deliberately small environment.
 // A dynamic import is required here: a static side-effect import would hydrate
@@ -63,6 +70,14 @@ const baseEnvSchema = z.object({
   // below (docs/INTEGRATION_MODE_REGISTER.md): mock integrations must be
   // explicitly acknowledged, and enterprise never allows mock payments.
   DEPLOYMENT_PROFILE: z.enum(['demo', 'pilot', 'enterprise']).default('demo'),
+  // Controls which dedicated delivery credential the process is permitted to
+  // receive. The API also owns provider reachability probes. Render runs
+  // separate API and worker processes; `combined` is only for deliberate
+  // single-process/self-hosted operation.
+  SERVICE_KIND: z.enum(['api', 'worker', 'combined']).default('combined'),
+  // Removed alias retained only so contradictory deployments fail loudly
+  // instead of Zod silently stripping the unknown legacy key.
+  CARECOMMAND_PROCESS_ROLE: z.string().optional(),
   // Comma-separated ack list for the profile gate, e.g. "ai,insurance".
   // Valid tokens: payments | insurance | ai. Listing an integration here is a
   // deliberate, buyer-visible statement that this pilot/enterprise environment
@@ -80,10 +95,18 @@ const baseEnvSchema = z.object({
   // never use blanket `trustProxy: true` on a directly reachable origin.
   TRUSTED_PROXY_CIDRS: z.string().default(''),
   DATABASE_URL: z.string().min(1),
+  // Dedicated LOGIN principals for the reputation delivery worker and signed
+  // provider callback ingress. They are members of exactly one NOLOGIN group
+  // role (app_worker/app_webhook); owner credentials and SET ROLE URLs are
+  // rejected by runtime posture checks.
+  WORKER_DATABASE_URL: z.string().url().optional(),
+  WEBHOOK_DATABASE_URL: z.string().url().optional(),
   // Dedicated least-privilege control-plane role. Production requires this
   // unless the local E2E harness is explicitly enabled; it must not reuse the
   // tenant runtime principal.
   PLATFORM_DATABASE_URL: z.string().url().optional(),
+  // Direct-login, least-privilege writer for durable provider attestations.
+  PROVIDER_PROBE_DATABASE_URL: z.preprocess(value => value === '' ? undefined : value, z.string().url().optional()),
   // Optional owner/superuser connection for migrations + seed. When set, the
   // runtime DATABASE_URL can be the restricted `app_rls` role while schema
   // changes and seeding keep running as the owner. Falls back to DATABASE_URL.
@@ -108,10 +131,19 @@ const baseEnvSchema = z.object({
   // Pilot and enterprise deployments must set an independent value; demo/test
   // may use the domain-separated JWT refresh key fallback.
   RECEPTIONIST_BOOKING_TOKEN_SECRET: z.string().min(32).optional(),
+  // Keyed evidence for destination-recovery plans and immutable receipts.
+  // Render-generated roots are normalized below into the required v1 format.
+  RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY: z.preprocess(
+    value => value === '' ? undefined : value,
+    z.string().optional(),
+  ),
   // Dedicated HMAC key for tenant-scoped BullMQ envelopes. Optional for a
   // staged rollout; JWT_REFRESH_SECRET is used with domain separation if unset.
   // The secret never appears in queue payloads.
   JOB_ENVELOPE_SECRET: z.string().min(32).optional(),
+  INVENTORY_IDEMPOTENCY_KEYRING: z.string().optional(),
+  INVENTORY_IDEMPOTENCY_ACTIVE_VERSION: z.preprocess(value => value === '' ? undefined : value, z.string().regex(/^v[1-9][0-9]{0,5}$/).optional()),
+  INTEGRATION_FINGERPRINT_SECRET: z.preprocess(value => value === '' ? undefined : value, z.string().optional()),
   // Auth hardening (Phase A). Optional dedicated key for encrypting MFA secrets
   // at rest; if unset, a key is derived from JWT_SECRET.
   AUTH_ENCRYPTION_KEY: z.string().optional(),
@@ -249,9 +281,64 @@ const baseEnvSchema = z.object({
   TRIAL_DAYS: z.coerce.number().int().min(1).max(365).default(14),
 });
 
+function normalizeGeneratedVersionedSecret(raw: string | undefined, version: string, domain: string): string | undefined {
+  if (!raw || /^v[1-9][0-9]{0,5}:[A-Za-z0-9_-]{43}$/.test(raw)) return raw;
+  // Render can generate high-entropy values but cannot prefix/interpolate them
+  // into this application's versioned key format. Domain-separated hashing is
+  // deterministic across API/worker processes and never exposes the root.
+  if (raw.length < 32 || new Set(raw).size < 16) return raw;
+  const derived = createHash('sha256').update(`carecommand.render.${domain}.v1\0`).update(raw).digest('base64url');
+  return `${version}:${derived}`;
+}
+
+const normalizedEnvSchema = baseEnvSchema.transform(cfg => ({
+  ...cfg,
+  INVENTORY_IDEMPOTENCY_KEYRING: normalizeGeneratedVersionedSecret(
+    cfg.INVENTORY_IDEMPOTENCY_KEYRING,
+    cfg.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION ?? 'v1',
+    'inventory-idempotency',
+  ),
+  INTEGRATION_FINGERPRINT_SECRET: normalizeGeneratedVersionedSecret(
+    cfg.INTEGRATION_FINGERPRINT_SECRET,
+    'v1',
+    'integration-fingerprint',
+  ),
+  RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY: normalizeReceptionistDestinationEvidenceKey(
+    cfg.RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY,
+  ),
+}));
+
 // Cross-field production hardening. Exported so tests can exercise the schema
 // in isolation (see server/test/envSchema.test.ts).
-export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
+export const envSchema = normalizedEnvSchema.superRefine((cfg, ctx) => {
+  if (cfg.CARECOMMAND_PROCESS_ROLE !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['CARECOMMAND_PROCESS_ROLE'],
+      message: 'CARECOMMAND_PROCESS_ROLE is retired; remove it and set SERVICE_KIND=api, worker, or combined.',
+    });
+  }
+  try {
+    parseInventoryKeyring(cfg.INVENTORY_IDEMPOTENCY_KEYRING, cfg.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION);
+  } catch (error) {
+    ctx.addIssue({ code: 'custom', path: ['INVENTORY_IDEMPOTENCY_KEYRING'], message: (error as Error).message });
+  }
+  try {
+    parseIntegrationFingerprintKey(cfg.INTEGRATION_FINGERPRINT_SECRET);
+  } catch (error) {
+    ctx.addIssue({ code: 'custom', path: ['INTEGRATION_FINGERPRINT_SECRET'], message: (error as Error).message });
+  }
+  if (cfg.RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY) {
+    try {
+      parseReceptionistDestinationEvidenceKey(cfg.RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY);
+    } catch (error) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY'],
+        message: (error as Error).message,
+      });
+    }
+  }
   // Missing production configuration is rejected when platformDb is
   // constructed. Keeping that boot-time check outside this reusable schema
   // preserves isolated env-schema tests and tooling that never load platform.
@@ -289,6 +376,44 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
     } catch {
       ctx.addIssue({ code: 'custom', path: ['PLATFORM_DATABASE_URL'], message: 'PLATFORM_DATABASE_URL must be a valid PostgreSQL URL.' });
     }
+  }
+  if (cfg.PROVIDER_PROBE_DATABASE_URL) {
+    try {
+      const probeUrl = new URL(cfg.PROVIDER_PROBE_DATABASE_URL);
+      const tenantUrl = new URL(cfg.DATABASE_URL);
+      const platformUrl = cfg.PLATFORM_DATABASE_URL ? new URL(cfg.PLATFORM_DATABASE_URL) : null;
+      const migrationUrl = cfg.DATABASE_MIGRATION_URL ? new URL(cfg.DATABASE_MIGRATION_URL) : null;
+      if (probeUrl.username !== 'app_provider_probe' || probeUrl.searchParams.has('options')) {
+        ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must authenticate directly as app_provider_probe and must not use options role assumption.' });
+      }
+      const databaseTarget = (url: URL) => [
+        url.hostname.toLowerCase(), url.port || '5432', decodeURIComponent(url.pathname), url.searchParams.get('sslmode') ?? '',
+      ].join('|');
+      if (databaseTarget(probeUrl) !== databaseTarget(tenantUrl)) {
+        ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must target the same database and TLS mode as DATABASE_URL.' });
+      }
+      if ([tenantUrl.username, platformUrl?.username, migrationUrl?.username].filter(Boolean).includes(probeUrl.username)) {
+        ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must use a principal distinct from tenant, platform, and migration roles.' });
+      }
+    } catch {
+      ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must be a valid PostgreSQL URL.' });
+    }
+  }
+  if (cfg.SERVICE_KIND === 'worker' && cfg.PROVIDER_PROBE_DATABASE_URL) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['PROVIDER_PROBE_DATABASE_URL'],
+      message: 'Worker-only processes must not receive the API provider-probe credential.',
+    });
+  }
+  const providerProbeRequired = cfg.SERVICE_KIND !== 'worker'
+    && (cfg.DEPLOYMENT_PROFILE !== 'demo' || (cfg.NODE_ENV === 'production' && !cfg.E2E_TEST_MODE));
+  if (providerProbeRequired && !cfg.PROVIDER_PROBE_DATABASE_URL) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['PROVIDER_PROBE_DATABASE_URL'],
+      message: 'API-capable pilot/enterprise/production processes require the dedicated app_provider_probe credential.',
+    });
   }
   // PORTAL_TOKEN_OUTBOX_PATH writes RAW patient magic-login tokens to disk —
   // a PHI/credential leak on any real production host. Fail the boot closed
@@ -362,6 +487,18 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
       ctx.addIssue({ code: 'custom', path: [path], message });
     };
 
+    if (!cfg.INVENTORY_IDEMPOTENCY_KEYRING) {
+      addProfileIssue('INVENTORY_IDEMPOTENCY_KEYRING', `${cfg.DEPLOYMENT_PROFILE} deployments require a versioned inventory idempotency HMAC ring.`);
+    }
+    if (!cfg.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION) {
+      addProfileIssue('INVENTORY_IDEMPOTENCY_ACTIVE_VERSION', `${cfg.DEPLOYMENT_PROFILE} deployments require an explicit active inventory key version.`);
+    }
+    if (!cfg.INTEGRATION_FINGERPRINT_SECRET) {
+      addProfileIssue('INTEGRATION_FINGERPRINT_SECRET', `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated integration fingerprint key.`);
+    }
+    if (cfg.SERVICE_KIND !== 'worker' && !cfg.RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY) {
+      addProfileIssue('RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY', `${cfg.DEPLOYMENT_PROFILE} deployments require the destination-recovery evidence key.`);
+    }
     if (cfg.NODE_ENV !== 'production') {
       addProfileIssue('NODE_ENV', `${cfg.DEPLOYMENT_PROFILE} deployments require NODE_ENV=production.`);
     }
@@ -370,6 +507,97 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
         'PLATFORM_DATABASE_URL',
         `${cfg.DEPLOYMENT_PROFILE} deployments require the dedicated app_platform database principal.`,
       );
+    }
+    if (cfg.SERVICE_KIND !== 'api' && !cfg.WORKER_DATABASE_URL) {
+      addProfileIssue('WORKER_DATABASE_URL', `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated app_worker database principal.`);
+    }
+    if (cfg.SERVICE_KIND !== 'worker' && !cfg.WEBHOOK_DATABASE_URL) {
+      addProfileIssue('WEBHOOK_DATABASE_URL', `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated app_webhook database principal.`);
+    }
+    if (cfg.WORKER_DATABASE_URL || cfg.WEBHOOK_DATABASE_URL) {
+      try {
+        const runtime = new URL(cfg.DATABASE_URL);
+        const dedicated = [
+          ...(cfg.WORKER_DATABASE_URL ? [{ key: 'WORKER_DATABASE_URL', url: new URL(cfg.WORKER_DATABASE_URL) }] : []),
+          ...(cfg.WEBHOOK_DATABASE_URL ? [{ key: 'WEBHOOK_DATABASE_URL', url: new URL(cfg.WEBHOOK_DATABASE_URL) }] : []),
+        ];
+        const allowedDedicatedParameters = new Set([
+          'application_name', 'channel_binding', 'connect_timeout',
+          'sslcert', 'sslkey', 'sslmode', 'sslrootcert',
+        ]);
+        const target = (url: URL) => ({
+          host: url.hostname.toLowerCase(),
+          port: url.port || '5432',
+          database: decodeURIComponent(url.pathname.replace(/^\/+/, '')),
+        });
+        const runtimeTarget = target(runtime);
+        if (!['postgres:', 'postgresql:'].includes(runtime.protocol) || !runtimeTarget.database) {
+          addProfileIssue('DATABASE_URL', 'DATABASE_URL must be a PostgreSQL URL with an explicit database name.');
+        }
+        const migration = cfg.DATABASE_MIGRATION_URL ? new URL(cfg.DATABASE_MIGRATION_URL) : null;
+        const principals = [runtime.username, ...dedicated.map(item => item.url.username)];
+        if (dedicated.some(item => !item.url.username) || new Set(principals).size !== principals.length) {
+          addProfileIssue('WORKER_DATABASE_URL', 'Runtime, worker, and webhook database principals must be distinct.');
+        }
+        if (dedicated.some(item => item.url.searchParams.has('options'))) {
+          addProfileIssue('WORKER_DATABASE_URL', 'Worker/webhook URLs must authenticate directly and must not use SET ROLE options.');
+        }
+        for (const item of dedicated) {
+          if (!['postgres:', 'postgresql:'].includes(item.url.protocol)) {
+            addProfileIssue(item.key, `${item.key} must use the postgres or postgresql protocol.`);
+          }
+          const itemTarget = target(item.url);
+          if (!itemTarget.database || itemTarget.host !== runtimeTarget.host
+            || itemTarget.port !== runtimeTarget.port || itemTarget.database !== runtimeTarget.database) {
+            addProfileIssue(item.key, `${item.key} must target the exact DATABASE_URL host, port, and database.`);
+          }
+          const unsafeParameters = [...item.url.searchParams.keys()]
+            .filter(parameter => !allowedDedicatedParameters.has(parameter));
+          if (unsafeParameters.length > 0) {
+            addProfileIssue(item.key, `${item.key} contains unsupported connection parameter(s): ${unsafeParameters.join(', ')}.`);
+          }
+          const host = item.url.hostname.toLowerCase();
+          const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(host);
+          if (!loopback && item.url.searchParams.get('sslmode') !== 'verify-full') {
+            addProfileIssue(item.key, `${item.key} must use sslmode=verify-full outside local loopback development.`);
+          }
+        }
+        if (migration && dedicated.some(item => item.url.username === migration.username)) {
+          addProfileIssue('WORKER_DATABASE_URL', 'Worker/webhook principals must not reuse migration-owner credentials.');
+        }
+      } catch {
+        addProfileIssue('WORKER_DATABASE_URL', 'Worker/webhook database URLs must be valid PostgreSQL URLs.');
+      }
+    }
+    try {
+      const runtime = new URL(cfg.DATABASE_URL);
+      const databaseCredentials = [
+        { key: 'DATABASE_URL', url: runtime },
+        ...(cfg.DATABASE_MIGRATION_URL ? [{ key: 'DATABASE_MIGRATION_URL', url: new URL(cfg.DATABASE_MIGRATION_URL) }] : []),
+        ...(cfg.PLATFORM_DATABASE_URL ? [{ key: 'PLATFORM_DATABASE_URL', url: new URL(cfg.PLATFORM_DATABASE_URL) }] : []),
+        ...(cfg.PROVIDER_PROBE_DATABASE_URL ? [{ key: 'PROVIDER_PROBE_DATABASE_URL', url: new URL(cfg.PROVIDER_PROBE_DATABASE_URL) }] : []),
+        ...(cfg.WORKER_DATABASE_URL ? [{ key: 'WORKER_DATABASE_URL', url: new URL(cfg.WORKER_DATABASE_URL) }] : []),
+        ...(cfg.WEBHOOK_DATABASE_URL ? [{ key: 'WEBHOOK_DATABASE_URL', url: new URL(cfg.WEBHOOK_DATABASE_URL) }] : []),
+      ];
+      const principals = databaseCredentials.map(item => decodeURIComponent(item.url.username));
+      if (principals.some(principal => !principal) || new Set(principals).size !== principals.length) {
+        addProfileIssue('DATABASE_URL', 'Owner, runtime, platform, provider-probe, worker, and webhook database principals must be mutually distinct.');
+      }
+      const endpoint = (url: URL) => [
+        url.protocol,
+        url.hostname.toLowerCase(),
+        url.port || '5432',
+        decodeURIComponent(url.pathname.replace(/^\/+/, '')),
+        url.searchParams.get('sslmode') ?? '',
+      ].join('|');
+      const runtimeEndpoint = endpoint(runtime);
+      for (const item of databaseCredentials.slice(1)) {
+        if (endpoint(item.url) !== runtimeEndpoint) {
+          addProfileIssue(item.key, `${item.key} must use the exact DATABASE_URL protocol, host, port, database, and TLS mode.`);
+        }
+      }
+    } catch {
+      addProfileIssue('DATABASE_URL', 'All configured database credentials must be valid PostgreSQL URLs on one exact endpoint and TLS policy.');
     }
     if (!cfg.QUEUES_ENABLED) {
       addProfileIssue(

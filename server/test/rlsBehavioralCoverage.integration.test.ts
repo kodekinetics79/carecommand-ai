@@ -3,20 +3,22 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { isIsolationDenial, isRlsDenial, RLS_TABLE_ADAPTERS, RlsBehaviorHarness } from './helpers/rlsBehaviorHarness';
 
 const IMMUTABLE_DENIALS = ['42501', '23514', '55000', 'P0001'];
-const REASSIGNMENT_DENIALS = ['42501', '23503', '23505', '23514', '55000', 'P0001'];
+// PostgreSQL reports NO ACTION as 23503 and explicit RESTRICT as 23001.
+const REASSIGNMENT_DENIALS = ['42501', '23001', '23503', '23505', '23514', '55000', 'P0001'];
 const STRICT_APPEND_ONLY_RLS = new Set([
   'NotificationDeliveryAttempt', 'ReceptionistVoiceConsentEvent', 'ReceptionistOutboundProviderIntent',
   'CampaignConsentEvidenceEvent', 'CampaignInboundEvent',
   'CampaignLegacyIntegrityEvent',
   'ComplianceEvidenceVersion',
   'PaymentProviderReference',
+  'ReputationLegacyIntegrityEvent', 'Review',
 ]);
 
 if (!process.env.RLS_DISPOSABLE_DB) {
   describe('RLS behavioral evidence execution guard', () => {
     it('requires the explicit disposable-database lifecycle', () => {
       expect(process.env.RLS_DISPOSABLE_DB).toBeUndefined();
-      expect(RLS_TABLE_ADAPTERS).toHaveLength(134);
+      expect(RLS_TABLE_ADAPTERS).toHaveLength(141);
     });
   });
 } else {
@@ -31,9 +33,9 @@ if (!process.env.RLS_DISPOSABLE_DB) {
   });
 
   describe('RLS behavioral adapter inventory', () => {
-    it('contains exactly one adapter for all 134 deployed protected tables', () => {
-      expect(RLS_TABLE_ADAPTERS).toHaveLength(134);
-      expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(134);
+    it('contains exactly one adapter for all 141 deployed protected tables', () => {
+      expect(RLS_TABLE_ADAPTERS).toHaveLength(141);
+      expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(141);
     });
 
     it('rejects eligibility provenance outside the closed decision-source vocabulary', async () => {
@@ -59,7 +61,7 @@ if (!process.env.RLS_DISPOSABLE_DB) {
     });
 
     it('executes a real non-conflicting restricted-role INSERT or proves read-only denial', async () => {
-      if (adapter.mode === 'READ_ONLY') {
+      if (adapter.mode === 'READ_ONLY' || adapter.mode === 'FUNCTION_ONLY') {
         await expect(harness.insertClone(adapter.table, harness.fixture(adapter.table).row, 'A', 'A')).rejects.toSatisfy(isRlsDenial);
       } else {
         expect(harness.authorizedInsertWasExecuted(adapter.table)).toBe(true);
@@ -72,7 +74,7 @@ if (!process.env.RLS_DISPOSABLE_DB) {
       const own = harness.provisionedMutationEvidence(adapter.table).update;
       const cross = await harness.selfUpdate(adapter.table, 'B');
       const none = await harness.selfUpdate(adapter.table, 'NONE');
-      if (adapter.mode === 'READ_ONLY' || adapter.table === 'AuditEvent') {
+      if (adapter.mode === 'READ_ONLY' || adapter.mode === 'FUNCTION_ONLY' || adapter.table === 'AuditEvent') {
         expect(own.errorCode).toBe('42501');
         expect(cross.errorCode).toBe('42501');
         expect(none.errorCode).toBe('42501');
@@ -102,7 +104,7 @@ if (!process.env.RLS_DISPOSABLE_DB) {
       const own = harness.provisionedMutationEvidence(adapter.table).delete;
       const cross = await harness.deleteFixture(adapter.table, 'B');
       const none = await harness.deleteFixture(adapter.table, 'NONE');
-      if (adapter.mode === 'READ_ONLY' || adapter.mode === 'MUTABLE_NO_DELETE' || adapter.table === 'AuditEvent') {
+      if (adapter.mode === 'READ_ONLY' || adapter.mode === 'FUNCTION_ONLY' || adapter.mode === 'MUTABLE_NO_DELETE' || adapter.table === 'AuditEvent') {
         expect(own.errorCode).toBe('42501');
         expect(cross.errorCode).toBe('42501');
         expect(none.errorCode).toBe('42501');
@@ -138,7 +140,7 @@ if (!process.env.RLS_DISPOSABLE_DB) {
       const noneUpdate = await harness.bulkUpdate(adapter.table, 'NONE');
       const crossDelete = await harness.bulkDelete(adapter.table, 'B');
       const noneDelete = await harness.bulkDelete(adapter.table, 'NONE');
-      if (adapter.mode === 'READ_ONLY' || adapter.table === 'AuditEvent') {
+      if (adapter.mode === 'READ_ONLY' || adapter.mode === 'FUNCTION_ONLY' || adapter.table === 'AuditEvent') {
         expect(evidence.bulkUpdate.errorCode).toBe('42501');
         expect(evidence.bulkDelete.errorCode).toBe('42501');
         expect(crossUpdate.errorCode).toBe('42501');
@@ -176,6 +178,13 @@ if (!process.env.RLS_DISPOSABLE_DB) {
         expect(crossDelete).toEqual({ count: 0 });
         expect(noneDelete).toEqual({ count: 0 });
       }
+    });
+  });
+
+  describe('inventory governed runtime DML', () => {
+    it('denies all direct item/stock/epoch/receipt/cutover authority mutation', async () => {
+      const evidence = await harness.governedInventoryDml();
+      for (const denied of [evidence.stock, evidence.epoch, evidence.insert, evidence.receiptInsert, evidence.stateUpdate]) expect(denied.errorCode).toBe('42501');
     });
   });
 

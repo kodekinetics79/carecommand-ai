@@ -31,7 +31,7 @@ export type AudienceType = typeof AUDIENCE_TYPES[number];
 export const STAFF_FACING_AUDIENCES = new Set(['prior_auth_followup']);
 
 export type CommChannel = 'sms' | 'email' | 'voice' | 'whatsapp';
-export type CommunicationPurpose = 'marketing_campaign' | 'crm_manual' | 'care_operations' | 'portal_authentication';
+export type CommunicationPurpose = 'marketing_campaign' | 'crm_manual' | 'care_operations' | 'portal_authentication' | 'reputation_review_request';
 const INACTIVE_DAYS_DEFAULT = 180;
 export const DEFAULT_MARKETING_QUIET_HOURS = Object.freeze({ start: '21:00', end: '08:00' });
 const STRICT_HH_MM = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -419,13 +419,14 @@ export async function isSuppressedInTransaction(
     : 0;
   if (optedOut > 0 || suppressed > 0 || destinationSuppressed > 0) return true;
 
-  const marketingLike = purpose === 'marketing_campaign' || purpose === 'crm_manual';
+  const reviewRequestPurpose = purpose === 'reputation_review_request';
+  const marketingLike = purpose === 'marketing_campaign' || purpose === 'crm_manual' || reviewRequestPurpose;
   if (marketingLike) {
-    if (!target.patientId && !target.leadId) return true;
+    if (reviewRequestPurpose ? (!target.patientId || Boolean(target.leadId)) : (!target.patientId && !target.leadId)) return true;
     const evidence = await tx.campaignConsentEvidenceEvent.findFirst({
       where: {
         tenantId, patientId: target.patientId ?? null, leadId: target.leadId ?? null,
-        channel, purpose: 'MARKETING', occurredAt: { lte: databaseNow },
+        channel, purpose: reviewRequestPurpose ? 'REPUTATION_REVIEW_REQUEST' : 'MARKETING', occurredAt: { lte: databaseNow },
       },
       orderBy: [{ occurredAt: 'desc' }, { granted: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
     });

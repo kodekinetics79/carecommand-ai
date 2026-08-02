@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { createHmac } from 'node:crypto';
 import { z } from 'zod';
+import { Prisma } from '../../generated/prisma/client';
 import { env } from '../../config/env';
 import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
@@ -8,12 +9,95 @@ import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { requireFeature } from '../../lib/entitlements';
 import { sendMessage, type SendResult } from '../../lib/commsProvider';
-import type { CommChannel } from '../../lib/campaigns';
+import { channelStatus, type CommChannel } from '../../lib/campaigns';
 import { getRequestPermissions, requirePermission } from '../../lib/permissions';
+import {
+  digestMatches, inventoryEvidenceDigest, inventoryKeyDigest, inventoryRequestDigest,
+  isHighEntropyIdempotencyKey, parseInventoryKeyring,
+} from '../../lib/inventoryIdempotency';
+import { configurationCheckResponse, evaluateProviderReadiness, providerRuntimeConfiguration, publicProviderReadiness } from '../../lib/integrationReadiness';
+import { recordIntegrationRun } from '../../lib/integrationRunLog';
+import { isHighEntropyReviewIdempotencyKey, reviewCreationReferenceHash } from '../../lib/reputationIdempotency';
+import {
+  REVIEW_REQUEST_SUBJECT,
+  reviewRequestContentDigest,
+  reviewRequestDestinationDigest,
+  reviewRequestQueueDigest,
+} from '../../lib/reviewRequestDelivery';
+import { enqueueComplianceTenantJob } from '../../workers/queues';
 
 const channel = z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']);
 const uuid = z.string().uuid();
 const listLimit = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) });
+const inventoryCreationSchema = z.object({
+  branchId: uuid, name: z.string().trim().min(2).max(160), category: z.string().trim().min(2).max(100),
+  currentStock: z.coerce.number().int().min(0), unit: z.string().trim().min(1).max(40), reorderLevel: z.coerce.number().int().min(0),
+  expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
+    const date = new Date(`${value}T00:00:00.000Z`);
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+  }).optional(),
+  unitCost: z.coerce.number().min(0), usagePerWeek: z.coerce.number().int().min(0), supplier: z.string().trim().min(2).max(160),
+});
+
+function inventoryDatabaseCode(error: unknown): string | undefined {
+  const queue: unknown[] = [error];
+  const seen = new Set<object>();
+  for (let inspected = 0; inspected < 30 && queue.length; inspected += 1) {
+    const candidate = queue.shift();
+    if (!candidate || typeof candidate !== 'object' || seen.has(candidate)) continue;
+    seen.add(candidate);
+    const record = candidate as Record<string, unknown>;
+    for (const key of ['originalCode', 'sqlState', 'code']) {
+      const value = record[key];
+      if (typeof value === 'string' && /^[0-9A-Z]{5}$/.test(value) && value !== 'P2010') return value;
+    }
+    for (const value of Object.values(record)) if (value && typeof value === 'object') queue.push(value);
+  }
+  return undefined;
+}
+
+function sendInventoryDatabaseError(reply: FastifyReply, error: unknown) {
+  const code = inventoryDatabaseCode(error);
+  if (code === '42501') return reply.code(403).send({ error: 'inventory_authority_rejected' });
+  if (code === 'P0002') return reply.code(404).send({ error: 'inventory_not_found' });
+  if (code === '40001') return reply.code(409).send({ error: 'inventory_version_conflict', message: 'Inventory changed concurrently; reload and retry.' });
+  if (code === '55000') return reply.code(409).send({ error: 'inventory_state_conflict' });
+  if (code === '22023' || code === '23514') return reply.code(400).send({ error: 'invalid_inventory_request' });
+  if (code === '23503' || code === '23505') return reply.code(409).send({ error: 'inventory_conflict' });
+  throw error;
+}
+
+function canonicalInventoryCreation(input: z.infer<typeof inventoryCreationSchema>): string {
+  return JSON.stringify({
+    branchId: input.branchId, name: input.name, category: input.category,
+    currentStock: input.currentStock, unit: input.unit, reorderLevel: input.reorderLevel,
+    expiryDate: input.expiryDate ?? null, unitCost: input.unitCost,
+    usagePerWeek: input.usagePerWeek, supplier: input.supplier,
+  });
+}
+
+function publicInventoryItem<T extends { writerEpoch: number }>(item: T): Omit<T, 'writerEpoch'> {
+  const { writerEpoch, ...publicItem } = item;
+  void writerEpoch;
+  return publicItem;
+}
+const externalReviewEvidence = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('provider_receipt'),
+    reference: z.string().trim().min(3).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/),
+  }).strict(),
+  z.object({
+    kind: z.literal('https_url'),
+    reference: z.string().trim().url().max(500).refine(value => {
+      const parsed = new URL(value);
+      return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+    }, 'Evidence URL must be HTTPS and must not contain credentials'),
+  }).strict(),
+  z.object({
+    kind: z.literal('external_reference'),
+    reference: z.string().trim().min(3).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/),
+  }).strict(),
+]);
 // Route guards are classified by data class + action. Avoid a shared "staff"
 // role list: it previously made unrelated PHI, revenue, integration, and
 // clinical-review surfaces available to every authenticated tenant role.
@@ -94,7 +178,7 @@ type IntegrationCatalogEntry = {
 
 const integrationCatalog: IntegrationCatalogEntry[] = [
   {
-    key: 'whatsapp-business',
+    key: 'whatsapp_business',
     name: 'WhatsApp Business',
     category: 'Communication',
     description: 'Two-way appointment follow-up and patient outreach.',
@@ -184,7 +268,7 @@ const integrationCatalog: IntegrationCatalogEntry[] = [
     providerType: 'placeholder',
   },
   {
-    key: 'twilio_sms',
+    key: 'twilio',
     name: 'Twilio SMS',
     category: 'Communication',
     description: 'SMS reminder and follow-up adapter placeholder.',
@@ -193,21 +277,12 @@ const integrationCatalog: IntegrationCatalogEntry[] = [
     providerType: 'placeholder',
   },
   {
-    key: 'sendgrid_smtp',
+    key: 'sendgrid',
     name: 'SendGrid / SMTP',
     category: 'Communication',
     description: 'Email delivery adapter placeholder.',
     supportedWorkflows: ['Review requests', 'Campaign emails'],
     envVars: ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS'],
-    providerType: 'placeholder',
-  },
-  {
-    key: 'whatsapp',
-    name: 'WhatsApp',
-    category: 'Communication',
-    description: 'WhatsApp provider readiness.',
-    supportedWorkflows: ['Patient reminders', 'Campaign replies'],
-    envVars: ['WHATSAPP_ACCESS_TOKEN'],
     providerType: 'placeholder',
   },
   {
@@ -220,7 +295,7 @@ const integrationCatalog: IntegrationCatalogEntry[] = [
     providerType: 'placeholder',
   },
   {
-    key: 'facebook_meta',
+    key: 'meta',
     name: 'Facebook / Meta',
     category: 'Reputation / Marketing',
     description: 'Social publishing and marketing placeholder.',
@@ -287,6 +362,7 @@ async function requireTenantPatient(request: FastifyRequest, patientId: string, 
   if (!patient || (branchId && patient.branchId !== branchId)) {
     throw request.server.httpErrors.badRequest('Patient must belong to the authenticated tenant and branch');
   }
+  return patient;
 }
 
 async function requireTenantAssignee(request: FastifyRequest, assignedToId: string, branchId?: string) {
@@ -353,6 +429,18 @@ function deliveryMessage(delivered: boolean, deliveryStatus: string): string {
   }
 }
 
+function reviewResponse<Row extends {
+  sourceReferenceHash?: string | null;
+  responseStatus?: string;
+}>(row: Row) {
+  const { sourceReferenceHash, ...response } = row;
+  void sourceReferenceHash;
+  return {
+    ...response,
+    needsReconciliation: response.responseStatus === 'reconciliation_required',
+  };
+}
+
 function isEnvSet(name: string) {
   return typeof process.env[name] === 'string' && process.env[name]!.length > 0;
 }
@@ -361,94 +449,45 @@ function integrationModeLabel(mode: 'mock' | 'sandbox' | 'live', configured: boo
   if (!configured && mode === 'live') return 'Live Not Configured';
   if (!configured && mode === 'sandbox') return 'Sandbox Ready';
   if (mode === 'mock') return 'Mock Mode';
-  if (mode === 'live') return 'Live Active';
-  return 'Sandbox Active';
+  if (mode === 'live') return 'Live Configured';
+  return 'Sandbox Configured';
 }
 
 async function buildIntegrationStatuses(tenantId: string) {
-  type IntegrationRow = { id: string; key: string; status: string; lastSyncAt: Date | null };
-  type PaymentConnectionRow = { id: string; providerKey: string; status: string; mode: string; lastSyncAt: Date | null };
-  type IntegrationLogRow = { provider: string; createdAt: Date };
+  type IntegrationRow = { id: string; key: string; status: string; lastSyncAt: Date | null; updatedAt: Date };
+  type PaymentConnectionRow = { id: string; providerKey: string; status: string; mode: string; lastSyncAt: Date | null; updatedAt: Date };
+  type IntegrationAttestationRow = { provider: string; providerMode: string; operation: string; status: string; createdAt: Date; providerContacted: boolean; verified: boolean; configurationFingerprint: string };
 
-  const [dbIntegrations, paymentConnections, logs] = await Promise.all([
+  const [dbIntegrations, paymentConnections, attestations] = await Promise.all([
     db.integration.findMany({ where: { tenantId } }),
     db.paymentProviderConnection.findMany({ where: { tenantId } }),
-    db.integrationRunLog.findMany({
+    db.integrationVerificationAttestation.findMany({
       where: { tenantId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { sequence: 'desc' },
       take: 100,
     }),
-  ]) as [IntegrationRow[], PaymentConnectionRow[], IntegrationLogRow[]];
+  ]) as [IntegrationRow[], PaymentConnectionRow[], IntegrationAttestationRow[]];
 
   return integrationCatalog.map(entry => {
     const integrationRow = dbIntegrations.find(row => row.key === entry.key);
     const paymentRow = paymentConnections.find(row => row.providerKey === entry.key);
-    const latestLog = logs.find((log: IntegrationLogRow) => log.provider === entry.key || log.provider === entry.name.toLowerCase());
 
     const missingEnvVars = entry.envVars.filter((name: string) => !isEnvSet(name));
+    const runtime = providerRuntimeConfiguration(entry.key);
 
-    let mode: 'mock' | 'sandbox' | 'live' = 'mock';
-    let configured = false;
-    let health: 'healthy' | 'degraded' | 'disconnected' | 'not_configured' = 'not_configured';
-    let lastSyncAt: string | null = null;
-    let label: string;
-
-    if (entry.key === 'whatsapp-business') {
-      configured = integrationRow?.status === 'CONNECTED';
-      mode = configured ? 'live' : 'mock';
-      health = integrationRow?.status === 'ERROR' ? 'degraded' : configured ? 'healthy' : 'disconnected';
-      lastSyncAt = integrationRow?.lastSyncAt?.toISOString() ?? null;
-    } else if (entry.key === 'stedi') {
-      configured = env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY);
-      mode = configured ? (env.STEDI_TEST_MODE ? 'sandbox' : 'live') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.key === 'stripe') {
-      const liveConfigured = env.PAYMENT_PROVIDER === 'stripe' && Boolean(env.STRIPE_SECRET_KEY);
-      configured = liveConfigured || Boolean(paymentRow);
-      mode = configured ? ((env.STRIPE_SECRET_KEY?.startsWith('sk_live_') ?? false) ? 'live' : 'sandbox') : 'mock';
-      health = configured ? (paymentRow?.status === 'connected' ? 'healthy' : 'degraded') : 'not_configured';
-      lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.key === 'ollama') {
-      configured = env.AI_PROVIDER === 'ollama' && Boolean(env.OLLAMA_BASE_URL);
-      mode = configured ? 'sandbox' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.key === 'openai') {
-      configured = env.AI_PROVIDER === 'openai' && Boolean(env.OPENAI_API_KEY);
-      mode = configured ? 'live' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.key === 'claude') {
-      configured = env.AI_PROVIDER === 'claude' && Boolean(env.CLAUDE_API_KEY);
-      mode = configured ? 'live' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.key === 'retell') {
-      configured = Boolean(env.RETELL_API_KEY && env.RETELL_FROM_NUMBER);
-      mode = !configured ? 'mock' : env.RETELL_API_KEY!.startsWith('mock') ? 'sandbox' : 'live';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.providerType === 'placeholder') {
-      configured = false;
-      mode = 'mock';
-      health = 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    }
-
-    if (entry.providerType === 'payments' && entry.key !== 'stripe') {
-      const connection = paymentConnections.find((row: PaymentConnectionRow) => row.providerKey === entry.key);
-      configured = Boolean(connection?.status === 'connected');
-      mode = configured ? (connection?.mode === 'live' ? 'live' : 'sandbox') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = connection?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
-    }
-
-    if (!configured && entry.providerType === 'placeholder') {
-      label = 'Live Not Configured';
-    } else {
-      label = integrationModeLabel(mode, configured);
-    }
+    const mode = runtime.mode;
+    const readiness = evaluateProviderReadiness({
+      provider: entry.key, selected: runtime.selected, credentialMaterial: runtime.credentialMaterial,
+      tenantId, mode, implementation: entry.providerType,
+      requiredCredentialCount: runtime.requiredCredentialCount,
+      durableRow: integrationRow ?? paymentRow,
+      latestRun: attestations.find((row: IntegrationAttestationRow) => row.provider === entry.key && row.providerMode === mode && row.operation === 'test-connection'),
+      fingerprintSecret: env.INTEGRATION_FINGERPRINT_SECRET,
+    });
+    const configured = readiness.configured;
+    const health = readiness.health === 'unverified' ? 'degraded' : readiness.health;
+    const lastSyncAt = readiness.lastContactAt ?? integrationRow?.lastSyncAt?.toISOString() ?? paymentRow?.lastSyncAt?.toISOString() ?? null;
+    const label = readiness.operational ? `${mode === 'live' ? 'Live' : 'Sandbox'} Operational` : integrationModeLabel(mode, configured);
 
     return {
       key: entry.key,
@@ -458,12 +497,13 @@ async function buildIntegrationStatuses(tenantId: string) {
       supportedWorkflows: entry.supportedWorkflows,
       mode,
       modeLabel: label,
+      ...publicProviderReadiness(readiness),
       configured,
       health,
       lastSyncAt,
       missingEnvVars,
       riskLevel: !configured ? 'high' : health === 'degraded' ? 'medium' : 'low',
-      action: 'Test connection',
+      action: 'Check configuration',
       integrationId: integrationRow?.id ?? null,
       providerConnectionId: paymentRow?.id ?? null,
       databaseStatus: integrationRow?.status ?? paymentRow?.status ?? null,
@@ -485,20 +525,25 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   app.get('/reputation', { preHandler: crmRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     const branchId = scopedBranch(request, query.branchId);
-    const [cases, reviewRequests, unresolvedCount, averageRisk] = await Promise.all([
+    const activeCaseStatuses = ['new', 'open', 'acknowledged', 'escalated'];
+    const [cases, reviewRequests, unresolvedCount, pendingReviewRequests, averageRisk] = await Promise.all([
       db.reputationCase.findMany({
         where: { tenantId: request.auth.tenantId, branchId },
         take: query.limit,
         orderBy: [{ badReviewRisk: 'desc' }, { createdAt: 'desc' }],
-        include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } } },
+        include: { branch: { select: { name: true } } },
       }),
       db.reviewRequest.findMany({
         where: { tenantId: request.auth.tenantId, branchId },
         take: query.limit,
         orderBy: { createdAt: 'desc' },
-        include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } } },
+        include: { branch: { select: { name: true } }, deliveryIntent: { select: {
+          id: true, state: true, attemptCount: true, maxAttempts: true, nextAttemptAt: true,
+          lastFailureCode: true, submittedAt: true, completedAt: true, deadLetteredAt: true, updatedAt: true,
+        } } },
       }),
-      db.reputationCase.count({ where: { tenantId: request.auth.tenantId, branchId, workflowStatus: { not: 'resolved' } } }),
+      db.reputationCase.count({ where: { tenantId: request.auth.tenantId, branchId, workflowStatus: { in: activeCaseStatuses } } }),
+      db.reviewRequest.count({ where: { tenantId: request.auth.tenantId, branchId, status: { equals: 'PENDING', mode: 'insensitive' } } }),
       db.reputationCase.aggregate({
         where: { tenantId: request.auth.tenantId, branchId },
         _avg: { badReviewRisk: true, npsScore: true },
@@ -508,13 +553,115 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return {
       summary: {
         unresolvedCases: unresolvedCount,
-        avgBadReviewRisk: Math.round(Number(averageRisk._avg.badReviewRisk ?? 0)),
-        avgNpsScore: Math.round(Number(averageRisk._avg.npsScore ?? 0)),
-        pendingReviewRequests: reviewRequests.filter(item => item.status !== 'SENT' && item.status !== 'DELIVERED').length,
+        avgBadReviewRisk: averageRisk._avg.badReviewRisk == null ? null : Math.round(Number(averageRisk._avg.badReviewRisk)),
+        avgNpsScore: averageRisk._avg.npsScore == null ? null : Math.round(Number(averageRisk._avg.npsScore)),
+        pendingReviewRequests,
       },
       cases,
       reviewRequests,
+      contracts: {
+        caseFieldsAreStoredRecords: true,
+        requestDeliveryGovernedChannels: ['sms'],
+        requestDeliveryUnsupportedChannels: ['email', 'whatsapp', 'push', 'call', 'video'],
+        providerSubmissionIsNotDelivery: true,
+        deliveryRequiresAuthenticatedProviderCallback: true,
+        externalPublicationPerformed: false,
+      },
     };
+  });
+
+  app.patch('/reputation/cases/:id', { preHandler: crmWrite }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const input = z.object({
+      status: z.enum(['acknowledged', 'escalated', 'resolved']),
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(3).max(500),
+    }).strict().parse(request.body);
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await tx.reputationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Reputation case not found');
+      assertBranchAccess(request, existing.branchId);
+      const changed = await tx.$queryRaw<Array<{ id: string | null }>>`
+        SELECT app_transition_reputation_case(${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${id}::uuid,
+          ${new Date(input.expectedUpdatedAt)}::timestamp,${input.status}::text,${input.reason}::text,${request.id}::text,
+          ${request.ip}::text,${request.headers['user-agent'] ?? null}::text) AS id`;
+      if (!changed[0]?.id) throw app.httpErrors.conflict('Reputation case changed or transition is not allowed; reload before retrying');
+      return tx.reputationCase.findUniqueOrThrow({ where: { id } });
+    });
+  });
+
+  app.post('/reviews/requests/:id/dispatch', { preHandler: crmWrite }, async (request, reply) => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const input = z.object({
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(3).max(500),
+    }).strict().parse(request.body);
+    const rawKey = Array.isArray(request.headers['idempotency-key'])
+      ? request.headers['idempotency-key'][0] : request.headers['idempotency-key'];
+    if (!rawKey || !isHighEntropyReviewIdempotencyKey(rawKey)) throw app.httpErrors.badRequest('A high-entropy Idempotency-Key is required');
+    const queued = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const review = await tx.reviewRequest.findFirst({
+        where: { id, tenantId: request.auth.tenantId }, include: { patient: { select: {
+          id: true, branchId: true, deletedAt: true, phone: true, email: true,
+        } }, deliveryIntent: true },
+      });
+      if (!review) throw app.httpErrors.notFound('Review request not found');
+      assertBranchAccess(request, review.branchId);
+      if (!review.patient) throw app.httpErrors.conflict('Review request has no active patient destination');
+      const normalizedChannel = review.channel === 'SMS' ? 'sms' : null;
+      if (!normalizedChannel) throw app.httpErrors.conflict('Only Twilio SMS review requests are supported until email delivery callbacks are governed');
+      const destination = review.patient.phone;
+      if (!destination) throw app.httpErrors.conflict('Patient destination is unavailable');
+      const status = channelStatus(normalizedChannel);
+      if (status.setupRequired) throw app.httpErrors.serviceUnavailable('The selected delivery provider is not configured');
+      const provider = status.provider;
+      if (!['twilio', 'dev_mock'].includes(provider)) throw app.httpErrors.conflict('Provider is not supported for review requests');
+      const destinationHash = reviewRequestDestinationDigest(request.auth.tenantId, normalizedChannel, destination);
+      const contentHash = reviewRequestContentDigest(request.auth.tenantId, REVIEW_REQUEST_SUBJECT, review.message);
+      const idempotencyKey = reviewRequestQueueDigest(request.auth.tenantId, id, rawKey);
+      const rows = await tx.$queryRaw<Array<{ result: { id: string; state: string; created: boolean } | null }>>`
+        SELECT app_queue_review_request_delivery(${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${id}::uuid,
+          ${new Date(input.expectedUpdatedAt)}::timestamp,${provider}::text,${idempotencyKey}::text,${destinationHash}::text,
+          ${contentHash}::text,${input.reason}::text,${request.id}::text,${request.ip}::text,
+          ${request.headers['user-agent'] ?? null}::text) AS result`;
+      const authorization = rows[0]?.result;
+      if (!authorization) throw app.httpErrors.conflict('Review request changed or is not dispatchable; reload before retrying');
+      const persisted = await tx.reviewRequestDeliveryIntent.findFirst({ where: {
+        id: authorization.id, tenantId: request.auth.tenantId,
+      }, select: { id: true, state: true } });
+      if (!persisted) throw app.httpErrors.conflict('Review-request delivery state is unavailable');
+      return { ...persisted, replayed: !authorization.created };
+    });
+    if (['QUEUED', 'RETRY_PENDING'].includes(queued.state)) {
+      await enqueueComplianceTenantJob('review-request-delivery-dispatch', request.auth.tenantId);
+    }
+    return reply.code(queued.replayed ? 200 : 202).send({
+      intentId: queued.id,
+      status: queued.state,
+      delivered: queued.state === 'DELIVERED',
+      replayed: queued.replayed,
+      accepted: !queued.replayed && queued.state === 'QUEUED',
+    });
+  });
+
+  app.post('/reviews/requests/delivery-intents/:id/disposition', { preHandler: crmWrite }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const input = z.object({
+      expectedUpdatedAt: z.string().datetime(),
+      disposition: z.enum(['confirmed_not_sent', 'confirmed_sent', 'outcome_unknown']),
+      reasonCode: z.enum(['provider_console_verified', 'carrier_support_verified', 'internal_incident_verified']),
+      attested: z.literal(true),
+      evidenceReference: z.string().regex(/^(provider|carrier|incident):[A-Za-z0-9_-]{8,160}$/),
+    }).strict().parse(request.body);
+    const rows = await runWithTenantContext(request.auth.tenantId, tx => tx.$queryRaw<Array<{ result: string }>>`
+      SELECT app_dispose_review_request_dlq(${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${id}::uuid,
+        ${new Date(input.expectedUpdatedAt)}::timestamp,${input.disposition}::text,${input.reasonCode}::text,
+        'review-delivery-disposition-v1'::text,${input.evidenceReference}::text,${request.id}::text,${request.ip}::text,
+        ${request.headers['user-agent'] ?? null}::text) AS result`);
+    const result = rows[0]?.result ?? 'stale';
+    if (result === 'stale') throw app.httpErrors.conflict('Delivery intent changed or is not in the dead-letter queue; reload before retrying');
+    if (result === 'retry_pending') await enqueueComplianceTenantJob('review-request-delivery-dispatch', request.auth.tenantId);
+    return { intentId: id, status: result === 'retry_pending' ? 'RETRY_PENDING' : 'FAILED', disposition: input.disposition };
   });
 
   // RLS (B-3): RevenueLeak is tenant-isolated — reads/writes run under context.
@@ -666,49 +813,316 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
 
   app.get('/reviews', { preHandler: crmRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
-    return db.review.findMany({ where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) }, take: query.limit, orderBy: { createdAt: 'desc' } });
+    const rows = await db.review.findMany({
+      where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) },
+      take: query.limit,
+      orderBy: { createdAt: 'desc' },
+    });
+    return rows.map(reviewResponse);
   });
   app.post('/reviews', { preHandler: crmWrite }, async (request, reply) => {
     const input = z.object({
       patientId: uuid.optional(), branchId: uuid.optional(), rating: z.coerce.number().int().min(1).max(5),
-      text: z.string().min(1).max(4000), platform: z.string().min(2).max(80), sentiment: z.string().min(2).max(40),
-    }).parse(request.body);
-    if (input.branchId) await requireTenantBranch(request, input.branchId);
-    if (input.patientId) await requireTenantPatient(request, input.patientId, input.branchId);
-    const row = await db.review.create({ data: { tenantId: request.auth.tenantId, ...input } });
-    await audit(request, { action: 'review.created', resource: 'review', resourceId: row.id });
-    return reply.code(201).send(row);
+      text: z.string().trim().min(1).max(4000), platform: z.literal('internal').default('internal'),
+      sentiment: z.enum(['positive', 'neutral', 'negative']),
+    }).strict().parse(request.body);
+    const requestedBranchId = scopedBranch(request, input.branchId);
+    if (requestedBranchId) await requireTenantBranch(request, requestedBranchId);
+    const patient = input.patientId ? await requireTenantPatient(request, input.patientId, requestedBranchId) : null;
+    const branchId = requestedBranchId ?? patient?.branchId;
+    if (!branchId) throw app.httpErrors.badRequest('A tenant-owned branch is required for every internal review record');
+    await requireTenantBranch(request, branchId);
+    const rawIdempotencyKey = Array.isArray(request.headers['idempotency-key'])
+      ? request.headers['idempotency-key'][0]
+      : request.headers['idempotency-key'];
+    const idempotencyKey = z.string().trim().refine(isHighEntropyReviewIdempotencyKey).safeParse(rawIdempotencyKey);
+    if (!idempotencyKey.success) throw app.httpErrors.badRequest('A valid Idempotency-Key header is required to create an internal review record');
+    const sourceReferenceHash = reviewCreationReferenceHash(request.auth.tenantId, idempotencyKey.data);
+    const isSameCreation = (row: {
+      patientId: string | null; branchId: string | null; rating: number; text: string; platform: string; sentiment: string;
+    }) => row.patientId === (input.patientId ?? null)
+      && row.branchId === (branchId ?? null)
+      && row.rating === input.rating
+      && row.text === input.text
+      && row.platform === input.platform
+      && row.sentiment === input.sentiment;
+    const existing = await db.review.findFirst({
+      where: { tenantId: request.auth.tenantId, platform: input.platform, sourceReferenceHash },
+    });
+    if (existing) {
+      if (!isSameCreation(existing)) throw app.httpErrors.conflict('Idempotency-Key was already used for a different review record');
+      return reply.code(200).send({ ...reviewResponse(existing), idempotentReplay: true });
+    }
+    try {
+      const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+        const created = await tx.review.create({ data: {
+          tenantId: request.auth.tenantId, ...input, branchId, sourceReferenceHash,
+        } });
+        await tx.auditEvent.create({ data: {
+          tenantId: request.auth.tenantId,
+          actorUserId: request.auth.userId,
+          action: 'review.created',
+          resource: 'review',
+          resourceId: created.id,
+          requestId: request.id,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+          metadata: { platform: input.platform, branchId: branchId ?? null },
+        } });
+        return created;
+      });
+      return reply.code(201).send({ ...reviewResponse(row), idempotentReplay: false });
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+      const winner = await db.review.findFirst({
+        where: { tenantId: request.auth.tenantId, platform: input.platform, sourceReferenceHash },
+      });
+      if (!winner || !isSameCreation(winner)) throw app.httpErrors.conflict('Idempotency-Key was already used for a different review record');
+      return reply.code(200).send({ ...reviewResponse(winner), idempotentReplay: true });
+    }
   });
   app.patch('/reviews/:id/respond', { preHandler: crmWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const input = z.object({ response: z.string().min(1).max(4000) }).parse(request.body);
-    const existing = await db.review.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Review not found');
-    if (existing.branchId) assertBranchAccess(request, existing.branchId);
-    const row = await db.review.update({
-      where: { id },
-      data: { responded: true, aiDraftResponse: input.response },
+    const input = z.discriminatedUnion('action', [
+      z.object({
+        action: z.literal('save_draft'),
+        response: z.string().trim().min(1).max(4000),
+        expectedUpdatedAt: z.string().datetime({ offset: true }),
+        reason: z.string().trim().min(3).max(500),
+      }).strict(),
+      z.object({
+        action: z.literal('record_external_response'),
+        response: z.string().trim().min(1).max(4000),
+        expectedUpdatedAt: z.string().datetime({ offset: true }),
+        reason: z.string().trim().min(3).max(500),
+        evidence: externalReviewEvidence,
+        attestation: z.literal(true),
+      }).strict(),
+    ]).parse(request.body);
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await tx.review.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Review not found');
+      if (!existing.branchId) {
+        if (request.auth.branchId) throw app.httpErrors.forbidden('A branch-scoped account cannot mutate an unbound legacy review');
+      } else {
+        assertBranchAccess(request, existing.branchId);
+      }
+      if (existing.responseStatus === 'external_response_attested') {
+        throw app.httpErrors.conflict('Response evidence is terminal and cannot be changed');
+      }
+      const externalAttestation = input.action === 'record_external_response';
+      if (externalAttestation && existing.platform.trim().toLowerCase() === 'internal') {
+        throw app.httpErrors.badRequest('Internal review records cannot attest an external provider response');
+      }
+      const evidenceReference = externalAttestation
+        ? `${input.evidence.kind}:${input.evidence.reference}`
+        : null;
+      const changed = await tx.$queryRaw<Array<{ reviewId: string | null }>>`
+        SELECT app_record_review_response(
+          ${request.auth.tenantId}::uuid,
+          ${request.auth.userId}::uuid,
+          ${id}::uuid,
+          ${new Date(input.expectedUpdatedAt)}::timestamp(3),
+          ${input.action},
+          ${input.response},
+          ${input.reason},
+          ${evidenceReference},
+          ${externalAttestation},
+          ${request.id},
+          ${request.ip},
+          ${request.headers['user-agent'] ?? null}
+        ) AS "reviewId"
+      `;
+      if (!changed[0]?.reviewId) throw app.httpErrors.conflict('Review changed or became terminal; reload before retrying');
+      const review = await tx.review.findUniqueOrThrow({ where: { id } });
+      return {
+        review: reviewResponse(review),
+        externalPublicationPerformed: false,
+        externalPublicationAttested: externalAttestation,
+        providerVerificationPerformed: false,
+      };
     });
-    await audit(request, { action: 'review.responded', resource: 'review', resourceId: id });
-    return row;
+  });
+
+  app.patch('/reviews/:id/reconcile', { preHandler: crmWrite }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const input = z.object({
+      resolution: z.enum(['restore_as_draft', 'mark_unresponded']),
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(3).max(500),
+    }).strict().parse(request.body);
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await tx.review.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Review not found');
+      if (!existing.branchId) {
+        if (request.auth.branchId) throw app.httpErrors.forbidden('A branch-scoped account cannot reconcile an unbound legacy review');
+      } else {
+        assertBranchAccess(request, existing.branchId);
+      }
+      if (existing.responseStatus !== 'reconciliation_required') {
+        throw app.httpErrors.conflict('Only fail-closed legacy response records can be reconciled');
+      }
+      const changed = await tx.$queryRaw<Array<{ reviewId: string | null }>>`
+        SELECT app_reconcile_review_response(
+          ${request.auth.tenantId}::uuid,
+          ${request.auth.userId}::uuid,
+          ${id}::uuid,
+          ${new Date(input.expectedUpdatedAt)}::timestamp(3),
+          ${input.resolution},
+          ${input.reason},
+          ${request.id},
+          ${request.ip},
+          ${request.headers['user-agent'] ?? null}
+        ) AS "reviewId"
+      `;
+      if (!changed[0]?.reviewId) throw app.httpErrors.conflict('Review changed or was already reconciled; reload before retrying');
+      return {
+        review: reviewResponse(await tx.review.findUniqueOrThrow({ where: { id } })),
+        reconciliationTaskStatus: 'closed',
+        externalPublicationPerformed: false,
+        providerVerificationPerformed: false,
+      };
+    });
   });
 
   app.get('/inventory', { preHandler: inventoryRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
-    return db.inventoryItem.findMany({ where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) }, take: query.limit, orderBy: { name: 'asc' } });
+    const rows = await db.inventoryItem.findMany({ where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) }, take: query.limit, orderBy: { name: 'asc' } });
+    return rows.map(publicInventoryItem);
   });
+  app.post('/inventory/:id/legacy-receipt', { preHandler: inventoryManage }, async (request, reply) => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({
+      originalCreation: inventoryCreationSchema,
+      confirmation: z.literal('BIND_REVIEWED_LEGACY_ITEM_TO_THIS_KEY'),
+      stockHistoryReviewed: z.literal(true),
+      evidenceReference: z.string().regex(/^[A-Za-z0-9._:-]{8,80}$/),
+    }).parse(request.body);
+    await requireTenantBranch(request, body.originalCreation.branchId);
+    const rawKey = Array.isArray(request.headers['idempotency-key']) ? request.headers['idempotency-key'][0] : request.headers['idempotency-key'];
+    if (typeof rawKey !== 'string' || !isHighEntropyIdempotencyKey(rawKey)) {
+      return reply.code(400).send({ error: 'inventory_idempotency_key_required' });
+    }
+    const ring = parseInventoryKeyring(env.INVENTORY_IDEMPOTENCY_KEYRING, env.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION);
+    if (ring.length === 0) return reply.code(503).send({ error: 'inventory_idempotency_not_configured' });
+    const item = await db.inventoryItem.findFirst({ where: {
+      id, tenantId: request.auth.tenantId, branchId: body.originalCreation.branchId,
+    } });
+    if (!item) throw app.httpErrors.notFound('Inventory item not found');
+    const active = ring[0]!;
+    const canonical = canonicalInventoryCreation(body.originalCreation);
+    try {
+      await db.$queryRaw`
+        SELECT app_bind_legacy_inventory_receipt(
+          ${request.auth.tenantId}::uuid, ${item.branchId}::uuid, ${item.id}::uuid,
+          ${body.originalCreation.name}, ${body.originalCreation.category}, ${body.originalCreation.unit},
+          ${body.originalCreation.reorderLevel}, ${body.originalCreation.expiryDate ?? null}::date,
+          ${body.originalCreation.unitCost}::numeric, ${body.originalCreation.usagePerWeek}, ${body.originalCreation.supplier},
+          ${active.version}, ${inventoryKeyDigest(active, request.auth.tenantId, item.branchId, rawKey)},
+          ${inventoryRequestDigest(active, request.auth.tenantId, item.branchId, canonical)},
+          ${body.stockHistoryReviewed}, ${inventoryEvidenceDigest(active, request.auth.tenantId, item.branchId, body.evidenceReference)}, ${body.confirmation}
+        )
+      `;
+    } catch (error) {
+      if (inventoryDatabaseCode(error) === '23505') return reply.code(409).send({ error: 'inventory_legacy_binding_conflict' });
+      return sendInventoryDatabaseError(reply, error);
+    }
+    return reply.code(201).send({ itemId: item.id, state: 'legacy_receipt_bound' });
+  });
+
+  app.post('/inventory/cutover/activate', { preHandler: inventoryManage }, async (request, reply) => {
+    const body = z.object({
+      branchId: uuid,
+      confirmation: z.literal('OLD_WRITERS_DRAINED_AND_LEGACY_RETRIES_REQUIRE_EXPLICIT_BINDING'),
+    }).parse(request.body);
+    await requireTenantBranch(request, body.branchId);
+    let rows: Array<{ reconciledRows: number }>;
+    try {
+      rows = await db.$queryRaw<Array<{ reconciledRows: number }>>`
+        SELECT app_activate_inventory_epoch2(${request.auth.tenantId}::uuid, ${body.branchId}::uuid, ${body.confirmation}) AS "reconciledRows"
+      `;
+    } catch (error) {
+      return sendInventoryDatabaseError(reply, error);
+    }
+    const result = { activated: true, reconciledRows: rows[0]?.reconciledRows ?? 0, state: 'active_with_legacy_ambiguity' };
+    return reply.send(result);
+  });
+
   // Inventory creation preserves the former OWNER/ADMIN/MANAGER gate; stock
   // updates preserve the former FRONT_DESK operational membership separately.
   app.post('/inventory', { preHandler: inventoryManage }, async (request, reply) => {
-    const input = z.object({
-      branchId: uuid, name: z.string().min(2).max(160), category: z.string().min(2).max(100),
-      currentStock: z.coerce.number().int().min(0), unit: z.string().min(1).max(40), reorderLevel: z.coerce.number().int().min(0),
-      expiryDate: z.coerce.date().optional(), unitCost: z.coerce.number().min(0), usagePerWeek: z.coerce.number().int().min(0), supplier: z.string().min(2).max(160),
-    }).parse(request.body);
+    const input = inventoryCreationSchema.parse(request.body);
     await requireTenantBranch(request, input.branchId);
-    const row = await db.inventoryItem.create({ data: { tenantId: request.auth.tenantId, ...input } });
-    await audit(request, { action: 'inventory.created', resource: 'inventoryItem', resourceId: row.id });
-    return reply.code(201).send(row);
+    const rawIdempotencyKey = Array.isArray(request.headers['idempotency-key'])
+      ? request.headers['idempotency-key'][0]
+      : request.headers['idempotency-key'];
+    if (typeof rawIdempotencyKey !== 'string' || !isHighEntropyIdempotencyKey(rawIdempotencyKey)) {
+      return reply.code(400).send({ error: 'inventory_idempotency_key_required', message: 'Idempotency-Key must be a UUIDv4 or canonical unpadded base64url encoding of exactly 32 random bytes.' });
+    }
+    const ring = parseInventoryKeyring(env.INVENTORY_IDEMPOTENCY_KEYRING, env.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION);
+    if (ring.length === 0) return reply.code(503).send({ error: 'inventory_idempotency_not_configured' });
+    const canonicalRequest = canonicalInventoryCreation(input);
+    const digestCandidates = ring.map(key => ({
+      key,
+      keyDigest: inventoryKeyDigest(key, request.auth.tenantId, input.branchId, rawIdempotencyKey),
+    }));
+    const findReceipt = () => db.inventoryCreationReceipt.findFirst({
+      where: {
+        tenantId: request.auth.tenantId, branchId: input.branchId,
+        keyDigest: { in: digestCandidates.map(candidate => candidate.keyDigest) },
+      },
+      include: { inventoryItem: true },
+    });
+    const replay = async (): Promise<boolean> => {
+      const receipt = await findReceipt();
+      if (!receipt) return false;
+      const key = ring.find(candidate => candidate.version === receipt.keyVersion);
+      if (!key || !digestMatches(receipt.requestDigest, inventoryRequestDigest(key, request.auth.tenantId, input.branchId, canonicalRequest))) {
+        reply.code(409).send({ error: 'inventory_idempotency_conflict', message: 'This idempotency key is already bound to a different creation request.' });
+        return true;
+      }
+      reply.code(200).send(publicInventoryItem(receipt.inventoryItem));
+      return true;
+    };
+    if (await replay()) return reply;
+    const cutover = await db.inventoryCutoverState.findUnique({
+      where: { tenantId_branchId: { tenantId: request.auth.tenantId, branchId: input.branchId } },
+    });
+    if (cutover?.state === 'RECONCILIATION_REQUIRED') {
+      return reply.code(409).send({
+        error: 'inventory_cutover_reconciliation_required',
+        message: 'Legacy inventory retry ambiguity is quarantined. Bind known legacy retries, drain old writers, then run the explicit activation step.',
+      });
+    }
+    const explicitIntent = Array.isArray(request.headers['x-inventory-intent']) ? request.headers['x-inventory-intent'][0] : request.headers['x-inventory-intent'];
+    if (cutover?.legacyAmbiguity && explicitIntent !== 'new') {
+      return reply.code(409).send({
+        error: 'inventory_explicit_new_intent_required',
+        message: 'This branch crossed an unkeyed legacy epoch. Unrecognized keys require X-Inventory-Intent: new so a legacy retry cannot silently duplicate stock.',
+      });
+    }
+
+    const active = digestCandidates[0]!;
+    let row;
+    try {
+      const created = await db.$queryRaw<Array<{ id: string }>>`
+        SELECT app_create_inventory_epoch2(
+          ${request.auth.tenantId}::uuid, ${input.branchId}::uuid, ${input.name}, ${input.category},
+          ${input.currentStock}, ${input.unit}, ${input.reorderLevel}, ${input.expiryDate ?? null}::date,
+          ${input.unitCost}::numeric, ${input.usagePerWeek}, ${input.supplier}, ${active.key.version},
+          ${active.keyDigest}, ${inventoryRequestDigest(active.key, request.auth.tenantId, input.branchId, canonicalRequest)},
+          ${explicitIntent === 'new'}
+        ) AS id
+      `;
+      row = await db.inventoryItem.findUniqueOrThrow({ where: { id: created[0]!.id } });
+    } catch (error) {
+      if (inventoryDatabaseCode(error) === '23505') {
+        if (await replay()) return reply;
+        return reply.code(409).send({ error: 'inventory_idempotency_conflict' });
+      }
+      return sendInventoryDatabaseError(reply, error);
+    }
+    return reply.code(201).send(publicInventoryItem(row));
   });
   app.patch('/inventory/:id', { preHandler: inventoryWrite }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
@@ -731,13 +1145,18 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     const existing = await db.inventoryItem.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!existing) throw app.httpErrors.notFound('Inventory item not found');
     assertBranchAccess(request, existing.branchId);
-    const nextStock = input.currentStock ?? (input.restockBy ? existing.currentStock + input.restockBy : existing.currentStock);
-    const row = await db.inventoryItem.update({
-      where: { id },
-      data: { currentStock: nextStock, reorderLevel: input.reorderLevel ?? existing.reorderLevel },
-    });
-    await audit(request, { action: 'inventory.restocked', resource: 'inventoryItem', resourceId: id, metadata: { from: existing.currentStock, to: nextStock } });
-    return row;
+    try {
+      await db.$queryRaw`
+        SELECT app_update_inventory_stock(
+          ${request.auth.tenantId}::uuid, ${existing.branchId}::uuid, ${existing.id}::uuid, ${existing.version},
+          ${input.currentStock ?? null}::integer, ${input.restockBy ?? null}::integer, ${input.reorderLevel ?? null}::integer
+        )
+      `;
+    } catch (error) {
+      return sendInventoryDatabaseError(reply, error);
+    }
+    const row = await db.inventoryItem.findUniqueOrThrow({ where: { id } });
+    return publicInventoryItem(row);
   });
 
   // Partner-report policy: OWNER/ADMIN/MANAGER/PROVIDER may read and
@@ -959,7 +1378,10 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   });
 
   app.get('/integrations', { preHandler: integrationsRead }, async request => {
-    return db.integration.findMany({ where: { tenantId: request.auth.tenantId }, orderBy: { name: 'asc' } });
+    return db.integration.findMany({
+      where: { tenantId: request.auth.tenantId }, orderBy: { name: 'asc' },
+      select: { id: true, key: true, name: true, category: true, status: true, lastSyncAt: true, createdAt: true, updatedAt: true },
+    });
   });
   app.patch('/integrations/:id', { preHandler: integrationsManage }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
@@ -986,56 +1408,44 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     const selected = statuses.find(entry => entry.key === provider);
     if (!selected) throw app.httpErrors.notFound('Integration provider not found');
 
-    await db.integrationRunLog.create({
-      data: {
+    await recordIntegrationRun(db, {
         tenantId: request.auth.tenantId,
-        branchId: request.auth.branchId ?? undefined,
+        branchId: request.auth.branchId,
         provider: selected.key,
         providerMode: selected.mode,
-        operation: 'connection.test',
-        status: selected.configured ? 'success' : 'not_configured',
-        requestSummary: {
+        operation: 'configuration-check',
+        status: selected.configured ? 'configured' : 'not_configured',
+        request: {
           provider: selected.key,
           category: selected.category,
         },
-        responseSummary: {
+        response: {
           mode: selected.modeLabel,
           health: selected.health,
           configured: selected.configured,
+          providerContacted: false,
+          verified: false,
         },
-        errorMessage: selected.configured ? null : 'Provider not configured',
-      },
+        errorCode: selected.configured ? null : 'PROVIDER_NOT_CONFIGURED',
+        configurationFingerprint: null,
     });
 
-    if (selected.integrationId) {
-      await db.integration.update({
-        where: { id: selected.integrationId },
-        data: { lastSyncAt: new Date() },
-      });
-    }
-    if (selected.providerConnectionId) {
-      await db.paymentProviderConnection.update({
-        where: { id: selected.providerConnectionId },
-        data: { lastSyncAt: new Date() },
-      });
-    }
-
     await audit(request, {
-      action: 'integration.tested',
+      action: 'integration.configurationChecked',
       resource: 'integration',
       resourceId: selected.integrationId ?? selected.providerConnectionId ?? selected.key,
       metadata: { provider: selected.key, configured: selected.configured, mode: selected.mode },
     });
 
     return reply.send({
+      ...configurationCheckResponse(selected),
       providerKey: selected.key,
       providerName: selected.name,
       category: selected.category,
       mode: selected.mode,
       modeLabel: selected.modeLabel,
-      configured: selected.configured,
       health: selected.health,
-      message: selected.configured ? 'Connection test recorded.' : 'Provider is not configured yet.',
+      message: selected.configured ? 'Configuration checked; this endpoint did not contact the provider.' : 'Provider is not configured yet.',
       lastCheckedAt: new Date().toISOString(),
       supportedWorkflows: selected.supportedWorkflows,
       missingEnvVars: selected.missingEnvVars,

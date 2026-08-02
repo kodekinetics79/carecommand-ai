@@ -104,7 +104,8 @@ export type ComplianceJobName =
   | 'vendor-review-reminder'
   | 'security-scan-placeholder'
   | 'receptionist-confirmation-dispatch'
-  | 'receptionist-artifact-purge';
+  | 'receptionist-artifact-purge'
+  | 'review-request-delivery-dispatch';
 
 export type ScheduledTickData = { _otel?: TraceCarrier };
 export type ScheduledQueueData = ScheduledTickData | TenantJobEnvelope;
@@ -134,6 +135,7 @@ const COMPLIANCE_SCHEDULES: Array<{ id: string; name: ComplianceJobName; pattern
   { id: 'compliance-security-scan', name: 'security-scan-placeholder', pattern: '45 2 * * *' }, // daily 02:45 (no-op unless data supplied)
   { id: 'receptionist-confirmation-dispatch', name: 'receptionist-confirmation-dispatch', pattern: '* * * * *' }, // every minute
   { id: 'receptionist-artifact-purge', name: 'receptionist-artifact-purge', pattern: '*/5 * * * *' }, // governed retention lifecycle
+  { id: 'review-request-delivery-dispatch', name: 'review-request-delivery-dispatch', pattern: '* * * * *' },
 ];
 
 export async function registerComplianceSchedules() {

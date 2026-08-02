@@ -28,7 +28,8 @@ interface RoleDef { id: string; name: string; description: string; accent: strin
 interface Template { id: string; name: string; channel: string; status: 'ACTIVE' | 'PAUSED' }
 interface IntegrationStatus {
   key: string; name: string; category: string; description: string; supportedWorkflows: string[];
-  mode: string; modeLabel: string; configured: boolean; health: string; lastSyncAt: string | null;
+  mode: string; modeLabel: string; configured: boolean; credentialPresent: boolean; providerContacted: boolean;
+  verified: boolean; operational: boolean; health: string; lastSyncAt: string | null;
   missingEnvVars: string[]; riskLevel: string;
 }
 interface SecurityPosture {
@@ -413,19 +414,19 @@ function NotificationsSection() {
 
 /* ------------------------------------------------------------------ Integrations */
 function IntegrationsSection() {
-  const { data, loading, reload } = useApiData<IntegrationStatus[]>('/v1/integrations/status', []);
+  const { data, loading, error, reload } = useApiData<IntegrationStatus[]>('/v1/integrations/status', []);
   const [testingKey, setTestingKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  async function test(key: string) {
+  async function checkConfiguration(key: string) {
     setTestingKey(key);
     setToast(null);
     try {
       const res = await apiRequest<{ message?: string; modeLabel?: string }>(`/v1/integrations/${key}/test`, { method: 'POST' });
-      setToast(`${key}: ${res.modeLabel ?? 'tested'} — ${res.message ?? 'ok'}`);
+      setToast(`${key}: ${res.modeLabel ?? 'checked'} — ${res.message ?? 'Configuration check completed'}`);
       await reload();
     } catch (err) {
-      setToast(`${key}: ${err instanceof Error ? err.message : 'test failed'}`);
+      setToast(`${key}: ${err instanceof Error ? err.message : 'configuration check failed'}`);
     } finally {
       setTestingKey(null);
     }
@@ -440,23 +441,25 @@ function IntegrationsSection() {
     return [...map.entries()];
   }, [data]);
 
-  const connected = data.filter(d => d.configured).length;
+  const configured = data.filter(d => d.configured).length;
+  const operational = data.filter(d => d.operational).length;
 
   if (loading && data.length === 0) return <Skeleton />;
 
   return (
     <>
+      {error && <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">Integration status is unavailable; empty or healthy state is not inferred. <button type="button" className="font-semibold underline" onClick={() => void reload()}>Retry</button></div>}
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
-        <StatCard title="Integrations" value={data.length} subtitle="Available providers" icon={<Cable className="w-4 h-4" />} accent="blue" />
-        <StatCard title="Connected" value={connected} subtitle="Configured & live" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Needs Setup" value={data.length - connected} subtitle="Awaiting credentials" icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
-        <StatCard title="Categories" value={grouped.length} subtitle="Provider types" icon={<Activity className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Integrations" value={error ? '—' : data.length} subtitle={error ? 'Unavailable' : 'Available providers'} icon={<Cable className="w-4 h-4" />} accent="blue" />
+        <StatCard title="Configured" value={error ? '—' : configured} subtitle={error ? 'Unavailable' : 'Credential requirements met'} icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
+        <StatCard title="Operational" value={error ? '—' : operational} subtitle={error ? 'Unavailable' : 'Fresh verified contact'} icon={<ShieldCheck className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Needs Setup" value={error ? '—' : data.length - configured} subtitle={error ? 'Unavailable' : 'Awaiting credentials'} icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
       </div>
 
       {toast && <div className="rounded-xl border border-[var(--b2)] bg-[var(--blue-soft)] px-3 py-2 text-[11px] font-semibold text-blue-v">{toast}</div>}
 
       {grouped.map(([category, items]) => (
-        <BentoCard key={category} title={category} subtitle={`${items.filter(i => i.configured).length}/${items.length} connected`}>
+        <BentoCard key={category} title={category} subtitle={`${items.filter(i => i.configured).length}/${items.length} configured`}>
           <div className="grid gap-3 sm:grid-cols-2">
             {items.map(item => (
               <div key={item.key} className="p-4 rounded-2xl border border-[var(--b1)] hover:border-[var(--b2)] transition-all flex flex-col">
@@ -481,10 +484,17 @@ function IntegrationsSection() {
                   <p className="text-[10px] text-amber-v mb-2 flex items-center gap-1"><KeyRound className="w-3 h-3 shrink-0" /> Needs: {item.missingEnvVars.join(', ')}</p>
                 )}
 
+                <div className="mb-2 grid grid-cols-2 gap-1 text-[10px] text-t3">
+                  <span>Configured: {item.configured ? 'Yes' : 'No'}</span>
+                  <span>Contacted: {item.providerContacted ? 'Yes' : 'No'}</span>
+                  <span>Verified: {item.verified ? 'Yes' : 'No'}</span>
+                  <span>Operational: {item.operational ? 'Yes' : 'No'}</span>
+                </div>
+
                 <div className="mt-auto flex items-center justify-between gap-2 pt-1">
-                  <span className="text-[10px] text-t3">{item.lastSyncAt ? `Synced ${new Date(item.lastSyncAt).toLocaleDateString('en-GB')}` : 'Never synced'}</span>
-                  <button type="button" disabled={testingKey === item.key} onClick={() => test(item.key)} className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo bg-[var(--indigo-soft)] px-2.5 py-1 rounded-lg hover:opacity-80 disabled:opacity-40">
-                    <RefreshCw className={`w-3 h-3 ${testingKey === item.key ? 'animate-spin' : ''}`} /> {testingKey === item.key ? 'Testing…' : 'Test connection'}
+                  <span className="text-[10px] text-t3">{item.providerContacted && item.lastSyncAt ? `Provider contacted ${new Date(item.lastSyncAt).toLocaleDateString('en-GB')}` : 'Provider not contacted'}</span>
+                  <button type="button" disabled={testingKey === item.key} onClick={() => checkConfiguration(item.key)} className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo bg-[var(--indigo-soft)] px-2.5 py-1 rounded-lg hover:opacity-80 disabled:opacity-40">
+                    <RefreshCw className={`w-3 h-3 ${testingKey === item.key ? 'animate-spin' : ''}`} /> {testingKey === item.key ? 'Checking…' : 'Check configuration'}
                   </button>
                 </div>
               </div>

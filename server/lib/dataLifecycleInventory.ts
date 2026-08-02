@@ -38,7 +38,7 @@ const REGULATED_PATIENT_RECORDS = [
   'PaymentRequest', 'PaymentTransaction', 'DepositRequirement',
   'PaymentProviderReference', 'PaymentAuthorityIntent',
   'PaymentReconciliationCase', 'PaymentOperationCase',
-  'RevenueProtectionAlert', 'ReputationCase', 'ReviewRequest',
+  'RevenueProtectionAlert', 'ReputationCase', 'ReviewRequest', 'ReviewRequestDeliveryIntent',
   'ReceptionistAppointmentRequest', 'ReceptionistOutboundProviderIntent',
   'ReceptionistOutboundProviderSubmission', 'ReceptionistCallTarget',
   'AppointmentRequest', 'OperationalSignal', 'AIRecommendation',
@@ -56,6 +56,10 @@ const CONSENT_AND_SUPPRESSION_EVIDENCE = [
   'PatientConsentRecord', 'PatientConsent',
 ] as const;
 
+const PATIENT_LINKED_DELIVERY_EVIDENCE = [
+  'ReviewRequestDeliveryDisposition',
+] as const;
+
 const AUDIT_AND_COMPLIANCE_EVIDENCE = [
   'AuditEvent', 'ReceptionistArtifactLifecycleEvent', 'ReceptionistCallLegalHold',
   'ComplianceFramework', 'ComplianceControl', 'ComplianceEvidence',
@@ -64,6 +68,7 @@ const AUDIT_AND_COMPLIANCE_EVIDENCE = [
   'SecurityIncident', 'AccessReview', 'DataRetentionPolicy', 'BackupVerification',
   'SecurityScanResult', 'BusinessEvent', 'CampaignInboundEvent',
   'CampaignLegacyIntegrityEvent', 'CampaignLegacyApprovalSnapshot',
+  'ReputationLegacyIntegrityEvent', 'ReviewRequestDeliveryCallbackEvent',
   'PlatformAuditEvent', 'DeviceEvent', 'DeviceProviderSyncLog', 'AIUsageLog',
   'AIEvaluation',
 ] as const;
@@ -78,7 +83,7 @@ const SECURITY_AND_IDENTITY = [
 
 const TENANT_OPERATIONAL_AND_CONFIGURATION = [
   'Tenant', 'Branch', 'AutopilotPlaybook', 'AutopilotApproval', 'Campaign',
-  'InventoryItem', 'Integration', 'ProviderProfile', 'ProviderAvailability',
+  'InventoryItem', 'InventoryCreationReceipt', 'InventoryCutoverState', 'Integration', 'ProviderProfile', 'ProviderAvailability',
   'SchedulingPolicy', 'ProviderTimeOff', 'StaffProfile', 'StaffTask',
   'RevenueSnapshot', 'InsurancePayer', 'PaymentProviderConnection', 'DepositRule',
   'IntegrationRunLog', 'Competitor', 'CompetitorReviewInsight',
@@ -90,6 +95,8 @@ const TENANT_OPERATIONAL_AND_CONFIGURATION = [
   'PilotStatusShare', 'PlatformIntegration', 'AutomationRule', 'Device',
   'InsuranceProvider', 'DeviceProvider',
 ] as const;
+
+const PROVIDER_ATTESTATION_EVIDENCE = ['IntegrationVerificationAttestation'] as const;
 
 const SUBSCRIPTION_AND_PLATFORM_CATALOG = [
   'SubscriptionPlan', 'SubscriptionPlanFeature', 'SubscriptionAddon',
@@ -119,6 +126,13 @@ export const DATA_LIFECYCLE_INVENTORY: readonly DataLifecycleInventoryEntry[] = 
     patientErasureDisposition: 'review_required',
     notes: 'Consent, withdrawal, opt-out, and suppression evidence is preserved so erasure cannot reactivate outreach or destroy accountability.',
   }),
+  ...entries(PATIENT_LINKED_DELIVERY_EVIDENCE, {
+    policyClasses: ['patient', 'audit', 'evidence'],
+    action: 'APPEND_ONLY_PRESERVE',
+    automation: 'none',
+    patientErasureDisposition: 'review_required',
+    notes: 'Immutable review-delivery disposition evidence is linked to a patient through its governed delivery intent and is exported with bounded provenance; erasure requires legal, safety, and accountability review.',
+  }),
   ...entries(AUDIT_AND_COMPLIANCE_EVIDENCE, {
     policyClasses: ['audit', 'evidence', 'security'],
     action: 'APPEND_ONLY_PRESERVE',
@@ -146,6 +160,13 @@ export const DATA_LIFECYCLE_INVENTORY: readonly DataLifecycleInventoryEntry[] = 
     automation: 'none',
     patientErasureDisposition: 'not_directly_patient_scoped',
     notes: 'Tenant operations/configuration may aggregate many subjects and require model-specific policy before destructive processing.',
+  }),
+  ...entries(PROVIDER_ATTESTATION_EVIDENCE, {
+    policyClasses: ['evidence', 'security'],
+    action: 'POLICY_REQUIRED_NO_AUTOMATION',
+    automation: 'none',
+    patientErasureDisposition: 'not_directly_patient_scoped',
+    notes: 'Provider attestations are immutable to application roles. Tenant deletion is RESTRICTed until an owner-governed retention/legal-hold review explicitly deletes this evidence; branch deletion retains evidence and nulls branchId.',
   }),
   ...entries(SUBSCRIPTION_AND_PLATFORM_CATALOG, {
     policyClasses: ['evidence', 'security'],

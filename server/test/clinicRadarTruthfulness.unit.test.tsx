@@ -24,7 +24,6 @@ describe('ClinicRadar source truth and partial failures', () => {
     branch: { name: 'North Clinic' }, insights: [],
   });
   const emptyReputation = { summary: { unresolvedCases: 0, avgBadReviewRisk: 0, avgNpsScore: 0, pendingReviewRequests: 0 }, cases: [], reviewRequests: [] };
-
   it('keeps successful stored competitor records visible when reputation fails', async () => {
     apiMock.mockImplementation(async (url: string) => {
       if (url === '/v1/branches?limit=100') return { data: [{ id: 'branch-1', name: 'North Clinic' }] };

@@ -13,13 +13,19 @@ import {
   DISPOSABLE_ACK,
 } from './withDisposableRlsDatabase';
 import { RECEPTIONIST_DESTINATION_RECOVERY_CONTROL } from './reconcileReceptionistDestinations';
+import { parseReceptionistDestinationEvidenceKey } from '../lib/receptionist/destinationEvidenceKey';
 
 const TARGET = RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.targetMigration;
 const TARGET_SHA256 = '37bb36418f1accb884ed70b22a0e86a35fd1a61867729167751ee1328e74fbe4';
 const MIGRATIONS = join(process.cwd(), 'prisma', 'migrations');
 const RAW_PHONES = ['+1 (212) 555-0100', '+12125550100', '+1 (646) 555-0100', '+16465550100', 'not-a-number'];
 const FORBIDDEN_CLI_OUTPUT = new Set<string>(RAW_PHONES);
-const EVIDENCE_KEY = `v1.${randomBytes(32).toString('base64url')}`;
+const EXPECTED_RELEASE_MIGRATIONS = 121;
+// Exercise the exact secret-manager/Render root shape end-to-end. The recovery
+// CLI must derive one canonical key for both application HMACs and DB trigger
+// verification; callers do not need to pre-format the root as v1.<base64url>.
+const EVIDENCE_ROOT = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_';
+const EVIDENCE_KEY = parseReceptionistDestinationEvidenceKey(EVIDENCE_ROOT);
 
 function invariant(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -64,7 +70,7 @@ function cliEnv(ownerUrl: string, overrides: NodeJS.ProcessEnv = {}): NodeJS.Pro
     DATABASE_URL: ownerUrl,
     DATABASE_MIGRATION_URL: ownerUrl,
     DATABASE_MIGRATION_PRINCIPAL: decodeURIComponent(new URL(ownerUrl).username),
-    RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY: EVIDENCE_KEY,
+    RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY: EVIDENCE_ROOT,
     ...overrides,
   };
 }
@@ -87,6 +93,14 @@ async function createDatabase(admin: Pool, databaseName: string): Promise<void> 
 async function dropDatabase(admin: Pool, databaseName: string): Promise<void> {
   assertGeneratedDisposableName(databaseName);
   await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+}
+
+async function resetProviderProbeRoleBetweenDatabaseProofs(admin: Pool): Promise<void> {
+  // Migration 023 deliberately rejects a preexisting cluster-global probe role.
+  // This verifier exercises multiple independent target databases in one empty
+  // disposable cluster, so each completed target must be dropped before the
+  // next proof and the migration-created role reset explicitly.
+  await admin.query('DROP ROLE IF EXISTS app_provider_probe');
 }
 
 async function applyPredecessors(owner: PoolClient): Promise<void> {
@@ -375,12 +389,16 @@ try {
       (SELECT count(*)::int FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) migrations,
       (SELECT count(*)::int FROM information_schema.columns WHERE table_name='ReceptionistLocation' AND column_name='branchId') "branchColumn",
       (SELECT count(*)::int FROM pg_indexes WHERE indexname='ReceptionistClinic_active_phone_unique') "destinationIndex"`);
-    invariant(finalState.rows[0]?.migrations === 117 && finalState.rows[0]?.branchColumn === 1 && finalState.rows[0]?.destinationIndex === 1,
+    invariant(finalState.rows[0]?.migrations === EXPECTED_RELEASE_MIGRATIONS
+      && finalState.rows[0]?.branchColumn === 1 && finalState.rows[0]?.destinationIndex === 1,
       'Final governed migration state is incomplete');
   } finally {
     owner.release();
     await ownerPool.end();
   }
+
+  await dropDatabase(admin, plan.databaseName);
+  await resetProviderProbeRoleBetweenDatabaseProofs(admin);
 
   async function exerciseInvalidRecovery(target: { databaseName: string; ownerUrl: string },
     restore: { databaseName: string; ownerUrl: string }, mixed: boolean): Promise<void> {
@@ -478,7 +496,13 @@ try {
   }
 
   await exerciseInvalidRecovery(invalidPlan, invalidRestorePlan, false);
+  await dropDatabase(admin, invalidRestorePlan.databaseName);
+  await dropDatabase(admin, invalidPlan.databaseName);
+  await resetProviderProbeRoleBetweenDatabaseProofs(admin);
   await exerciseInvalidRecovery(mixedPlan, mixedRestorePlan, true);
+  await dropDatabase(admin, mixedRestorePlan.databaseName);
+  await dropDatabase(admin, mixedPlan.databaseName);
+  await resetProviderProbeRoleBetweenDatabaseProofs(admin);
 
   await createDatabase(admin, freshPlan.databaseName);
   const releaseEnv = cliEnv(freshPlan.ownerUrl, { RELEASE_MIGRATION_ACK: 'APPLY_REVIEWED_CARECOMMAND_MIGRATIONS' });
@@ -496,7 +520,8 @@ try {
       (SELECT count(*)::int FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) migrations,
       (SELECT count(*)::int FROM "${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.runTable}") runs,
       (SELECT count(*)::int FROM "${RECEPTIONIST_DESTINATION_RECOVERY_CONTROL.rowTable}") rows`);
-    invariant(state.rows[0]?.migrations === 117 && state.rows[0]?.runs === 0 && state.rows[0]?.rows === 0,
+    invariant(state.rows[0]?.migrations === EXPECTED_RELEASE_MIGRATIONS
+      && state.rows[0]?.runs === 0 && state.rows[0]?.rows === 0,
       'Fresh deploy did not produce empty standardized recovery receipt tables');
     const notNullCatalog = await fresh.query<{ serverVersion: number; constraints: number }>(`SELECT
       current_setting('server_version_num')::int AS "serverVersion",

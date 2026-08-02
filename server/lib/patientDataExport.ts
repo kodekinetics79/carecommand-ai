@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '../generated/prisma/client';
 import type { TenantTxClient } from './tenantContext';
 
-export const PATIENT_DATA_EXPORT_SCHEMA_VERSION = '2026-08-01.4';
+export const PATIENT_DATA_EXPORT_SCHEMA_VERSION = '2026-08-01.5';
 export const PATIENT_DATA_EXPORT_CHUNK_SIZE = 250;
 export const PATIENT_DATA_EXPORT_MAX_RECORDS_PER_DOMAIN = 2_000;
 export const PATIENT_DATA_EXPORT_MAX_TOTAL_RECORDS = 20_000;
@@ -101,6 +101,7 @@ function isSecurityKey(key: string): boolean {
 }
 
 function redactInternalSecurityMetadata(value: unknown): { value: unknown; redactedValues: number } {
+  if (value instanceof Date) return { value: value.toISOString(), redactedValues: 0 };
   if (Array.isArray(value)) {
     let redactedValues = 0;
     const rows = value.map(item => {
@@ -185,7 +186,6 @@ const UNAVAILABLE_DOMAINS: Array<{ key: string; reason: string }> = [
   { key: 'receptionistCallLegalHolds', reason: 'Legal-hold metadata inherits the call log multi-subject ambiguity and must remain preserved for supervised review.' },
   { key: 'intakeReopenedFromOnlyRevisions', reason: 'A revision linked only through reopenedFromPacketId is not automatically attributed because the legacy revision relation does not enforce subject agreement.' },
   { key: 'reputationCases', reason: 'Legacy reviewId is an unenforced scalar pointer that can disagree with patientId; automatic attribution is disabled pending an ownership constraint.' },
-  { key: 'reviewRequests', reason: 'Legacy reviewId is an unenforced scalar pointer that can disagree with patientId; automatic attribution is disabled pending an ownership constraint.' },
   { key: 'callDerivedAppointmentRequests', reason: 'Appointment requests with callLogId inherit a call log that may have independent target, provider-intent, appointment, and request subjects. They fail the automatic export closed until one enforced call-subject binding exists.' },
 ];
 
@@ -564,6 +564,15 @@ export async function buildPatientDataExport(tx: TenantTxClient, input: PatientD
     { key: 'intakeDocuments', fetch: (cursor, take) => tx.patientIntakeDocument.findMany({ where: { tenantId: input.tenantId, packetId: { in: intakePacketIds } }, ...page(cursor, take) }), cursor: row => String(row.id) },
     { key: 'leads', fetch: (cursor, take) => tx.lead.findMany({ where: patientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
     { key: 'reviews', fetch: (cursor, take) => tx.review.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
+    { key: 'reviewRequests', fetch: (cursor, take) => tx.reviewRequest.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
+    { key: 'reviewRequestDeliveryIntents', fetch: (cursor, take) => tx.reviewRequestDeliveryIntent.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
+    { key: 'reviewRequestDeliveryCallbackEvents', fetch: (cursor, take) => tx.reviewRequestDeliveryCallbackEvent.findMany({ where: { tenantId: input.tenantId, intent: branchPatientWhere }, ...page(cursor, take) }), cursor: row => String(row.id) },
+    { key: 'reviewRequestDeliveryDispositions', fetch: (cursor, take) => tx.reviewRequestDeliveryDisposition.findMany({
+      where: { tenantId: input.tenantId, intent: branchPatientWhere },
+      select: { id: true, intentId: true, version: true, disposition: true, reasonCode: true,
+        attestationVersion: true, evidenceReference: true, createdAt: true },
+      ...page(cursor, take),
+    }), cursor: row => String(row.id) },
     { key: 'partnerReports', fetch: (cursor, take) => tx.partnerReport.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
     { key: 'conversations', fetch: (cursor, take) => tx.conversation.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
     { key: 'revenueLeaks', fetch: (cursor, take) => tx.revenueLeak.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },

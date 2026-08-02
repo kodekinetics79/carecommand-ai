@@ -31,6 +31,11 @@ export RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY="v1.$(openssl rand -base64 32 | 
 export DATABASE_MIGRATION_PRINCIPAL='<exact database owner role>'
 ```
 
+An independent high-entropy secret-manager root of at least 32 characters is
+also accepted. The release path deterministically domain-separates it into the
+same canonical `v1.<base64url>` key used for both HMAC generation and database
+trigger verification; do not reuse another application or provider secret.
+
 ## 1. Analyze without mutation
 
 Stop deploy and receptionist destination changes, then run:

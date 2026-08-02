@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Pool, type PoolClient } from 'pg';
 
-export type RlsBehaviorMode = 'MUTABLE' | 'MUTABLE_NO_DELETE' | 'APPEND_ONLY' | 'READ_ONLY';
+export type RlsBehaviorMode = 'MUTABLE' | 'MUTABLE_NO_DELETE' | 'APPEND_ONLY' | 'READ_ONLY' | 'FUNCTION_ONLY';
 
 export type RlsTableAdapter = {
   table: string;
@@ -82,11 +82,13 @@ const APPEND_ONLY = new Set([
   'CampaignInboundEvent',
   'ComplianceEvidenceVersion',
   'PaymentProviderReference',
+  'Review',
 ]);
 const READ_ONLY_EVIDENCE = new Set([
   'CampaignLegacyIntegrityEvent',
   'CampaignLegacyApprovalSnapshot',
   'CampaignDeliveryCallbackEvent',
+  'ReputationLegacyIntegrityEvent',
   // Runtime PartnerReport writes are function-only so each workflow mutation
   // and its AuditEvent commit atomically. Direct table DML is intentionally
   // read-only even though the registry remains tenant-visible through RLS.
@@ -96,8 +98,18 @@ const READ_ONLY_EVIDENCE = new Set([
   // auth integration tests, but generic tenant CRUD must not own authority.
   'User',
   'UserClinicAccess',
+  'InventoryItem',
+  'InventoryCreationReceipt',
+  'InventoryCutoverState',
+  'IntegrationVerificationAttestation',
+  'ReputationCase',
+  'ReviewRequest',
+  'ReviewRequestDeliveryIntent',
+  'ReviewRequestDeliveryCallbackEvent',
+  'ReviewRequestDeliveryDisposition',
 ]);
 export const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
+const FUNCTION_MUTATED_READ_ONLY = new Set(['InventoryItem', 'InventoryCreationReceipt', 'InventoryCutoverState']);
 const MUTABLE_NO_DELETE = new Set([
   'CampaignDelivery',
   'CampaignDestinationSuppression',
@@ -125,6 +137,8 @@ export const RLS_TABLE_ADAPTERS: readonly RlsTableAdapter[] = schemaProtectedTab
   ownershipColumn: table === 'Tenant' ? 'id' : 'tenantId',
   mode: table === 'Tenant'
     ? 'READ_ONLY'
+    : FUNCTION_MUTATED_READ_ONLY.has(table)
+      ? 'FUNCTION_ONLY'
     : READ_ONLY_EVIDENCE.has(table)
       ? 'READ_ONLY'
     : APPEND_ONLY.has(table)
@@ -315,6 +329,23 @@ export class RlsBehaviorHarness {
       );
       return { count: Number(result.rows[0]?.count ?? 0), exported: result.rows[0]?.exported.length ?? 0 };
     });
+  }
+
+  async governedInventoryDml(): Promise<{ stock: OperationResult; epoch: OperationResult; insert: OperationResult; receiptInsert: OperationResult; stateUpdate: OperationResult }> {
+    const item = this.fixture('InventoryItem');
+    const attempt = async (sql: string, values: unknown[] = []): Promise<OperationResult> => {
+      try {
+        const count = await this.runtimeTransaction('A', async client => (await client.query(sql, values)).rowCount ?? 0);
+        return { count, changed: count > 0 };
+      } catch (error) { return { count: 0, errorCode: sqlState(error) }; }
+    };
+    return {
+      stock: await attempt('UPDATE "InventoryItem" SET "currentStock"="currentStock"+1 WHERE id=$1', [item.row.id]),
+      epoch: await attempt('UPDATE "InventoryItem" SET "writerEpoch"=2 WHERE id=$1', [item.row.id]),
+      insert: await attempt('INSERT INTO "InventoryItem" SELECT (jsonb_populate_record(NULL::"InventoryItem", $1::jsonb)).*', [JSON.stringify(this.nonConflictingClone('InventoryItem', item.row))]),
+      receiptInsert: await attempt('INSERT INTO "InventoryCreationReceipt" SELECT (jsonb_populate_record(NULL::"InventoryCreationReceipt", $1::jsonb)).*', [JSON.stringify(this.nonConflictingClone('InventoryCreationReceipt', this.fixture('InventoryCreationReceipt').row))]),
+      stateUpdate: await attempt('UPDATE "InventoryCutoverState" SET state=state WHERE "tenantId"=$1', [this.tenantA]),
+    };
   }
 
   async querySurfaces(table: string, context: 'A' | 'B' | 'NONE'): Promise<QuerySurfaceResult> {
@@ -999,6 +1030,49 @@ export class RlsBehaviorHarness {
       values.set('status', 'pending');
       values.set('provider', 'mock');
     }
+    if (table === 'ReputationCase') values.set('workflowStatus', 'new');
+    if (table === 'ReviewRequest') {
+      values.set('channel', 'SMS');
+      values.set('status', 'PENDING');
+      values.delete('sentAt');
+      values.delete('respondedAt');
+      values.delete('ratingReceived');
+    }
+    if (table === 'ReviewRequestDeliveryIntent') {
+      values.set('channel', 'sms');
+      values.set('purpose', 'REPUTATION_REVIEW_REQUEST');
+      values.set('provider', 'dev_mock');
+      values.set('idempotencyKey', createHash('sha256').update(`review-intent:${tenantId}`).digest('hex'));
+      values.set('destinationHash', createHash('sha256').update(`review-destination:${tenantId}`).digest('hex'));
+      values.set('contentHash', createHash('sha256').update(`review-content:${tenantId}`).digest('hex'));
+      values.set('state', 'QUEUED');
+      values.set('attemptCount', 0);
+      values.set('maxAttempts', 3);
+    }
+    if (table === 'ReviewRequestDeliveryCallbackEvent') {
+      values.set('provider', 'twilio');
+      values.set('providerAccountId', `AC${tenantId.replaceAll('-', '').slice(0, 18)}`);
+      values.set('providerEventId', `SM${tenantId.replaceAll('-', '').slice(0, 18)}:delivered`);
+      values.set('providerMessageId', `SM${tenantId.replaceAll('-', '').slice(0, 18)}`);
+      values.set('payloadHash', createHash('sha256').update(`review-callback:${tenantId}`).digest('hex'));
+      values.set('statusCode', 'delivered');
+    }
+    if (table === 'ReviewRequestDeliveryDisposition') {
+      values.set('version', 1);
+      values.set('disposition', 'outcome_unknown');
+      values.set('reasonCode', 'internal_incident_verified');
+      values.set('attestationVersion', 'review-delivery-disposition-v1');
+      values.set('evidenceReference', `incident:${tenantId.replaceAll('-', '').slice(0, 16)}`);
+    }
+    if (table === 'Review') {
+      values.set('platform', 'internal');
+      values.set('responseStatus', 'unresponded');
+      values.set('responded', false);
+      values.delete('responseText');
+      values.delete('responseEvidenceReference');
+      values.delete('responseRecordedAt');
+      values.delete('aiDraftResponse');
+    }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver
     // cannot infer this table-level XOR contract.
@@ -1108,6 +1182,24 @@ export class RlsBehaviorHarness {
       values.set('providerEventId', `evt-${tenantId.slice(0, 8)}`);
       values.set('providerMessageId', `SM-${tenantId.slice(0, 8)}`);
       values.set('statusCode', 'delivered');
+    }
+    if (table === 'InventoryCreationReceipt') {
+      values.set('keyVersion', 'v1');
+      values.set('keyDigest', createHash('sha256').update(`inventory-key:${tenantId}`).digest('hex'));
+      values.set('requestDigest', createHash('sha256').update(`inventory-request:${tenantId}`).digest('hex'));
+    }
+    if (table === 'InventoryCutoverState') {
+      values.set('state', 'RECONCILIATION_REQUIRED');
+      values.set('legacyAmbiguity', true);
+    }
+    if (table === 'IntegrationVerificationAttestation') {
+      values.set('provider', 'stripe');
+      values.set('providerMode', 'sandbox');
+      values.set('operation', 'test-connection');
+      values.set('status', 'pending');
+      values.set('providerContacted', false);
+      values.set('verified', false);
+      values.set('configurationFingerprint', `v1:${createHash('sha256').update(`provider-attestation:${tenantId}`).digest('hex')}`);
     }
     const readOnlyEvidence = READ_ONLY_EVIDENCE.has(table);
     const record = await this.insertRecord(table, values, readOnlyEvidence ? undefined : tenantId);

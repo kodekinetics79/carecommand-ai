@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -43,6 +44,31 @@ const externalKeys = [
   'EMAIL_FROM_ADDRESS', 'OTEL_ENABLED', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS',
 ];
 
+const releaseConnections = {
+  DATABASE_MIGRATION_URL: 'postgresql://schema_owner:secret@db.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+  DATABASE_MIGRATION_PRINCIPAL: 'schema_owner',
+  DATABASE_URL: 'postgresql://tenant_runtime:secret@db.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+  PLATFORM_DATABASE_URL: 'postgresql://app_platform:secret@db.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+  PROVIDER_PROBE_DATABASE_URL: 'postgresql://app_provider_probe:secret@db.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+  WORKER_DATABASE_URL: 'postgresql://review_worker:secret@db.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+  WEBHOOK_DATABASE_URL: 'postgresql://review_webhook:secret@db.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+};
+
+const runMigrationGuard = (overrides: Record<string, string> = {}) => spawnSync(
+  'bash',
+  ['scripts/deploy-migrations.sh'],
+  {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      RELEASE_MIGRATION_ACK: 'APPLY_REVIEWED_CARECOMMAND_MIGRATIONS',
+      ...releaseConnections,
+      ...overrides,
+    },
+  },
+);
+
 describe('production engineering repository gates', () => {
   it('parses into separate always-on API, worker, and persistent queue services', () => {
     expect(blueprint.services).toHaveLength(3);
@@ -70,7 +96,11 @@ describe('production engineering repository gates', () => {
     expect(shared.get('METRICS_ENABLED')?.value).toBe('true');
     expect(shared.get('METRICS_TOKEN')?.generateValue).toBe(true);
     expect(shared.get('RECEPTIONIST_BOOKING_TOKEN_SECRET')?.generateValue).toBe(true);
-    expect(keyed(service('web').envVars).get('TRUSTED_PROXY_CIDRS')?.sync).toBe(false);
+    const apiEnv = keyed(service('web').envVars);
+    const workerEnv = keyed(service('worker').envVars);
+    expect(apiEnv.get('RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY')?.sync).toBe(false);
+    expect(workerEnv.get('RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY')).toBeUndefined();
+    expect(apiEnv.get('TRUSTED_PROXY_CIDRS')?.sync).toBe(false);
   });
 
   it('uses a dedicated fail-fast Redis client for Retell callback limits', () => {
@@ -131,36 +161,102 @@ describe('production engineering repository gates', () => {
     expect(migration).toContain('DATABASE_MIGRATION_URL');
     expect(migration).toContain('DATABASE_MIGRATION_PRINCIPAL');
     expect(migration).toContain("<<'NODE'");
-    expect(migration).toContain('schema-owner and runtime database principals must be distinct');
-    expect(migration).toContain('npx prisma migrate deploy');
+    expect(migration).toContain('must be pairwise distinct');
+    expect(migration).toContain('exact migration protocol, host, port, database, and sslmode');
+    expect(migration).toContain('npm run db:deploy');
+    expect(migration).not.toContain('partnerReportLegacyPreflight.ts');
   });
 
-  it('rejects migration-owner aliases despite URL query differences and rejects runtime migration principals', () => {
-    const runGuard = (migrationUrl: string, tenantUrl: string) => spawnSync('bash', ['scripts/deploy-migrations.sh'], {
-      cwd: root,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        RELEASE_MIGRATION_ACK: 'APPLY_REVIEWED_CARECOMMAND_MIGRATIONS',
-        DATABASE_MIGRATION_URL: migrationUrl,
-        DATABASE_MIGRATION_PRINCIPAL: new URL(migrationUrl).username,
-        DATABASE_URL: tenantUrl,
-        PLATFORM_DATABASE_URL: 'postgresql://app_platform:secret@db.carecommand.example.com/carecommand',
-      },
-    });
-    const alias = runGuard(
-      'postgresql://same_owner:secret@db.carecommand.example.com/carecommand',
-      'postgresql://same_owner:secret@db.carecommand.example.com/carecommand?application_name=bypass',
-    );
-    expect(alias.status).not.toBe(0);
-    expect(alias.stderr).toContain('schema-owner and runtime database principals must be distinct');
+  it('rejects every reserved application role as the migration owner', () => {
+    for (const role of ['app_rls', 'app_platform', 'app_provider_probe', 'app_worker', 'app_webhook']) {
+      const result = runMigrationGuard({
+        DATABASE_MIGRATION_URL: `postgresql://${role}:secret@db.carecommand.example.com:5432/carecommand?sslmode=verify-full`,
+        DATABASE_MIGRATION_PRINCIPAL: role,
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(`dedicated runtime principal ${role} cannot own schema migrations`);
+    }
+  });
 
-    const runtimePrincipal = runGuard(
-      'postgresql://app_rls:secret@db.carecommand.example.com/carecommand',
-      'postgresql://tenant_runtime:secret@db.carecommand.example.com/carecommand',
-    );
-    expect(runtimePrincipal.status).not.toBe(0);
-    expect(runtimePrincipal.stderr).toContain('runtime principals app_rls/app_platform cannot own schema migrations');
+  it('rejects shared principals between every configured database plane', () => {
+    const alias = runMigrationGuard({
+      DATABASE_URL: 'postgresql://schema_owner:secret@db.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+    });
+    expect(alias.status).not.toBe(0);
+    expect(alias.stderr).toContain('must be pairwise distinct');
+
+    for (const key of [
+      'PLATFORM_DATABASE_URL', 'PROVIDER_PROBE_DATABASE_URL', 'WORKER_DATABASE_URL', 'WEBHOOK_DATABASE_URL',
+    ]) {
+      const result = runMigrationGuard({
+        [key]: 'postgresql://tenant_runtime:secret@db.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('must be pairwise distinct');
+    }
+  });
+
+  it('rejects every endpoint and TLS mismatch independently', () => {
+    for (const url of [
+      'postgres://app_platform:secret@db.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+      'postgresql://app_platform:secret@other.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+      'postgresql://app_platform:secret@db.carecommand.example.com:6432/carecommand?sslmode=verify-full',
+      'postgresql://app_platform:secret@db.carecommand.example.com:5432/other?sslmode=verify-full',
+      'postgresql://app_platform:secret@db.carecommand.example.com:5432/carecommand?sslmode=require',
+    ]) {
+      const result = runMigrationGuard({ PLATFORM_DATABASE_URL: url });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('exact migration protocol, host, port, database, and sslmode');
+    }
+    for (const key of [
+      'DATABASE_URL', 'PLATFORM_DATABASE_URL', 'PROVIDER_PROBE_DATABASE_URL',
+      'WORKER_DATABASE_URL', 'WEBHOOK_DATABASE_URL',
+    ]) {
+      const result = runMigrationGuard({
+        [key]: releaseConnections[key as keyof typeof releaseConnections]
+          .replace('db.carecommand.example.com', 'other.carecommand.example.com'),
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('exact migration protocol, host, port, database, and sslmode');
+    }
+  });
+
+  it('rejects options-based role assumption for every configured connection', () => {
+    for (const key of Object.keys(releaseConnections).filter(key => key.endsWith('_URL'))) {
+      const separator = releaseConnections[key as keyof typeof releaseConnections].includes('?') ? '&' : '?';
+      const result = runMigrationGuard({
+        [key]: `${releaseConnections[key as keyof typeof releaseConnections]}${separator}options=-c+role%3Dapp_rls`,
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('cannot use options-based role assumption');
+    }
+  });
+
+  it('fails closed on malformed protocols and missing principals or database names', () => {
+    for (const migrationUrl of [
+      'not-a-url',
+      'https://schema_owner:secret@db.carecommand.example.com/carecommand',
+      'postgresql://db.carecommand.example.com:5432/carecommand?sslmode=verify-full',
+      'postgresql://schema_owner:secret@db.carecommand.example.com:5432/?sslmode=verify-full',
+    ]) {
+      const result = runMigrationGuard({ DATABASE_MIGRATION_URL: migrationUrl });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('Refusing migration: migration database');
+    }
+  });
+
+  it('allows one coherent direct six-principal boundary to reach only the canonical wrapper', () => {
+    const fakeBin = mkdtempSync(`${tmpdir()}/carecommand-migration-guard-`);
+    try {
+      const fakeNpm = resolve(fakeBin, 'npm');
+      writeFileSync(fakeNpm, '#!/usr/bin/env bash\nprintf "guard-forwarded:%s\\n" "$*"\n');
+      chmodSync(fakeNpm, 0o700);
+      const result = runMigrationGuard({ PATH: `${fakeBin}:${process.env.PATH ?? ''}` });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('guard-forwarded:run db:deploy');
+    } finally {
+      rmSync(fakeBin, { recursive: true, force: true });
+    }
   });
 
   it('does not require runtime database secrets in the isolated migration job', () => {
@@ -170,14 +266,14 @@ describe('production engineering repository gates', () => {
       env: {
         ...process.env,
         RELEASE_MIGRATION_ACK: 'APPLY_REVIEWED_CARECOMMAND_MIGRATIONS',
-        DATABASE_MIGRATION_URL: 'postgresql://app_rls:secret@db.carecommand.example.com/carecommand',
-        DATABASE_MIGRATION_PRINCIPAL: 'app_rls',
+        DATABASE_MIGRATION_URL: 'postgresql://app_worker:secret@db.carecommand.example.com/carecommand',
+        DATABASE_MIGRATION_PRINCIPAL: 'app_worker',
         DATABASE_URL: '',
         PLATFORM_DATABASE_URL: '',
       },
     });
     expect(result.stderr).not.toContain('DATABASE_URL and PLATFORM_DATABASE_URL');
-    expect(result.stderr).toContain('runtime principals app_rls/app_platform cannot own schema migrations');
+    expect(result.stderr).toContain('dedicated runtime principal app_worker cannot own schema migrations');
   });
 
   it('keeps local and platform-generated environment files outside version control', () => {

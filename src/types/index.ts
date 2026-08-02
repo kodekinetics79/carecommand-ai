@@ -193,10 +193,16 @@ export interface Review {
   doctorId?: string;
   rating: number;
   text: string;
-  platform: 'google' | 'internal';
+  platform: string;
   date: string;
   responded: boolean;
   aiDraftResponse?: string;
+  responseStatus: 'unresponded' | 'draft_recorded' | 'external_response_attested' | 'reconciliation_required';
+  responseText: string | null;
+  responseEvidenceReference: string | null;
+  responseRecordedAt: string | null;
+  needsReconciliation: boolean;
+  updatedAt: string;
   sentiment: 'positive' | 'neutral' | 'negative';
 }
 
@@ -377,8 +383,15 @@ export interface SecurityPosture {
   environmentMode?: string;
   riskLabel?: string;
   readinessScore?: number;
+  readinessBasis?: string;
   paymentRailsStatus?: string;
   insuranceRailsStatus?: string;
+  integrationSummary?: {
+    operational: number;
+    sandbox: number;
+    mock: number;
+    failed: number;
+  };
   auditEventCount: number;
   loginEventCount: number;
   integrations: Array<{
@@ -443,6 +456,10 @@ export interface IntegrationStatus {
   mode: 'mock' | 'sandbox' | 'live';
   modeLabel: string;
   configured: boolean;
+  credentialPresent: boolean;
+  providerContacted: boolean;
+  verified: boolean;
+  operational: boolean;
   health: 'healthy' | 'degraded' | 'disconnected' | 'not_configured';
   lastSyncAt: string | null;
   missingEnvVars: string[];

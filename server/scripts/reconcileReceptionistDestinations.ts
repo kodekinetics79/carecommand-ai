@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Pool, type PoolClient } from 'pg';
+import { parseReceptionistDestinationEvidenceKey } from '../lib/receptionist/destinationEvidenceKey';
 
 const TARGET_MIGRATION = '20260730143000_receptionist_configuration_integrity';
 const RECEIPT_STANDARDIZATION_MIGRATION = '20260802020000_receptionist_destination_reconciliation_receipts';
@@ -116,16 +117,11 @@ function sha256(value: string): string {
 }
 
 function evidenceKey(): string {
-  const value = process.env.RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY;
-  const match = value?.match(/^v1\.([A-Za-z0-9_-]{43})$/);
-  invariant(match, 'RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY must be v1 plus canonical base64url for 32 random bytes');
-  const decoded = Buffer.from(match[1]!, 'base64url');
-  const frequencies = new Map<number,number>();
-  for (const byte of decoded) frequencies.set(byte,(frequencies.get(byte) ?? 0) + 1);
-  invariant(decoded.length === 32 && decoded.toString('base64url') === match[1]
-    && frequencies.size >= 16 && Math.max(...frequencies.values()) <= 4,
-  'RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY fails canonical high-entropy validation');
-  return value!;
+  try {
+    return parseReceptionistDestinationEvidenceKey(process.env.RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY);
+  } catch (error) {
+    throw new RecoveryControlError((error as Error).message);
+  }
 }
 
 function recoveryEvidenceHmac(domain: string, value: string): string {
@@ -1259,8 +1255,9 @@ async function apply(client: PoolClient, suppliedPlanSha256: string, artifactPat
       })));
       await client.query(`SELECT set_config('app.receptionist_destination_recovery_binding',$1,true)`,
         [backup.bindingSha256]);
+      const canonicalEvidenceKey = evidenceKey();
       await client.query(`SELECT set_config('app.receptionist_destination_recovery_evidence_key',$1,true)`,
-        [process.env.RECEPTIONIST_RECONCILIATION_EVIDENCE_KEY]);
+        [canonicalEvidenceKey]);
       const mutation = await client.query(`
         UPDATE "ReceptionistClinic" SET active=false,"updatedAt"=clock_timestamp()
         WHERE id=ANY($1::uuid[]) AND active
@@ -1345,12 +1342,14 @@ async function verifyPredeploy(client: PoolClient) {
 
 export async function runReceptionistDestinationRecovery(
   mode: 'analyze' | 'backup-verify' | 'apply' | 'verify-predeploy',
+  options: { connectionString?: string; expectedPrincipal?: string } = {},
 ): Promise<Record<string, unknown>> {
-  const connectionString = process.env.DATABASE_MIGRATION_URL;
+  const connectionString = options.connectionString ?? process.env.DATABASE_MIGRATION_URL;
   invariant(connectionString, 'DATABASE_MIGRATION_URL is required');
   const parsed = new URL(connectionString);
   invariant(['postgres:', 'postgresql:'].includes(parsed.protocol), 'DATABASE_MIGRATION_URL must use PostgreSQL');
-  invariant(decodeURIComponent(parsed.username) === process.env.DATABASE_MIGRATION_PRINCIPAL,
+  const expectedPrincipal = options.expectedPrincipal ?? process.env.DATABASE_MIGRATION_PRINCIPAL;
+  invariant(decodeURIComponent(parsed.username) === expectedPrincipal,
     'DATABASE_MIGRATION_URL principal does not match DATABASE_MIGRATION_PRINCIPAL');
   phoneEvidenceHmac('configuration-check');
   if (mode === 'apply') {
