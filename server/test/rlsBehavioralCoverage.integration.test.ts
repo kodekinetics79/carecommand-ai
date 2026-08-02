@@ -10,13 +10,14 @@ const STRICT_APPEND_ONLY_RLS = new Set([
   'CampaignLegacyIntegrityEvent',
   'ComplianceEvidenceVersion',
   'PaymentProviderReference',
+  'ReputationLegacyIntegrityEvent', 'Review',
 ]);
 
 if (!process.env.RLS_DISPOSABLE_DB) {
   describe('RLS behavioral evidence execution guard', () => {
     it('requires the explicit disposable-database lifecycle', () => {
       expect(process.env.RLS_DISPOSABLE_DB).toBeUndefined();
-      expect(RLS_TABLE_ADAPTERS).toHaveLength(134);
+      expect(RLS_TABLE_ADAPTERS).toHaveLength(135);
     });
   });
 } else {
@@ -31,9 +32,9 @@ if (!process.env.RLS_DISPOSABLE_DB) {
   });
 
   describe('RLS behavioral adapter inventory', () => {
-    it('contains exactly one adapter for all 134 deployed protected tables', () => {
-      expect(RLS_TABLE_ADAPTERS).toHaveLength(134);
-      expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(134);
+    it('contains exactly one adapter for all 135 deployed protected tables', () => {
+      expect(RLS_TABLE_ADAPTERS).toHaveLength(135);
+      expect(new Set(RLS_TABLE_ADAPTERS.map(adapter => adapter.table)).size).toBe(135);
     });
 
     it('rejects eligibility provenance outside the closed decision-source vocabulary', async () => {

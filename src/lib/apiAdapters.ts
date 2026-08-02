@@ -153,13 +153,20 @@ export interface ApiLead {
 
 export interface ApiReview {
   id: string;
+  patientId?: string | null;
   branchId?: string | null;
   rating: number;
   text: string;
   platform: string;
   createdAt: string;
+  updatedAt: string;
   responded: boolean;
   aiDraftResponse?: string | null;
+  responseStatus?: 'unresponded' | 'draft_recorded' | 'external_response_attested' | 'reconciliation_required';
+  responseText?: string | null;
+  responseEvidenceReference?: string | null;
+  responseRecordedAt?: string | null;
+  needsReconciliation?: boolean;
   sentiment: string;
 }
 
@@ -419,14 +426,20 @@ export function mapLead(row: ApiLead): Lead {
 export function mapReview(row: ApiReview): Review {
   return {
     id: row.id,
-    patientName: 'Live DB Customer',
+    patientName: 'Reviewer identity unavailable',
     branchId: row.branchId ?? '',
     rating: row.rating,
     text: row.text,
-    platform: row.platform === 'google' ? 'google' : 'internal',
+    platform: row.platform.trim() || 'source unavailable',
     date: row.createdAt.slice(0, 10),
     responded: row.responded,
     aiDraftResponse: row.aiDraftResponse ?? undefined,
+    responseStatus: row.responseStatus ?? (row.responded ? 'reconciliation_required' : 'unresponded'),
+    responseText: row.responseText ?? null,
+    responseEvidenceReference: row.responseEvidenceReference ?? null,
+    responseRecordedAt: row.responseRecordedAt ?? null,
+    needsReconciliation: row.needsReconciliation === true || row.responseStatus === 'reconciliation_required',
+    updatedAt: row.updatedAt,
     sentiment: ['positive', 'neutral', 'negative'].includes(row.sentiment) ? row.sentiment as Review['sentiment'] : 'neutral',
   };
 }

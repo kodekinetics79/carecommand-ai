@@ -82,11 +82,13 @@ const APPEND_ONLY = new Set([
   'CampaignInboundEvent',
   'ComplianceEvidenceVersion',
   'PaymentProviderReference',
+  'Review',
 ]);
 const READ_ONLY_EVIDENCE = new Set([
   'CampaignLegacyIntegrityEvent',
   'CampaignLegacyApprovalSnapshot',
   'CampaignDeliveryCallbackEvent',
+  'ReputationLegacyIntegrityEvent',
   // Runtime PartnerReport writes are function-only so each workflow mutation
   // and its AuditEvent commit atomically. Direct table DML is intentionally
   // read-only even though the registry remains tenant-visible through RLS.
@@ -998,6 +1000,16 @@ export class RlsBehaviorHarness {
       values.set('operation', 'deactivate');
       values.set('status', 'pending');
       values.set('provider', 'mock');
+    }
+    if (table === 'ReputationCase') values.set('workflowStatus', 'new');
+    if (table === 'Review') {
+      values.set('platform', 'internal');
+      values.set('responseStatus', 'unresponded');
+      values.set('responded', false);
+      values.delete('responseText');
+      values.delete('responseEvidenceReference');
+      values.delete('responseRecordedAt');
+      values.delete('aiDraftResponse');
     }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { Star, CheckCircle2, AlertCircle, Sparkles, ArrowRight, TrendingUp, MessageSquare, ShieldCheck, BellRing } from 'lucide-react';
+import { Star, CheckCircle2, AlertCircle, Sparkles, TrendingUp, MessageSquare, ShieldCheck, BellRing } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
 import BentoCard from '../components/ui/BentoCard';
@@ -8,13 +8,11 @@ import ProgressBar from '../components/ui/ProgressBar';
 import { useApiResource } from '../hooks/useApiResource';
 import { mapProviderProfile, mapReview, type ApiProviderProfile, type ApiReview } from '../lib/apiAdapters';
 import { apiRequest } from '../lib/api';
-import { formatCurrency } from '../utils/formatters';
 
 interface ApiReputationCase {
   id: string;
   branchId: string;
   branch: { name: string };
-  patient?: { firstName: string; lastName: string } | null;
   badReviewRisk: number;
   complaintCategory: string;
   unresolvedComplaint: string;
@@ -25,13 +23,13 @@ interface ApiReputationCase {
   publicTrend: string;
   staffComplaintDetected: boolean;
   createdAt: string;
+  updatedAt: string;
 }
 
 interface ApiReviewRequest {
   id: string;
   branchId: string;
   branch: { name: string };
-  patient?: { firstName: string; lastName: string } | null;
   channel: 'WHATSAPP' | 'SMS' | 'EMAIL' | 'PUSH' | 'CALL' | 'VIDEO';
   requestType: string;
   status: string;
@@ -44,45 +42,119 @@ interface ApiReviewRequest {
 interface ReputationResponse {
   summary: {
     unresolvedCases: number;
-    avgBadReviewRisk: number;
-    avgNpsScore: number;
+    avgBadReviewRisk: number | null;
+    avgNpsScore: number | null;
     pendingReviewRequests: number;
   };
   cases: ApiReputationCase[];
   reviewRequests: ApiReviewRequest[];
+  contracts: {
+    caseFieldsAreStoredRecords: boolean;
+    requestDeliveryLifecycleComplete: false;
+    requestDeliveryMissingControls: string[];
+    externalPublicationPerformed: false;
+  };
 }
 
 export default function Reviews() {
   const navigate = useNavigate();
-  const { data: reviewRecords, source, error: reviewError, reload } = useApiResource<ApiReview, ReturnType<typeof mapReview>>('/v1/reviews?limit=100', [], mapReview);
+  const { data: reviewRecords, loading: reviewLoading, error: reviewError, reload } = useApiResource<ApiReview, ReturnType<typeof mapReview>>('/v1/reviews?limit=100', [], mapReview);
   const { data: branchOptions, error: branchError } = useApiResource<{ id: string; name: string }, { id: string; name: string }>('/v1/branches?limit=100', [], row => row);
   const { data: providerRecords, error: providerError } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
   const [respondingId, setRespondingId] = useState<string | null>(null);
+  const [responseDrafts, setResponseDrafts] = useState<Record<string, string>>({});
+  const [evidenceReferences, setEvidenceReferences] = useState<Record<string, string>>({});
+  const [evidenceKinds, setEvidenceKinds] = useState<Record<string, 'provider_receipt' | 'https_url' | 'external_reference'>>({});
+  const [externalAttestations, setExternalAttestations] = useState<Record<string, boolean>>({});
+  const [reconciliationReasons, setReconciliationReasons] = useState<Record<string, string>>({});
+  const [mutationError, setMutationError] = useState<string | null>(null);
 
-  async function respondToReview(id: string, draft?: string) {
+  async function saveResponseDraft(id: string, response: string, expectedUpdatedAt: string) {
+    if (!response.trim()) {
+      setMutationError('Enter response text before saving a local draft.');
+      return;
+    }
     setRespondingId(id);
+    setMutationError(null);
     try {
       await apiRequest(`/v1/reviews/${id}/respond`, {
         method: 'PATCH',
-        body: JSON.stringify({ response: draft?.trim() || 'Thank you so much for taking the time to share your feedback — we truly appreciate it.' }),
+        body: JSON.stringify({
+          action: 'save_draft', response: response.trim(), expectedUpdatedAt,
+          reason: 'Staff saved a local response draft for review',
+        }),
       });
       reload();
+    } catch (error) {
+      setMutationError(error instanceof Error ? error.message : 'The response draft was not saved.');
+    } finally {
+      setRespondingId(null);
+    }
+  }
+  async function recordExternalResponse(id: string, response: string, expectedUpdatedAt: string) {
+    const evidenceReference = evidenceReferences[id]?.trim();
+    const evidenceKind = evidenceKinds[id] ?? 'provider_receipt';
+    if (!response.trim() || !evidenceReference || !externalAttestations[id]) {
+      setMutationError('Enter the exact external response and evidence reference, then confirm you personally verified it.');
+      return;
+    }
+    setRespondingId(id);
+    setMutationError(null);
+    try {
+      await apiRequest(`/v1/reviews/${id}/respond`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          action: 'record_external_response', response: response.trim(), expectedUpdatedAt,
+          reason: 'Staff personally verified the exact response on the external platform',
+          evidence: { kind: evidenceKind, reference: evidenceReference }, attestation: true,
+        }),
+      });
+      reload();
+    } catch (error) {
+      setMutationError(error instanceof Error ? error.message : 'The external-response attestation was not recorded.');
+    } finally {
+      setRespondingId(null);
+    }
+  }
+  async function reconcileReview(id: string, expectedUpdatedAt: string, resolution: 'restore_as_draft' | 'mark_unresponded') {
+    const reason = reconciliationReasons[id]?.trim();
+    if (!reason) {
+      setMutationError('Enter a reconciliation reason before resolving the legacy response state.');
+      return;
+    }
+    setRespondingId(id);
+    setMutationError(null);
+    try {
+      await apiRequest(`/v1/reviews/${id}/reconcile`, {
+        method: 'PATCH',
+        body: JSON.stringify({ resolution, expectedUpdatedAt, reason }),
+      });
+      reload();
+    } catch (error) {
+      setMutationError(error instanceof Error ? error.message : 'The review reconciliation was not recorded.');
     } finally {
       setRespondingId(null);
     }
   }
   const [reputation, setReputation] = useState<ReputationResponse>({
-    summary: { unresolvedCases: 0, avgBadReviewRisk: 0, avgNpsScore: 0, pendingReviewRequests: 0 },
+    summary: { unresolvedCases: 0, avgBadReviewRisk: null, avgNpsScore: null, pendingReviewRequests: 0 },
     cases: [],
     reviewRequests: [],
+    contracts: {
+      caseFieldsAreStoredRecords: true,
+      requestDeliveryLifecycleComplete: false,
+      requestDeliveryMissingControls: ['consent', 'suppression', 'provider_intent', 'callback', 'retry', 'dead_letter_queue'],
+      externalPublicationPerformed: false,
+    },
   });
-  const [reputationSource, setReputationSource] = useState<'live' | 'loading'>('loading');
+  const [reputationSource, setReputationSource] = useState<'live' | 'loading' | 'error'>('loading');
   const [reputationError, setReputationError] = useState<string | null>(null);
-  const avgRating = reviewRecords.length > 0 ? (reviewRecords.reduce((sum, review) => sum + review.rating, 0) / reviewRecords.length).toFixed(1) : '0.0';
+  const [caseBusy, setCaseBusy] = useState<string | null>(null);
+  const [caseReasons, setCaseReasons] = useState<Record<string, string>>({});
+  const avgRating = reviewRecords.length > 0 ? (reviewRecords.reduce((sum, review) => sum + review.rating, 0) / reviewRecords.length).toFixed(1) : '—';
   const positiveCount = reviewRecords.filter(review => review.sentiment === 'positive').length;
-  const negativeCount = reviewRecords.filter(review => review.sentiment === 'negative').length;
-  const unrespondedNegative = reviewRecords.filter(review => review.sentiment === 'negative' && !review.responded);
-  const sentimentPct = reviewRecords.length > 0 ? Math.round((positiveCount / reviewRecords.length) * 100) : 0;
+  const unrespondedNegative = reviewRecords.filter(review => review.sentiment === 'negative' && review.responseStatus !== 'external_response_attested');
+  const sentimentPct = reviewRecords.length > 0 ? `${Math.round((positiveCount / reviewRecords.length) * 100)}%` : '—';
   const ratingDist = [5, 4, 3, 2, 1].map(rating => ({ star: rating, count: reviewRecords.filter(review => review.rating === rating).length }));
 
   useEffect(() => {
@@ -90,32 +162,53 @@ export default function Reviews() {
     apiRequest<ReputationResponse>('/v1/reputation?limit=10')
       .then(row => {
         if (!active) return;
-        if (!row.cases.length && !row.reviewRequests.length) {
-          setReputationError('No live reputation cases returned.');
-          return;
-        }
         setReputation(row);
         setReputationSource('live');
       })
       .catch(error => {
         if (!active) return;
         setReputationError(error instanceof Error ? error.message : 'Unable to load reputation data');
+        setReputationSource('error');
       });
     return () => { active = false; };
   }, []);
 
+  async function triageCase(item: ApiReputationCase, status: 'acknowledged' | 'escalated' | 'resolved') {
+    const reason = caseReasons[item.id]?.trim();
+    if (!reason) {
+      setMutationError('Enter a case-triage reason before recording the status.');
+      return;
+    }
+    setCaseBusy(item.id);
+    setMutationError(null);
+    try {
+      await apiRequest(`/v1/reputation/cases/${item.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status, reason, expectedUpdatedAt: item.updatedAt }),
+      });
+      const refreshed = await apiRequest<ReputationResponse>('/v1/reputation?limit=10');
+      setReputation(refreshed);
+      setCaseReasons(current => ({ ...current, [item.id]: '' }));
+    } catch (error) {
+      setMutationError(error instanceof Error ? error.message : 'The case status was not recorded.');
+    } finally {
+      setCaseBusy(null);
+    }
+  }
+
   const loadError = reviewError || branchError || providerError || reputationError;
+  const loading = reviewLoading || reputationSource === 'loading';
 
   return (
     <div className="space-y-6 pb-8">
       <PageHeader
-        title="Reviews & Referrals"
-        subtitle="Reputation management, review automation, negative feedback recovery, and referral tracking."
-        badge={loadError ? 'Live Data Error' : `${reputation.summary.unresolvedCases || unrespondedNegative.length} Needs Response · ${source === 'live' || reputationSource === 'live' ? 'Live DB' : 'Loading'}`}
+        title="Reviews & Reputation"
+        subtitle="Stored reviews, local response drafts, case triage, and recorded review-request status."
+        badge={loadError ? 'Data source error' : loading ? 'Loading' : `${reputation.summary.unresolvedCases} open cases · ${unrespondedNegative.length} negative reviews need draft review`}
         badgeColor="red"
         actions={
           <button type="button" onClick={() => navigate('/campaigner')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
-            <Sparkles className="w-4 h-4" /> Launch Review Campaign
+            <Sparkles className="w-4 h-4" /> Open campaign workspace
           </button>
         }
       />
@@ -125,18 +218,19 @@ export default function Reviews() {
           Review data could not be loaded from the live API: {loadError}
         </div>
       )}
+      {mutationError && <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{mutationError}</div>}
 
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
-        <StatCard title="Avg Rating" value={avgRating} subtitle="All platforms" trend={4} icon={<Star className="w-4 h-4" />} accent="amber" />
-        <StatCard title="Total Reviews" value={reviewRecords.length} subtitle="This month" icon={<MessageSquare className="w-4 h-4" />} accent="blue" />
-        <StatCard title="Positive Sentiment" value={`${sentimentPct}%`} subtitle="Of all reviews" trend={6} icon={<TrendingUp className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Bad Review Risk" value={`${reputation.summary.avgBadReviewRisk || negativeCount}%`} subtitle="Case average" trend={6} icon={<ShieldCheck className="w-4 h-4" />} accent="red" />
-        <StatCard title="Pending Requests" value={reputation.summary.pendingReviewRequests || unrespondedNegative.length} subtitle="Review automation" icon={<BellRing className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Avg Rating" value={avgRating} subtitle="Loaded review records" icon={<Star className="w-4 h-4" />} accent="amber" />
+        <StatCard title="Total Reviews" value={reviewRecords.length} subtitle="Loaded records; no date filter" icon={<MessageSquare className="w-4 h-4" />} accent="blue" />
+        <StatCard title="Positive Sentiment" value={sentimentPct} subtitle="Stored sentiment labels" icon={<TrendingUp className="w-4 h-4" />} accent="emerald" />
+        <StatCard title="Bad Review Risk" value={reputationSource !== 'live' || reputation.summary.avgBadReviewRisk == null ? '—' : `${reputation.summary.avgBadReviewRisk}%`} subtitle="Average stored case score" icon={<ShieldCheck className="w-4 h-4" />} accent="red" />
+        <StatCard title="Pending Requests" value={reputationSource === 'live' ? reputation.summary.pendingReviewRequests : '—'} subtitle="Exact count of PENDING records in scope" icon={<BellRing className="w-4 h-4" />} accent="violet" />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[1fr_360px]">
         <div className="space-y-4">
-          <BentoCard title="Review Feed" subtitle="Latest reviews · All platforms">
+          <BentoCard title="Review Feed" subtitle="Latest loaded records · source labels are stored values">
             <div className="space-y-3">
               {reviewRecords.map((r) => (
                 <div key={r.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
@@ -164,30 +258,57 @@ export default function Reviews() {
                     </div>
                   </div>
                   <p className="text-xs text-t2 leading-relaxed mb-3">"{r.text}"</p>
-                  {r.responded && r.aiDraftResponse && (
+                  {r.responseText && (
                     <div className="p-2.5 rounded-xl bg-[var(--s3)] border border-[var(--b1)] mb-2">
-                      <p className="text-[10px] font-bold text-t3 mb-1">Response sent</p>
-                      <p className="text-xs text-t2">{r.aiDraftResponse}</p>
+                      <p className="text-[10px] font-bold text-t3 mb-1">{r.responseStatus === 'external_response_attested' ? 'External response attested by staff' : r.responseStatus === 'reconciliation_required' ? 'Legacy claim requires staff reconciliation' : 'Local response draft — not published'}</p>
+                      <p className="text-xs text-t2">{r.responseText}</p>
+                      {r.responseEvidenceReference && <p className="mt-1 text-[10px] text-t3">Recorded evidence reference: {r.responseEvidenceReference}</p>}
                     </div>
                   )}
-                  <div className="flex items-center gap-2">
-                    {r.responded
-                      ? <span className="flex items-center gap-1 text-[10px] font-semibold text-emerald-v"><CheckCircle2 className="w-3 h-3" /> Responded</span>
-                      : <button type="button" disabled={respondingId === r.id} onClick={() => respondToReview(r.id, r.aiDraftResponse)} className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo bg-[var(--indigo-soft)] px-3 py-1.5 rounded-lg hover:opacity-80 transition-colors disabled:opacity-40"><Sparkles className="w-3 h-3" /> {respondingId === r.id ? 'Sending…' : r.aiDraftResponse ? 'Send AI Response' : 'Draft AI Response'}</button>
-                    }
-                    {r.sentiment === 'negative' && !r.responded && (
-                      <button type="button" disabled={respondingId === r.id} onClick={() => respondToReview(r.id, r.aiDraftResponse)} className="inline-flex items-center gap-1 text-xs font-semibold text-red-v hover:opacity-80 disabled:opacity-40"><AlertCircle className="w-3 h-3" /> Resolve & respond</button>
-                    )}
-                  </div>
+                  {r.responseStatus === 'external_response_attested'
+                    ? <span className="flex items-center gap-1 text-[10px] font-semibold text-t2"><CheckCircle2 className="w-3 h-3" /> Staff attestation recorded; CareCommand did not publish or provider-verify it</span>
+                    : r.responseStatus === 'reconciliation_required'
+                      ? <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3">
+                        <p className="text-xs font-semibold text-amber-900">Fail-closed legacy state: this is not treated as responded and remains in needs-review.</p>
+                        <input value={reconciliationReasons[r.id] ?? ''} onChange={event => setReconciliationReasons(current => ({ ...current, [r.id]: event.target.value }))} maxLength={500} className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-xs" placeholder="Reconciliation reason" />
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" disabled={respondingId === r.id || !r.responseText} onClick={() => reconcileReview(r.id, r.updatedAt, 'restore_as_draft')} className="rounded-lg border border-amber-400 px-2 py-1 text-[10px] font-semibold disabled:opacity-40">Restore as local draft</button>
+                          <button type="button" disabled={respondingId === r.id} onClick={() => reconcileReview(r.id, r.updatedAt, 'mark_unresponded')} className="rounded-lg border border-amber-400 px-2 py-1 text-[10px] font-semibold disabled:opacity-40">Mark truthfully unresponded</button>
+                        </div>
+                      </div>
+                    : <div className="space-y-2">
+                      <label className="block text-[10px] font-bold text-t3">Local response draft
+                        <textarea value={responseDrafts[r.id] ?? r.responseText ?? ''} onChange={event => setResponseDrafts(current => ({ ...current, [r.id]: event.target.value }))} rows={3} maxLength={4000} className="mt-1 w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-2 text-xs text-t1" placeholder="Write a response for staff review. Saving does not publish it." />
+                      </label>
+                      <button type="button" disabled={respondingId === r.id} onClick={() => saveResponseDraft(r.id, responseDrafts[r.id] ?? r.responseText ?? '', r.updatedAt)} className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo bg-[var(--indigo-soft)] px-3 py-1.5 rounded-lg hover:opacity-80 transition-colors disabled:opacity-40"><Sparkles className="w-3 h-3" /> {respondingId === r.id ? 'Saving…' : 'Save local draft'}</button>
+                      {r.platform.trim().toLowerCase() === 'internal'
+                        ? <p className="text-[10px] text-t3">Internal records cannot carry an external-provider response attestation.</p>
+                        : <div className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] p-2.5 space-y-2">
+                        <p className="text-[10px] font-bold text-t2">Record an already-published response</p>
+                        <select aria-label={`External evidence kind for ${r.id}`} value={evidenceKinds[r.id] ?? 'provider_receipt'} onChange={event => setEvidenceKinds(current => ({ ...current, [r.id]: event.target.value as 'provider_receipt' | 'https_url' | 'external_reference' }))} className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-2 py-1.5 text-xs text-t1">
+                          <option value="provider_receipt">Provider receipt</option>
+                          <option value="https_url">HTTPS evidence URL</option>
+                          <option value="external_reference">External reference</option>
+                        </select>
+                        <input aria-label={`External evidence reference for ${r.id}`} value={evidenceReferences[r.id] ?? ''} onChange={event => setEvidenceReferences(current => ({ ...current, [r.id]: event.target.value }))} maxLength={500} className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-2 py-1.5 text-xs text-t1" placeholder="External URL, provider receipt, or verification reference" />
+                        <label className="flex items-start gap-2 text-[10px] text-t2">
+                          <input type="checkbox" checked={externalAttestations[r.id] ?? false} onChange={event => setExternalAttestations(current => ({ ...current, [r.id]: event.target.checked }))} />
+                          I personally verified this exact response is already visible on the named external platform. CareCommand will only record evidence and will not publish it.
+                        </label>
+                        <button type="button" disabled={respondingId === r.id || !(externalAttestations[r.id] && evidenceReferences[r.id]?.trim() && (responseDrafts[r.id] ?? r.responseText ?? '').trim())} onClick={() => recordExternalResponse(r.id, responseDrafts[r.id] ?? r.responseText ?? '', r.updatedAt)} className="rounded-lg border border-[var(--b1)] px-2 py-1 text-[10px] font-semibold text-t2 disabled:opacity-40">Record verified external response</button>
+                      </div>}
+                      {r.sentiment === 'negative' && <span className="inline-flex items-center gap-1 text-[10px] text-red-v"><AlertCircle className="h-3 w-3" /> Review before any external posting</span>}
+                    </div>}
                 </div>
               ))}
+              {!reviewLoading && reviewRecords.length === 0 && <p className="text-xs text-t3">No review records exist in the current scope.</p>}
             </div>
           </BentoCard>
         </div>
 
         <div className="space-y-4">
-          <BentoCard title="Reputation Defense" subtitle="Unresolved cases and recovery workflow" headerRight={
-          <span className={`badge ${reputationSource === 'live' ? 'badge-emerald' : 'badge-blue'}`}>{reputationSource === 'live' ? 'Live DB' : 'Loading'}</span>
+          <BentoCard title="Reputation Cases" subtitle="Stored case fields and governed triage" headerRight={
+          <span className={`badge ${reputationSource === 'live' ? 'badge-emerald' : reputationSource === 'error' ? 'badge-red' : 'badge-blue'}`}>{reputationSource === 'live' ? 'Live DB' : reputationSource === 'error' ? 'Unavailable' : 'Loading'}</span>
           }>
             <div className="space-y-3">
               {reputation.cases.map((item) => (
@@ -200,21 +321,34 @@ export default function Reviews() {
                     <span className="badge badge-red">{item.badReviewRisk}% risk</span>
                   </div>
                   <p className="text-xs text-t2 mt-2 leading-relaxed">{item.unresolvedComplaint}</p>
-                  <p className="text-[11px] text-t3 mt-2">Trend: {item.publicTrend} · NPS {item.npsScore}{item.staffComplaintDetected ? ' · staff issue detected' : ''}</p>
-                  <p className="text-[11px] text-indigo mt-2 font-semibold">{item.recoveryWorkflow}</p>
+                  <p className="text-[11px] text-t3 mt-2">Stored public-trend label: {item.publicTrend} · stored NPS: {item.npsScore}{item.staffComplaintDetected ? ' · stored staff-complaint flag' : ''}</p>
+                  <p className="text-[11px] text-indigo mt-2 font-semibold">Stored workflow note: {item.recoveryWorkflow}</p>
                   <div className="mt-2 p-2.5 rounded-lg bg-[var(--s3)] border border-[var(--b1)]">
-                    <p className="text-[10px] font-bold text-t3 mb-1">AI suggested recovery message</p>
+                    <p className="text-[10px] font-bold text-t3 mb-1">Stored suggested reply · provenance not asserted</p>
                     <p className="text-xs text-t2">{item.suggestedReply}</p>
                   </div>
+                  {!['resolved', 'dismissed'].includes(item.workflowStatus.toLowerCase()) && (
+                    <div className="mt-2 space-y-2">
+                      <label className="block text-[10px] font-bold text-t3">Triage reason
+                        <input value={caseReasons[item.id] ?? ''} onChange={event => setCaseReasons(current => ({ ...current, [item.id]: event.target.value }))} maxLength={500} className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-2 py-1.5 text-xs text-t1" placeholder="Evidence reviewed and reason for status" />
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {['open', 'new'].includes(item.workflowStatus.toLowerCase()) && <button type="button" disabled={caseBusy === item.id} onClick={() => triageCase(item, 'acknowledged')} className="rounded-lg border border-[var(--b1)] px-2 py-1 text-[10px] font-semibold text-t2 disabled:opacity-40">Acknowledge</button>}
+                        {item.workflowStatus.toLowerCase() !== 'escalated' && <button type="button" disabled={caseBusy === item.id} onClick={() => triageCase(item, 'escalated')} className="rounded-lg border border-[var(--b1)] px-2 py-1 text-[10px] font-semibold text-red-v disabled:opacity-40">Escalate</button>}
+                        <button type="button" disabled={caseBusy === item.id} onClick={() => triageCase(item, 'resolved')} className="rounded-lg bg-[var(--indigo-soft)] px-2 py-1 text-[10px] font-semibold text-indigo disabled:opacity-40">Resolve</button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))}
-              {reputation.cases.length === 0 && (
-                <p className="text-xs text-t3">No live reputation cases returned for this clinic.</p>
+              {reputationSource === 'error' && <p className="text-xs text-red-700">Reputation cases are unavailable; an empty result is not inferred.</p>}
+              {reputationSource === 'live' && reputation.cases.length === 0 && (
+                <p className="text-xs text-t3">No reputation cases exist in the current scope.</p>
               )}
             </div>
           </BentoCard>
 
-          <BentoCard title="Review Request Automation" subtitle="Sent, delivered, and opened requests">
+          <BentoCard title="Recorded Review Requests" subtitle="Stored status only · delivery lifecycle is incomplete; this view does not send or verify delivery">
             <div className="space-y-2.5">
               {reputation.reviewRequests.map((request) => (
                 <div key={request.id} className="flex items-start justify-between gap-3 p-3 rounded-xl border border-[var(--b1)] bg-[var(--s2)]">
@@ -225,17 +359,18 @@ export default function Reviews() {
                   </div>
                   <div className="text-right shrink-0">
                     <p className="text-xs font-bold text-t1">{request.ratingReceived ? `${request.ratingReceived}★` : '—'}</p>
-                    <p className="text-[10px] text-t3">{request.respondedAt ? 'Responded' : 'Waiting'}</p>
+                    <p className="text-[10px] text-t3">{request.respondedAt ? `Response timestamp ${new Date(request.respondedAt).toLocaleDateString()}` : request.sentAt ? `Sent timestamp ${new Date(request.sentAt).toLocaleDateString()}` : 'No sent/response timestamp'}</p>
                   </div>
                 </div>
               ))}
-              {reputation.reviewRequests.length === 0 && (
+              {reputationSource === 'error' && <p className="text-xs text-red-700">Review requests are unavailable; an empty result is not inferred.</p>}
+              {reputationSource === 'live' && reputation.reviewRequests.length === 0 && (
                 <p className="text-xs text-t3">No live review requests yet.</p>
               )}
             </div>
           </BentoCard>
 
-          <BentoCard title="Rating Distribution" subtitle="All reviews combined">
+          <BentoCard title="Rating Distribution" subtitle="Loaded review records">
             <div className="space-y-2.5">
               {ratingDist.map(({ star, count }) => (
                 <div key={star} className="flex items-center gap-2">
@@ -258,7 +393,7 @@ export default function Reviews() {
                 return (
                   <div key={b.id} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
                     <div>
-                      <p className="text-xs font-bold text-t1">{b.name.split(' ')[0]}</p>
+                      <p className="text-xs font-bold text-t1">{b.name}</p>
                       <p className="text-[10px] text-t3">{br.length} reviews</p>
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -271,7 +406,7 @@ export default function Reviews() {
             </div>
           </BentoCard>
 
-          <BentoCard title="Top Provider Ratings" subtitle="By review score">
+          <BentoCard title="Provider Rating Records" subtitle="Stored provider fields; no cross-platform attribution asserted">
             <div className="space-y-2.5">
               {providerRecords.filter(doc => doc.rating !== null).sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0)).slice(0, 5).map((doc) => (
                 <div key={doc.id} className="flex items-center justify-between gap-3">
@@ -287,14 +422,6 @@ export default function Reviews() {
             </div>
           </BentoCard>
 
-          <div className="rounded-2xl bg-[var(--s2)] border border-[var(--b1)] p-4">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-violet-v mb-2">Referral Programme</p>
-            <p className="text-2xl font-bold text-t1 mb-1">18 referrals</p>
-            <p className="text-xs text-t2 mb-3">Generated this month · {formatCurrency(6400)} attributed revenue</p>
-            <button type="button" onClick={() => navigate('/campaigner')} className="w-full py-2 rounded-xl bg-[var(--s3)] hover:bg-[var(--b1)] text-t1 text-xs font-semibold transition-colors flex items-center justify-center gap-1.5">
-              <ArrowRight className="w-3.5 h-3.5" /> Launch referral campaign
-            </button>
-          </div>
         </div>
       </div>
     </div>

@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { z } from 'zod';
+import { Prisma } from '../../generated/prisma/client';
 import { env } from '../../config/env';
 import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
@@ -10,10 +11,28 @@ import { requireFeature } from '../../lib/entitlements';
 import { sendMessage, type SendResult } from '../../lib/commsProvider';
 import type { CommChannel } from '../../lib/campaigns';
 import { getRequestPermissions, requirePermission } from '../../lib/permissions';
+import { isHighEntropyReviewIdempotencyKey, reviewCreationReferenceHash } from '../../lib/reputationIdempotency';
 
 const channel = z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']);
 const uuid = z.string().uuid();
 const listLimit = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) });
+const externalReviewEvidence = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('provider_receipt'),
+    reference: z.string().trim().min(3).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/),
+  }).strict(),
+  z.object({
+    kind: z.literal('https_url'),
+    reference: z.string().trim().url().max(500).refine(value => {
+      const parsed = new URL(value);
+      return parsed.protocol === 'https:' && !parsed.username && !parsed.password;
+    }, 'Evidence URL must be HTTPS and must not contain credentials'),
+  }).strict(),
+  z.object({
+    kind: z.literal('external_reference'),
+    reference: z.string().trim().min(3).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/),
+  }).strict(),
+]);
 // Route guards are classified by data class + action. Avoid a shared "staff"
 // role list: it previously made unrelated PHI, revenue, integration, and
 // clinical-review surfaces available to every authenticated tenant role.
@@ -287,6 +306,7 @@ async function requireTenantPatient(request: FastifyRequest, patientId: string, 
   if (!patient || (branchId && patient.branchId !== branchId)) {
     throw request.server.httpErrors.badRequest('Patient must belong to the authenticated tenant and branch');
   }
+  return patient;
 }
 
 async function requireTenantAssignee(request: FastifyRequest, assignedToId: string, branchId?: string) {
@@ -351,6 +371,18 @@ function deliveryMessage(delivered: boolean, deliveryStatus: string): string {
     case 'pending': return 'Queued: provider accepted but delivery is not yet confirmed.';
     default: return 'Not sent: delivery failed. Nothing was delivered to the patient.';
   }
+}
+
+function reviewResponse<Row extends {
+  sourceReferenceHash?: string | null;
+  responseStatus?: string;
+}>(row: Row) {
+  const { sourceReferenceHash, ...response } = row;
+  void sourceReferenceHash;
+  return {
+    ...response,
+    needsReconciliation: response.responseStatus === 'reconciliation_required',
+  };
 }
 
 function isEnvSet(name: string) {
@@ -485,20 +517,22 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   app.get('/reputation', { preHandler: crmRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
     const branchId = scopedBranch(request, query.branchId);
-    const [cases, reviewRequests, unresolvedCount, averageRisk] = await Promise.all([
+    const activeCaseStatuses = ['new', 'open', 'acknowledged', 'escalated'];
+    const [cases, reviewRequests, unresolvedCount, pendingReviewRequests, averageRisk] = await Promise.all([
       db.reputationCase.findMany({
         where: { tenantId: request.auth.tenantId, branchId },
         take: query.limit,
         orderBy: [{ badReviewRisk: 'desc' }, { createdAt: 'desc' }],
-        include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } } },
+        include: { branch: { select: { name: true } } },
       }),
       db.reviewRequest.findMany({
         where: { tenantId: request.auth.tenantId, branchId },
         take: query.limit,
         orderBy: { createdAt: 'desc' },
-        include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } } },
+        include: { branch: { select: { name: true } } },
       }),
-      db.reputationCase.count({ where: { tenantId: request.auth.tenantId, branchId, workflowStatus: { not: 'resolved' } } }),
+      db.reputationCase.count({ where: { tenantId: request.auth.tenantId, branchId, workflowStatus: { in: activeCaseStatuses } } }),
+      db.reviewRequest.count({ where: { tenantId: request.auth.tenantId, branchId, status: { equals: 'PENDING', mode: 'insensitive' } } }),
       db.reputationCase.aggregate({
         where: { tenantId: request.auth.tenantId, branchId },
         _avg: { badReviewRisk: true, npsScore: true },
@@ -508,13 +542,60 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     return {
       summary: {
         unresolvedCases: unresolvedCount,
-        avgBadReviewRisk: Math.round(Number(averageRisk._avg.badReviewRisk ?? 0)),
-        avgNpsScore: Math.round(Number(averageRisk._avg.npsScore ?? 0)),
-        pendingReviewRequests: reviewRequests.filter(item => item.status !== 'SENT' && item.status !== 'DELIVERED').length,
+        avgBadReviewRisk: averageRisk._avg.badReviewRisk == null ? null : Math.round(Number(averageRisk._avg.badReviewRisk)),
+        avgNpsScore: averageRisk._avg.npsScore == null ? null : Math.round(Number(averageRisk._avg.npsScore)),
+        pendingReviewRequests,
       },
       cases,
       reviewRequests,
+      contracts: {
+        caseFieldsAreStoredRecords: true,
+        requestDeliveryLifecycleComplete: false,
+        requestDeliveryMissingControls: ['consent', 'suppression', 'provider_intent', 'callback', 'retry', 'dead_letter_queue'],
+        externalPublicationPerformed: false,
+      },
     };
+  });
+
+  app.patch('/reputation/cases/:id', { preHandler: crmWrite }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const input = z.object({
+      status: z.enum(['acknowledged', 'escalated', 'resolved']),
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(3).max(500),
+    }).strict().parse(request.body);
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await tx.reputationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Reputation case not found');
+      assertBranchAccess(request, existing.branchId);
+      const current = existing.workflowStatus.toLowerCase();
+      const allowed = current === 'open'
+        || current === 'new'
+        || (current === 'acknowledged' && input.status !== 'acknowledged')
+        || (current === 'escalated' && input.status === 'resolved');
+      if (!allowed) throw app.httpErrors.conflict('Reputation case is terminal or cannot make that transition');
+      const changed = await tx.reputationCase.updateMany({
+        where: { id, tenantId: request.auth.tenantId, workflowStatus: existing.workflowStatus, updatedAt: new Date(input.expectedUpdatedAt) },
+        data: { workflowStatus: input.status },
+      });
+      if (changed.count !== 1) throw app.httpErrors.conflict('Reputation case changed; reload before retrying');
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId,
+        actorUserId: request.auth.userId,
+        action: 'reputationCase.triaged',
+        resource: 'reputationCase',
+        resourceId: id,
+        requestId: request.id,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+        metadata: {
+          previousStatus: existing.workflowStatus,
+          status: input.status,
+          reasonHash: createHash('sha256').update(input.reason).digest('hex'),
+        },
+      } });
+      return tx.reputationCase.findUniqueOrThrow({ where: { id } });
+    });
   });
 
   // RLS (B-3): RevenueLeak is tenant-isolated — reads/writes run under context.
@@ -666,31 +747,176 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
 
   app.get('/reviews', { preHandler: crmRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
-    return db.review.findMany({ where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) }, take: query.limit, orderBy: { createdAt: 'desc' } });
+    const rows = await db.review.findMany({
+      where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) },
+      take: query.limit,
+      orderBy: { createdAt: 'desc' },
+    });
+    return rows.map(reviewResponse);
   });
   app.post('/reviews', { preHandler: crmWrite }, async (request, reply) => {
     const input = z.object({
       patientId: uuid.optional(), branchId: uuid.optional(), rating: z.coerce.number().int().min(1).max(5),
-      text: z.string().min(1).max(4000), platform: z.string().min(2).max(80), sentiment: z.string().min(2).max(40),
-    }).parse(request.body);
-    if (input.branchId) await requireTenantBranch(request, input.branchId);
-    if (input.patientId) await requireTenantPatient(request, input.patientId, input.branchId);
-    const row = await db.review.create({ data: { tenantId: request.auth.tenantId, ...input } });
-    await audit(request, { action: 'review.created', resource: 'review', resourceId: row.id });
-    return reply.code(201).send(row);
+      text: z.string().trim().min(1).max(4000), platform: z.literal('internal').default('internal'),
+      sentiment: z.enum(['positive', 'neutral', 'negative']),
+    }).strict().parse(request.body);
+    const requestedBranchId = scopedBranch(request, input.branchId);
+    if (requestedBranchId) await requireTenantBranch(request, requestedBranchId);
+    const patient = input.patientId ? await requireTenantPatient(request, input.patientId, requestedBranchId) : null;
+    const branchId = requestedBranchId ?? patient?.branchId;
+    if (!branchId) throw app.httpErrors.badRequest('A tenant-owned branch is required for every internal review record');
+    await requireTenantBranch(request, branchId);
+    const rawIdempotencyKey = Array.isArray(request.headers['idempotency-key'])
+      ? request.headers['idempotency-key'][0]
+      : request.headers['idempotency-key'];
+    const idempotencyKey = z.string().trim().refine(isHighEntropyReviewIdempotencyKey).safeParse(rawIdempotencyKey);
+    if (!idempotencyKey.success) throw app.httpErrors.badRequest('A valid Idempotency-Key header is required to create an internal review record');
+    const sourceReferenceHash = reviewCreationReferenceHash(request.auth.tenantId, idempotencyKey.data);
+    const isSameCreation = (row: {
+      patientId: string | null; branchId: string | null; rating: number; text: string; platform: string; sentiment: string;
+    }) => row.patientId === (input.patientId ?? null)
+      && row.branchId === (branchId ?? null)
+      && row.rating === input.rating
+      && row.text === input.text
+      && row.platform === input.platform
+      && row.sentiment === input.sentiment;
+    const existing = await db.review.findFirst({
+      where: { tenantId: request.auth.tenantId, platform: input.platform, sourceReferenceHash },
+    });
+    if (existing) {
+      if (!isSameCreation(existing)) throw app.httpErrors.conflict('Idempotency-Key was already used for a different review record');
+      return reply.code(200).send({ ...reviewResponse(existing), idempotentReplay: true });
+    }
+    try {
+      const row = await runWithTenantContext(request.auth.tenantId, async tx => {
+        const created = await tx.review.create({ data: {
+          tenantId: request.auth.tenantId, ...input, branchId, sourceReferenceHash,
+        } });
+        await tx.auditEvent.create({ data: {
+          tenantId: request.auth.tenantId,
+          actorUserId: request.auth.userId,
+          action: 'review.created',
+          resource: 'review',
+          resourceId: created.id,
+          requestId: request.id,
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+          metadata: { platform: input.platform, branchId: branchId ?? null },
+        } });
+        return created;
+      });
+      return reply.code(201).send({ ...reviewResponse(row), idempotentReplay: false });
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+      const winner = await db.review.findFirst({
+        where: { tenantId: request.auth.tenantId, platform: input.platform, sourceReferenceHash },
+      });
+      if (!winner || !isSameCreation(winner)) throw app.httpErrors.conflict('Idempotency-Key was already used for a different review record');
+      return reply.code(200).send({ ...reviewResponse(winner), idempotentReplay: true });
+    }
   });
   app.patch('/reviews/:id/respond', { preHandler: crmWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const input = z.object({ response: z.string().min(1).max(4000) }).parse(request.body);
-    const existing = await db.review.findFirst({ where: { id, tenantId: request.auth.tenantId } });
-    if (!existing) throw app.httpErrors.notFound('Review not found');
-    if (existing.branchId) assertBranchAccess(request, existing.branchId);
-    const row = await db.review.update({
-      where: { id },
-      data: { responded: true, aiDraftResponse: input.response },
+    const input = z.discriminatedUnion('action', [
+      z.object({
+        action: z.literal('save_draft'),
+        response: z.string().trim().min(1).max(4000),
+        expectedUpdatedAt: z.string().datetime({ offset: true }),
+        reason: z.string().trim().min(3).max(500),
+      }).strict(),
+      z.object({
+        action: z.literal('record_external_response'),
+        response: z.string().trim().min(1).max(4000),
+        expectedUpdatedAt: z.string().datetime({ offset: true }),
+        reason: z.string().trim().min(3).max(500),
+        evidence: externalReviewEvidence,
+        attestation: z.literal(true),
+      }).strict(),
+    ]).parse(request.body);
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await tx.review.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Review not found');
+      if (!existing.branchId) {
+        if (request.auth.branchId) throw app.httpErrors.forbidden('A branch-scoped account cannot mutate an unbound legacy review');
+      } else {
+        assertBranchAccess(request, existing.branchId);
+      }
+      if (existing.responseStatus === 'external_response_attested') {
+        throw app.httpErrors.conflict('Response evidence is terminal and cannot be changed');
+      }
+      const externalAttestation = input.action === 'record_external_response';
+      if (externalAttestation && existing.platform.trim().toLowerCase() === 'internal') {
+        throw app.httpErrors.badRequest('Internal review records cannot attest an external provider response');
+      }
+      const evidenceReference = externalAttestation
+        ? `${input.evidence.kind}:${input.evidence.reference}`
+        : null;
+      const changed = await tx.$queryRaw<Array<{ reviewId: string | null }>>`
+        SELECT app_record_review_response(
+          ${request.auth.tenantId}::uuid,
+          ${request.auth.userId}::uuid,
+          ${id}::uuid,
+          ${new Date(input.expectedUpdatedAt)}::timestamp(3),
+          ${input.action},
+          ${input.response},
+          ${input.reason},
+          ${evidenceReference},
+          ${externalAttestation},
+          ${request.id},
+          ${request.ip},
+          ${request.headers['user-agent'] ?? null}
+        ) AS "reviewId"
+      `;
+      if (!changed[0]?.reviewId) throw app.httpErrors.conflict('Review changed or became terminal; reload before retrying');
+      const review = await tx.review.findUniqueOrThrow({ where: { id } });
+      return {
+        review: reviewResponse(review),
+        externalPublicationPerformed: false,
+        externalPublicationAttested: externalAttestation,
+        providerVerificationPerformed: false,
+      };
     });
-    await audit(request, { action: 'review.responded', resource: 'review', resourceId: id });
-    return row;
+  });
+
+  app.patch('/reviews/:id/reconcile', { preHandler: crmWrite }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const input = z.object({
+      resolution: z.enum(['restore_as_draft', 'mark_unresponded']),
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(3).max(500),
+    }).strict().parse(request.body);
+    return runWithTenantContext(request.auth.tenantId, async tx => {
+      const existing = await tx.review.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      if (!existing) throw app.httpErrors.notFound('Review not found');
+      if (!existing.branchId) {
+        if (request.auth.branchId) throw app.httpErrors.forbidden('A branch-scoped account cannot reconcile an unbound legacy review');
+      } else {
+        assertBranchAccess(request, existing.branchId);
+      }
+      if (existing.responseStatus !== 'reconciliation_required') {
+        throw app.httpErrors.conflict('Only fail-closed legacy response records can be reconciled');
+      }
+      const changed = await tx.$queryRaw<Array<{ reviewId: string | null }>>`
+        SELECT app_reconcile_review_response(
+          ${request.auth.tenantId}::uuid,
+          ${request.auth.userId}::uuid,
+          ${id}::uuid,
+          ${new Date(input.expectedUpdatedAt)}::timestamp(3),
+          ${input.resolution},
+          ${input.reason},
+          ${request.id},
+          ${request.ip},
+          ${request.headers['user-agent'] ?? null}
+        ) AS "reviewId"
+      `;
+      if (!changed[0]?.reviewId) throw app.httpErrors.conflict('Review changed or was already reconciled; reload before retrying');
+      return {
+        review: reviewResponse(await tx.review.findUniqueOrThrow({ where: { id } })),
+        reconciliationTaskStatus: 'closed',
+        externalPublicationPerformed: false,
+        providerVerificationPerformed: false,
+      };
+    });
   });
 
   app.get('/inventory', { preHandler: inventoryRead }, async request => {
