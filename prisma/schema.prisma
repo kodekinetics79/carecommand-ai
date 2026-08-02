@@ -148,6 +148,8 @@ model Tenant {
   competitorReviewInsights            CompetitorReviewInsight[]
   reputationCases                     ReputationCase[]
   reviewRequests                      ReviewRequest[]
+  reviewRequestDeliveryIntents        ReviewRequestDeliveryIntent[]
+  reviewRequestDeliveryCallbackEvents ReviewRequestDeliveryCallbackEvent[]
   reputationLegacyIntegrityEvents     ReputationLegacyIntegrityEvent[]
   notificationTemplates               NotificationTemplate[]
   aiGuardrails                        AiGuardrail[]
@@ -321,6 +323,8 @@ model Branch {
   staffProfiles                  StaffProfile[]
   reputationCases                ReputationCase[]
   reviewRequests                 ReviewRequest[]
+  reviewRequestDeliveryIntents   ReviewRequestDeliveryIntent[]
+  reviewRequestDeliveryCallbackEvents ReviewRequestDeliveryCallbackEvent[]
   userClinicAccesses             UserClinicAccess[]
   appointmentRequests            AppointmentRequest[]
   devices                        Device[]
@@ -378,6 +382,7 @@ model Patient {
   revenueProtectionAlerts        RevenueProtectionAlert[]
   reputationCases                ReputationCase[]
   reviewRequests                 ReviewRequest[]
+  reviewRequestDeliveryIntents   ReviewRequestDeliveryIntent[]
 
   communicationConsents CommunicationConsent[]
   receptionistVoiceConsentEvents ReceptionistVoiceConsentEvent[]
@@ -1468,9 +1473,73 @@ model ReviewRequest {
   tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch         Branch    @relation(fields: [branchId], references: [id], onDelete: Restrict)
   patient        Patient?  @relation(fields: [tenantId, branchId, patientId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "ReviewRequest_patient_branch_scope_fkey")
+  deliveryIntent ReviewRequestDeliveryIntent?
 
+  @@unique([tenantId, branchId, id])
   @@index([tenantId, branchId, status])
   @@index([tenantId, channel, createdAt])
+}
+
+/// Durable, hash-only outbox for purpose-specific review-request delivery.
+/// Provider acceptance is SUBMITTED; only an authenticated callback is DELIVERED.
+model ReviewRequestDeliveryIntent {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @db.Uuid
+  branchId          String    @db.Uuid
+  reviewRequestId   String    @unique @db.Uuid
+  patientId         String    @db.Uuid
+  channel           String
+  purpose           String    @default("REPUTATION_REVIEW_REQUEST")
+  provider          String
+  idempotencyKey    String
+  destinationHash   String
+  contentHash       String
+  state             String    @default("QUEUED")
+  attemptCount      Int       @default(0)
+  maxAttempts       Int       @default(3)
+  nextAttemptAt     DateTime  @default(now())
+  providerMessageId String?
+  lastFailureCode   String?
+  claimedAt         DateTime?
+  submittedAt       DateTime?
+  completedAt       DateTime?
+  deadLetteredAt    DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @default(now()) @updatedAt
+  tenant            Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch            Branch    @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  reviewRequest     ReviewRequest @relation(fields: [tenantId, branchId, reviewRequestId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+  patient           Patient   @relation(fields: [tenantId, branchId, patientId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+  callbackEvents    ReviewRequestDeliveryCallbackEvent[]
+  providerAttempts  CampaignProviderIntent[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, branchId, id])
+  @@unique([tenantId, branchId, reviewRequestId])
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, state, nextAttemptAt])
+}
+
+/// Immutable replay/collision evidence for authenticated provider callbacks.
+model ReviewRequestDeliveryCallbackEvent {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @db.Uuid
+  branchId          String   @db.Uuid
+  intentId          String   @db.Uuid
+  provider          String
+  providerAccountId String
+  providerEventId   String
+  providerMessageId String
+  payloadHash       String
+  statusCode        String
+  receivedAt        DateTime @default(now())
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch            Branch   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  intent            ReviewRequestDeliveryIntent @relation(fields: [tenantId, branchId, intentId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([provider, providerAccountId, providerEventId])
+  @@unique([tenantId, id])
+  @@index([tenantId, intentId, receivedAt(sort: Desc)])
 }
 
 model ReputationLegacyIntegrityEvent {
@@ -2992,6 +3061,8 @@ model CampaignProviderIntent {
   id                 String    @id @default(uuid()) @db.Uuid
   tenantId           String    @db.Uuid
   campaignDeliveryId String?   @db.Uuid
+  reviewRequestDeliveryIntentId String? @db.Uuid
+  attemptNumber      Int?
   patientId          String?   @db.Uuid
   leadId             String?   @db.Uuid
   channel            String
@@ -3010,10 +3081,12 @@ model CampaignProviderIntent {
   updatedAt          DateTime  @updatedAt
   tenant             Tenant    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   campaignDelivery   CampaignDelivery? @relation(fields: [tenantId, campaignDeliveryId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_campaignDeliveryId_fkey")
+  reviewRequestDeliveryIntent ReviewRequestDeliveryIntent? @relation(fields: [tenantId, reviewRequestDeliveryIntentId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_review_request_intent_fkey")
   patient            Patient? @relation(fields: [tenantId, patientId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_patient_scope_fkey")
   lead               Lead? @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict, map: "CampaignProviderIntent_lead_scope_fkey")
 
   @@unique([tenantId, idempotencyKey])
+  @@unique([reviewRequestDeliveryIntentId, attemptNumber], map: "CampaignProviderIntent_review_attempt_key")
   @@index([tenantId, channel, destinationHash, state], map: "CampaignProviderIntent_tenantId_channel_destinationHash_state_i")
   @@index([campaignDeliveryId])
 }

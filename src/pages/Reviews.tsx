@@ -37,6 +37,15 @@ interface ApiReviewRequest {
   sentAt?: string | null;
   respondedAt?: string | null;
   ratingReceived?: number | null;
+  updatedAt: string;
+  deliveryIntent?: {
+    id: string;
+    state: string;
+    attemptCount: number;
+    maxAttempts: number;
+    nextAttemptAt: string;
+    lastFailureCode?: string | null;
+  } | null;
 }
 
 interface ReputationResponse {
@@ -50,7 +59,7 @@ interface ReputationResponse {
   reviewRequests: ApiReviewRequest[];
   contracts: {
     caseFieldsAreStoredRecords: boolean;
-    requestDeliveryLifecycleComplete: false;
+    requestDeliveryLifecycleComplete: true;
     requestDeliveryMissingControls: string[];
     externalPublicationPerformed: false;
   };
@@ -59,8 +68,8 @@ interface ReputationResponse {
 export default function Reviews() {
   const navigate = useNavigate();
   const { data: reviewRecords, loading: reviewLoading, error: reviewError, reload } = useApiResource<ApiReview, ReturnType<typeof mapReview>>('/v1/reviews?limit=100', [], mapReview);
-  const { data: branchOptions, error: branchError } = useApiResource<{ id: string; name: string }, { id: string; name: string }>('/v1/branches?limit=100', [], row => row);
-  const { data: providerRecords, error: providerError } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
+  const { data: branchOptions, error: branchError, reload: reloadBranches } = useApiResource<{ id: string; name: string }, { id: string; name: string }>('/v1/branches?limit=100', [], row => row);
+  const { data: providerRecords, error: providerError, reload: reloadProviders } = useApiResource<ApiProviderProfile, ReturnType<typeof mapProviderProfile>>('/v1/providers/overview?limit=100', [], mapProviderProfile);
   const [respondingId, setRespondingId] = useState<string | null>(null);
   const [responseDrafts, setResponseDrafts] = useState<Record<string, string>>({});
   const [evidenceReferences, setEvidenceReferences] = useState<Record<string, string>>({});
@@ -142,8 +151,8 @@ export default function Reviews() {
     reviewRequests: [],
     contracts: {
       caseFieldsAreStoredRecords: true,
-      requestDeliveryLifecycleComplete: false,
-      requestDeliveryMissingControls: ['consent', 'suppression', 'provider_intent', 'callback', 'retry', 'dead_letter_queue'],
+      requestDeliveryLifecycleComplete: true,
+      requestDeliveryMissingControls: [],
       externalPublicationPerformed: false,
     },
   });
@@ -151,25 +160,37 @@ export default function Reviews() {
   const [reputationError, setReputationError] = useState<string | null>(null);
   const [caseBusy, setCaseBusy] = useState<string | null>(null);
   const [caseReasons, setCaseReasons] = useState<Record<string, string>>({});
+  const [requestReasons, setRequestReasons] = useState<Record<string, string>>({});
+  const [requestBusy, setRequestBusy] = useState<string | null>(null);
   const avgRating = reviewRecords.length > 0 ? (reviewRecords.reduce((sum, review) => sum + review.rating, 0) / reviewRecords.length).toFixed(1) : '—';
   const positiveCount = reviewRecords.filter(review => review.sentiment === 'positive').length;
   const unrespondedNegative = reviewRecords.filter(review => review.sentiment === 'negative' && review.responseStatus !== 'external_response_attested');
   const sentimentPct = reviewRecords.length > 0 ? `${Math.round((positiveCount / reviewRecords.length) * 100)}%` : '—';
   const ratingDist = [5, 4, 3, 2, 1].map(rating => ({ star: rating, count: reviewRecords.filter(review => review.rating === rating).length }));
 
+  async function retryReputation() {
+    setReputationSource('loading');
+    setReputationError(null);
+    try {
+      setReputation(await apiRequest<ReputationResponse>('/v1/reputation?limit=10'));
+      setReputationSource('live');
+    } catch (error) {
+      setReputationError(error instanceof Error ? error.message : 'Unable to load reputation data');
+      setReputationSource('error');
+    }
+  }
+
   useEffect(() => {
     let active = true;
-    apiRequest<ReputationResponse>('/v1/reputation?limit=10')
-      .then(row => {
-        if (!active) return;
-        setReputation(row);
-        setReputationSource('live');
-      })
-      .catch(error => {
-        if (!active) return;
-        setReputationError(error instanceof Error ? error.message : 'Unable to load reputation data');
-        setReputationSource('error');
-      });
+    void apiRequest<ReputationResponse>('/v1/reputation?limit=10').then(row => {
+      if (!active) return;
+      setReputation(row);
+      setReputationSource('live');
+    }).catch(error => {
+      if (!active) return;
+      setReputationError(error instanceof Error ? error.message : 'Unable to load reputation data');
+      setReputationSource('error');
+    });
     return () => { active = false; };
   }, []);
 
@@ -196,6 +217,31 @@ export default function Reviews() {
     }
   }
 
+  async function mutateReviewRequest(item: ApiReviewRequest, action: 'dispatch' | 'requeue') {
+    const reason = requestReasons[item.id]?.trim();
+    if (!reason) {
+      setMutationError('Enter a delivery reason before continuing.');
+      return;
+    }
+    setRequestBusy(item.id);
+    setMutationError(null);
+    try {
+      await apiRequest(action === 'dispatch'
+        ? `/v1/reviews/requests/${item.id}/dispatch`
+        : `/v1/reviews/requests/delivery-intents/${item.deliveryIntent?.id}/requeue`, {
+        method: 'POST',
+        headers: action === 'dispatch' ? { 'Idempotency-Key': crypto.randomUUID() } : undefined,
+        body: JSON.stringify(action === 'dispatch' ? { reason, expectedUpdatedAt: item.updatedAt } : { reason }),
+      });
+      setRequestReasons(current => ({ ...current, [item.id]: '' }));
+      await retryReputation();
+    } catch (error) {
+      setMutationError(error instanceof Error ? error.message : 'The review-request action failed.');
+    } finally {
+      setRequestBusy(null);
+    }
+  }
+
   const loadError = reviewError || branchError || providerError || reputationError;
   const loading = reviewLoading || reputationSource === 'loading';
 
@@ -204,7 +250,7 @@ export default function Reviews() {
       <PageHeader
         title="Reviews & Reputation"
         subtitle="Stored reviews, local response drafts, case triage, and recorded review-request status."
-        badge={loadError ? 'Data source error' : loading ? 'Loading' : `${reputation.summary.unresolvedCases} open cases · ${unrespondedNegative.length} negative reviews need draft review`}
+        badge={loadError ? 'One or more data sources unavailable' : loading ? 'Loading' : `${reputation.summary.unresolvedCases} open cases · ${unrespondedNegative.length} negative reviews need draft review`}
         badgeColor="red"
         actions={
           <button type="button" onClick={() => navigate('/campaigner')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
@@ -214,16 +260,22 @@ export default function Reviews() {
       />
 
       {loadError && (
-        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          Review data could not be loaded from the live API: {loadError}
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <span>One or more live sources are unavailable; unavailable data is not shown as an empty result: {loadError}</span>
+          <div className="flex gap-2">
+            {reviewError && <button type="button" onClick={reload} className="rounded-lg border border-red-300 bg-white px-3 py-1 font-semibold">Retry reviews</button>}
+            {reputationError && <button type="button" onClick={retryReputation} className="rounded-lg border border-red-300 bg-white px-3 py-1 font-semibold">Retry reputation</button>}
+            {branchError && <button type="button" onClick={reloadBranches} className="rounded-lg border border-red-300 bg-white px-3 py-1 font-semibold">Retry branches</button>}
+            {providerError && <button type="button" onClick={reloadProviders} className="rounded-lg border border-red-300 bg-white px-3 py-1 font-semibold">Retry providers</button>}
+          </div>
         </div>
       )}
-      {mutationError && <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{mutationError}</div>}
+      {mutationError && <div role="alert" aria-live="assertive" tabIndex={-1} className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{mutationError}</div>}
 
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <StatCard title="Avg Rating" value={avgRating} subtitle="Loaded review records" icon={<Star className="w-4 h-4" />} accent="amber" />
-        <StatCard title="Total Reviews" value={reviewRecords.length} subtitle="Loaded records; no date filter" icon={<MessageSquare className="w-4 h-4" />} accent="blue" />
-        <StatCard title="Positive Sentiment" value={sentimentPct} subtitle="Stored sentiment labels" icon={<TrendingUp className="w-4 h-4" />} accent="emerald" />
+        <StatCard title="Total Reviews" value={reviewError ? '—' : reviewRecords.length} subtitle={reviewError ? 'Review source unavailable' : 'Loaded records; no date filter'} icon={<MessageSquare className="w-4 h-4" />} accent="blue" />
+        <StatCard title="Positive Sentiment" value={reviewError ? '—' : sentimentPct} subtitle={reviewError ? 'Review source unavailable' : 'Stored sentiment labels'} icon={<TrendingUp className="w-4 h-4" />} accent="emerald" />
         <StatCard title="Bad Review Risk" value={reputationSource !== 'live' || reputation.summary.avgBadReviewRisk == null ? '—' : `${reputation.summary.avgBadReviewRisk}%`} subtitle="Average stored case score" icon={<ShieldCheck className="w-4 h-4" />} accent="red" />
         <StatCard title="Pending Requests" value={reputationSource === 'live' ? reputation.summary.pendingReviewRequests : '—'} subtitle="Exact count of PENDING records in scope" icon={<BellRing className="w-4 h-4" />} accent="violet" />
       </div>
@@ -301,7 +353,7 @@ export default function Reviews() {
                     </div>}
                 </div>
               ))}
-              {!reviewLoading && reviewRecords.length === 0 && <p className="text-xs text-t3">No review records exist in the current scope.</p>}
+              {!reviewLoading && !reviewError && reviewRecords.length === 0 && <p className="text-xs text-t3">No review records exist in the current scope.</p>}
             </div>
           </BentoCard>
         </div>
@@ -348,19 +400,31 @@ export default function Reviews() {
             </div>
           </BentoCard>
 
-          <BentoCard title="Recorded Review Requests" subtitle="Stored status only · delivery lifecycle is incomplete; this view does not send or verify delivery">
+          <BentoCard title="Recorded Review Requests" subtitle="Governed delivery lifecycle · provider submission is not delivery; DELIVERED requires an authenticated callback">
             <div className="space-y-2.5">
               {reputation.reviewRequests.map((request) => (
-                <div key={request.id} className="flex items-start justify-between gap-3 p-3 rounded-xl border border-[var(--b1)] bg-[var(--s2)]">
+                <div key={request.id} className="p-3 rounded-xl border border-[var(--b1)] bg-[var(--s2)]">
+                  <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-t1">{request.requestType}</p>
-                    <p className="text-[10px] text-t3 mt-0.5">{request.branch.name} · {request.channel.toLowerCase()} · {request.status}</p>
+                    <p className="text-[10px] text-t3 mt-0.5">{request.branch.name} · {request.channel.toLowerCase()} · {request.deliveryIntent?.state ?? request.status}</p>
                     <p className="text-[11px] text-t2 mt-2">{request.message}</p>
+                    {request.deliveryIntent?.lastFailureCode && <p className="text-[10px] text-red-700 mt-1">Failure code: {request.deliveryIntent.lastFailureCode}</p>}
                   </div>
                   <div className="text-right shrink-0">
                     <p className="text-xs font-bold text-t1">{request.ratingReceived ? `${request.ratingReceived}★` : '—'}</p>
-                    <p className="text-[10px] text-t3">{request.respondedAt ? `Response timestamp ${new Date(request.respondedAt).toLocaleDateString()}` : request.sentAt ? `Sent timestamp ${new Date(request.sentAt).toLocaleDateString()}` : 'No sent/response timestamp'}</p>
+                    <p className="text-[10px] text-t3">{request.respondedAt ? `Response timestamp ${new Date(request.respondedAt).toLocaleDateString()}` : request.sentAt ? `Provider-submitted ${new Date(request.sentAt).toLocaleDateString()}` : 'Not submitted'}</p>
                   </div>
+                  </div>
+                  {(request.status === 'PENDING' || request.deliveryIntent?.state === 'DLQ') && (
+                    <div className="mt-3 space-y-2">
+                      <label className="block text-[10px] font-bold text-t3" htmlFor={`request-reason-${request.id}`}>Delivery action reason</label>
+                      <input id={`request-reason-${request.id}`} value={requestReasons[request.id] ?? ''} onChange={event => setRequestReasons(current => ({ ...current, [request.id]: event.target.value }))} maxLength={500} className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-2 py-1.5 text-xs" placeholder="Consent and destination reviewed" />
+                      <button type="button" disabled={requestBusy === request.id} onClick={() => mutateReviewRequest(request, request.status === 'PENDING' ? 'dispatch' : 'requeue')} className="rounded-lg bg-[var(--indigo-soft)] px-3 py-1.5 text-xs font-semibold text-indigo disabled:opacity-40">
+                        {requestBusy === request.id ? 'Working…' : request.status === 'PENDING' ? 'Queue review request' : 'Authorize one bounded retry'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
               {reputationSource === 'error' && <p className="text-xs text-red-700">Review requests are unavailable; an empty result is not inferred.</p>}

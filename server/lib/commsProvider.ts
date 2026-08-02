@@ -17,7 +17,7 @@ import {
   setCampaignLockTimeout,
   type CommChannel, type CommunicationPurpose,
 } from './campaigns';
-import { runWithTenantContext } from './tenantContext';
+import { runWithJobTenantContext, runWithTenantContext } from './tenantContext';
 import { campaignApprovalIsCurrent } from './campaignLifecycle';
 
 // ===========================================================================
@@ -88,10 +88,10 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 8000
   try { return await fetch(url, { ...init, signal: controller.signal }); } finally { clearTimeout(timer); }
 }
 
-async function sendTwilio(toNumber: string, body: string): Promise<SendResult> {
+async function sendTwilio(toNumber: string, body: string, statusCallbackPath = '/v1/crm/webhooks/delivery/twilio'): Promise<SendResult> {
   const sid = env.TWILIO_ACCOUNT_SID!.trim();
   const auth = Buffer.from(`${sid}:${env.TWILIO_AUTH_TOKEN!.trim()}`).toString('base64');
-  const callback = `${env.PUBLIC_API_URL!.trim().replace(/\/$/, '')}/v1/crm/webhooks/delivery/twilio`;
+  const callback = new URL(statusCallbackPath, env.PUBLIC_API_URL!.trim()).toString();
   const form = new URLSearchParams({
     To: toNumber, From: env.TWILIO_FROM_NUMBER!.trim(), Body: body,
     StatusCallback: callback,
@@ -142,6 +142,9 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
     if (channelBlock) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: channelBlock };
     const complianceBlock = marketingSmsComplianceReason(body);
     if (complianceBlock) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: complianceBlock };
+  }
+  if (context.purpose === 'reputation_review_request') {
+    return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'review_request_requires_durable_worker_authorization' };
   }
   const status = channelStatus(channel);
   if (status.setupRequired) return { ok: false, status: 'setup_required', mode: 'setup_required' };
@@ -372,6 +375,7 @@ async function sendToConfiguredProvider(
   body: string,
   idempotencyKey: string,
   status: ReturnType<typeof channelStatus>,
+  statusCallbackPath?: string,
 ): Promise<SendResult> {
 
   // Explicit dev mock (credentials starting with "mock", non-production only).
@@ -383,7 +387,7 @@ async function sendToConfiguredProvider(
     // E.164 destination gate — never dial the provider with a malformed number.
     const to = toE164(destination);
     if (!isValidE164(to)) return { ok: false, status: 'failed', mode: 'live', failureReason: 'invalid_destination' };
-    return sendTwilio(to, body);
+    return sendTwilio(to, body, statusCallbackPath);
   }
   if (channel === 'email') {
     if (!env.EMAIL_HTTP_API_URL) return { ok: false, status: 'pending', mode: 'configured_pending_provider' };
@@ -392,4 +396,42 @@ async function sendToConfiguredProvider(
   }
   // voice campaign sending is not wired (Retell is used for receptionist calls).
   return { ok: false, status: 'pending', mode: 'configured_pending_provider' };
+}
+
+/**
+ * Provider-only boundary for a database-authorized review-request attempt.
+ * The caller must first commit the exact CampaignProviderIntent through
+ * app_claim_review_request_provider_attempt; this function does not perform
+ * consent or suppression itself and is intentionally not used by HTTP routes.
+ */
+export async function sendAuthorizedReviewRequestAttempt(
+  channel: 'sms' | 'email',
+  destination: string,
+  subject: string,
+  body: string,
+  attemptKey: string,
+  authorization: { tenantId: string; intentId: string; attemptId: string },
+  statusCallbackPath?: string,
+): Promise<SendResult> {
+  const authorized = await runWithJobTenantContext(authorization.tenantId, async tx => {
+    const rows = await tx.$queryRaw<Array<{ channel: string; phone: string | null; email: string | null; message: string }>>`
+      SELECT i.channel,p.phone,p.email,r.message
+      FROM "CampaignProviderIntent" a
+      JOIN "ReviewRequestDeliveryIntent" i ON i."tenantId"=a."tenantId" AND i.id=a."reviewRequestDeliveryIntentId"
+      JOIN "ReviewRequest" r ON r."tenantId"=i."tenantId" AND r.id=i."reviewRequestId"
+      JOIN "Patient" p ON p."tenantId"=i."tenantId" AND p.id=i."patientId"
+      WHERE a."tenantId"=${authorization.tenantId}::uuid AND a.id=${authorization.attemptId}::uuid
+        AND i.id=${authorization.intentId}::uuid AND a.state='CLAIMED' AND i.state='CLAIMED'
+        AND a."idempotencyKey"=${attemptKey} LIMIT 1`;
+    const exact = rows[0];
+    if (!exact || exact.channel !== channel || exact.message !== body || subject !== 'How was your visit?') return false;
+    const ownedDestination = channel === 'sms' ? exact.phone : exact.email;
+    return channel === 'sms'
+      ? toE164(ownedDestination ?? '') === toE164(destination)
+      : (ownedDestination ?? '').trim().toLowerCase() === destination.trim().toLowerCase();
+  }, 'worker:review-request-provider-boundary');
+  if (!authorized) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'durable_authorization_invalid' };
+  const status = channelStatus(channel);
+  if (status.setupRequired) return { ok: false, status: 'setup_required', mode: 'setup_required' };
+  return sendToConfiguredProvider(channel, destination, subject, body, attemptKey, status, statusCallbackPath);
 }

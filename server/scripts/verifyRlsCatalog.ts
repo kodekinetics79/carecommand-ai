@@ -83,6 +83,10 @@ const TENANT_READ_ONLY_EVIDENCE_TABLES = new Set([
   'PartnerReport',
   'User',
   'UserClinicAccess',
+  'ReputationCase',
+  'ReviewRequest',
+  'ReviewRequestDeliveryIntent',
+  'ReviewRequestDeliveryCallbackEvent',
 ]);
 const TENANT_MUTABLE_NO_DELETE_TABLES = new Set([
   'CampaignDelivery',
@@ -92,6 +96,26 @@ const TENANT_MUTABLE_NO_DELETE_TABLES = new Set([
 ]);
 
 const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
+  ReputationCase: tenantFunctionOwned(
+    'Tenant reputation recovery workflow; direct runtime mutation is prohibited.',
+    'TenantContext-scoped SELECT; transitions use app_transition_reputation_case().',
+    'Branch/version/authority transition proof plus direct UPDATE/DELETE denial.',
+  ),
+  ReviewRequest: tenantFunctionOwned(
+    'Purpose-specific review outreach record; delivery truth is function-owned.',
+    'TenantContext-scoped SELECT; creation, queue, callback and reconciliation use governed functions.',
+    'Branch/consent/suppression/outbox proof plus direct INSERT/UPDATE/DELETE denial.',
+  ),
+  ReviewRequestDeliveryIntent: tenantFunctionOwned(
+    'Durable review-request delivery authorization and lifecycle state.',
+    'TenantContext-scoped SELECT; worker and staff functions own mutations.',
+    'Cross/no-context denial, direct DML denial, retry/DLQ lifecycle proof.',
+  ),
+  ReviewRequestDeliveryCallbackEvent: tenantFunctionOwned(
+    'Immutable authenticated provider callback evidence.',
+    'TenantContext-scoped SELECT; callback function is the sole append path.',
+    'Replay/collision/authentication proof and direct DML denial.',
+  ),
   PartnerReport: tenantFunctionOwned(
     'Clinical partner-report workflow; direct runtime mutation is prohibited.',
     'TenantContext-scoped SELECT; create, lifecycle, clinician review, and reconciliation writes use governed SECURITY DEFINER functions.',

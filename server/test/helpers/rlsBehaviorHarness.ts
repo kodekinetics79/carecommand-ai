@@ -98,6 +98,10 @@ const READ_ONLY_EVIDENCE = new Set([
   // auth integration tests, but generic tenant CRUD must not own authority.
   'User',
   'UserClinicAccess',
+  'ReputationCase',
+  'ReviewRequest',
+  'ReviewRequestDeliveryIntent',
+  'ReviewRequestDeliveryCallbackEvent',
 ]);
 export const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
 const MUTABLE_NO_DELETE = new Set([

@@ -35,7 +35,9 @@ describe('reputation and review truthfulness', () => {
     ]) expect(source, prohibited).not.toContain(prohibited);
     for (const required of [
       'Local response draft — not published', 'externalPublicationPerformed',
-      'delivery lifecycle is incomplete; this view does not send or verify delivery',
+      'provider submission is not delivery; DELIVERED requires an authenticated callback',
+      'Review requests are unavailable; an empty result is not inferred',
+      "!reviewLoading && !reviewError && reviewRecords.length === 0",
       'Loaded records; no date filter', 'provenance not asserted',
       'I personally verified this exact response is already visible',
       'Reputation cases are unavailable; an empty result is not inferred',
@@ -53,6 +55,8 @@ describe('reputation and review truthfulness', () => {
     expect(source).toContain('attestation: z.literal(true)');
     expect(source).toContain('externalPublicationPerformed: false');
     expect(source).toContain('app_record_review_response');
+    expect(source).toContain('app_queue_review_request_delivery');
+    expect(source).toContain('app_requeue_review_request_dlq');
     expect(migration).toContain("'review.externalResponseAttested'");
     expect(migration).toContain('externalPublicationPerformed');
     expect(migration).toContain('providerVerificationPerformed');

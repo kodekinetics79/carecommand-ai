@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { createHash, createHmac } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { z } from 'zod';
 import { Prisma } from '../../generated/prisma/client';
 import { env } from '../../config/env';
@@ -9,9 +9,16 @@ import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { requireFeature } from '../../lib/entitlements';
 import { sendMessage, type SendResult } from '../../lib/commsProvider';
-import type { CommChannel } from '../../lib/campaigns';
+import { channelStatus, type CommChannel } from '../../lib/campaigns';
 import { getRequestPermissions, requirePermission } from '../../lib/permissions';
 import { isHighEntropyReviewIdempotencyKey, reviewCreationReferenceHash } from '../../lib/reputationIdempotency';
+import {
+  REVIEW_REQUEST_SUBJECT,
+  reviewRequestContentDigest,
+  reviewRequestDestinationDigest,
+  reviewRequestQueueDigest,
+} from '../../lib/reviewRequestDelivery';
+import { enqueueComplianceTenantJob } from '../../workers/queues';
 
 const channel = z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']);
 const uuid = z.string().uuid();
@@ -529,7 +536,10 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
         where: { tenantId: request.auth.tenantId, branchId },
         take: query.limit,
         orderBy: { createdAt: 'desc' },
-        include: { branch: { select: { name: true } } },
+        include: { branch: { select: { name: true } }, deliveryIntent: { select: {
+          id: true, state: true, attemptCount: true, maxAttempts: true, nextAttemptAt: true,
+          lastFailureCode: true, submittedAt: true, completedAt: true, deadLetteredAt: true,
+        } } },
       }),
       db.reputationCase.count({ where: { tenantId: request.auth.tenantId, branchId, workflowStatus: { in: activeCaseStatuses } } }),
       db.reviewRequest.count({ where: { tenantId: request.auth.tenantId, branchId, status: { equals: 'PENDING', mode: 'insensitive' } } }),
@@ -550,8 +560,9 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       reviewRequests,
       contracts: {
         caseFieldsAreStoredRecords: true,
-        requestDeliveryLifecycleComplete: false,
-        requestDeliveryMissingControls: ['consent', 'suppression', 'provider_intent', 'callback', 'retry', 'dead_letter_queue'],
+        requestDeliveryLifecycleComplete: true,
+        requestDeliveryMissingControls: [],
+        providerSubmissionIsNotDelivery: true,
         externalPublicationPerformed: false,
       },
     };
@@ -568,34 +579,65 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       const existing = await tx.reputationCase.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Reputation case not found');
       assertBranchAccess(request, existing.branchId);
-      const current = existing.workflowStatus.toLowerCase();
-      const allowed = current === 'open'
-        || current === 'new'
-        || (current === 'acknowledged' && input.status !== 'acknowledged')
-        || (current === 'escalated' && input.status === 'resolved');
-      if (!allowed) throw app.httpErrors.conflict('Reputation case is terminal or cannot make that transition');
-      const changed = await tx.reputationCase.updateMany({
-        where: { id, tenantId: request.auth.tenantId, workflowStatus: existing.workflowStatus, updatedAt: new Date(input.expectedUpdatedAt) },
-        data: { workflowStatus: input.status },
-      });
-      if (changed.count !== 1) throw app.httpErrors.conflict('Reputation case changed; reload before retrying');
-      await tx.auditEvent.create({ data: {
-        tenantId: request.auth.tenantId,
-        actorUserId: request.auth.userId,
-        action: 'reputationCase.triaged',
-        resource: 'reputationCase',
-        resourceId: id,
-        requestId: request.id,
-        ipAddress: request.ip,
-        userAgent: request.headers['user-agent'],
-        metadata: {
-          previousStatus: existing.workflowStatus,
-          status: input.status,
-          reasonHash: createHash('sha256').update(input.reason).digest('hex'),
-        },
-      } });
+      const changed = await tx.$queryRaw<Array<{ id: string | null }>>`
+        SELECT app_transition_reputation_case(${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${id}::uuid,
+          ${new Date(input.expectedUpdatedAt)}::timestamp,${input.status}::text,${input.reason}::text,${request.id}::text,
+          ${request.ip}::text,${request.headers['user-agent'] ?? null}::text) AS id`;
+      if (!changed[0]?.id) throw app.httpErrors.conflict('Reputation case changed or transition is not allowed; reload before retrying');
       return tx.reputationCase.findUniqueOrThrow({ where: { id } });
     });
+  });
+
+  app.post('/reviews/requests/:id/dispatch', { preHandler: crmWrite }, async (request, reply) => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const input = z.object({
+      expectedUpdatedAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(3).max(500),
+    }).strict().parse(request.body);
+    const rawKey = Array.isArray(request.headers['idempotency-key'])
+      ? request.headers['idempotency-key'][0] : request.headers['idempotency-key'];
+    if (!rawKey || !isHighEntropyReviewIdempotencyKey(rawKey)) throw app.httpErrors.badRequest('A high-entropy Idempotency-Key is required');
+    const queued = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const review = await tx.reviewRequest.findFirst({
+        where: { id, tenantId: request.auth.tenantId }, include: { patient: { select: {
+          id: true, branchId: true, deletedAt: true, phone: true, email: true,
+        } }, deliveryIntent: true },
+      });
+      if (!review) throw app.httpErrors.notFound('Review request not found');
+      assertBranchAccess(request, review.branchId);
+      if (!review.patient) throw app.httpErrors.conflict('Review request has no active patient destination');
+      const normalizedChannel = review.channel === 'SMS' ? 'sms' : review.channel === 'EMAIL' ? 'email' : null;
+      if (!normalizedChannel) throw app.httpErrors.conflict('This review-request channel is not supported');
+      const destination = normalizedChannel === 'sms' ? review.patient.phone : review.patient.email;
+      if (!destination) throw app.httpErrors.conflict('Patient destination is unavailable');
+      const status = channelStatus(normalizedChannel);
+      if (status.setupRequired) throw app.httpErrors.serviceUnavailable('The selected delivery provider is not configured');
+      const provider = status.provider;
+      if (!['twilio', 'email_http', 'dev_mock'].includes(provider)) throw app.httpErrors.conflict('Provider is not supported for review requests');
+      const destinationHash = reviewRequestDestinationDigest(request.auth.tenantId, normalizedChannel, destination);
+      const contentHash = reviewRequestContentDigest(request.auth.tenantId, REVIEW_REQUEST_SUBJECT, review.message);
+      const idempotencyKey = reviewRequestQueueDigest(request.auth.tenantId, id, rawKey);
+      const rows = await tx.$queryRaw<Array<{ id: string | null }>>`
+        SELECT app_queue_review_request_delivery(${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${id}::uuid,
+          ${new Date(input.expectedUpdatedAt)}::timestamp,${provider}::text,${idempotencyKey}::text,${destinationHash}::text,
+          ${contentHash}::text,${input.reason}::text,${request.id}::text,${request.ip}::text,
+          ${request.headers['user-agent'] ?? null}::text) AS id`;
+      if (!rows[0]?.id) throw app.httpErrors.conflict('Review request changed or is not dispatchable; reload before retrying');
+      return rows[0].id;
+    });
+    await enqueueComplianceTenantJob('review-request-delivery-dispatch', request.auth.tenantId);
+    return reply.code(202).send({ intentId: queued, status: 'QUEUED', delivered: false });
+  });
+
+  app.post('/reviews/requests/delivery-intents/:id/requeue', { preHandler: crmWrite }, async request => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const input = z.object({ reason: z.string().trim().min(3).max(500) }).strict().parse(request.body);
+    const rows = await runWithTenantContext(request.auth.tenantId, tx => tx.$queryRaw<Array<{ id: string | null }>>`
+      SELECT app_requeue_review_request_dlq(${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${id}::uuid,
+        ${input.reason}::text,${request.id}::text,${request.ip}::text,${request.headers['user-agent'] ?? null}::text) AS id`);
+    if (!rows[0]?.id) throw app.httpErrors.conflict('Delivery intent is not in the dead-letter queue');
+    await enqueueComplianceTenantJob('review-request-delivery-dispatch', request.auth.tenantId);
+    return { intentId: rows[0].id, status: 'QUEUED' };
   });
 
   // RLS (B-3): RevenueLeak is tenant-isolated — reads/writes run under context.

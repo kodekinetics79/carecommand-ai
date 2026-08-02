@@ -38,7 +38,7 @@ const REGULATED_PATIENT_RECORDS = [
   'PaymentRequest', 'PaymentTransaction', 'DepositRequirement',
   'PaymentProviderReference', 'PaymentAuthorityIntent',
   'PaymentReconciliationCase', 'PaymentOperationCase',
-  'RevenueProtectionAlert', 'ReputationCase', 'ReviewRequest',
+  'RevenueProtectionAlert', 'ReputationCase', 'ReviewRequest', 'ReviewRequestDeliveryIntent',
   'ReceptionistAppointmentRequest', 'ReceptionistOutboundProviderIntent',
   'ReceptionistOutboundProviderSubmission', 'ReceptionistCallTarget',
   'AppointmentRequest', 'OperationalSignal', 'AIRecommendation',
@@ -64,7 +64,7 @@ const AUDIT_AND_COMPLIANCE_EVIDENCE = [
   'SecurityIncident', 'AccessReview', 'DataRetentionPolicy', 'BackupVerification',
   'SecurityScanResult', 'BusinessEvent', 'CampaignInboundEvent',
   'CampaignLegacyIntegrityEvent', 'CampaignLegacyApprovalSnapshot',
-  'ReputationLegacyIntegrityEvent',
+  'ReputationLegacyIntegrityEvent', 'ReviewRequestDeliveryCallbackEvent',
   'PlatformAuditEvent', 'DeviceEvent', 'DeviceProviderSyncLog', 'AIUsageLog',
   'AIEvaluation',
 ] as const;

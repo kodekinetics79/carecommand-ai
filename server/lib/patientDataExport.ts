@@ -185,7 +185,6 @@ const UNAVAILABLE_DOMAINS: Array<{ key: string; reason: string }> = [
   { key: 'receptionistCallLegalHolds', reason: 'Legal-hold metadata inherits the call log multi-subject ambiguity and must remain preserved for supervised review.' },
   { key: 'intakeReopenedFromOnlyRevisions', reason: 'A revision linked only through reopenedFromPacketId is not automatically attributed because the legacy revision relation does not enforce subject agreement.' },
   { key: 'reputationCases', reason: 'Legacy reviewId is an unenforced scalar pointer that can disagree with patientId; automatic attribution is disabled pending an ownership constraint.' },
-  { key: 'reviewRequests', reason: 'Legacy reviewId is an unenforced scalar pointer that can disagree with patientId; automatic attribution is disabled pending an ownership constraint.' },
   { key: 'callDerivedAppointmentRequests', reason: 'Appointment requests with callLogId inherit a call log that may have independent target, provider-intent, appointment, and request subjects. They fail the automatic export closed until one enforced call-subject binding exists.' },
 ];
 
@@ -564,6 +563,9 @@ export async function buildPatientDataExport(tx: TenantTxClient, input: PatientD
     { key: 'intakeDocuments', fetch: (cursor, take) => tx.patientIntakeDocument.findMany({ where: { tenantId: input.tenantId, packetId: { in: intakePacketIds } }, ...page(cursor, take) }), cursor: row => String(row.id) },
     { key: 'leads', fetch: (cursor, take) => tx.lead.findMany({ where: patientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
     { key: 'reviews', fetch: (cursor, take) => tx.review.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
+    { key: 'reviewRequests', fetch: (cursor, take) => tx.reviewRequest.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
+    { key: 'reviewRequestDeliveryIntents', fetch: (cursor, take) => tx.reviewRequestDeliveryIntent.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
+    { key: 'reviewRequestDeliveryCallbackEvents', fetch: (cursor, take) => tx.reviewRequestDeliveryCallbackEvent.findMany({ where: { tenantId: input.tenantId, intent: branchPatientWhere }, ...page(cursor, take) }), cursor: row => String(row.id) },
     { key: 'partnerReports', fetch: (cursor, take) => tx.partnerReport.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
     { key: 'conversations', fetch: (cursor, take) => tx.conversation.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
     { key: 'revenueLeaks', fetch: (cursor, take) => tx.revenueLeak.findMany({ where: branchPatientWhere, ...page(cursor, take) }), cursor: row => String(row.id) },
