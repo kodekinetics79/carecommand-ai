@@ -165,8 +165,8 @@ function OverviewSection() {
                   <span className="text-[11px] text-t3">Tamper-resistant; enforced at the database.</span>
                 </StatusRow>
                 <StatusRow label="Tenant isolation">
-                  <span className="badge badge-amber">app scoping active</span>
-                  <span className="text-[11px] text-t3">Database RLS rollout in progress for compliance tables.</span>
+                  <span className="badge badge-blue">release-evidence gated</span>
+                  <span className="text-[11px] text-t3">This screen does not infer deployed database isolation; verify RLS and runtime-role evidence for the released environment.</span>
                 </StatusRow>
                 <StatusRow label="Security incidents">
                   <span className="badge badge-blue">{data.securityIncidents.open} open</span>

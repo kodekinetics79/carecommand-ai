@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import type { Prisma } from '../generated/prisma/client';
 
@@ -130,6 +131,15 @@ afterAll(async () => {
 });
 
 describe('compliance evidence and readiness integrity', () => {
+  it('does not guess deployed RLS posture or retain stale rollout language in operator copy', () => {
+    const screen = readFileSync(new URL('../../src/pages/ComplianceCenter.tsx', import.meta.url), 'utf8');
+    const baseline = readFileSync(new URL('../modules/compliance/baseline.ts', import.meta.url), 'utf8');
+    expect(screen).not.toContain('Database RLS rollout in progress');
+    expect(screen).toContain('This screen does not infer deployed database isolation');
+    expect(baseline).not.toContain('RLS enabled on selected tables, expansion in progress');
+    expect(baseline).toContain('deployed topology and runtime-role grants require environment-bound release evidence');
+  });
+
   it('requires verifiable source data for approval and scores implemented controls only with current approved evidence', async () => {
     const tenant = await makeTenant();
     const before = await app.inject({ method: 'GET', url: '/v1/compliance/dashboard', headers: headers(tenant.ownerToken) });

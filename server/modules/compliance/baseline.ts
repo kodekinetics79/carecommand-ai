@@ -16,7 +16,7 @@ const COMPLIANCE_CATEGORIES = [
   { key: 'access_control', title: 'Access control', status: 'IMPLEMENTED', notes: 'RBAC enforced via requireRoles with per-tenant scoping.' },
   { key: 'mfa_password_policy', title: 'MFA & password policy', status: 'IN_PROGRESS', notes: 'TOTP MFA, account lockout, and password reset are available; enforce per tenant policy.' },
   { key: 'audit_logging', title: 'Audit logging', status: 'IMPLEMENTED', notes: 'AuditEvent records actor, resource, IP, and user-agent on writes (append-only).' },
-  { key: 'tenant_isolation', title: 'Tenant isolation', status: 'IN_PROGRESS', notes: 'Restricted app_rls runtime role active; RLS enabled on selected tables, expansion in progress.' },
+  { key: 'tenant_isolation', title: 'Tenant isolation', status: 'IN_PROGRESS', notes: 'Repository RLS coverage is complete for protected tenant tables; deployed topology and runtime-role grants require environment-bound release evidence.' },
   { key: 'encryption', title: 'Encryption', status: 'IN_PROGRESS', notes: 'TLS in transit; encryption at rest is infrastructure-dependent and not yet verified here.' },
   { key: 'backup_recovery', title: 'Backup and recovery', status: 'NOT_IMPLEMENTED', notes: 'No automated backup verification recorded yet.' },
   { key: 'incident_response', title: 'Incident response', status: 'NOT_IMPLEMENTED', notes: 'No formal incident response process recorded yet.' },
