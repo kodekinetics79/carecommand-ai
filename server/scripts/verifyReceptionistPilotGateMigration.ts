@@ -59,7 +59,7 @@ try {
     .filter(entry => entry.isDirectory() && entry.name < TARGET)
     .map(entry => entry.name)
     .sort();
-  invariant(folders.length === 113, `Expected exact 113-migration predecessor, received ${folders.length}`);
+  invariant(folders.length === 114, `Expected exact 114-migration predecessor, received ${folders.length}`);
   for (const folder of folders) await owner.query(await readFile(join(MIGRATIONS, folder, 'migration.sql'), 'utf8'));
 
   const tenantA = randomUUID();
@@ -190,4 +190,4 @@ try {
   await admin.end();
 }
 
-console.log('Receptionist pilot gate dirty-upgrade verifier PASS: exact 113→114 migration is atomic, evidence-preserving, fail-closed, constrained, and replay-safe.');
+console.log('Receptionist pilot gate dirty-upgrade verifier PASS: exact 114→115 migration is atomic, evidence-preserving, fail-closed, constrained, and replay-safe.');
