@@ -69,6 +69,7 @@ describe('production engineering repository gates', () => {
     expect(shared.get('COOKIE_SAMESITE')?.value).toBe('none');
     expect(shared.get('METRICS_ENABLED')?.value).toBe('true');
     expect(shared.get('METRICS_TOKEN')?.generateValue).toBe(true);
+    expect(shared.get('RECEPTIONIST_BOOKING_TOKEN_SECRET')?.generateValue).toBe(true);
     expect(keyed(service('web').envVars).get('TRUSTED_PROXY_CIDRS')?.sync).toBe(false);
   });
 

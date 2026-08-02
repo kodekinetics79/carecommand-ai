@@ -30,6 +30,7 @@ const originalRetell = {
   apiKey: env.RETELL_API_KEY,
   fromNumber: env.RETELL_FROM_NUMBER,
   baseUrl: env.RETELL_BASE_URL,
+  bookingTokenSecret: env.RECEPTIONIST_BOOKING_TOKEN_SECRET,
 };
 const databaseCleanup: Array<() => Promise<void>> = [];
 const phoneFor = (id: string) => `+1${(BigInt(`0x${id.replace(/-/g, '').slice(0, 14)}`) % 10_000_000_000n).toString().padStart(10, '0')}`;
@@ -112,6 +113,26 @@ async function fn(
   if (!existing) await db.receptionistCallLog.create({
     data: { tenantId: t.id, clinicId: t.clinicId, campaignId: t.campaignId, retellCallId: callId, callerPhone: fromNumber, direction: 'inbound', outcome: 'IN_PROGRESS' },
   });
+  let argsWithEvidence = { ...args };
+  const availabilityExplicitlyControlled = Object.prototype.hasOwnProperty.call(args, 'availability_token')
+    || Object.prototype.hasOwnProperty.call(trustedOverrides, 'availability_token');
+  if (name === 'book_appointment' && !availabilityExplicitlyControlled
+    && typeof args.appointment_date === 'string' && typeof args.appointment_time === 'string') {
+    const availability = await fn(t, 'check_availability', {
+      appointment_date: args.appointment_date,
+      service: t.appointmentType,
+      ...(typeof args.provider_id === 'string' ? { provider_id: args.provider_id } : {}),
+    }, callId, fromNumber);
+    const body = availability.json() as {
+      slots?: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const offered = body.slots?.find(slot => slot.time === args.appointment_time);
+    if (offered) argsWithEvidence = {
+      ...argsWithEvidence,
+      provider_id: typeof args.provider_id === 'string' ? args.provider_id : offered.provider_id,
+      availability_token: offered.availability_token,
+    };
+  }
   // Booking is a protected operation. Exercise the same signed consent tool
   // that a live agent must call after the opening disclosure instead of
   // mutating fixture state around the production gate.
@@ -131,7 +152,7 @@ async function fn(
     expect((consent.json() as { recorded?: boolean }).recorded).toBe(true);
   }
   const trustedArgs = name === 'book_appointment' ? {
-    ...args,
+    ...argsWithEvidence,
     service: t.appointmentType,
     location_id: t.locationId,
     intake_contract_fingerprint: t.intakeSemanticFingerprint,
@@ -217,12 +238,14 @@ beforeAll(async () => {
   env.RETELL_API_KEY = RETELL_KEY;
   env.RETELL_FROM_NUMBER = '+12125550001';
   env.RETELL_BASE_URL = 'https://synthetic-provider.invalid';
+  env.RECEPTIONIST_BOOKING_TOKEN_SECRET = 'receptionist-booking-test-secret-000001';
   app = await buildApp();
 }, 60_000);
 afterAll(async () => {
   env.RETELL_API_KEY = originalRetell.apiKey;
   env.RETELL_FROM_NUMBER = originalRetell.fromNumber;
   env.RETELL_BASE_URL = originalRetell.baseUrl;
+  env.RECEPTIONIST_BOOKING_TOKEN_SECRET = originalRetell.bookingTokenSecret;
   for (const cleanup of databaseCleanup.reverse()) await cleanup().catch(() => {});
   for (const id of tenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await app?.close();
@@ -356,7 +379,7 @@ describe('receptionist /fn booking — real availability + booking', () => {
     expect(avail2.slots.some(s => s.time === slot)).toBe(false);
   });
 
-  it('routes an off-grid direct booking tool call to review without creating a patient or appointment', async () => {
+  it('rejects an off-grid direct booking without server-issued availability evidence', async () => {
     const t = await makeTenant();
     const callId = `off-grid-${randomUUID()}`;
     const beforePatients = await db.patient.count({ where: { tenantId: t.id } });
@@ -372,7 +395,7 @@ describe('receptionist /fn booking — real availability + booking', () => {
     expect(await db.appointmentRequest.findFirstOrThrow({ where: { tenantId: t.id, callLogId: { not: null } } })).toMatchObject({
       id: response.appointment_request_id,
       status: 'MISSING_INFO',
-      outcomeReason: 'Canonical scheduler rejected an off-grid slot',
+      outcomeReason: 'Attested booking arguments failed validation: availability_token:missing',
       bookedAppointmentId: null,
     });
     expect(await db.auditEvent.findFirst({ where: { tenantId: t.id, action: 'receptionist.appointmentRequest.needsReview', resourceId: response.appointment_request_id } })).not.toBeNull();
@@ -438,6 +461,11 @@ describe('receptionist /fn booking — real availability + booking', () => {
     const date = futureDate(5);
     const startsAt = `${date}T10:00:00.000Z`;
     const endsAt = `${date}T10:30:00.000Z`;
+    const aiCallId = `canonical-loss-${randomUUID()}`;
+    const offeredBeforeLoss = (await fn(t, 'check_availability', { appointment_date: date }, aiCallId, '+15551119999')).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const selected = offeredBeforeLoss.slots.find(slot => slot.time === '10:00')!;
 
     // Booked via the canonical scheduling/staff API (with the provider FK).
     const staff = await app.inject({
@@ -451,7 +479,10 @@ describe('receptionist /fn booking — real availability + booking', () => {
     expect(avail.slots.some(s => s.time === '10:00')).toBe(false);
 
     // ...and refuses to book it, gracefully.
-    const book = (await fn(t, 'book_appointment', { first_name: 'Late', last_name: 'Caller', appointment_date: date, appointment_time: '10:00' }, `c-${randomUUID()}`, '+15551119999')).json() as { booked: boolean; message: string };
+    const book = (await fn(t, 'book_appointment', {
+      first_name: 'Late', last_name: 'Caller', appointment_date: date, appointment_time: '10:00',
+      provider_id: selected.provider_id, availability_token: selected.availability_token,
+    }, aiCallId, '+15551119999')).json() as { booked: boolean; message: string };
     expect(book.booked).toBe(false);
     expect(book.message).toMatch(/taken|unavailable|another time/i);
     expect(await db.appointment.count({ where: { tenantId: t.id } })).toBe(1); // only the scheduling-API one
@@ -896,15 +927,285 @@ describe('receptionist /fn booking — real availability + booking', () => {
     expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'receptionist.recording_preference.recorded', resourceId: call.id } })).toBe(1);
   });
 
-  it('does not invent capacity when provider selection is ambiguous', async () => {
+  it('discovers multiple providers, requires caller selection, and durably books only provider-bound slots', async () => {
     const t = await makeTenant();
     const user = await db.user.create({ data: { tenantId: t.id, role: 'PROVIDER', active: true, email: `pv2-${t.id.slice(0, 8)}@bk.test`, displayName: 'Dr Two' } });
-    await db.providerProfile.create({ data: { tenantId: t.id, branchId: t.branchId, userId: user.id, specialty: 'Primary Care' } });
+    const second = await db.providerProfile.create({ data: { tenantId: t.id, branchId: t.branchId, userId: user.id, specialty: 'Cardiology' } });
+    await db.providerAvailability.createMany({ data: Array.from({ length: 7 }, (_, dayOfWeek) => ({
+      tenantId: t.id, branchId: t.branchId, providerProfileId: second.id,
+      dayOfWeek, startMinute: 780, endMinute: 900, slotMinutes: 30,
+    })) });
     const date = futureDate(3);
-    const result = (await fn(t, 'check_availability', { appointment_date: date, service: 'Consultation' })).json() as { available: boolean; needs_review?: boolean; slots: unknown[] };
-    expect(result.available).toBe(false);
-    expect(result.needs_review).toBe(true);
-    expect(result.slots).toHaveLength(0);
+    const callId = `multi-selected-${randomUUID()}`;
+    const caller = '+15551110012';
+    const discovery = (await fn(t, 'list_booking_providers', {}, callId, caller)).json() as {
+      available: boolean; needs_provider_selection: boolean; providers: Array<{ provider_id: string; provider_name: string; specialty: string }>;
+    };
+    expect(discovery).toMatchObject({ available: true, needs_provider_selection: true });
+    expect(discovery.providers.map(provider => provider.provider_id).sort()).toEqual([t.providerId, second.id].sort());
+
+    const ambiguous = (await fn(t, 'check_availability', { appointment_date: date, service: 'Consultation' }, callId, caller)).json() as {
+      available: boolean; needs_provider_selection?: boolean; slots: unknown[];
+    };
+    expect(ambiguous).toMatchObject({ available: false, needs_provider_selection: true, slots: [] });
+    const noSelection = (await fn(t, 'book_appointment', {
+      first_name: 'No', last_name: 'Preference', appointment_date: date, appointment_time: '13:00',
+    }, callId, caller)).json() as { booked: boolean; needs_provider_selection?: boolean };
+    expect(noSelection).toMatchObject({ booked: false, needs_provider_selection: true });
+    expect(await db.appointmentRequest.count({ where: { tenantId: t.id } })).toBe(0);
+
+    const availability = (await fn(t, 'check_availability', {
+      appointment_date: date, service: 'Consultation', provider_id: second.id,
+    }, callId, caller)).json() as {
+      provider: { provider_id: string };
+      slots: Array<{ provider_id: string; time: string; availability_token: string }>;
+    };
+    expect(availability.provider.provider_id).toBe(second.id);
+    expect(new Set(availability.slots.map(slot => slot.provider_id))).toEqual(new Set([second.id]));
+    const selected = availability.slots[0]!;
+    const booked = (await fn(t, 'book_appointment', {
+      first_name: 'Exact', last_name: 'Provider', appointment_date: date, appointment_time: selected.time,
+      provider_id: second.id, provider_selection_confirmed: true, availability_token: selected.availability_token,
+    }, callId, caller)).json() as { booked: boolean; appointment_id: string };
+    expect(booked.booked).toBe(true);
+    const appointment = await db.appointment.findUniqueOrThrow({ where: { id: booked.appointment_id } });
+    expect(appointment).toMatchObject({ tenantId: t.id, branchId: t.branchId, providerProfileId: second.id, service: 'Consultation' });
+    const request = await db.appointmentRequest.findFirstOrThrow({ where: { tenantId: t.id, bookedAppointmentId: appointment.id } });
+    expect(request.rawCollectedFields).toMatchObject({ provider_id: second.id, provider_selection_confirmed: true });
+    expect(request.rawCollectedFields).not.toHaveProperty('availability_token');
+  });
+
+  it('fails closed for altered, cross-call, expired, and provider-drifted availability evidence', async () => {
+    const altered = await makeTenant();
+    const alteredCall = `altered-${randomUUID()}`;
+    const alteredDate = futureDate(3);
+    const alteredAvailability = (await fn(altered, 'check_availability', { appointment_date: alteredDate }, alteredCall, '+15551110020')).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const alteredSlot = alteredAvailability.slots[0]!;
+    const alteredResult = (await fn(altered, 'book_appointment', {
+      first_name: 'Altered', last_name: 'Token', appointment_date: alteredDate, appointment_time: alteredSlot.time,
+      provider_id: alteredSlot.provider_id, availability_token: randomUUID(),
+    }, alteredCall, '+15551110020')).json() as { booked: boolean; needs_review?: boolean };
+    expect(alteredResult).toMatchObject({ booked: false, needs_review: true });
+
+    const crossCall = await makeTenant();
+    const sourceCall = `source-${randomUUID()}`;
+    const crossDate = futureDate(4);
+    const crossAvailability = (await fn(crossCall, 'check_availability', { appointment_date: crossDate }, sourceCall, '+15551110021')).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const crossSlot = crossAvailability.slots[0]!;
+    const crossResult = (await fn(crossCall, 'book_appointment', {
+      first_name: 'Cross', last_name: 'Call', appointment_date: crossDate, appointment_time: crossSlot.time,
+      provider_id: crossSlot.provider_id, availability_token: crossSlot.availability_token,
+    }, `other-${randomUUID()}`, '+15551110022')).json() as { booked: boolean; needs_review?: boolean };
+    expect(crossResult).toMatchObject({ booked: false, needs_review: true });
+
+    const otherTenant = await makeTenant();
+    const otherTenantCall = `other-tenant-${randomUUID()}`;
+    await fn(otherTenant, 'list_booking_providers', {}, otherTenantCall, '+15551110025');
+    const sourceCallLog = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: crossCall.id, retellCallId: sourceCall } });
+    const otherCallLog = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: otherTenant.id, retellCallId: otherTenantCall } });
+    const sourceTokenRow = await db.idempotencyKey.findUniqueOrThrow({
+      where: { scope_key: { scope: 'receptionist.voice-booking-slot', key: `${crossCall.id}:${sourceCallLog.id}:${crossSlot.availability_token}` } },
+    });
+    await db.idempotencyKey.create({ data: {
+      tenantId: otherTenant.id,
+      scope: 'receptionist.voice-booking-slot',
+      key: `${otherTenant.id}:${otherCallLog.id}:${crossSlot.availability_token}`,
+      resultId: sourceTokenRow.resultId,
+    } });
+    const crossTenantResult = (await fn(otherTenant, 'book_appointment', {
+      first_name: 'Cross', last_name: 'Tenant', appointment_date: crossDate, appointment_time: crossSlot.time,
+      provider_id: otherTenant.providerId, availability_token: crossSlot.availability_token,
+    }, otherTenantCall, '+15551110025')).json() as { booked: boolean; needs_review?: boolean };
+    expect(crossTenantResult).toMatchObject({ booked: false, needs_review: true });
+
+    const expired = await makeTenant();
+    const expiredCall = `expired-${randomUUID()}`;
+    const expiredDate = futureDate(5);
+    const expiredAvailability = (await fn(expired, 'check_availability', { appointment_date: expiredDate }, expiredCall, '+15551110023')).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const expiredSlot = expiredAvailability.slots[0]!;
+    const expiredCallLog = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: expired.id, retellCallId: expiredCall } });
+    const tokenRow = await db.idempotencyKey.findUniqueOrThrow({
+      where: { scope_key: { scope: 'receptionist.voice-booking-slot', key: `${expired.id}:${expiredCallLog.id}:${expiredSlot.availability_token}` } },
+    });
+    await db.idempotencyKey.update({
+      where: { id: tokenRow.id },
+      data: { createdAt: new Date(Date.now() - 10 * 60_000) },
+    });
+    const expiredResult = (await fn(expired, 'book_appointment', {
+      first_name: 'Expired', last_name: 'Token', appointment_date: expiredDate, appointment_time: expiredSlot.time,
+      provider_id: expiredSlot.provider_id, availability_token: expiredSlot.availability_token,
+    }, expiredCall, '+15551110023')).json() as { booked: boolean; needs_review?: boolean };
+    expect(expiredResult).toMatchObject({ booked: false, needs_review: true });
+
+    const drifted = await makeTenant();
+    const driftCall = `drift-${randomUUID()}`;
+    const driftDate = futureDate(6);
+    const driftAvailability = (await fn(drifted, 'check_availability', { appointment_date: driftDate }, driftCall, '+15551110024')).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const driftSlot = driftAvailability.slots[0]!;
+    await db.user.update({ where: { id: drifted.providerUserId }, data: { active: false } });
+    const driftResult = (await fn(drifted, 'book_appointment', {
+      first_name: 'Provider', last_name: 'Drift', appointment_date: driftDate, appointment_time: driftSlot.time,
+      provider_id: driftSlot.provider_id, availability_token: driftSlot.availability_token,
+    }, driftCall, '+15551110024')).json() as { booked: boolean; needs_review?: boolean };
+    expect(driftResult).toMatchObject({ booked: false, needs_review: true });
+
+    const serviceDrift = await makeTenant();
+    const serviceDriftCall = `service-drift-${randomUUID()}`;
+    const serviceDriftDate = futureDate(6);
+    const serviceAvailability = (await fn(serviceDrift, 'check_availability', { appointment_date: serviceDriftDate }, serviceDriftCall, '+15551110026')).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const serviceSlot = serviceAvailability.slots[0]!;
+    await db.serviceCatalogItem.create({ data: {
+      tenantId: serviceDrift.id, name: serviceDrift.appointmentType, defaultDurationMinutes: 45,
+    } });
+    const serviceDriftResult = (await fn(serviceDrift, 'book_appointment', {
+      first_name: 'Service', last_name: 'Drift', appointment_date: serviceDriftDate, appointment_time: serviceSlot.time,
+      provider_id: serviceSlot.provider_id, availability_token: serviceSlot.availability_token,
+    }, serviceDriftCall, '+15551110026')).json() as { booked: boolean; needs_review?: boolean };
+    expect(serviceDriftResult).toMatchObject({ booked: false, needs_review: true });
+
+    const agentDrift = await makeTenant();
+    const agentDriftCall = `agent-drift-${randomUUID()}`;
+    const agentDriftDate = futureDate(6);
+    const agentAvailability = (await fn(agentDrift, 'check_availability', { appointment_date: agentDriftDate }, agentDriftCall, '+15551110027')).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const agentSlot = agentAvailability.slots[0]!;
+    await db.receptionistCampaign.update({ where: { id: agentDrift.campaignId }, data: { intakeSchemaProviderVersion: 2 } });
+    const agentDriftResult = (await fn(agentDrift, 'book_appointment', {
+      first_name: 'Agent', last_name: 'Drift', appointment_date: agentDriftDate, appointment_time: agentSlot.time,
+      provider_id: agentSlot.provider_id, availability_token: agentSlot.availability_token,
+    }, agentDriftCall, '+15551110027')).json() as { booked: boolean; needs_human?: boolean };
+    expect(agentDriftResult).toMatchObject({ booked: false, needs_human: true });
+
+    for (const tenant of [altered, crossCall, otherTenant, expired, drifted, serviceDrift, agentDrift]) {
+      expect(await db.appointment.count({ where: { tenantId: tenant.id } })).toBe(0);
+    }
+  });
+
+  it('authenticates every critical slot-evidence field and binds the MAC to the opaque token', async () => {
+    const t = await makeTenant();
+    const date = futureDate(7);
+    const callId = `mac-tamper-${randomUUID()}`;
+    const caller = '+15551110030';
+    const mutations: Array<[string, (value: unknown) => unknown]> = [
+      ['tenantId', () => randomUUID()],
+      ['callLogId', () => randomUUID()],
+      ['campaignId', () => randomUUID()],
+      ['locationId', () => randomUUID()],
+      ['branchId', () => randomUUID()],
+      ['providerProfileId', () => randomUUID()],
+      ['serviceCatalogItemId', () => randomUUID()],
+      ['service', () => 'Tampered service'],
+      ['durationMin', value => Number(value) + 15],
+      ['date', () => futureDate(8)],
+      ['time', () => '23:59'],
+      ['timezone', () => 'America/Chicago'],
+      ['intakeToolFingerprint', () => 'f'.repeat(64)],
+      ['providerAgentId', () => 'agent_tampered'],
+      ['providerAgentVersion', value => Number(value) + 1],
+      ['expiresAt', () => new Date(Date.now() + 60 * 60_000).toISOString()],
+    ];
+
+    for (const [field, mutate] of mutations) {
+      const availability = (await fn(t, 'check_availability', { appointment_date: date }, callId, caller)).json() as {
+        slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+      };
+      const slot = availability.slots[0]!;
+      const call = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: t.id, retellCallId: callId } });
+      const row = await db.idempotencyKey.findUniqueOrThrow({
+        where: { scope_key: { scope: 'receptionist.voice-booking-slot', key: `${t.id}:${call.id}:${slot.availability_token}` } },
+      });
+      const envelope = JSON.parse(row.resultId!) as { evidence: Record<string, unknown>; mac: string };
+      envelope.evidence[field] = mutate(envelope.evidence[field]);
+      await db.idempotencyKey.update({ where: { id: row.id }, data: { resultId: JSON.stringify(envelope) } });
+      const result = (await fn(t, 'book_appointment', {
+        first_name: 'MAC', last_name: 'Tamper', appointment_date: date, appointment_time: slot.time,
+        provider_id: slot.provider_id, availability_token: slot.availability_token,
+      }, callId, caller)).json() as { booked: boolean; needs_review?: boolean };
+      expect(result, field).toMatchObject({ booked: false, needs_review: true });
+    }
+
+    const macAvailability = (await fn(t, 'check_availability', { appointment_date: date }, callId, caller)).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const macSlot = macAvailability.slots[0]!;
+    const macCallLog = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: t.id, retellCallId: callId } });
+    const macRow = await db.idempotencyKey.findUniqueOrThrow({
+      where: { scope_key: { scope: 'receptionist.voice-booking-slot', key: `${t.id}:${macCallLog.id}:${macSlot.availability_token}` } },
+    });
+    const badMacEnvelope = JSON.parse(macRow.resultId!) as { evidence: Record<string, unknown>; mac: string };
+    badMacEnvelope.mac = '0'.repeat(64);
+    await db.idempotencyKey.update({ where: { id: macRow.id }, data: { resultId: JSON.stringify(badMacEnvelope) } });
+    expect((await fn(t, 'book_appointment', {
+      first_name: 'MAC', last_name: 'Value', appointment_date: date, appointment_time: macSlot.time,
+      provider_id: macSlot.provider_id, availability_token: macSlot.availability_token,
+    }, callId, caller)).json()).toMatchObject({ booked: false, needs_review: true });
+
+    const copyAvailability = (await fn(t, 'check_availability', { appointment_date: date }, callId, caller)).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const copySlot = copyAvailability.slots[0]!;
+    const copyCallLog = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: t.id, retellCallId: callId } });
+    const sourceRow = await db.idempotencyKey.findUniqueOrThrow({
+      where: { scope_key: { scope: 'receptionist.voice-booking-slot', key: `${t.id}:${copyCallLog.id}:${copySlot.availability_token}` } },
+    });
+    const copiedToken = randomUUID();
+    await db.idempotencyKey.create({ data: {
+      tenantId: t.id, scope: 'receptionist.voice-booking-slot', key: `${t.id}:${copyCallLog.id}:${copiedToken}`, resultId: sourceRow.resultId,
+    } });
+    expect((await fn(t, 'book_appointment', {
+      first_name: 'MAC', last_name: 'Copy', appointment_date: date, appointment_time: copySlot.time,
+      provider_id: copySlot.provider_id, availability_token: copiedToken,
+    }, callId, caller)).json()).toMatchObject({ booked: false, needs_review: true });
+    expect(await db.appointment.count({ where: { tenantId: t.id } })).toBe(0);
+  });
+
+  it('consumes one authenticated slot token atomically while replaying the same call canonically', async () => {
+    const t = await makeTenant();
+    const callId = `single-consumer-${randomUUID()}`;
+    const caller = '+15551110040';
+    const date = futureDate(8);
+    const availability = (await fn(t, 'check_availability', { appointment_date: date }, callId, caller)).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    const slot = availability.slots[0]!;
+    await fn(t, 'record_recording_preference', { recording_decision: 'GRANTED', jurisdiction: 'test' }, callId, caller);
+    const bookingArgs = {
+      first_name: 'Atomic', last_name: 'Consumer', appointment_date: date, appointment_time: slot.time,
+      provider_id: slot.provider_id, availability_token: slot.availability_token,
+    };
+    const [first, replay] = await Promise.all([
+      fn(t, 'book_appointment', bookingArgs, callId, caller),
+      fn(t, 'book_appointment', bookingArgs, callId, caller),
+    ]);
+    const outcomes = [first.json(), replay.json()] as Array<{ booked: boolean; appointment_id?: string; duplicate?: boolean }>;
+    expect(outcomes.every(outcome => outcome.booked)).toBe(true);
+    expect(new Set(outcomes.map(outcome => outcome.appointment_id)).size).toBe(1);
+    expect(outcomes.some(outcome => outcome.duplicate === true)).toBe(true);
+    expect(await db.appointment.count({ where: { tenantId: t.id } })).toBe(1);
+    expect(await db.idempotencyKey.count({
+      where: { tenantId: t.id, scope: 'receptionist.voice-booking-slot', key: { endsWith: slot.availability_token } },
+    })).toBe(0);
+  });
+
+  it('routes indistinguishable same-name providers to staff instead of choosing arbitrarily', async () => {
+    const t = await makeTenant();
+    const duplicateUser = await db.user.create({
+      data: { tenantId: t.id, role: 'PROVIDER', active: true, email: `same-${t.id.slice(0, 8)}@bk.test`, displayName: 'Dr' },
+    });
+    await db.providerProfile.create({ data: { tenantId: t.id, branchId: t.branchId, userId: duplicateUser.id, specialty: 'Primary Care' } });
+    const result = (await fn(t, 'list_booking_providers', {})).json() as { available: boolean; needs_human?: boolean; providers: unknown[] };
+    expect(result).toMatchObject({ available: false, needs_human: true, providers: [] });
   });
 
   it('rolls back the appointment, request, and idempotency claim when mandatory booking audit persistence fails', async () => {
@@ -1000,13 +1301,21 @@ describe('receptionist /fn booking — real availability + booking', () => {
   it('serializes one call across concurrent attempts for different slots', async () => {
     const t = await makeTenant();
     const date = futureDate(10);
-    const available = (await fn(t, 'check_availability', { appointment_date: date })).json() as { slots: Array<{ time: string }> };
-    expect(available.slots.length).toBeGreaterThanOrEqual(2);
     const callId = `one-call-two-slots-${randomUUID()}`;
+    const available = (await fn(t, 'check_availability', { appointment_date: date }, callId, '+15551237777')).json() as {
+      slots: Array<{ time: string; provider_id: string; availability_token: string }>;
+    };
+    expect(available.slots.length).toBeGreaterThanOrEqual(2);
     await fn(t, 'record_recording_preference', { recording_decision: 'GRANTED' }, callId, '+15551237777');
     const [first, second] = await Promise.all([
-      fn(t, 'book_appointment', { first_name: 'One', last_name: 'Call', appointment_date: date, appointment_time: available.slots[0].time }, callId, '+15551237777'),
-      fn(t, 'book_appointment', { first_name: 'One', last_name: 'Call', appointment_date: date, appointment_time: available.slots[1].time }, callId, '+15551237777'),
+      fn(t, 'book_appointment', {
+        first_name: 'One', last_name: 'Call', appointment_date: date, appointment_time: available.slots[0].time,
+        provider_id: available.slots[0].provider_id, availability_token: available.slots[0].availability_token,
+      }, callId, '+15551237777'),
+      fn(t, 'book_appointment', {
+        first_name: 'One', last_name: 'Call', appointment_date: date, appointment_time: available.slots[1].time,
+        provider_id: available.slots[1].provider_id, availability_token: available.slots[1].availability_token,
+      }, callId, '+15551237777'),
     ]);
     const results = [first.json(), second.json()] as Array<{ booked: boolean; duplicate?: boolean; appointment_id?: string }>;
     expect(results.every(result => result.booked)).toBe(true);

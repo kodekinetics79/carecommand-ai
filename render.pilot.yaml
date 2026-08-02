@@ -168,5 +168,7 @@ envVarGroups:
         generateValue: true
       - key: JOB_ENVELOPE_SECRET
         generateValue: true
+      - key: RECEPTIONIST_BOOKING_TOKEN_SECRET
+        generateValue: true
       - key: METRICS_TOKEN
         generateValue: true

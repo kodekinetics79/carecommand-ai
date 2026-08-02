@@ -1,5 +1,5 @@
 import { db } from '../db';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Prisma } from '../../generated/prisma/client';
 import { toE164, isValidE164 } from '../campaigns';
 import { getOpenSlots, parseSlot, speakTime, SLOT_MIN } from './availability';
@@ -23,6 +23,7 @@ import { recordActiveDncRequestTx } from './dncFence';
 import { acquireReceptionistCallLifecycleLock } from './callLifecycleLock';
 import { lockActivePatient } from '../patientLifecycle';
 import { findPatientIdentityCollision, lockPatientIdentities } from '../patientIdentity';
+import { env } from '../../config/env';
 
 // Real-time tools the AI receptionist invokes DURING a call (Retell custom
 // functions). Each returns a JSON result with a `message` the agent can speak.
@@ -62,6 +63,8 @@ const MAX_MESSAGE = 500;
 const MAX_IDENTITY_ATTEMPTS = 3;
 const IDENTITY_LOCK_MINUTES = 15;
 const CHANGE_CONFIRMATION_TTL_MS = 5 * 60_000;
+const BOOKING_SLOT_TOKEN_TTL_MS = 5 * 60_000;
+const MAX_BOOKING_PROVIDER_OPTIONS = 20;
 const RECEPTIONIST_CALL_LEASE_MS = 4 * 60 * 60_000;
 const MAX_CANONICAL_ANSWER_BYTES = 16 * 1024;
 const MAX_BOOKING_SCHEMA_PROPERTIES = 57;
@@ -112,11 +115,119 @@ async function resolveBranch(tenantId: string): Promise<{ id: string; timezone: 
   return branches.length === 1 ? branches[0] : null;
 }
 
-// Live booking requires an unambiguous provider. Ambiguity is routed to staff;
-// provider-null appointments would bypass the canonical capacity guard.
-async function resolveSoleProvider(tenantId: string, branchId: string): Promise<string | null> {
-  const providers = await db.providerProfile.findMany({ where: { tenantId, branchId }, select: { id: true }, take: 2 });
-  return providers.length === 1 ? providers[0].id : null;
+type BookingProvider = {
+  id: string;
+  specialty: string;
+  user: { displayName: string };
+  branch: { name: string; location: string };
+};
+
+type BookingProviderOption = {
+  provider_id: string;
+  provider_name: string;
+  specialty: string;
+  display_label: string;
+};
+
+type BookingSlotEvidence = {
+  version: 1;
+  tenantId: string;
+  callLogId: string;
+  campaignId: string;
+  locationId: string;
+  branchId: string;
+  providerProfileId: string;
+  serviceCatalogItemId: string | null;
+  service: string;
+  durationMin: number;
+  date: string;
+  time: string;
+  timezone: string;
+  intakeToolFingerprint: string;
+  providerAgentId: string;
+  providerAgentVersion: number;
+  expiresAt: string;
+};
+
+type BookingSlotEnvelope = {
+  evidence: BookingSlotEvidence;
+  mac: string;
+};
+
+function providerOption(provider: BookingProvider): BookingProviderOption {
+  const providerName = provider.user.displayName.trim();
+  const specialty = provider.specialty.trim();
+  return {
+    provider_id: provider.id,
+    provider_name: providerName,
+    specialty,
+    display_label: specialty ? `${providerName} — ${specialty}` : providerName,
+  };
+}
+
+function providerCollision(providers: BookingProvider[]): boolean {
+  const labels = providers.map(provider => `${provider.user.displayName.trim()}\u0000${provider.specialty.trim()}`.toLocaleLowerCase('en-US'));
+  return new Set(labels).size !== labels.length;
+}
+
+async function activeBookingProviders(
+  tenantId: string,
+  branchId: string,
+  client: typeof db | Prisma.TransactionClient = db,
+): Promise<{ providers: BookingProvider[]; overflow: boolean; indistinguishable: boolean }> {
+  const providers = await client.providerProfile.findMany({
+    where: { tenantId, branchId, user: { active: true } },
+    select: {
+      id: true,
+      specialty: true,
+      user: { select: { displayName: true } },
+      branch: { select: { name: true, location: true } },
+    },
+    orderBy: [{ user: { displayName: 'asc' } }, { specialty: 'asc' }, { id: 'asc' }],
+    take: MAX_BOOKING_PROVIDER_OPTIONS + 1,
+  });
+  return {
+    providers: providers.slice(0, MAX_BOOKING_PROVIDER_OPTIONS),
+    overflow: providers.length > MAX_BOOKING_PROVIDER_OPTIONS,
+    indistinguishable: providerCollision(providers),
+  };
+}
+
+function bookingSlotMac(token: string, evidence: BookingSlotEvidence): string {
+  const secret = env.RECEPTIONIST_BOOKING_TOKEN_SECRET ?? env.JWT_REFRESH_SECRET;
+  return createHmac('sha256', secret)
+    .update('carecommand:receptionist:booking-slot:v1\0')
+    .update(token)
+    .update('\0')
+    .update(fingerprintJson(evidence))
+    .digest('hex');
+}
+
+function validBookingSlotMac(token: string, evidence: BookingSlotEvidence, mac: string): boolean {
+  if (!/^[a-f0-9]{64}$/.test(mac)) return false;
+  const actual = Buffer.from(mac, 'hex');
+  const expected = Buffer.from(bookingSlotMac(token, evidence), 'hex');
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+function parseBookingSlotEvidence(value: string | null, token: string): BookingSlotEvidence | null {
+  if (!value) return null;
+  try {
+    const envelope = JSON.parse(value) as Partial<BookingSlotEnvelope>;
+    if (!envelope.evidence || typeof envelope.evidence !== 'object' || Array.isArray(envelope.evidence)
+      || typeof envelope.mac !== 'string') return null;
+    const parsed = envelope.evidence as Partial<BookingSlotEvidence>;
+    if (parsed.version !== 1 || !parsed.tenantId || !parsed.callLogId || !parsed.campaignId || !parsed.locationId
+      || !parsed.branchId || !parsed.providerProfileId
+      || (parsed.serviceCatalogItemId !== null && typeof parsed.serviceCatalogItemId !== 'string') || !parsed.service
+      || !Number.isSafeInteger(parsed.durationMin) || !parsed.date || !parsed.time || !parsed.timezone
+      || !parsed.intakeToolFingerprint || !parsed.providerAgentId || !Number.isSafeInteger(parsed.providerAgentVersion)
+      || !parsed.expiresAt) return null;
+    const evidence = parsed as BookingSlotEvidence;
+    return validBookingSlotMac(token, evidence, envelope.mac) ? evidence : null;
+  } catch {
+    return null;
+  }
 }
 
 async function patientsByCanonicalPhone(
@@ -171,6 +282,7 @@ const COMPILER_OWNED_BOOKING_PATTERNS = new Set([
   '^\\+[1-9]\\d{7,14}$',
   '^\\d{4}-\\d{2}-\\d{2}$',
   '^(?:[01]\\d|2[0-3]):[0-5]\\d$',
+  '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
 ]);
 
 function validateContractProperty(key: string, value: unknown, schemaValue: unknown): string[] {
@@ -713,13 +825,8 @@ export async function recordDoNotCall(ctx: ToolContext, args: Record<string, unk
   return { recorded: true, duplicate: result.duplicate, opt_out_id: result.id, message: 'I recorded your request. We will not make further outreach calls to this number.' };
 }
 
-/** check_availability(appointment_date) → real open slots for the branch. */
-export async function checkAvailability(ctx: ToolContext, args: Record<string, unknown>) {
-  const trusted = ctx.trustedBooking;
-  const date = str(args.appointment_date) ?? '';
-  if (!trusted?.locationId || !trusted.branchId || !trusted.branchTimezone) {
-    return { available: false, needs_review: true, slots: [], message: "I need a team member to confirm which attested clinic location you want before I offer a time." };
-  }
+async function trustedBookingLocationIsActive(ctx: ToolContext, trusted: TrustedBookingContext): Promise<boolean> {
+  if (!trusted.locationId || !trusted.branchId || !trusted.branchTimezone) return false;
   const authority = await db.receptionistLocation.findFirst({
     where: {
       id: trusted.locationId, tenantId: ctx.tenantId, clinicId: trusted.clinicId,
@@ -728,15 +835,87 @@ export async function checkAvailability(ctx: ToolContext, args: Record<string, u
     },
     select: { id: true },
   });
-  if (!authority || !trusted.intakeSnapshot.eligibleLocationIds.includes(trusted.locationId)) {
+  return Boolean(authority && trusted.intakeSnapshot.eligibleLocationIds.includes(trusted.locationId));
+}
+
+/** list_booking_providers() → current active providers for the attested branch. */
+export async function listBookingProviders(ctx: ToolContext) {
+  const trusted = ctx.trustedBooking;
+  if (!trusted || !await trustedBookingLocationIsActive(ctx, trusted)) {
+    return { available: false, needs_human: true, providers: [], message: 'I cannot verify the active clinic location and provider roster.' };
+  }
+  const roster = await activeBookingProviders(ctx.tenantId, trusted.branchId!);
+  if (!roster.providers.length || roster.overflow || roster.indistinguishable) {
+    const reason = !roster.providers.length ? 'provider_unavailable' : roster.overflow ? 'provider_roster_too_large' : 'provider_names_indistinguishable';
+    await auditLive(ctx.tenantId, 'receptionist.providerDiscovery.needsReview', trusted.branchId, { reason, campaignId: trusted.campaignId });
+    return {
+      available: false,
+      needs_human: true,
+      providers: [],
+      message: roster.indistinguishable
+        ? 'I cannot safely distinguish the available providers by name and specialty. A team member needs to help choose.'
+        : 'A team member needs to confirm the available provider roster before I continue.',
+    };
+  }
+  const providers = roster.providers.map(providerOption);
+  await auditLive(ctx.tenantId, 'receptionist.providerDiscovery.listed', trusted.branchId, {
+    campaignId: trusted.campaignId,
+    providerCount: providers.length,
+  });
+  return {
+    available: true,
+    needs_provider_selection: providers.length > 1,
+    providers,
+    message: providers.length === 1
+      ? `${providers[0]!.display_label} is available for this booking.`
+      : `Please choose ${providers.map(provider => provider.display_label).join(', ')}.`,
+  };
+}
+
+/** check_availability(appointment_date, provider_id?) → provider-bound real slots. */
+export async function checkAvailability(ctx: ToolContext, args: Record<string, unknown>) {
+  const trusted = ctx.trustedBooking;
+  const date = str(args.appointment_date) ?? '';
+  if (!trusted?.locationId || !trusted.branchId || !trusted.branchTimezone) {
+    return { available: false, needs_review: true, slots: [], message: "I need a team member to confirm which attested clinic location you want before I offer a time." };
+  }
+  if (!await trustedBookingLocationIsActive(ctx, trusted)) {
     return { available: false, needs_review: true, slots: [], message: "I cannot verify this location against the active booking campaign." };
   }
-  const providerProfileId = await resolveSoleProvider(ctx.tenantId, trusted.branchId);
+  const roster = await activeBookingProviders(ctx.tenantId, trusted.branchId);
+  if (!roster.providers.length || roster.overflow || roster.indistinguishable) {
+    await auditLive(ctx.tenantId, 'receptionist.availability.needsReview', trusted.branchId, {
+      reason: !roster.providers.length ? 'provider_unavailable' : roster.overflow ? 'provider_roster_too_large' : 'provider_names_indistinguishable',
+    });
+    return { available: false, needs_human: true, slots: [], message: 'I cannot safely resolve the active provider roster. A team member needs to help.' };
+  }
+  const requestedProviderId = str(args.provider_id, 36);
+  if (args.provider_id !== undefined && (!requestedProviderId || !UUID_RE.test(requestedProviderId))) {
+    return { available: false, needs_human: true, slots: [], message: 'I cannot verify that provider selection. A team member needs to help.' };
+  }
+  if (!requestedProviderId && roster.providers.length > 1) {
+    const providers = roster.providers.map(providerOption);
+    return {
+      available: false,
+      needs_provider_selection: true,
+      providers,
+      slots: [],
+      message: `Please choose a provider before I offer times: ${providers.map(provider => provider.display_label).join(', ')}.`,
+    };
+  }
+  const provider = requestedProviderId
+    ? roster.providers.find(candidate => candidate.id === requestedProviderId)
+    : roster.providers[0];
+  if (!provider) {
+    await auditLive(ctx.tenantId, 'receptionist.availability.needsReview', trusted.branchId, { reason: 'provider_selector_out_of_scope' });
+    return { available: false, needs_human: true, slots: [], message: 'That provider is not currently bookable at this clinic location.' };
+  }
+  const providerProfileId = provider.id;
   const requestedService = trusted.intakeSnapshot.appointmentType;
   const service = await resolveSchedulingService({ tenantId: ctx.tenantId, service: requestedService, fallbackDurationMin: SLOT_MIN });
-  if (!providerProfileId || !service) {
-    await auditLive(ctx.tenantId, 'receptionist.availability.needsReview', trusted.branchId, { reason: !providerProfileId ? 'provider_ambiguous' : 'service_ambiguous' });
-    return { available: false, needs_review: true, slots: [], message: "I need a team member to confirm the provider or service before I offer a time." };
+  if (!service) {
+    await auditLive(ctx.tenantId, 'receptionist.availability.needsReview', trusted.branchId, { reason: 'service_ambiguous' });
+    return { available: false, needs_review: true, slots: [], message: "I need a team member to confirm the service before I offer a time." };
   }
   const policy = await getSchedulingPolicy(ctx.tenantId);
   if (!policy.selfBookEnabled) return { available: false, needs_review: true, slots: [], message: 'This clinic requires staff review before offering self-booking times.' };
@@ -746,17 +925,92 @@ export async function checkAvailability(ctx: ToolContext, args: Record<string, u
       return startsAt && startsAt.getTime() >= Date.now() + policy.minNoticeHours * 3_600_000
         && startsAt.getTime() <= Date.now() + policy.maxHorizonDays * 86_400_000;
     });
-  await auditLive(ctx.tenantId, 'receptionist.availability.checked', trusted.branchId, { date, count: slots.length, campaignId: trusted.campaignId });
-  if (slots.length === 0) return { available: false, slots: [], message: `I don't see any openings on ${date}. Would a different day work?` };
+  await auditLive(ctx.tenantId, 'receptionist.availability.checked', trusted.branchId, {
+    date, count: slots.length, campaignId: trusted.campaignId, providerProfileId,
+  });
+  if (slots.length === 0) return {
+    available: false,
+    provider: providerOption(provider),
+    slots: [],
+    message: `I don't see any openings with ${provider.user.displayName.trim()} on ${date}. Would a different day work?`,
+  };
+  const expiresAt = new Date(Date.now() + BOOKING_SLOT_TOKEN_TTL_MS).toISOString();
+  const tokenRows = slots.map(slot => {
+    const token = randomUUID();
+    const evidence: BookingSlotEvidence = {
+      version: 1,
+      tenantId: ctx.tenantId,
+      callLogId: trusted.callLogId,
+      campaignId: trusted.campaignId,
+      locationId: trusted.locationId!,
+      branchId: trusted.branchId!,
+      providerProfileId,
+      serviceCatalogItemId: service.id,
+      service: service.name,
+      durationMin: service.durationMin,
+      date,
+      time: slot.time,
+      timezone: trusted.branchTimezone!,
+      intakeToolFingerprint: trusted.intakeSnapshot.bookAppointmentToolFingerprint,
+      providerAgentId: trusted.providerAgentId,
+      providerAgentVersion: trusted.providerAgentVersion,
+      expiresAt,
+    };
+    return { slot, token, evidence };
+  });
+  await db.$transaction(async tx => {
+    // IdempotencyKey intentionally sits outside tenant RLS. Keep this scoped,
+    // MAC-authenticated credential set short-lived and bounded: retire all
+    // prior offers for the call and prune at most 100 expired rows per check.
+    const stale = await tx.idempotencyKey.findMany({
+      where: {
+        tenantId: ctx.tenantId,
+        scope: 'receptionist.voice-booking-slot',
+        createdAt: { lt: new Date(Date.now() - BOOKING_SLOT_TOKEN_TTL_MS) },
+      },
+      select: { id: true },
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+    });
+    await tx.idempotencyKey.deleteMany({
+      where: {
+        tenantId: ctx.tenantId,
+        scope: 'receptionist.voice-booking-slot',
+        OR: [
+          { key: { startsWith: `${ctx.tenantId}:${trusted.callLogId}:` } },
+          ...(stale.length ? [{ id: { in: stale.map(row => row.id) } }] : []),
+        ],
+      },
+    });
+    await tx.idempotencyKey.createMany({
+      data: tokenRows.map(({ token, evidence }) => ({
+        tenantId: ctx.tenantId,
+        scope: 'receptionist.voice-booking-slot',
+        key: `${ctx.tenantId}:${trusted.callLogId}:${token}`,
+        resultId: JSON.stringify({ evidence, mac: bookingSlotMac(token, evidence) } satisfies BookingSlotEnvelope),
+      })),
+    });
+  });
+  const selectedProvider = providerOption(provider);
   return {
     available: true,
-    slots: slots.map(s => ({ time: s.time, label: speakTime(s.time) })),
-    message: `On ${date} I have ${speakList(slots.map(s => s.time))}. Which works best for you?`,
+    provider: selectedProvider,
+    slots: tokenRows.map(({ slot, token }) => ({
+      provider_id: providerProfileId,
+      provider_name: selectedProvider.provider_name,
+      specialty: selectedProvider.specialty,
+      time: slot.time,
+      label: speakTime(slot.time),
+      availability_token: token,
+      expires_at: expiresAt,
+    })),
+    message: `With ${selectedProvider.display_label} on ${date} I have ${speakList(slots.map(slot => slot.time))}. Which works best for you?`,
   };
 }
 
 type BookingTransactionResult =
   | { kind: 'booked'; tenantId: string; appointmentId: string; requestId: string; patientId: string; firstName: string; email: string | null; phone: string | null; service: string; startsAt: Date; timezone: string; locationName: string; locationAddress: string | null; providerName: string | null; smsEnabled: boolean; emailEnabled: boolean; messagingConsent: boolean | null; duplicate: boolean }
+  | { kind: 'provider_selection'; providers: BookingProviderOption[]; message: string }
   | { kind: 'review'; requestId: string; duplicate: boolean; message: string }
   | { kind: 'rejected'; message: string };
 
@@ -779,14 +1033,20 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
     : null;
   const service = trusted.intakeSnapshot.appointmentType;
   const phone = validPhone(trusted.observedPhone);
+  const persistableAnswers = validation.answers
+    ? Object.fromEntries(Object.entries(validation.answers).filter(([key]) => key !== 'availability_token'))
+    : null;
   const persistedAnswers = validation.answers
-    ? boundedCanonicalObject({ ...validation.answers, observed_phone: phone })
+    ? boundedCanonicalObject({ ...persistableAnswers, observed_phone: phone })
     : null;
   const answerIssues = persistedAnswers ? [] : ['answers:maximum_bytes_with_provenance'];
   const rawAnswers: Prisma.InputJsonValue = persistedAnswers
     ?? { observed_phone: phone, unpersisted: true, reason: 'invalid_or_oversized_contract_answers' };
   const date = typeof recognizedAnswers.appointment_date === 'string' ? recognizedAnswers.appointment_date : '';
   const time = typeof recognizedAnswers.appointment_time === 'string' ? recognizedAnswers.appointment_time : '';
+  const requestedProviderId = typeof recognizedAnswers.provider_id === 'string' ? recognizedAnswers.provider_id : null;
+  const providerSelectionConfirmed = recognizedAnswers.provider_selection_confirmed === true;
+  const availabilityToken = typeof recognizedAnswers.availability_token === 'string' ? recognizedAnswers.availability_token : null;
   const startsAt = trusted.branchTimezone ? parseSlot(date, time, trusted.branchTimezone) : null;
   const idempotencyKey = `${ctx.tenantId}:${trusted.callLogId}`;
 
@@ -993,11 +1253,27 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
     };
 
     if (forcedReviewReason) return review(forcedReviewReason, ['preferredDateTime'], `I'm sorry — that time was just taken. I recorded the same request for staff review.`);
+    const roster = locationValid ? await activeBookingProviders(ctx.tenantId, trusted.branchId!, tx) : null;
+    if (roster && args.provider_id === undefined && roster.providers.length > 1 && !roster.overflow && !roster.indistinguishable) {
+      const providers = roster.providers.map(providerOption);
+      return {
+        kind: 'provider_selection',
+        providers,
+        message: `Please choose and confirm a provider before booking: ${providers.map(provider => provider.display_label).join(', ')}.`,
+      };
+    }
     if (!validation.ok || answerIssues.length) {
       const issues = [...(!validation.ok ? validation.issues : []), ...answerIssues];
       return review(`Attested booking arguments failed validation: ${issues.join(', ')}`, issues, 'I need a team member to review the information before booking.');
     }
-    if (!locationValid) return review('Campaign location did not resolve to one active mapped branch', ['preferredLocation'], 'I need a team member to confirm the clinic location before booking.');
+    if (!locationValid || !roster) return review('Campaign location did not resolve to one active mapped branch', ['preferredLocation'], 'I need a team member to confirm the clinic location before booking.');
+    if (roster.overflow || roster.indistinguishable || !roster.providers.length) {
+      return review(
+        roster.indistinguishable ? 'Active providers cannot be safely distinguished by name and specialty' : 'Active provider roster is unavailable or exceeds the autonomous limit',
+        ['preferredProvider'],
+        'A team member needs to confirm the provider before booking.',
+      );
+    }
     if (!startsAt || !firstName || !lastName) return review('Required booking identity or date/time could not be parsed', ['preferredDateTime'], 'I need a team member to confirm the date, time, and patient name before booking.');
 
     const policy = await getSchedulingPolicy(ctx.tenantId, tx);
@@ -1007,19 +1283,71 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
     if (!policy.selfBookEnabled || startsAt < earliest || startsAt > latest) {
       return review('Canonical self-booking policy does not permit the requested time', ['schedulingPolicy'], 'A team member needs to review this appointment request.');
     }
-    const providers = await tx.providerProfile.findMany({
-      where: { tenantId: ctx.tenantId, branchId: trusted.branchId!, user: { active: true } },
-      select: {
-        id: true,
-        user: { select: { displayName: true } },
-        branch: { select: { name: true, location: true } },
-      }, take: 2,
-    });
     const schedulingService = await resolveSchedulingService({ tenantId: ctx.tenantId, service, fallbackDurationMin: SLOT_MIN }, tx);
-    if (providers.length !== 1 || !schedulingService) {
-      return review(providers.length !== 1 ? 'Provider selection is ambiguous' : 'Configured service is not canonical', [providers.length !== 1 ? 'preferredProvider' : 'preferredService'], 'A team member needs to confirm the provider or service before booking.');
+    if (!schedulingService) {
+      return review('Configured service is not canonical', ['preferredService'], 'A team member needs to confirm the service before booking.');
     }
-    const providerProfileId = providers[0].id;
+    const selectedProvider = requestedProviderId
+      ? roster.providers.find(provider => provider.id === requestedProviderId)
+      : roster.providers.length === 1 ? roster.providers[0] : null;
+    if (!selectedProvider) {
+      return review('Selected provider is inactive, cross-branch, or no longer in the attested location roster', ['preferredProvider'], 'That provider is not currently bookable at this clinic location. A team member needs to help.');
+    }
+    if (roster.providers.length > 1 && !providerSelectionConfirmed) {
+      return {
+        kind: 'provider_selection',
+        providers: roster.providers.map(providerOption),
+        message: 'Please explicitly confirm the selected provider before I book the appointment.',
+      };
+    }
+    const providerProfileId = selectedProvider.id;
+    // Hold the exact provider and user rows stable through the slot check and
+    // insert so deactivation or branch reassignment cannot race the booking.
+    const lockedProvider = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT p.id
+      FROM "ProviderProfile" p
+      JOIN "User" u ON u.id = p."userId"
+      WHERE p.id = ${providerProfileId}::uuid
+        AND p."tenantId" = ${ctx.tenantId}::uuid
+        AND p."branchId" = ${trusted.branchId!}::uuid
+        AND u."tenantId" = ${ctx.tenantId}::uuid
+        AND u.active = true
+      FOR SHARE OF p, u
+    `;
+    if (lockedProvider.length !== 1) {
+      return review('Selected provider changed while the booking was being confirmed', ['preferredProvider'], 'That provider is no longer available at this clinic location. A team member needs to help.');
+    }
+    const slotProof = availabilityToken
+      ? await tx.idempotencyKey.findUnique({
+        where: { scope_key: { scope: 'receptionist.voice-booking-slot', key: `${ctx.tenantId}:${trusted.callLogId}:${availabilityToken}` } },
+        select: { id: true, tenantId: true, resultId: true, createdAt: true },
+      })
+      : null;
+    const slotEvidence = availabilityToken ? parseBookingSlotEvidence(slotProof?.resultId ?? null, availabilityToken) : null;
+    const slotEvidenceValid = Boolean(
+      slotProof && slotEvidence
+      && slotProof.tenantId === ctx.tenantId
+      && slotEvidence.tenantId === ctx.tenantId
+      && slotEvidence.callLogId === trusted.callLogId
+      && slotEvidence.campaignId === trusted.campaignId
+      && slotEvidence.locationId === trusted.locationId
+      && slotEvidence.branchId === trusted.branchId
+      && slotEvidence.providerProfileId === providerProfileId
+      && slotEvidence.serviceCatalogItemId === schedulingService.id
+      && slotEvidence.service === schedulingService.name
+      && slotEvidence.durationMin === schedulingService.durationMin
+      && slotEvidence.date === date
+      && slotEvidence.time === time
+      && slotEvidence.timezone === trusted.branchTimezone
+      && slotEvidence.intakeToolFingerprint === trusted.intakeSnapshot.bookAppointmentToolFingerprint
+      && slotEvidence.providerAgentId === trusted.providerAgentId
+      && slotEvidence.providerAgentVersion === trusted.providerAgentVersion
+      && Date.parse(slotEvidence.expiresAt) > Date.now()
+      && slotProof.createdAt.getTime() >= Date.now() - BOOKING_SLOT_TOKEN_TTL_MS,
+    );
+    if (!slotEvidenceValid || !slotProof) {
+      return review('Availability evidence is missing, expired, altered, cross-call, or deployment-drifted', ['availabilityToken'], 'I need to check current availability again before booking that time.');
+    }
     if (existingPatients.length && !verifiedExistingPatientId) {
       return review(existingPatients.length > 1 ? 'Patient identity is ambiguous' : 'Existing patient identity was not verified for this call', ['identityVerification'], 'I need identity verification or front desk assistance before linking this booking.');
     }
@@ -1043,6 +1371,12 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
     }, tx);
     if (!canonicalSlots.some(slot => slot.startsAt.getTime() === startsAt.getTime())) {
       return review('Canonical scheduler rejected an off-grid slot', ['preferredDateTime'], `I'm sorry — that time is not an available appointment slot. I recorded the same request for staff review.`);
+    }
+    const consumed = await tx.idempotencyKey.deleteMany({
+      where: { id: slotProof.id, tenantId: ctx.tenantId, scope: 'receptionist.voice-booking-slot' },
+    });
+    if (consumed.count !== 1) {
+      return review('Availability evidence was already consumed', ['availabilityToken'], 'I need to check current availability again before booking that time.');
     }
 
     // Lock order remains call -> provider slot -> patient lifecycle.
@@ -1136,20 +1470,29 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
     });
     await auditLive(ctx.tenantId, 'receptionist.appointment.booked', appointment.id, {
       branchId: trusted.branchId, appointmentRequestId: request.id, callLogId: trusted.callLogId,
+      providerProfileId, serviceCatalogItemId: schedulingService.id,
+      intakeToolFingerprint: trusted.intakeSnapshot.bookAppointmentToolFingerprint,
+      providerAgentId: trusted.providerAgentId, providerAgentVersion: trusted.providerAgentVersion,
       via: 'live_call', messagingConsent,
     }, tx);
     await tx.businessEvent.create({ data: {
       tenantId: ctx.tenantId, eventType: 'receptionist.appointment.booked', entityType: 'appointment',
       entityId: appointment.id, sourceModule: 'receptionist',
-      payload: { appointmentRequestId: request.id, callLogId: trusted.callLogId, live: true, messagingConsent },
+      payload: {
+        appointmentRequestId: request.id, callLogId: trusted.callLogId, providerProfileId,
+        serviceCatalogItemId: schedulingService.id,
+        intakeToolFingerprint: trusted.intakeSnapshot.bookAppointmentToolFingerprint,
+        providerAgentId: trusted.providerAgentId, providerAgentVersion: trusted.providerAgentVersion,
+        live: true, messagingConsent,
+      },
     } });
     await tx.receptionistCallLog.update({ where: { id: trusted.callLogId }, data: { outcome: 'BOOKED' } });
     return {
       kind: 'booked', tenantId: ctx.tenantId, appointmentId: appointment.id, requestId: request.id, patientId: patient.id,
       firstName, email, phone, service: schedulingService.name, startsAt, timezone: trusted.branchTimezone!,
-      locationName: providers[0].branch.name,
-      locationAddress: providers[0].branch.location.trim() || null,
-      providerName: providers[0].user.displayName.trim() || null,
+      locationName: selectedProvider.branch.name,
+      locationAddress: selectedProvider.branch.location.trim() || null,
+      providerName: selectedProvider.user.displayName.trim() || null,
       smsEnabled: campaign.smsConfirmation, emailEnabled: campaign.emailConfirmation, messagingConsent, duplicate: false,
     };
   });
@@ -1162,6 +1505,12 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
     result = await execute('The canonical appointment constraint reported that the selected slot was taken concurrently');
   }
   if (result.kind === 'rejected') return { booked: false, needs_human: true, message: result.message };
+  if (result.kind === 'provider_selection') return {
+    booked: false,
+    needs_provider_selection: true,
+    providers: result.providers,
+    message: result.message,
+  };
   if (result.kind === 'review') return { booked: false, needs_review: true, duplicate: result.duplicate, appointment_request_id: result.requestId, message: result.message };
 
   const localLabel = localAppointmentLabel(result.startsAt, result.timezone);
@@ -1266,6 +1615,7 @@ export async function handleAgentTool(ctx: ToolContext, name: string, args: Reco
   if (name === 'cancel_appointment') return cancelAppointment(ctx, args);
   if (name === 'reschedule_appointment') return rescheduleAppointment(ctx, args);
   if (name === 'record_do_not_call') return recordDoNotCall(ctx, args);
+  if (name === 'list_booking_providers') return listBookingProviders(ctx);
   if (name === 'check_availability') return checkAvailability(ctx, args);
   if (name === 'book_appointment') return bookAppointment(ctx, args);
   if (name === 'request_human_handoff') return requestHumanHandoff(ctx, args);

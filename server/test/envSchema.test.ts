@@ -24,6 +24,7 @@ const productionProfile = {
   CORS_ORIGINS: 'https://pilot.carecommand.example.com',
   COOKIE_SAMESITE: 'none' as const,
   METRICS_TOKEN: 'metrics-test-token',
+  RECEPTIONIST_BOOKING_TOKEN_SECRET: 'booking-token-test-secret-00000001',
 };
 
 describe('env schema — copied local quickstart', () => {
@@ -120,7 +121,7 @@ describe('env schema — PORTAL_TOKEN_OUTBOX_PATH production guard', () => {
   });
 
   it('production without the outbox path parses fine (no flag needed)', () => {
-    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production' }).success).toBe(true);
+    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production', RECEPTIONIST_BOOKING_TOKEN_SECRET: 'booking-token-test-secret-00000001' }).success).toBe(true);
   });
 });
 
@@ -131,10 +132,16 @@ describe('env schema — PORTAL_TOKEN_OUTBOX_PATH production guard', () => {
 // runs NODE_ENV=production under the default 'demo' profile.
 
 describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
-  it('demo profile (default) boots with all providers mock — including under NODE_ENV=production (E2E harness)', () => {
+  it('demo profile boots with mock providers; real production requires its booking-token key while E2E retains its explicit exception', () => {
     expect(envSchema.safeParse({ ...base }).success).toBe(true);
-    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production' }).success).toBe(true);
-    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'demo' }).success).toBe(true);
+    const missing = envSchema.safeParse({ ...base, NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'demo' });
+    expect(missing.success).toBe(false);
+    if (!missing.success) expect(missing.error.issues.some(issue => issue.path.includes('RECEPTIONIST_BOOKING_TOKEN_SECRET'))).toBe(true);
+    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'demo', E2E_TEST_MODE: 'true' }).success).toBe(true);
+    expect(envSchema.safeParse({
+      ...base, NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'demo',
+      RECEPTIONIST_BOOKING_TOKEN_SECRET: 'booking-token-test-secret-00000001',
+    }).success).toBe(true);
   });
 
   it('pilot + mock payments without acknowledgement → boot fails naming integration, profile, and fix', () => {

@@ -104,6 +104,10 @@ const baseEnvSchema = z.object({
   RLS_ENFORCE_RUNTIME_ROLE: booleanString(false),
   JWT_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
+  // Dedicated HMAC key for short-lived receptionist provider/slot evidence.
+  // Pilot and enterprise deployments must set an independent value; demo/test
+  // may use the domain-separated JWT refresh key fallback.
+  RECEPTIONIST_BOOKING_TOKEN_SECRET: z.string().min(32).optional(),
   // Dedicated HMAC key for tenant-scoped BullMQ envelopes. Optional for a
   // staged rollout; JWT_REFRESH_SECRET is used with domain separation if unset.
   // The secret never appears in queue payloads.
@@ -296,6 +300,14 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
       message:
         'PORTAL_TOKEN_OUTBOX_PATH must not be set when NODE_ENV=production: it writes raw patient sign-in tokens to disk. ' +
         'Unset it, or set E2E_TEST_MODE=true ONLY for the local browser E2E harness (never on a real deployment).',
+    });
+  }
+  if (!cfg.RECEPTIONIST_BOOKING_TOKEN_SECRET
+    && ((cfg.NODE_ENV === 'production' && !cfg.E2E_TEST_MODE) || cfg.DEPLOYMENT_PROFILE !== 'demo')) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['RECEPTIONIST_BOOKING_TOKEN_SECRET'],
+      message: 'Production, pilot, and enterprise deployments require a dedicated receptionist booking-token HMAC secret.',
     });
   }
 
