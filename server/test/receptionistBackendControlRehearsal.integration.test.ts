@@ -620,6 +620,16 @@ describe('synthetic backend receptionist control rehearsal', () => {
       phone: concurrentDncPhone,
       status: 'active',
     } });
+    // The current portal endpoint deduplicates unchanged preferences. Seed an
+    // explicit opted-in state so this request proves the real opt-out
+    // transition and contributes its independently attributable DNC evidence.
+    await db.communicationConsent.create({ data: {
+      tenantId: fixture.tenantId,
+      patientId: concurrentPortalPatient.id,
+      channel: 'voice',
+      status: 'opted_in',
+      source: 'backend_control_rehearsal',
+    } });
     const concurrentPortalToken = await issuePortalSession(app, concurrentPortalAccount, db);
     const concurrentDncCalls = [
       providerCall(fixture, { id: `dnc-tool-${randomUUID()}`, direction: 'inbound', participant: concurrentDncPhone }),
