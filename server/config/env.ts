@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { isIP } from 'node:net';
+import { createHash } from 'node:crypto';
 import { booleanString } from '../lib/booleanString';
+import { parseInventoryKeyring } from '../lib/inventoryIdempotency';
+import { parseIntegrationFingerprintKey } from '../lib/integrationReadiness';
 
 // Security-sensitive subprocesses receive a deliberately small environment.
 // A dynamic import is required here: a static side-effect import would hydrate
@@ -63,6 +66,9 @@ const baseEnvSchema = z.object({
   // below (docs/INTEGRATION_MODE_REGISTER.md): mock integrations must be
   // explicitly acknowledged, and enterprise never allows mock payments.
   DEPLOYMENT_PROFILE: z.enum(['demo', 'pilot', 'enterprise']).default('demo'),
+  // Process identity is explicit because the API owns provider reachability
+  // probes while workers must not receive that direct-login credential.
+  CARECOMMAND_PROCESS_ROLE: z.enum(['api', 'worker']).default('api'),
   // Comma-separated ack list for the profile gate, e.g. "ai,insurance".
   // Valid tokens: payments | insurance | ai. Listing an integration here is a
   // deliberate, buyer-visible statement that this pilot/enterprise environment
@@ -84,6 +90,8 @@ const baseEnvSchema = z.object({
   // unless the local E2E harness is explicitly enabled; it must not reuse the
   // tenant runtime principal.
   PLATFORM_DATABASE_URL: z.string().url().optional(),
+  // Direct-login, least-privilege writer for durable provider attestations.
+  PROVIDER_PROBE_DATABASE_URL: z.preprocess(value => value === '' ? undefined : value, z.string().url().optional()),
   // Optional owner/superuser connection for migrations + seed. When set, the
   // runtime DATABASE_URL can be the restricted `app_rls` role while schema
   // changes and seeding keep running as the owner. Falls back to DATABASE_URL.
@@ -108,6 +116,9 @@ const baseEnvSchema = z.object({
   // staged rollout; JWT_REFRESH_SECRET is used with domain separation if unset.
   // The secret never appears in queue payloads.
   JOB_ENVELOPE_SECRET: z.string().min(32).optional(),
+  INVENTORY_IDEMPOTENCY_KEYRING: z.string().optional(),
+  INVENTORY_IDEMPOTENCY_ACTIVE_VERSION: z.preprocess(value => value === '' ? undefined : value, z.string().regex(/^v[1-9][0-9]{0,5}$/).optional()),
+  INTEGRATION_FINGERPRINT_SECRET: z.preprocess(value => value === '' ? undefined : value, z.string().optional()),
   // Auth hardening (Phase A). Optional dedicated key for encrypting MFA secrets
   // at rest; if unset, a key is derived from JWT_SECRET.
   AUTH_ENCRYPTION_KEY: z.string().optional(),
@@ -245,9 +256,43 @@ const baseEnvSchema = z.object({
   TRIAL_DAYS: z.coerce.number().int().min(1).max(365).default(14),
 });
 
+function normalizeGeneratedVersionedSecret(raw: string | undefined, version: string, domain: string): string | undefined {
+  if (!raw || /^v[1-9][0-9]{0,5}:[A-Za-z0-9_-]{43}$/.test(raw)) return raw;
+  // Render can generate high-entropy values but cannot prefix/interpolate them
+  // into this application's versioned key format. Domain-separated hashing is
+  // deterministic across API/worker processes and never exposes the root.
+  if (raw.length < 32 || new Set(raw).size < 16) return raw;
+  const derived = createHash('sha256').update(`carecommand.render.${domain}.v1\0`).update(raw).digest('base64url');
+  return `${version}:${derived}`;
+}
+
+const normalizedEnvSchema = baseEnvSchema.transform(cfg => ({
+  ...cfg,
+  INVENTORY_IDEMPOTENCY_KEYRING: normalizeGeneratedVersionedSecret(
+    cfg.INVENTORY_IDEMPOTENCY_KEYRING,
+    cfg.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION ?? 'v1',
+    'inventory-idempotency',
+  ),
+  INTEGRATION_FINGERPRINT_SECRET: normalizeGeneratedVersionedSecret(
+    cfg.INTEGRATION_FINGERPRINT_SECRET,
+    'v1',
+    'integration-fingerprint',
+  ),
+}));
+
 // Cross-field production hardening. Exported so tests can exercise the schema
 // in isolation (see server/test/envSchema.test.ts).
-export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
+export const envSchema = normalizedEnvSchema.superRefine((cfg, ctx) => {
+  try {
+    parseInventoryKeyring(cfg.INVENTORY_IDEMPOTENCY_KEYRING, cfg.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION);
+  } catch (error) {
+    ctx.addIssue({ code: 'custom', path: ['INVENTORY_IDEMPOTENCY_KEYRING'], message: (error as Error).message });
+  }
+  try {
+    parseIntegrationFingerprintKey(cfg.INTEGRATION_FINGERPRINT_SECRET);
+  } catch (error) {
+    ctx.addIssue({ code: 'custom', path: ['INTEGRATION_FINGERPRINT_SECRET'], message: (error as Error).message });
+  }
   // Missing production configuration is rejected when platformDb is
   // constructed. Keeping that boot-time check outside this reusable schema
   // preserves isolated env-schema tests and tooling that never load platform.
@@ -284,6 +329,28 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
       }
     } catch {
       ctx.addIssue({ code: 'custom', path: ['PLATFORM_DATABASE_URL'], message: 'PLATFORM_DATABASE_URL must be a valid PostgreSQL URL.' });
+    }
+  }
+  if (cfg.PROVIDER_PROBE_DATABASE_URL) {
+    try {
+      const probeUrl = new URL(cfg.PROVIDER_PROBE_DATABASE_URL);
+      const tenantUrl = new URL(cfg.DATABASE_URL);
+      const platformUrl = cfg.PLATFORM_DATABASE_URL ? new URL(cfg.PLATFORM_DATABASE_URL) : null;
+      const migrationUrl = cfg.DATABASE_MIGRATION_URL ? new URL(cfg.DATABASE_MIGRATION_URL) : null;
+      if (probeUrl.username !== 'app_provider_probe' || probeUrl.searchParams.has('options')) {
+        ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must authenticate directly as app_provider_probe and must not use options role assumption.' });
+      }
+      const databaseTarget = (url: URL) => [
+        url.hostname.toLowerCase(), url.port || '5432', decodeURIComponent(url.pathname), url.searchParams.get('sslmode') ?? '',
+      ].join('|');
+      if (databaseTarget(probeUrl) !== databaseTarget(tenantUrl)) {
+        ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must target the same database and TLS mode as DATABASE_URL.' });
+      }
+      if ([tenantUrl.username, platformUrl?.username, migrationUrl?.username].filter(Boolean).includes(probeUrl.username)) {
+        ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must use a principal distinct from tenant, platform, and migration roles.' });
+      }
+    } catch {
+      ctx.addIssue({ code: 'custom', path: ['PROVIDER_PROBE_DATABASE_URL'], message: 'PROVIDER_PROBE_DATABASE_URL must be a valid PostgreSQL URL.' });
     }
   }
   // PORTAL_TOKEN_OUTBOX_PATH writes RAW patient magic-login tokens to disk —
@@ -323,6 +390,21 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
     const addProfileIssue = (path: string, message: string) => {
       ctx.addIssue({ code: 'custom', path: [path], message });
     };
+
+    if (!cfg.INVENTORY_IDEMPOTENCY_KEYRING) {
+      addProfileIssue('INVENTORY_IDEMPOTENCY_KEYRING', `${cfg.DEPLOYMENT_PROFILE} deployments require a versioned inventory idempotency HMAC ring.`);
+    }
+    if (!cfg.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION) {
+      addProfileIssue('INVENTORY_IDEMPOTENCY_ACTIVE_VERSION', `${cfg.DEPLOYMENT_PROFILE} deployments require an explicit active inventory key version.`);
+    }
+    if (!cfg.INTEGRATION_FINGERPRINT_SECRET) {
+      addProfileIssue('INTEGRATION_FINGERPRINT_SECRET', `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated integration fingerprint key.`);
+    }
+    if (cfg.CARECOMMAND_PROCESS_ROLE === 'api'
+      && cfg.PAYMENT_PROVIDER === 'stripe'
+      && !cfg.PROVIDER_PROBE_DATABASE_URL) {
+      addProfileIssue('PROVIDER_PROBE_DATABASE_URL', `${cfg.DEPLOYMENT_PROFILE} Stripe deployments require the dedicated app_provider_probe database principal.`);
+    }
 
     if (cfg.NODE_ENV !== 'production') {
       addProfileIssue('NODE_ENV', `${cfg.DEPLOYMENT_PROFILE} deployments require NODE_ENV=production.`);

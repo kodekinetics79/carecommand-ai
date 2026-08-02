@@ -37,6 +37,51 @@ function runPrismaDeploy(databaseUrl: string): Promise<string> {
   });
 }
 
+function runCanonicalDeploy(databaseUrl: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'db:deploy'], {
+      cwd: process.cwd(),
+      env: { ...process.env, DATABASE_URL: databaseUrl, DATABASE_MIGRATION_URL: databaseUrl },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', chunk => { output += String(chunk); });
+    child.stderr.on('data', chunk => { output += String(chunk); });
+    child.once('error', reject);
+    child.once('exit', code => code === 0 ? resolve(output) : reject(new Error(`npm run db:deploy failed (exit ${code ?? 'unknown'}): ${output}`)));
+  });
+}
+
+async function verifyFreshCanonicalWrapper() {
+  const freshPlan = buildDisposableDatabasePlan({
+    migrationUrl: process.env.DATABASE_MIGRATION_URL,
+    acknowledgement: process.env.RLS_DISPOSABLE_DB_ACK,
+    nodeEnv: process.env.NODE_ENV,
+    suffix: `r_fresh_${Date.now()}_${randomBytes(2).toString('hex')}`,
+  });
+  assertGeneratedDisposableName(freshPlan.databaseName);
+  const freshAdmin = new Pool({ connectionString: freshPlan.adminUrl, max: 1 });
+  const address = await freshAdmin.query<{ server: string | null }>('SELECT inet_server_addr()::text AS server');
+  assertLocalServerAddress(address.rows[0]?.server ?? null);
+  await freshAdmin.query(`CREATE DATABASE "${freshPlan.databaseName}"`);
+  const freshOwner = new Pool({ connectionString: freshPlan.ownerUrl, max: 1 });
+  try {
+    const output = await runCanonicalDeploy(freshPlan.ownerUrl);
+    invariant(output.includes('bootstrap-first'), `Canonical empty deploy did not select bootstrap-first mode: ${output}`);
+    invariant(!/P3005|not empty/i.test(output), `Canonical empty deploy reproduced Prisma P3005: ${output}`);
+    const expected = (await readdir(MIGRATIONS, { withFileTypes: true })).filter(entry => entry.isDirectory()).length;
+    const applied = await freshOwner.query<{ count: number }>(`
+      SELECT count(*)::integer count FROM "_prisma_migrations"
+      WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
+    `);
+    invariant(applied.rows[0]?.count === expected, `Fresh wrapper applied ${applied.rows[0]?.count ?? 0}/${expected} migrations`);
+  } finally {
+    await freshOwner.end();
+    await freshAdmin.query(`DROP DATABASE "${freshPlan.databaseName}" WITH (FORCE)`);
+    await freshAdmin.end();
+  }
+}
+
 async function runtimeTransaction<T>(
   owner: Pool,
   input: { tenantId: string; actorId: string; claimedRole: string },
@@ -162,6 +207,7 @@ async function verifyAlreadyAppliedWithoutProvenanceIsBlocked() {
 }
 
 if (process.env.RLS_DISPOSABLE_DB_ACK !== DISPOSABLE_ACK) throw new Error(`Set RLS_DISPOSABLE_DB_ACK=${DISPOSABLE_ACK}`);
+await verifyFreshCanonicalWrapper();
 const plan = buildDisposableDatabasePlan({
   migrationUrl: process.env.DATABASE_MIGRATION_URL,
   acknowledgement: process.env.RLS_DISPOSABLE_DB_ACK,
@@ -249,7 +295,8 @@ try {
     (id,checksum,finished_at,migration_name,started_at,applied_steps_count)
     VALUES ($1,$2,now(),$3,now(),1)`, [randomUUID(), priorChecksum, PRIOR_MIGRATION]);
 
-  const deployOutput = await runPrismaDeploy(plan.ownerUrl);
+  const deployOutput = await runCanonicalDeploy(plan.ownerUrl);
+  invariant(deployOutput.includes('preflight-first'), 'Canonical dirty deploy did not select preflight-first mode');
   invariant(!/modified since it was applied/i.test(deployOutput), 'Prisma reported a modified historical migration');
   invariant(deployOutput.includes(HARDENING_MIGRATION), 'Real Prisma deploy did not install the additive hardening migration');
   invariant(deployOutput.includes(BRANCH_GUARD_MIGRATION), 'Real Prisma deploy did not install the branch/preflight guard migration');

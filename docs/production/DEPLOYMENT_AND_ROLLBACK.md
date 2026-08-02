@@ -10,8 +10,9 @@ developer profiles and must not be presented as full pilot production stacks.
 - Automatic deployment is disabled; release activation is an explicit action.
 - Migrations run in an explicit isolated release job; the schema-owner secret is
   not present in the long-running API or worker environment.
-- Runtime tenant and platform clients require separate `app_rls` and
-  `app_platform` principals.
+- Runtime tenant, platform, and API provider-probe clients require separate
+  `app_rls`, `app_platform`, and direct `app_provider_probe` principals. The
+  worker does not receive the provider-probe credential.
 - Readiness checks include Postgres and Redis.
 - Proxied deployments declare `INGRESS_MODE=trusted_proxy`; readiness fails
   until the operator supplies verified ingress CIDRs. The origin must also be
@@ -28,8 +29,15 @@ developer profiles and must not be presented as full pilot production stacks.
 1. Create an isolated non-production environment from `render.pilot.yaml`.
 2. Supply all `sync:false` values through the provider secret manager. For an
    existing Blueprint, set newly added values manually before synchronization.
-3. Confirm tenant runtime, platform runtime, and migration connections use the
-   three intended database principals.
+   Render generates independent shared roots for `INVENTORY_IDEMPOTENCY_KEYRING`
+   and `INTEGRATION_FINGERPRINT_SECRET`; the application domain-separates and
+   normalizes them to `v1:<canonical 32-byte base64url secret>` in memory. For
+   non-Render deployments, supply independent values directly in that format.
+3. Confirm tenant runtime, platform runtime, provider-probe, and migration
+   connections use four distinct principals. Follow
+   `docs/runbooks/PROVIDER_PROBE_PROVISIONING.md` after migrations and keep the
+   direct probe URL in API scope only. Confirm the API process role is `api` and
+   the worker process role is `worker`.
 4. From an isolated approved release job, run
    `RELEASE_MIGRATION_ACK=APPLY_REVIEWED_CARECOMMAND_MIGRATIONS npm run release:migrate`.
    Supply `DATABASE_MIGRATION_URL` and the expected non-runtime username in

@@ -308,7 +308,7 @@ describe('cross-module endpoint authorization', () => {
   it('allows Front Desk to record a restock but not alter absolute stock or reorder policy', async () => {
     const tenant = await makeTenant();
     const item = await db.inventoryItem.create({
-      data: { tenantId: tenant.id, branchId: tenant.branchA, name: 'Controlled item', category: 'supply', currentStock: 2, unit: 'box', reorderLevel: 1, supplier: 'Supplier' },
+      data: { tenantId: tenant.id, branchId: tenant.branchA, name: 'Controlled item', category: 'supply', currentStock: 2, unit: 'box', reorderLevel: 1, supplier: 'Supplier', writerEpoch: 2 },
     });
 
     const restock = await app.inject({
@@ -347,8 +347,8 @@ describe('cross-module endpoint authorization', () => {
       db.review.create({ data: { tenantId: tenant.id, branchId: tenant.branchB, rating: 1, text: 'B review', platform: 'test', sentiment: 'negative' } }),
     ]);
     const [inventoryA, inventoryB] = await Promise.all([
-      db.inventoryItem.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, name: 'A item', category: 'supply', currentStock: 1, unit: 'box', reorderLevel: 1, supplier: 'A supplier' } }),
-      db.inventoryItem.create({ data: { tenantId: tenant.id, branchId: tenant.branchB, name: 'B item', category: 'supply', currentStock: 1, unit: 'box', reorderLevel: 1, supplier: 'B supplier' } }),
+      db.inventoryItem.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, name: 'A item', category: 'supply', currentStock: 1, unit: 'box', reorderLevel: 1, supplier: 'A supplier', writerEpoch: 2 } }),
+      db.inventoryItem.create({ data: { tenantId: tenant.id, branchId: tenant.branchB, name: 'B item', category: 'supply', currentStock: 1, unit: 'box', reorderLevel: 1, supplier: 'B supplier', writerEpoch: 2 } }),
     ]);
     const [reportA, reportB] = await Promise.all([
       db.partnerReport.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, reportType: 'A report', partner: 'A lab', urgency: 'routine', status: 'result-received' } }),

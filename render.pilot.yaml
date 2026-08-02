@@ -23,6 +23,8 @@ services:
       - fromGroup: carecommand-pilot-shared
       - key: OTEL_SERVICE_NAME
         value: carecommand-api
+      - key: CARECOMMAND_PROCESS_ROLE
+        value: api
       - key: REDIS_URL
         fromService:
           type: keyvalue
@@ -31,6 +33,10 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: PLATFORM_DATABASE_URL
+        sync: false
+      # Direct app_provider_probe credential provisioned and rotated through
+      # the documented least-privilege workflow. API-only by design.
+      - key: PROVIDER_PROBE_DATABASE_URL
         sync: false
       - key: CORS_ORIGINS
         sync: false
@@ -87,6 +93,8 @@ services:
       - fromGroup: carecommand-pilot-shared
       - key: OTEL_SERVICE_NAME
         value: carecommand-worker
+      - key: CARECOMMAND_PROCESS_ROLE
+        value: worker
       - key: REDIS_URL
         fromService:
           type: keyvalue
@@ -169,4 +177,13 @@ envVarGroups:
       - key: JOB_ENVELOPE_SECRET
         generateValue: true
       - key: METRICS_TOKEN
+        generateValue: true
+      # Render generates independent high-entropy roots in shared scope. The
+      # env parser domain-separates and normalizes each root into the required
+      # versioned key format without logging or persisting the derived value.
+      - key: INVENTORY_IDEMPOTENCY_KEYRING
+        generateValue: true
+      - key: INVENTORY_IDEMPOTENCY_ACTIVE_VERSION
+        value: v1
+      - key: INTEGRATION_FINGERPRINT_SECRET
         generateValue: true

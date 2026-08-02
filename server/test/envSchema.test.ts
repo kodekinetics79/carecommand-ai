@@ -15,15 +15,20 @@ const base = {
   JWT_SECRET: 'x'.repeat(32),
   JWT_REFRESH_SECRET: 'y'.repeat(32),
 };
+const providerProbeUrl = 'postgresql://app_provider_probe:secret@db.carecommand.example.com:5432/db';
 
 const productionProfile = {
   ...base,
   NODE_ENV: 'production' as const,
+  DATABASE_URL: 'postgresql://app_rls:pass@db.carecommand.example.com:5432/db',
   PLATFORM_DATABASE_URL: 'postgresql://app_platform:pass@db.carecommand.example.com:5432/db',
   PUBLIC_API_URL: 'https://api.pilot.carecommand.example.com',
   CORS_ORIGINS: 'https://pilot.carecommand.example.com',
   COOKIE_SAMESITE: 'none' as const,
   METRICS_TOKEN: 'metrics-test-token',
+  INVENTORY_IDEMPOTENCY_KEYRING: 'v1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY',
+  INVENTORY_IDEMPOTENCY_ACTIVE_VERSION: 'v1',
+  INTEGRATION_FINGERPRINT_SECRET: 'v1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY',
 };
 
 describe('env schema — copied local quickstart', () => {
@@ -79,6 +84,82 @@ describe('env schema — disposable role assumption', () => {
         ...overrides,
       }).success).toBe(false);
     }
+  });
+});
+
+describe('env schema — provider probe principal', () => {
+  it('accepts only a distinct direct app_provider_probe login and rejects owner/role-assumption shortcuts', () => {
+    expect(envSchema.safeParse({ ...base, PROVIDER_PROBE_DATABASE_URL: 'postgresql://app_provider_probe:secret@localhost:5432/db' }).success).toBe(true);
+    for (const providerUrl of [
+      'postgresql://owner:secret@localhost:5432/db?options=-c+role%3Dapp_provider_probe',
+      'postgresql://app_provider_probe:secret@localhost:5432/db?options=-c+role%3Dapp_provider_probe',
+      'postgresql://user:secret@localhost:5432/db',
+      'postgresql://app_provider_probe:secret@other.example.com:5432/db',
+    ]) expect(envSchema.safeParse({ ...base, PROVIDER_PROBE_DATABASE_URL: providerUrl }).success).toBe(false);
+  });
+
+  it('requires the Stripe probe credential only for API processes, keeping workers least-privileged', () => {
+    const stripeProfile = {
+      ...productionProfile,
+      DEPLOYMENT_PROFILE: 'pilot' as const,
+      PAYMENT_PROVIDER: 'stripe' as const,
+      INSURANCE_PROVIDER: 'mock' as const,
+      AI_PROVIDER: 'mock' as const,
+      ALLOWED_MOCK_INTEGRATIONS: 'insurance,ai',
+      STRIPE_SECRET_KEY: 'sk_test_profile',
+      STRIPE_WEBHOOK_SECRET: 'whsec_profile',
+      STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
+      STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
+    };
+    const api = envSchema.safeParse({ ...stripeProfile, CARECOMMAND_PROCESS_ROLE: 'api' });
+    expect(api.success).toBe(false);
+    if (!api.success) expect(api.error.issues.some(issue => issue.path.includes('PROVIDER_PROBE_DATABASE_URL'))).toBe(true);
+    expect(envSchema.safeParse({ ...stripeProfile, CARECOMMAND_PROCESS_ROLE: 'worker' }).success).toBe(true);
+    expect(envSchema.safeParse({
+      ...stripeProfile,
+      CARECOMMAND_PROCESS_ROLE: 'api',
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
+    }).success).toBe(true);
+  });
+});
+
+describe('Render pilot Blueprint environment contract', () => {
+  it('shares versioned HMAC material while scoping the direct probe credential to the API', () => {
+    const blueprint = readFileSync(new URL('../../render.pilot.yaml', import.meta.url), 'utf8');
+    const workerStart = blueprint.indexOf('name: carecommand-pilot-worker');
+    const sharedStart = blueprint.indexOf('envVarGroups:');
+    const api = blueprint.slice(0, workerStart);
+    const worker = blueprint.slice(workerStart, sharedStart);
+    const shared = blueprint.slice(sharedStart);
+    expect(api).toContain('key: CARECOMMAND_PROCESS_ROLE\n        value: api');
+    expect(api).toContain('key: PROVIDER_PROBE_DATABASE_URL');
+    expect(worker).toContain('key: CARECOMMAND_PROCESS_ROLE\n        value: worker');
+    expect(worker).not.toContain('key: PROVIDER_PROBE_DATABASE_URL');
+    expect(shared).toContain('key: INVENTORY_IDEMPOTENCY_KEYRING\n        generateValue: true');
+    expect(shared).toContain('key: INVENTORY_IDEMPOTENCY_ACTIVE_VERSION\n        value: v1');
+    expect(shared).toContain('key: INTEGRATION_FINGERPRINT_SECRET\n        generateValue: true');
+  });
+
+  it('normalizes generated shared roots deterministically into distinct versioned secrets', () => {
+    const generatedRoot = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_';
+    const parsed = envSchema.parse({
+      ...base,
+      INVENTORY_IDEMPOTENCY_KEYRING: generatedRoot,
+      INVENTORY_IDEMPOTENCY_ACTIVE_VERSION: 'v1',
+      INTEGRATION_FINGERPRINT_SECRET: generatedRoot,
+    });
+    expect(parsed.INVENTORY_IDEMPOTENCY_KEYRING).toMatch(/^v1:[A-Za-z0-9_-]{43}$/);
+    expect(parsed.INTEGRATION_FINGERPRINT_SECRET).toMatch(/^v1:[A-Za-z0-9_-]{43}$/);
+    expect(parsed.INVENTORY_IDEMPOTENCY_KEYRING).not.toBe(parsed.INTEGRATION_FINGERPRINT_SECRET);
+    expect(envSchema.parse({
+      ...base,
+      INVENTORY_IDEMPOTENCY_KEYRING: generatedRoot,
+      INVENTORY_IDEMPOTENCY_ACTIVE_VERSION: 'v1',
+      INTEGRATION_FINGERPRINT_SECRET: generatedRoot,
+    })).toMatchObject({
+      INVENTORY_IDEMPOTENCY_KEYRING: parsed.INVENTORY_IDEMPOTENCY_KEYRING,
+      INTEGRATION_FINGERPRINT_SECRET: parsed.INTEGRATION_FINGERPRINT_SECRET,
+    });
   });
 });
 
@@ -191,6 +272,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
       STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
       CLAUDE_API_KEY: 'claude-test-key',
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
     }).success).toBe(true);
   });
 
@@ -215,6 +297,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
       STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
       ALLOWED_MOCK_INTEGRATIONS: 'insurance,ai',
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
     }).success).toBe(true);
   });
 
@@ -268,6 +351,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       expect(paths).toContain('STRIPE_WEBHOOK_SECRET');
       expect(paths).toContain('STRIPE_SUCCESS_URL');
       expect(paths).toContain('STRIPE_CANCEL_URL');
+      expect(paths).toContain('PROVIDER_PROBE_DATABASE_URL');
       expect(paths).toContain('OPENAI_API_KEY');
     }
   });
@@ -306,6 +390,7 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
       STRIPE_WEBHOOK_SECRET: 'whsec_profile',
       STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
       STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
+      PROVIDER_PROBE_DATABASE_URL: providerProbeUrl,
     });
     expect(valid.success).toBe(true);
 

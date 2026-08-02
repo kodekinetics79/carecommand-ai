@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { db } from '../../lib/db';
+import { integrationRunLogWriter } from '../../lib/integrationRunLog';
 import { env } from '../../config/env';
 import { audit } from '../../lib/audit';
 import { requireRoles } from '../../plugins/roles';
@@ -316,7 +317,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
         draft.body = ai.body;
         draft.draftSource = 'ai';
         // Log model/provider only (no PHI, no prompt content with patient data).
-        await db.integrationRunLog.create({ data: { tenantId: request.auth.tenantId, provider: ai.provider, providerMode: 'live', operation: 'campaign.ai_draft', status: 'success', requestSummary: { campaignType, channel }, responseSummary: { model: ai.model } } }).catch(() => {});
+        await integrationRunLogWriter(db).create({ data: { tenantId: request.auth.tenantId, provider: ai.provider, providerMode: 'live', operation: 'campaign.ai_draft', status: 'success', requestSummary: { campaignType, channel }, responseSummary: { model: ai.model } } }).catch(() => {});
       }
     }
     const updated = await runWithTenantContext(request.auth.tenantId, async tx => {

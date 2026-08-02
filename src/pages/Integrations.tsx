@@ -31,7 +31,7 @@ const iconMap: Record<string, ElementType> = {
 export default function Integrations() {
   const navigate = useNavigate();
   const { user } = useSession();
-  const canTest = !!user && ['OWNER', 'ADMIN', 'MANAGER'].includes(user.role);
+  const canCheck = !!user && ['OWNER', 'ADMIN', 'MANAGER'].includes(user.role);
   const [statusRows, setStatusRows] = useState<IntegrationStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -71,12 +71,12 @@ export default function Integrations() {
   }, [category, search, statusRows]);
 
   const configuredCount = statusRows.filter(row => row.configured).length;
-  const healthyCount = statusRows.filter(row => row.health === 'healthy').length;
+  const operationalCount = statusRows.filter(row => row.operational).length;
   const mockCount = statusRows.filter(row => row.mode === 'mock').length;
   const sandboxCount = statusRows.filter(row => row.mode === 'sandbox').length;
 
-  async function testConnection(providerKey: string) {
-    if (!canTest) return;
+  async function checkConfiguration(providerKey: string) {
+    if (!canCheck) return;
     setTestingKey(providerKey);
     try {
       const result = await apiRequest<{
@@ -84,7 +84,14 @@ export default function Integrations() {
         providerName: string;
         modeLabel: string;
         health: string;
-        configured: boolean;
+        checkResult: {
+          configured: boolean;
+          providerContacted: false;
+          verified: false;
+          operational: false;
+          status: 'configured' | 'not_configured';
+        };
+        currentReadiness: IntegrationStatus;
         message: string;
         supportedWorkflows: string[];
         missingEnvVars: string[];
@@ -98,7 +105,7 @@ export default function Integrations() {
     } catch (err) {
       setTestResults(current => ({
         ...current,
-        [providerKey]: err instanceof Error ? err.message : 'Test failed',
+        [providerKey]: err instanceof Error ? err.message : 'Configuration check failed',
       }));
     } finally {
       setTestingKey(null);
@@ -110,7 +117,7 @@ export default function Integrations() {
       <PageHeader
         title="Integrations Hub"
         subtitle="Operational status for insurance, payments, communication, reputation, and AI providers."
-        badge={`${configuredCount} configured · ${loading ? 'Loading…' : 'Live status'}`}
+        badge={error ? 'Status unavailable' : `${configuredCount} configured · ${loading ? 'Loading…' : 'Live status'}`}
         badgeColor="blue"
         actions={
           <button
@@ -124,16 +131,16 @@ export default function Integrations() {
       />
 
       {error && (
-        <div className="rounded-2xl border border-[var(--red-soft)] bg-[var(--red-soft)] p-4 text-sm text-red-v">
-          {error}
+        <div className="rounded-2xl border border-[var(--red-soft)] bg-[var(--red-soft)] p-4 text-sm text-red-v" role="alert">
+          Integration status is unavailable; zero providers and healthy state are not inferred. <button type="button" className="font-semibold underline" onClick={() => void loadStatuses()}>Retry</button>
         </div>
       )}
 
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
-        <StatCard title="Configured" value={configuredCount} subtitle="Providers ready" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Healthy" value={healthyCount} subtitle="Healthy connections" icon={<ShieldCheck className="w-4 h-4" />} accent="blue" />
-        <StatCard title="Sandbox" value={sandboxCount} subtitle="Sandbox-ready or active" icon={<RefreshCw className="w-4 h-4" />} accent="violet" />
-        <StatCard title="Mock" value={mockCount} subtitle="Fallback / not configured" icon={<AlertCircle className="w-4 h-4" />} accent="amber" />
+        <StatCard title="Configured" value={error ? '—' : configuredCount} subtitle={error ? 'Unavailable' : 'Credential requirements met'} icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
+        <StatCard title="Operational" value={error ? '—' : operationalCount} subtitle={error ? 'Unavailable' : 'Fresh verified provider contact'} icon={<ShieldCheck className="w-4 h-4" />} accent="blue" />
+        <StatCard title="Sandbox" value={error ? '—' : sandboxCount} subtitle={error ? 'Unavailable' : 'Configured or awaiting verification'} icon={<RefreshCw className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Mock" value={error ? '—' : mockCount} subtitle={error ? 'Unavailable' : 'Fallback / not configured'} icon={<AlertCircle className="w-4 h-4" />} accent="amber" />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[1fr_320px]">
@@ -182,7 +189,7 @@ export default function Integrations() {
                       </div>
                     </div>
                     <span className={`badge ${
-                      row.health === 'healthy' ? 'badge-emerald' :
+                      row.operational ? 'badge-emerald' :
                       row.health === 'degraded' ? 'badge-amber' :
                       row.health === 'not_configured' ? 'badge-blue' : 'badge-red'
                     }`}>
@@ -200,16 +207,20 @@ export default function Integrations() {
 
                   <div className="mt-3 grid gap-2 text-[11px] text-t2">
                     <div className="flex items-center justify-between gap-3">
-                      <span>Health</span>
-                      <span className={`font-semibold ${row.health === 'healthy' ? 'text-emerald-v' : row.health === 'degraded' ? 'text-amber-v' : 'text-t3'}`}>{row.health}</span>
+                      <span>Operational</span>
+                      <span className={`font-semibold ${row.operational ? 'text-emerald-v' : 'text-t3'}`}>{row.operational ? 'Yes' : 'No'}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3">
                       <span>Configured</span>
                       <span className="font-semibold text-t1">{row.configured ? 'Yes' : 'No'}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3">
-                      <span>Last check</span>
-                      <span className="font-semibold text-t1">{row.lastSyncAt ? new Date(row.lastSyncAt).toLocaleString('en-US') : '—'}</span>
+                      <span>Provider contacted</span>
+                      <span className="font-semibold text-t1">{row.providerContacted ? 'Yes' : 'No'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span>Verified</span>
+                      <span className="font-semibold text-t1">{row.verified ? 'Yes' : 'No'}</span>
                     </div>
                     <div className="flex items-center justify-between gap-3">
                       <span>Risk</span>
@@ -231,13 +242,13 @@ export default function Integrations() {
 
                   <button
                     type="button"
-                    onClick={() => void testConnection(row.key)}
-                    disabled={!canTest || testingKey === row.key}
-                    title={!canTest ? 'Your role does not have permission to test provider connections' : ''}
+                    onClick={() => void checkConfiguration(row.key)}
+                    disabled={!canCheck || testingKey === row.key}
+                    title={!canCheck ? 'Your role does not have permission to check provider configuration' : ''}
                     className="mt-3 inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    {testingKey === row.key ? 'Testing…' : 'Test connection'}
+                    {testingKey === row.key ? 'Checking…' : 'Check configuration'}
                   </button>
                 </div>
               );
@@ -251,9 +262,9 @@ export default function Integrations() {
               {[
                 { title: 'Mock Mode', text: 'Safe fallback when a provider is not configured.' },
                 { title: 'Sandbox Ready', text: 'Credentials are present but not actively connected.' },
-                { title: 'Sandbox Active', text: 'Configured and ready for test transactions or sandbox calls.' },
+                { title: 'Sandbox Configured', text: 'Credential requirements are met; provider contact may still be unverified.' },
                 { title: 'Live Not Configured', text: 'Production credentials or activation are not configured.' },
-                { title: 'Live Active', text: 'Provider is live and health checks are passing.' },
+                { title: 'Operational', text: 'A fresh fingerprint-bound live provider contact was successful.' },
               ].map(item => (
                 <div key={item.title} className="rounded-xl border border-[var(--b1)] p-3">
                   <p className="text-sm font-semibold text-t1">{item.title}</p>

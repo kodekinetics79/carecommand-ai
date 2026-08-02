@@ -78,7 +78,7 @@ const SECURITY_AND_IDENTITY = [
 
 const TENANT_OPERATIONAL_AND_CONFIGURATION = [
   'Tenant', 'Branch', 'AutopilotPlaybook', 'AutopilotApproval', 'Campaign',
-  'InventoryItem', 'Integration', 'ProviderProfile', 'ProviderAvailability',
+  'InventoryItem', 'InventoryCreationReceipt', 'InventoryCutoverState', 'Integration', 'ProviderProfile', 'ProviderAvailability',
   'SchedulingPolicy', 'ProviderTimeOff', 'StaffProfile', 'StaffTask',
   'RevenueSnapshot', 'InsurancePayer', 'PaymentProviderConnection', 'DepositRule',
   'IntegrationRunLog', 'Competitor', 'CompetitorReviewInsight',
@@ -90,6 +90,8 @@ const TENANT_OPERATIONAL_AND_CONFIGURATION = [
   'PilotStatusShare', 'PlatformIntegration', 'AutomationRule', 'Device',
   'InsuranceProvider', 'DeviceProvider',
 ] as const;
+
+const PROVIDER_ATTESTATION_EVIDENCE = ['IntegrationVerificationAttestation'] as const;
 
 const SUBSCRIPTION_AND_PLATFORM_CATALOG = [
   'SubscriptionPlan', 'SubscriptionPlanFeature', 'SubscriptionAddon',
@@ -146,6 +148,13 @@ export const DATA_LIFECYCLE_INVENTORY: readonly DataLifecycleInventoryEntry[] = 
     automation: 'none',
     patientErasureDisposition: 'not_directly_patient_scoped',
     notes: 'Tenant operations/configuration may aggregate many subjects and require model-specific policy before destructive processing.',
+  }),
+  ...entries(PROVIDER_ATTESTATION_EVIDENCE, {
+    policyClasses: ['evidence', 'security'],
+    action: 'POLICY_REQUIRED_NO_AUTOMATION',
+    automation: 'none',
+    patientErasureDisposition: 'not_directly_patient_scoped',
+    notes: 'Provider attestations are immutable to application roles. Tenant deletion is RESTRICTed until an owner-governed retention/legal-hold review explicitly deletes this evidence; branch deletion retains evidence and nulls branchId.',
   }),
   ...entries(SUBSCRIPTION_AND_PLATFORM_CATALOG, {
     policyClasses: ['evidence', 'security'],

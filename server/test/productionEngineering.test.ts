@@ -131,7 +131,8 @@ describe('production engineering repository gates', () => {
     expect(migration).toContain('DATABASE_MIGRATION_PRINCIPAL');
     expect(migration).toContain("<<'NODE'");
     expect(migration).toContain('schema-owner and runtime database principals must be distinct');
-    expect(migration).toContain('npx prisma migrate deploy');
+    expect(migration).toContain('npm run db:deploy');
+    expect(migration).not.toContain('partnerReportLegacyPreflight.ts');
   });
 
   it('rejects migration-owner aliases despite URL query differences and rejects runtime migration principals', () => {
