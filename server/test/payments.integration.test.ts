@@ -46,7 +46,11 @@ async function makeTenant() {
   await db.tenantFeatureEntitlement.create({ data: { tenantId: id, featureKey: 'payments_deposits', enabled: true, source: 'test' } });
   createdTenantIds.push(id);
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
-  return { id, branchId: branch.id };
+  const billing = await db.user.create({ data: {
+    tenantId: id, branchId: branch.id, role: 'BILLING', active: true,
+    email: `runtime-billing-${id.slice(0, 8)}@payment.test`, displayName: 'Runtime billing actor',
+  } });
+  return { id, branchId: branch.id, billingId: billing.id };
 }
 
 async function makePaymentRequest(tenantId: string, branchId: string, overrides: Record<string, unknown> = {}) {
@@ -61,6 +65,11 @@ async function makePaymentRequest(tenantId: string, branchId: string, overrides:
 
 const webhook = (body: string, headers: Record<string, string> = {}) =>
   app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', ...headers }, payload: body });
+
+const billingAuth = (tenant: Awaited<ReturnType<typeof makeTenant>>) => ({
+  authorization: `Bearer ${app.jwt.sign({ userId: tenant.billingId, tenantId: tenant.id, branchId: tenant.branchId, role: 'BILLING', type: 'access' })}`,
+  'content-type': 'application/json',
+});
 
 async function installPaymentAuditFailure(
   tenantId: string,
@@ -296,7 +305,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
       tenantId: t.id, branchId: t.branchId, name: 'General deposit', ruleType: 'appointment', description: 'all', amountType: 'fixed', amountValue: 25,
     } });
 
-    const sync = await runInTenantContext({ tenantId: t.id, actorId: patient.id, actorRole: 'BILLING', source: 'request' },
+    const sync = await runInTenantContext({ tenantId: t.id, actorId: t.billingId, actorRole: 'BILLING', source: 'request' },
       () => db.$transaction(tx => synchronizeDepositForAppointmentTx(tx, t.id, appointment.id)));
     expect(sync).toMatchObject({ applied: false, created: false, reason: 'appointment_not_collectible' });
     expect(await db.depositRequirement.count({ where: { tenantId: t.id, appointmentId: appointment.id } })).toBe(0);
@@ -305,7 +314,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
       tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id,
       status: 'required', requiredAmount: 25, reason: 'manual stale requirement', mode: 'live',
     } });
-    const claim = await runInTenantContext({ tenantId: t.id, actorId: patient.id, actorRole: 'BILLING', source: 'request' }, () => claimPaymentLink(t.id, appointment.id, {
+    const claim = await runInTenantContext({ tenantId: t.id, actorId: t.billingId, actorRole: 'BILLING', source: 'request' }, () => claimPaymentLink(t.id, appointment.id, {
       branchId: t.branchId, patientId: patient.id, mode: 'live',
     }));
     expect(claim).toEqual({ kind: 'ineligible', reason: 'appointment_cancelled_or_deleted' });
@@ -322,7 +331,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
       where: { id: staleRequirement.id },
       data: { status: 'collected', collectedAmount: 25, paymentRequestId: settled.id },
     });
-    await runInTenantContext({ tenantId: t.id, actorId: patient.id, actorRole: 'BILLING', source: 'request' },
+    await runInTenantContext({ tenantId: t.id, actorId: t.billingId, actorRole: 'BILLING', source: 'request' },
       () => db.$transaction(tx => handleAppointmentCancellationDepositTx(tx, t.id, appointment.id)));
     expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: settled.id } })).toMatchObject({ status: 'collected', paymentUrl: null, publicToken: null });
     expect(await db.depositRequirement.findUniqueOrThrow({ where: { id: staleRequirement.id } })).toMatchObject({ status: 'collected', paymentRequestId: settled.id });
@@ -336,7 +345,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
       providerReference: null,
       paymentUrl: 'https://provider.example/untraceable-authority',
     });
-    await runInTenantContext({ tenantId: t.id, actorId: patient.id, actorRole: 'BILLING', source: 'request' },
+    await runInTenantContext({ tenantId: t.id, actorId: t.billingId, actorRole: 'BILLING', source: 'request' },
       () => db.$transaction(tx => handleAppointmentCancellationDepositTx(tx, t.id, appointment.id)));
     expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: untraceableExternalLink.id } })).toMatchObject({ status: 'cancelled', paymentUrl: null, publicToken: null });
     const quarantined = await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { paymentRequestId_operation: { paymentRequestId: untraceableExternalLink.id, operation: 'deactivate' } } });
@@ -355,7 +364,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
       tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id,
       status: 'required', requiredAmount: 25, reason: 'Race deposit', mode: 'live',
     } });
-    const context = { tenantId: t.id, actorId: patient.id, actorRole: 'BILLING' as const, source: 'request' as const };
+    const context = { tenantId: t.id, actorId: t.billingId, actorRole: 'BILLING' as const, source: 'request' as const };
     const claim = await runInTenantContext(context, () => claimPaymentLink(t.id, appointment.id, { branchId: t.branchId, patientId: patient.id, mode: 'live' }));
     if (!claim || claim.kind !== 'claimed') throw new Error('expected provider reservation');
 
@@ -416,7 +425,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
       patientId: patient.id, appointmentId: appointment.id, status: 'provider_pending', providerReference: null, paymentUrl: null,
     });
 
-    const result = await runInTenantContext({ tenantId: t.id, actorId: patient.id, actorRole: 'BILLING', source: 'request' }, () => persistProviderOutcome(
+    const result = await runInTenantContext({ tenantId: t.id, actorId: t.billingId, actorRole: 'BILLING', source: 'request' }, () => persistProviderOutcome(
       t.id, appointment.id, pr.id,
       { currency: 'USD', status: 'unknown', providerMode: 'live' },
       new Date(), 'stripe',
@@ -447,7 +456,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     vi.stubGlobal('fetch', fetchMock);
     try {
       Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_deleted_appointment_race' });
-      const result = await runInTenantContext({ tenantId: t.id, actorId: randomUUID(), actorRole: 'BILLING', source: 'request' }, () => persistProviderOutcome(
+      const result = await runInTenantContext({ tenantId: t.id, actorId: t.billingId, actorRole: 'BILLING', source: 'request' }, () => persistProviderOutcome(
         t.id, appointment.id, pr.id,
         { currency: 'USD', status: 'pending', providerMode: 'live', providerReference, paymentUrl: 'https://pay.example/deleted-race' },
         new Date(Date.now() + 3_600_000), 'stripe',
@@ -460,6 +469,94 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).toMatchObject({ appointmentId: null, status: 'cancelled', paymentUrl: null, publicToken: null, providerReference });
     expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { paymentRequestId_operation: { paymentRequestId: pr.id, operation: 'deactivate' } } })).toMatchObject({ appointmentId: null, status: 'completed', providerReference });
+  });
+
+  it.each([
+    ['/v1/revenue-protection/payment-link', 'legacy payment link'],
+    ['/v1/revenue-protection/payment/request', 'legacy payment request'],
+  ])('blocks %s before provider dispatch for an already-cancelled appointment', async (url, reason) => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Cancelled', lastName: 'Revenue Route' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Cancelled revenue route',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CANCELED', channel: 'EMAIL',
+    } });
+
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorSecret = env.STRIPE_SECRET_KEY;
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    let response;
+    try {
+      Object.assign(env, { PAYMENT_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_cancelled_revenue_route' });
+      response = await app.inject({
+        method: 'POST', url, headers: billingAuth(t),
+        payload: { appointmentId: appointment.id, amount: 25, reason },
+      });
+    } finally {
+      Object.assign(env, { PAYMENT_PROVIDER: priorProvider, STRIPE_SECRET_KEY: priorSecret });
+      vi.unstubAllGlobals();
+    }
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ status: 'appointment_cancelled', error: 'payment_authority_revoked' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await db.paymentRequest.count({ where: { tenantId: t.id, appointmentId: appointment.id } })).toBe(0);
+  });
+
+  it.each([
+    { url: '/v1/revenue-protection/payment-link', referencePrefix: 'plink_', createPath: '/v1/payment_links', reason: 'concurrent legacy link' },
+    { url: '/v1/revenue-protection/payment/request', referencePrefix: 'cs_', createPath: '/v1/checkout/sessions', reason: 'concurrent legacy request' },
+  ])('revokes the exact provider authority when cancellation wins during $url', async ({ url, referencePrefix, createPath, reason }) => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Concurrent', lastName: 'Revenue Route' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Concurrent revenue route',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CONFIRMED', channel: 'EMAIL',
+    } });
+    const providerReference = `${referencePrefix}${randomUUID()}`;
+    let signalProviderStarted!: () => void;
+    const providerStarted = new Promise<void>(resolve => { signalProviderStarted = resolve; });
+    let releaseProvider!: () => void;
+    const providerGate = new Promise<void>(resolve => { releaseProvider = resolve; });
+    const responseFor = (payload: Record<string, unknown>) => ({ ok: true, json: async () => payload, text: async () => JSON.stringify(payload) });
+    const fetchMock = vi.fn(async (requestUrl: string) => {
+      const path = new URL(requestUrl).pathname;
+      if (path === createPath) {
+        signalProviderStarted();
+        await providerGate;
+        return responseFor({ id: providerReference, url: 'https://pay.example/concurrent-revenue-route', active: true, payment_status: 'unpaid' });
+      }
+      return responseFor(referencePrefix === 'plink_' ? { id: providerReference, active: false } : { id: providerReference, status: 'expired' });
+    });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorSecret = env.STRIPE_SECRET_KEY;
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      Object.assign(env, { PAYMENT_PROVIDER: 'stripe', STRIPE_SECRET_KEY: 'sk_test_synthetic_revenue_route_race' });
+      const routeResponse = app.inject({
+        method: 'POST', url, headers: billingAuth(t),
+        payload: { appointmentId: appointment.id, amount: 25, reason },
+      });
+      await providerStarted;
+      await db.$transaction(async tx => {
+        await acquireAppointmentPaymentAuthorityFence(tx, t.id, appointment.id);
+        await tx.appointment.update({ where: { id: appointment.id }, data: { status: 'CANCELED' } });
+        await handleAppointmentCancellationDepositTx(tx, t.id, appointment.id, t.billingId);
+      });
+      releaseProvider();
+      const response = await routeResponse;
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({ status: 'appointment_cancelled', error: 'provider_authority_revoked' });
+    } finally {
+      releaseProvider();
+      Object.assign(env, { PAYMENT_PROVIDER: priorProvider, STRIPE_SECRET_KEY: priorSecret });
+      vi.unstubAllGlobals();
+    }
+    const request = await db.paymentRequest.findFirstOrThrow({ where: { tenantId: t.id, appointmentId: appointment.id } });
+    expect(request).toMatchObject({ status: 'cancelled', paymentUrl: null, publicToken: null, providerReference });
+    expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { paymentRequestId_operation: { paymentRequestId: request.id, operation: 'deactivate' } } })).toMatchObject({ status: 'completed', providerReference });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a webhook with an invalid signature (400)', async () => {

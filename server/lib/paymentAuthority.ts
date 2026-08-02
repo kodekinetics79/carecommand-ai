@@ -1,13 +1,26 @@
 import type { Prisma } from '../generated/prisma/client';
 import { env } from '../config/env';
+import { db } from './db';
 import { resolveActiveJobTenantIds } from './jobTenantResolver';
 import { captureException } from './observability';
 import { runWithJobTenantContext } from './tenantContext';
-import { acquireAppointmentPaymentAuthorityFence } from './appointmentPaymentAuthorityFence';
+import {
+  acquireAppointmentPaymentAuthorityFence,
+  appointmentCanHoldPaymentAuthority,
+  lockAppointmentPaymentState,
+} from './appointmentPaymentAuthorityFence';
 
 const PROCESSING_LEASE_MS = 5 * 60_000;
 const RETRY_DELAY_MS = 60_000;
 export const PAYMENT_AUTHORITY_MAX_ATTEMPTS = 10;
+
+export type AppointmentPaymentProviderOutcome = {
+  currency: string;
+  status: string;
+  providerMode: string;
+  providerReference?: string;
+  paymentUrl?: string;
+};
 
 type RevocationInput = {
   tenantId: string;
@@ -144,6 +157,113 @@ export async function revokeAppointmentPaymentAuthorityTx(
     });
   }
   return { revoked, intentIds };
+}
+
+/**
+ * Persist an appointment-bound provider return behind the same appointment
+ * fence used by cancellation and rescheduling. A provider may return after the
+ * appointment was cancelled or deleted; in that case local authority is never
+ * exposed and an exact durable provider-deactivation intent is retained.
+ */
+export async function persistAppointmentPaymentProviderOutcome(
+  tenantId: string,
+  appointmentId: string,
+  paymentRequestId: string,
+  outcome: AppointmentPaymentProviderOutcome,
+  linkExpiresAt: Date,
+  providerKey?: string,
+): Promise<{ count: number; revocationQueued: boolean; appointmentIneligible: boolean }> {
+  const result = await db.$transaction(async tx => {
+    const appointment = await lockAppointmentPaymentState(tx, tenantId, appointmentId);
+    if (!appointmentCanHoldPaymentAuthority(appointment)) {
+      const request = await tx.paymentRequest.findFirst({
+        where: {
+          id: paymentRequestId,
+          tenantId,
+          ...(appointment ? { appointmentId } : { OR: [{ appointmentId }, { appointmentId: null }] }),
+        },
+        include: { paymentProviderConnection: { select: { providerKey: true } } },
+      });
+      if (!request) return { count: 0, revocationQueued: false, appointmentIneligible: true };
+      const provider = providerKey
+        ?? request.paymentProviderConnection?.providerKey
+        ?? (outcome.providerReference?.startsWith('plink_') || outcome.providerReference?.startsWith('cs_') || outcome.providerReference?.startsWith('pi_') ? 'stripe' : 'unknown');
+      const settled = ['collected', 'paid', 'refunded'].includes(request.status);
+      await tx.paymentRequest.update({
+        where: { id: request.id },
+        data: {
+          status: settled ? request.status : 'cancelled', paymentUrl: null, publicToken: null,
+          providerReference: outcome.providerReference ?? request.providerReference,
+          linkExpiresAt: new Date(), currency: outcome.currency, mode: outcome.providerMode,
+        },
+      });
+      const providerReference = outcome.providerReference ?? request.providerReference;
+      const revocationQueued = Boolean(providerReference);
+      await tx.paymentAuthorityIntent.upsert({
+        where: { paymentRequestId_operation: { paymentRequestId: request.id, operation: 'deactivate' } },
+        create: {
+          tenantId, branchId: request.branchId, patientId: request.patientId, appointmentId: request.appointmentId,
+          paymentRequestId: request.id, operation: 'deactivate', provider,
+          providerReference, status: revocationQueued ? 'pending' : 'quarantined',
+          lastErrorCode: revocationQueued ? null : 'provider_reference_missing',
+        },
+        update: {
+          provider, providerReference, status: revocationQueued ? 'pending' : 'quarantined',
+          attemptCount: 0, lastAttemptAt: null, completedAt: null,
+          lastErrorCode: revocationQueued ? null : 'provider_reference_missing',
+        },
+      });
+      await tx.auditEvent.create({ data: {
+        tenantId,
+        action: 'payment.authority.provider_return_revoked',
+        resource: 'paymentRequest',
+        resourceId: request.id,
+        metadata: {
+          appointmentId,
+          provider,
+          providerReferencePresent: Boolean(providerReference),
+          providerDeactivationQueued: revocationQueued,
+          priorStatus: request.status,
+          settledStatusPreserved: settled,
+        },
+      } });
+      if (!revocationQueued) {
+        const existingTask = await tx.staffTask.findFirst({
+          where: {
+            tenantId,
+            status: { in: ['OPEN', 'IN_PROGRESS'] },
+            metadata: { path: ['paymentRequestId'], equals: request.id },
+          },
+          select: { id: true },
+        });
+        if (!existingTask) {
+          await tx.staffTask.create({ data: {
+            tenantId, branchId: request.branchId,
+            title: 'Reconcile payment link created after appointment cancellation',
+            priority: 'CRITICAL', status: 'OPEN',
+            metadata: { source: 'payment_authority', paymentRequestId: request.id, appointmentId, errorCode: 'provider_reference_missing' },
+          } });
+        }
+      }
+      return { count: 0, revocationQueued, appointmentIneligible: true };
+    }
+    const updated = await tx.paymentRequest.updateMany({
+      where: { id: paymentRequestId, tenantId, appointmentId, status: 'provider_pending' },
+      data: {
+        status: outcome.paymentUrl
+          ? (outcome.status === 'paid' ? 'reconciliation_required_paid' : 'reconciliation_required')
+          : 'provider_outcome_unknown',
+        currency: outcome.currency,
+        mode: outcome.providerMode,
+        paymentUrl: outcome.paymentUrl,
+        providerReference: outcome.providerReference,
+        linkExpiresAt,
+      },
+    });
+    return { count: updated.count, revocationQueued: false, appointmentIneligible: false };
+  });
+  if (result.revocationQueued) await processPaymentRequestAuthorityIntents(tenantId, paymentRequestId);
+  return result;
 }
 
 async function stripeDeactivate(reference: string): Promise<void> {

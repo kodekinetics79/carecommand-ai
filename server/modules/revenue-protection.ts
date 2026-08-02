@@ -16,7 +16,16 @@ import { Prisma } from '../generated/prisma/client';
 import { ELIGIBILITY_DECISION_VALIDITY_DAYS, eligibilityDecisionMetadata, isConfirmedActiveCoverage, isSupportedEligibilityServiceType, isValidNpi } from '../lib/insuranceValidation';
 import { maskedMemberIdentifier, redactMemberEquivalentReference } from '../lib/insurancePrivacy';
 import { formatClinicInstant } from '../lib/scheduling';
-import { recordLateSettlementReconciliationTx } from '../lib/paymentAuthority';
+import {
+  persistAppointmentPaymentProviderOutcome,
+  processAppointmentPaymentAuthorityIntents,
+  recordLateSettlementReconciliationTx,
+  revokeAppointmentPaymentAuthorityTx,
+} from '../lib/paymentAuthority';
+import {
+  appointmentCanHoldPaymentAuthority,
+  lockAppointmentPaymentState,
+} from '../lib/appointmentPaymentAuthorityFence';
 export { isValidNpi } from '../lib/insuranceValidation';
 
 // --- Idempotency -----------------------------------------------------------
@@ -1756,6 +1765,111 @@ function mapPaymentRequest(row: {
   };
 }
 
+type AppointmentPaymentReservation = {
+  paymentRequestId: string;
+  appointmentId: string;
+};
+
+async function reserveAppointmentRevenuePayment(input: {
+  tenantId: string;
+  branchId: string;
+  patientId: string | null;
+  appointmentId: string;
+  amount: number;
+  reason: string;
+  mode: string;
+  dueAt: Date;
+}): Promise<AppointmentPaymentReservation | null> {
+  return db.$transaction(async tx => {
+    const appointment = await lockAppointmentPaymentState(tx, input.tenantId, input.appointmentId);
+    if (!appointmentCanHoldPaymentAuthority(appointment)) return null;
+    if (appointment.branchId !== input.branchId || appointment.patientId !== input.patientId) {
+      throw new Error('appointment_payment_scope_changed');
+    }
+    const reservation = await tx.paymentRequest.create({ data: {
+      tenantId: input.tenantId,
+      branchId: appointment.branchId,
+      patientId: appointment.patientId ?? undefined,
+      appointmentId: appointment.id,
+      amount: input.amount,
+      currency: 'USD',
+      status: 'provider_pending',
+      reason: input.reason,
+      mode: input.mode,
+      dueAt: input.dueAt,
+    } });
+    return { paymentRequestId: reservation.id, appointmentId: appointment.id };
+  });
+}
+
+async function finalizeAppointmentRevenuePayment(input: {
+  tenantId: string;
+  actorUserId: string;
+  requestId: string;
+  appointmentId: string;
+  paymentRequestId: string;
+  finalStatus: string;
+  createDepositRequirement: boolean;
+  depositRuleId?: string;
+  dueAt: Date;
+  reason: string;
+  outcome: PaymentOutcome;
+}): Promise<{
+  appointmentIneligible: boolean;
+  requestRow: Awaited<ReturnType<typeof db.paymentRequest.update>> | null;
+  depositRequirement: Awaited<ReturnType<typeof db.depositRequirement.create>> | null;
+}> {
+  const result = await db.$transaction(async tx => {
+    const appointment = await lockAppointmentPaymentState(tx, input.tenantId, input.appointmentId);
+    if (!appointmentCanHoldPaymentAuthority(appointment)) {
+      if (appointment) {
+        await revokeAppointmentPaymentAuthorityTx(tx, {
+          tenantId: input.tenantId,
+          appointmentId: input.appointmentId,
+          actorUserId: input.actorUserId,
+          requestId: input.requestId,
+          reason: 'appointment_cancelled',
+        });
+      }
+      return { appointmentIneligible: true, requestRow: null, depositRequirement: null };
+    }
+    const requestRow = await tx.paymentRequest.findFirst({
+      where: {
+        id: input.paymentRequestId,
+        tenantId: input.tenantId,
+        appointmentId: input.appointmentId,
+        status: { in: ['reconciliation_required', 'reconciliation_required_paid'] },
+      },
+    });
+    if (!requestRow || !requestRow.paymentUrl) throw new Error('appointment_payment_provider_outcome_not_ready');
+    const finalized = await tx.paymentRequest.update({
+      where: { id: requestRow.id },
+      data: { status: input.finalStatus },
+    });
+    const depositRequirement = input.createDepositRequirement || input.depositRuleId
+      ? await tx.depositRequirement.create({ data: {
+          tenantId: input.tenantId,
+          branchId: finalized.branchId,
+          patientId: finalized.patientId ?? undefined,
+          appointmentId: input.appointmentId,
+          depositRuleId: input.depositRuleId,
+          paymentRequestId: finalized.id,
+          status: input.finalStatus === 'link_sent' ? 'link_sent' : 'requested',
+          requiredAmount: input.outcome.amount,
+          collectedAmount: 0,
+          reason: input.reason,
+          mode: input.outcome.providerMode,
+          dueAt: input.dueAt,
+        } })
+      : null;
+    return { appointmentIneligible: false, requestRow: finalized, depositRequirement };
+  });
+  if (result.appointmentIneligible) {
+    await processAppointmentPaymentAuthorityIntents(input.tenantId, input.appointmentId);
+  }
+  return result;
+}
+
 function mapTransaction(row: {
   id: string;
   branchId: string;
@@ -2846,6 +2960,25 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');
     const depositRule = await resolveDepositRuleForBranch(request, body.depositRuleId, entities.branchId);
     const provider = createPaymentProvider();
+    const dueAt = body.dueAt ?? new Date();
+    const reservation = entities.appointment
+      ? await reserveAppointmentRevenuePayment({
+          tenantId: request.auth.tenantId,
+          branchId: entities.branchId,
+          patientId: entities.patient?.id ?? null,
+          appointmentId: entities.appointment.id,
+          amount: body.amount,
+          reason: body.reason,
+          mode: paymentStatus.mode,
+          dueAt,
+        })
+      : null;
+    if (entities.appointment && !reservation) {
+      if (idempotencyKey) {
+        await db.idempotencyKey.deleteMany({ where: { scope: idempotencyScope, key: idempotencyKey, resultId: null } });
+      }
+      return reply.code(409).send({ status: 'appointment_cancelled', error: 'payment_authority_revoked', retryable: false, message: 'A payment request cannot be created for a cancelled or deleted appointment.' });
+    }
     let outcome: PaymentOutcome;
     try {
       outcome = await provider.createPaymentRequest({
@@ -2861,21 +2994,69 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       });
     } catch (error) {
       if (!(error instanceof ProviderOperationError)) throw error;
+      if (reservation) {
+        await persistAppointmentPaymentProviderOutcome(
+          request.auth.tenantId,
+          reservation.appointmentId,
+          reservation.paymentRequestId,
+          { currency: 'USD', status: 'unknown', providerMode: paymentStatus.mode },
+          new Date(),
+          provider.providerKey,
+        );
+        if (idempotencyKey) await recordIdempotencyResult(idempotencyScope, idempotencyKey, reservation.paymentRequestId);
+      }
       await emitBusinessEvent(request.auth.tenantId, { eventType: 'payment.failed', entityType: 'appointment', entityId: body.appointmentId ?? body.patientId ?? null, sourceModule: 'revenue-protection', payload: { provider: paymentStatus.provider, reason: 'provider_unavailable' } }).catch(() => {});
       return reply.code(503).send({
         status: 'provider_unavailable', retryable: false, reconciliationRequired: true,
         provider: paymentStatus.provider,
-        message: 'The payment provider did not confirm the outcome. No local payment request was created; reconcile with the provider before retrying.',
+        paymentRequestId: reservation?.paymentRequestId,
+        message: reservation
+          ? 'The payment provider did not confirm the outcome. A reconciliation record was retained; reconcile with the provider before retrying.'
+          : 'The payment provider did not confirm the outcome. No local payment request was created; reconcile with the provider before retrying.',
       });
     }
 
-    const requestRow = await db.paymentRequest.create({
-      data: {
+    let requestRowId: string;
+    let depositRequirement = null;
+    if (reservation) {
+      const boundary = await persistAppointmentPaymentProviderOutcome(
+        request.auth.tenantId,
+        reservation.appointmentId,
+        reservation.paymentRequestId,
+        outcome,
+        new Date(Date.now() + 72 * 3600_000),
+        provider.providerKey,
+      );
+      if (idempotencyKey) await recordIdempotencyResult(idempotencyScope, idempotencyKey, reservation.paymentRequestId);
+      if (boundary.appointmentIneligible) {
+        return reply.code(409).send({ status: 'appointment_cancelled', error: 'provider_authority_revoked', retryable: false, paymentRequestId: reservation.paymentRequestId });
+      }
+      if (boundary.count !== 1 || !outcome.paymentUrl) {
+        return reply.code(502).send({ status: 'reconciliation_required', retryable: false, paymentRequestId: reservation.paymentRequestId });
+      }
+      const finalized = await finalizeAppointmentRevenuePayment({
+        tenantId: request.auth.tenantId,
+        actorUserId: request.auth.userId,
+        requestId: request.id,
+        appointmentId: reservation.appointmentId,
+        paymentRequestId: reservation.paymentRequestId,
+        finalStatus: outcome.status,
+        createDepositRequirement: body.createDepositRequirement,
+        depositRuleId: body.depositRuleId,
+        dueAt,
+        reason: body.reason,
+        outcome,
+      });
+      if (finalized.appointmentIneligible || !finalized.requestRow) {
+        return reply.code(409).send({ status: 'appointment_cancelled', error: 'provider_authority_revoked', retryable: false, paymentRequestId: reservation.paymentRequestId });
+      }
+      requestRowId = finalized.requestRow.id;
+      depositRequirement = finalized.depositRequirement;
+    } else {
+      const created = await db.paymentRequest.create({ data: {
         tenantId: request.auth.tenantId,
         branchId: entities.branchId,
         patientId: entities.patient?.id ?? body.patientId ?? undefined,
-        appointmentId: entities.appointment?.id ?? body.appointmentId ?? undefined,
-        paymentProviderConnectionId: undefined,
         amount: outcome.amount,
         currency: outcome.currency,
         status: outcome.status,
@@ -2883,30 +3064,29 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         mode: outcome.providerMode,
         paymentUrl: outcome.paymentUrl ?? null,
         providerReference: outcome.providerReference,
-        dueAt: body.dueAt ?? new Date(),
-      },
-      include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } }, appointment: { select: { service: true } } },
-    });
-
-    let depositRequirement = null;
-    if (body.createDepositRequirement || body.depositRuleId) {
-      depositRequirement = await db.depositRequirement.create({
-        data: {
+        dueAt,
+      } });
+      requestRowId = created.id;
+      if (body.createDepositRequirement || body.depositRuleId) {
+        depositRequirement = await db.depositRequirement.create({ data: {
           tenantId: request.auth.tenantId,
           branchId: entities.branchId,
           patientId: entities.patient?.id ?? body.patientId ?? undefined,
-          appointmentId: entities.appointment?.id ?? body.appointmentId ?? undefined,
           depositRuleId: body.depositRuleId ?? undefined,
-          paymentRequestId: requestRow.id,
+          paymentRequestId: created.id,
           status: 'requested',
           requiredAmount: outcome.amount,
           collectedAmount: 0,
           reason: body.reason,
           mode: outcome.providerMode,
-          dueAt: body.dueAt ?? new Date(),
-        },
-      });
+          dueAt,
+        } });
+      }
     }
+    const requestRow = await db.paymentRequest.findUniqueOrThrow({
+      where: { id: requestRowId },
+      include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } }, appointment: { select: { service: true } } },
+    });
 
     await db.integrationRunLog.create({
       data: {
@@ -2995,6 +3175,22 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');
     const depositRule = await resolveDepositRuleForBranch(request, body.depositRuleId, entities.branchId);
     const provider = createPaymentProvider();
+    const dueAt = body.dueAt ?? new Date();
+    const reservation = entities.appointment
+      ? await reserveAppointmentRevenuePayment({
+          tenantId: request.auth.tenantId,
+          branchId: entities.branchId,
+          patientId: entities.patient?.id ?? null,
+          appointmentId: entities.appointment.id,
+          amount: body.amount,
+          reason: body.reason,
+          mode: linkProviderStatus.mode,
+          dueAt,
+        })
+      : null;
+    if (entities.appointment && !reservation) {
+      return reply.code(409).send({ status: 'appointment_cancelled', error: 'payment_authority_revoked', retryable: false, message: 'A payment link cannot be created for a cancelled or deleted appointment.' });
+    }
     let outcome: PaymentOutcome;
     try {
       outcome = await provider.createPaymentLink({
@@ -3010,20 +3206,67 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       });
     } catch (error) {
       if (!(error instanceof ProviderOperationError)) throw error;
+      if (reservation) {
+        await persistAppointmentPaymentProviderOutcome(
+          request.auth.tenantId,
+          reservation.appointmentId,
+          reservation.paymentRequestId,
+          { currency: 'USD', status: 'unknown', providerMode: linkProviderStatus.mode },
+          new Date(),
+          provider.providerKey,
+        );
+      }
       await emitBusinessEvent(request.auth.tenantId, { eventType: 'payment.failed', entityType: 'appointment', entityId: body.appointmentId ?? body.patientId ?? null, sourceModule: 'revenue-protection', payload: { provider: linkProviderStatus.provider, reason: 'provider_unavailable' } }).catch(() => {});
       return reply.code(503).send({
         status: 'provider_unavailable', retryable: false, reconciliationRequired: true,
         provider: linkProviderStatus.provider,
-        message: 'The payment provider did not confirm the link. No local payment request was created; reconcile with the provider before retrying.',
+        paymentRequestId: reservation?.paymentRequestId,
+        message: reservation
+          ? 'The payment provider did not confirm the link. A reconciliation record was retained; reconcile with the provider before retrying.'
+          : 'The payment provider did not confirm the link. No local payment request was created; reconcile with the provider before retrying.',
       });
     }
 
-    const requestRow = await db.paymentRequest.create({
-      data: {
+    let requestRowId: string;
+    let depositRequirement = null;
+    if (reservation) {
+      const boundary = await persistAppointmentPaymentProviderOutcome(
+        request.auth.tenantId,
+        reservation.appointmentId,
+        reservation.paymentRequestId,
+        outcome,
+        new Date(Date.now() + 72 * 3600_000),
+        provider.providerKey,
+      );
+      if (boundary.appointmentIneligible) {
+        return reply.code(409).send({ status: 'appointment_cancelled', error: 'provider_authority_revoked', retryable: false, paymentRequestId: reservation.paymentRequestId });
+      }
+      if (boundary.count !== 1 || !outcome.paymentUrl) {
+        return reply.code(502).send({ status: 'reconciliation_required', retryable: false, paymentRequestId: reservation.paymentRequestId });
+      }
+      const finalized = await finalizeAppointmentRevenuePayment({
+        tenantId: request.auth.tenantId,
+        actorUserId: request.auth.userId,
+        requestId: request.id,
+        appointmentId: reservation.appointmentId,
+        paymentRequestId: reservation.paymentRequestId,
+        finalStatus: 'link_sent',
+        createDepositRequirement: body.createDepositRequirement,
+        depositRuleId: body.depositRuleId,
+        dueAt,
+        reason: body.reason,
+        outcome,
+      });
+      if (finalized.appointmentIneligible || !finalized.requestRow) {
+        return reply.code(409).send({ status: 'appointment_cancelled', error: 'provider_authority_revoked', retryable: false, paymentRequestId: reservation.paymentRequestId });
+      }
+      requestRowId = finalized.requestRow.id;
+      depositRequirement = finalized.depositRequirement;
+    } else {
+      const created = await db.paymentRequest.create({ data: {
         tenantId: request.auth.tenantId,
         branchId: entities.branchId,
         patientId: entities.patient?.id ?? body.patientId ?? undefined,
-        appointmentId: entities.appointment?.id ?? body.appointmentId ?? undefined,
         amount: outcome.amount,
         currency: outcome.currency,
         status: 'link_sent',
@@ -3031,30 +3274,29 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         mode: outcome.providerMode,
         paymentUrl: outcome.paymentUrl ?? null,
         providerReference: outcome.providerReference,
-        dueAt: body.dueAt ?? new Date(),
-      },
-      include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } }, appointment: { select: { service: true } } },
-    });
-
-    let depositRequirement = null;
-    if (body.createDepositRequirement || body.depositRuleId) {
-      depositRequirement = await db.depositRequirement.create({
-        data: {
+        dueAt,
+      } });
+      requestRowId = created.id;
+      if (body.createDepositRequirement || body.depositRuleId) {
+        depositRequirement = await db.depositRequirement.create({ data: {
           tenantId: request.auth.tenantId,
           branchId: entities.branchId,
           patientId: entities.patient?.id ?? body.patientId ?? undefined,
-          appointmentId: entities.appointment?.id ?? body.appointmentId ?? undefined,
           depositRuleId: body.depositRuleId ?? undefined,
-          paymentRequestId: requestRow.id,
+          paymentRequestId: created.id,
           status: 'requested',
           requiredAmount: outcome.amount,
           collectedAmount: 0,
           reason: body.reason,
           mode: outcome.providerMode,
-          dueAt: body.dueAt ?? new Date(),
-        },
-      });
+          dueAt,
+        } });
+      }
     }
+    const requestRow = await db.paymentRequest.findUniqueOrThrow({
+      where: { id: requestRowId },
+      include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } }, appointment: { select: { service: true } } },
+    });
 
     await db.integrationRunLog.create({
       data: {

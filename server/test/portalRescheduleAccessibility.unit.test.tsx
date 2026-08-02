@@ -66,4 +66,31 @@ describe('portal reschedule accessibility', () => {
     expect(screen.getByRole('status').textContent).toBe('Booked Annual physical for 2026-08-12 10:00 EDT.');
     expect(screen.getByRole('option', { name: 'No open slots on this date' })).toBeTruthy();
   });
+
+  it('preserves booking success and announces a separate warning when the post-booking slot refresh fails', async () => {
+    const slot = {
+      startsAt: '2026-08-13T15:00:00.000Z',
+      endsAt: '2026-08-13T15:30:00.000Z',
+      startsAtLocal: { date: '2026-08-13', time: '11:00', dateTime: '2026-08-13T11:00:00', timezone: 'America/New_York', timezoneLabel: 'EDT' },
+      endsAtLocal: { date: '2026-08-13', time: '11:30', dateTime: '2026-08-13T11:30:00', timezone: 'America/New_York', timezoneLabel: 'EDT' },
+    };
+    portalMocks.requests.mockResolvedValue([]);
+    portalMocks.bookingProviders.mockResolvedValue([{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'Dr Pilot', specialty: 'Primary care' }]);
+    portalMocks.bookingSlots
+      .mockResolvedValueOnce({ timezone: 'America/New_York', slots: [slot] })
+      .mockRejectedValueOnce(new Error('Availability refresh failed.'));
+    portalMocks.bookSlot.mockResolvedValue({ service: 'Follow-up visit' });
+
+    render(<ClientRequests />);
+    await screen.findByRole('option', { name: '11:00 EDT' });
+    fireEvent.change(screen.getByPlaceholderText('e.g. Annual physical'), { target: { value: 'Follow-up visit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Book appointment' }));
+
+    expect((await screen.findByRole('status')).textContent).toContain('Booked Follow-up visit for 2026-08-13 11:00 EDT.');
+    const warning = await screen.findByRole('alert');
+    expect(warning.textContent).toContain('Your appointment was booked');
+    expect(warning.textContent).toContain('Availability refresh failed.');
+    expect(screen.getByRole('status').textContent).toContain('Booked Follow-up visit for 2026-08-13 11:00 EDT.');
+    expect(portalMocks.bookSlot).toHaveBeenCalledTimes(1);
+  });
 });

@@ -320,15 +320,16 @@ export function ClientRequests() {
   const [msgFailed, setMsgFailed] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [bookingMsg, setBookingMsg] = useState<string | null>(null);
+  const [bookingWarning, setBookingWarning] = useState<string | null>(null);
   const [bookingFailed, setBookingFailed] = useState(false);
   const [bookingSlotsLoading, setBookingSlotsLoading] = useState(false);
   const [bookingBusy, setBookingBusy] = useState(false);
   async function load() { setRows(await portalClient.requests()); }
-  async function loadSlots(nextProviderId = providerId, nextDate = bookingDate) {
+  async function loadSlots(nextProviderId = providerId, nextDate = bookingDate, preserveBookingReceipt = false) {
     if (!nextProviderId || !nextDate) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); return; }
     // Slot refreshes happen after a successful booking too. Do not erase the
     // booking receipt while refreshing availability for the next request.
-    setBookingSlotsLoading(true); setBookingFailed(false); setSlots([]); setSelectedSlot(''); setBookingTimezone('');
+    setBookingSlotsLoading(true); setBookingFailed(false); setBookingWarning(null); setSlots([]); setSelectedSlot(''); setBookingTimezone('');
     try {
       const data = await portalClient.bookingSlots(nextProviderId, nextDate);
       setSlots(data.slots);
@@ -336,7 +337,9 @@ export function ClientRequests() {
       setBookingTimezone(data.timezone);
     } catch (e) {
       setBookingFailed(true);
-      setBookingMsg(e instanceof Error ? e.message : 'Available times could not be loaded. Try again or contact the clinic.');
+      const message = e instanceof Error ? e.message : 'Available times could not be loaded. Try again or contact the clinic.';
+      if (preserveBookingReceipt) setBookingWarning(`Your appointment was booked, but refreshed availability could not be loaded. ${message}`);
+      else setBookingMsg(message);
     } finally {
       setBookingSlotsLoading(false);
     }
@@ -384,14 +387,14 @@ export function ClientRequests() {
     catch (e) { setMsgFailed(true); setMsg(e instanceof Error ? e.message : 'Could not submit'); } finally { setBusy(false); }
   }
   async function book() {
-    setBookingBusy(true); setBookingMsg(null); setBookingFailed(false);
+    setBookingBusy(true); setBookingMsg(null); setBookingWarning(null); setBookingFailed(false);
     try {
       const selected = slots.find(slot => slot.startsAt === selectedSlot);
       if (!selected || !bookingTimezone) throw new Error('Refresh available times before booking.');
       const appt = await portalClient.bookSlot(providerId, { localDate: selected.startsAtLocal.date, localTime: selected.startsAtLocal.time, timezone: bookingTimezone, durationMin: 30, reason: bookingReason.trim(), channel: 'EMAIL' });
       setBookingMsg(`Booked ${appt.service} for ${selected.startsAtLocal.date} ${selected.startsAtLocal.time} ${selected.startsAtLocal.timezoneLabel}.`);
       setBookingReason('');
-      await loadSlots(providerId, bookingDate);
+      await loadSlots(providerId, bookingDate, true);
     } catch (e) {
       setBookingFailed(true);
       setBookingMsg(e instanceof Error ? e.message : 'Could not book this slot');
@@ -455,7 +458,8 @@ export function ClientRequests() {
             >
               {bookingBusy ? <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin" /> : <CalendarDays aria-hidden="true" className="w-4 h-4" />} {bookingBusy ? 'Booking…' : 'Book appointment'}
             </button>
-            {bookingMsg && <p role={bookingFailed ? 'alert' : 'status'} aria-live={bookingFailed ? 'assertive' : 'polite'} className={`text-[12px] ${bookingFailed ? 'text-red-v' : 'text-emerald-v'}`}>{bookingMsg}</p>}
+            {bookingMsg && <p role={bookingFailed && !bookingWarning ? 'alert' : 'status'} aria-live={bookingFailed && !bookingWarning ? 'assertive' : 'polite'} className={`text-[12px] ${bookingFailed && !bookingWarning ? 'text-red-v' : 'text-emerald-v'}`}>{bookingMsg}</p>}
+            {bookingWarning && <p role="alert" aria-live="assertive" className="text-[12px] text-amber-v">{bookingWarning}</p>}
           </>
         )}
       </div>
