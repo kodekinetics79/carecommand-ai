@@ -326,7 +326,9 @@ export function ClientRequests() {
   async function load() { setRows(await portalClient.requests()); }
   async function loadSlots(nextProviderId = providerId, nextDate = bookingDate) {
     if (!nextProviderId || !nextDate) { setSlots([]); setSelectedSlot(''); setBookingTimezone(''); return; }
-    setBookingSlotsLoading(true); setBookingFailed(false); setBookingMsg(null); setSlots([]); setSelectedSlot(''); setBookingTimezone('');
+    // Slot refreshes happen after a successful booking too. Do not erase the
+    // booking receipt while refreshing availability for the next request.
+    setBookingSlotsLoading(true); setBookingFailed(false); setSlots([]); setSelectedSlot(''); setBookingTimezone('');
     try {
       const data = await portalClient.bookingSlots(nextProviderId, nextDate);
       setSlots(data.slots);

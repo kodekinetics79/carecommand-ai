@@ -5,6 +5,7 @@ import { isFeatureEnabled } from './entitlements';
 import type { Prisma } from '../generated/prisma/client';
 import type { AppointmentStatus } from '../generated/prisma/enums';
 import { revokeAppointmentPaymentAuthorityTx } from './paymentAuthority';
+import { appointmentCanHoldPaymentAuthority, lockAppointmentPaymentState } from './appointmentPaymentAuthorityFence';
 
 // ===========================================================================
 // Appointment Checkout — deposit evaluation, linkage, and payment-status
@@ -113,6 +114,17 @@ export async function synchronizeDepositForAppointmentTx(
 ): Promise<DepositEvalResult> {
   if (!(await isFeatureEnabled(tenantId, PAYMENTS_FEATURE, tx))) {
     return { applied: false, created: false, reason: 'feature_not_enabled' };
+  }
+  const lockedAppointment = await lockAppointmentPaymentState(tx, tenantId, appointmentId);
+  if (!appointmentCanHoldPaymentAuthority(lockedAppointment)) {
+    if (lockedAppointment) {
+      await revokeAppointmentPaymentAuthorityTx(tx, { tenantId, appointmentId, actorUserId: opts.actorUserId, reason: 'deposit_policy_changed' });
+      await tx.depositRequirement.updateMany({
+        where: { tenantId, appointmentId, status: { notIn: ['collected', 'waived', 'refunded', 'cancelled'] } },
+        data: { status: 'cancelled', paymentRequestId: null },
+      });
+    }
+    return { applied: false, created: false, reason: lockedAppointment ? 'appointment_not_collectible' : 'appointment_not_found' };
   }
   const appointment = await tx.appointment.findFirst({
     where: { id: appointmentId, tenantId, deletedAt: null },
@@ -451,6 +463,7 @@ export async function handleAppointmentCancellationDepositTx(
   actorUserId?: string | null,
   requestId?: string,
 ): Promise<{ updated: number; needsManualRefund: boolean; revokedPaymentAuthorities: number }> {
+  await lockAppointmentPaymentState(tx, tenantId, appointmentId);
   const requirements = await tx.depositRequirement.findMany({ where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'waived', 'refunded'] } }, select: { id: true, status: true, collectedAmount: true } });
   const succeededPayment = await tx.paymentTransaction.findFirst({ where: { tenantId, appointmentId, status: 'succeeded' }, select: { id: true } });
   const settledPaymentRequest = await tx.paymentRequest.findFirst({ where: { tenantId, appointmentId, status: { in: ['collected', 'paid'] } }, select: { id: true } });

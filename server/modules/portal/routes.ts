@@ -7,6 +7,7 @@ import { portalSelfView, submitSectionMutation, emitSectionSubmissionEffects, su
 import { computeProviderSlots, findSlotConflict, formatClinicInstant, getLockedSchedulingPolicy, getSchedulingPolicy, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, unmetPreVisitRequirements, validateIanaTimezone } from '../../lib/scheduling';
 import { handleAppointmentCancellationDepositTx, synchronizeDepositForAppointmentTx, toAmount } from '../../lib/deposits';
 import { processAppointmentPaymentAuthorityIntents, revokeAppointmentPaymentAuthorityTx } from '../../lib/paymentAuthority';
+import { acquireAppointmentPaymentAuthorityFence } from '../../lib/appointmentPaymentAuthorityFence';
 import { canonicalDncDestination, recordActiveDncRequestTx } from '../../lib/receptionist/dncFence';
 import { lockActivePatient, acquirePatientLifecycleLock, patientMutationBusyPayload } from '../../lib/patientLifecycle';
 import { findPatientIdentityCollision, lockPatientIdentities, type PatientIdentity } from '../../lib/patientIdentity';
@@ -399,6 +400,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     try {
       deposit = await db.$transaction(async tx => {
         if (!await lockActivePatient(tx, { tenantId, patientId, branchId: appt.branchId })) return { inactive: true } as const;
+        await acquireAppointmentPaymentAuthorityFence(tx, tenantId, id);
         const currentPolicy = await getLockedSchedulingPolicy(tenantId, tx);
         const current = await tx.appointment.findFirst({ where: { id, tenantId, patientId, deletedAt: null }, select: { status: true, startsAt: true } });
         if (!current) return { changed: true } as const;
@@ -487,6 +489,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     try {
       result = await db.$transaction(async tx => {
         if (!await lockActivePatient(tx, { tenantId, patientId, branchId: appt.branchId })) throw app.httpErrors.unauthorized('This account is no longer active.');
+        await acquireAppointmentPaymentAuthorityFence(tx, tenantId, id);
         const currentPolicy = await getLockedSchedulingPolicy(tenantId, tx);
         if (!currentPolicy.selfBookEnabled) throw app.httpErrors.forbidden('Online self-scheduling is not available at this clinic.');
         const current = await tx.appointment.findFirst({

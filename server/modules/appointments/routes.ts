@@ -7,6 +7,7 @@ import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { evaluateDepositForAppointment, getAppointmentPaymentSummaries, handleAppointmentCancellationDepositTx, synchronizeDepositForAppointmentTx, type DepositEvalResult } from '../../lib/deposits';
 import { processAppointmentPaymentAuthorityIntents, revokeAppointmentPaymentAuthorityTx } from '../../lib/paymentAuthority';
+import { acquireAppointmentPaymentAuthorityFence } from '../../lib/appointmentPaymentAuthorityFence';
 import { recordWorkflowEvent } from '../../lib/intelligence';
 import { clinicLocalDateRange, findSlotConflict, formatClinicInstant, isDoubleBookConflictError, resolveClinicLocalDateTime, resolveSchedulingService, validateIanaTimezone } from '../../lib/scheduling';
 import { runWithTenantContext } from '../../lib/tenantContext';
@@ -254,6 +255,7 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
     }
 
     const depositOutcome = await runWithTenantContext(request.auth.tenantId, async tx => {
+      await acquireAppointmentPaymentAuthorityFence(tx, request.auth.tenantId, id);
       const current = await tx.appointment.findFirst({
         where: { id, tenantId: request.auth.tenantId, deletedAt: null },
         select: { status: true },
@@ -302,6 +304,7 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
     } | { conflict: Awaited<ReturnType<typeof findSlotConflict>> };
     try {
       result = await runWithTenantContext(request.auth.tenantId, async tx => {
+        await acquireAppointmentPaymentAuthorityFence(tx, request.auth.tenantId, id);
         const appointment = await tx.appointment.findFirst({
           where: { id, tenantId: request.auth.tenantId, deletedAt: null },
           include: { branch: { select: { active: true, timezone: true } } },

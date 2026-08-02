@@ -26,6 +26,8 @@ const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { claimPaymentLink, persistProviderOutcome, finalizePaymentLink } = await import('../modules/payments/checkout');
 const { runInTenantContext } = await import('../lib/tenantContext');
 const { processAppointmentPaymentAuthorityIntents, processPendingPaymentAuthorityIntents } = await import('../lib/paymentAuthority');
+const { acquireAppointmentPaymentAuthorityFence } = await import('../lib/appointmentPaymentAuthorityFence');
+const { handleAppointmentCancellationDepositTx, synchronizeDepositForAppointmentTx } = await import('../lib/deposits');
 const { env } = await import('../config/env');
 
 let app: FastifyInstance;
@@ -41,6 +43,7 @@ function stripeSignature(body: string, secret = SECRET, ts = Math.floor(Date.now
 async function makeTenant() {
   const id = randomUUID();
   await db.tenant.create({ data: { id, name: `pay-${id.slice(0, 6)}`, slug: `pay-${id.slice(0, 8)}` } });
+  await db.tenantFeatureEntitlement.create({ data: { tenantId: id, featureKey: 'payments_deposits', enabled: true, source: 'test' } });
   createdTenantIds.push(id);
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
   return { id, branchId: branch.id };
@@ -202,6 +205,261 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect(summary).toMatchObject({ inspected: 1, claimed: 1, completed: 1, recoveredLeases: 1, tenantErrors: 0 });
     expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { id: intent.id } })).toMatchObject({ status: 'completed', attemptCount: 2 });
     expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'payment.authority.processing_lease_recovered', resourceId: intent.id } })).toBe(1);
+  });
+
+  it('terminalizes an exhausted lease with an atomic critical task and permits only a reasoned privileged requeue', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Terminal', lastName: 'Recovery' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Recovery control',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CANCELED', channel: 'EMAIL',
+    } });
+    const pr = await makePaymentRequest(t.id, t.branchId, {
+      patientId: patient.id, appointmentId: appointment.id, status: 'cancelled', mode: 'mock',
+      providerReference: null, paymentUrl: null, publicToken: null,
+    });
+    const intent = await db.paymentAuthorityIntent.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id,
+      paymentRequestId: pr.id, operation: 'deactivate', provider: 'mock', status: 'processing',
+      attemptCount: 10, lastAttemptAt: new Date(Date.now() - 10 * 60_000),
+    } });
+    const otherBranch = await db.branch.create({ data: { tenantId: t.id, name: 'Other recovery branch', location: 'elsewhere' } });
+    const [billing, frontDesk, otherBranchBilling] = await Promise.all([
+      db.user.create({ data: { tenantId: t.id, role: 'BILLING', active: true, email: `billing-${randomUUID()}@payment.test`, displayName: 'Billing recovery' } }),
+      db.user.create({ data: { tenantId: t.id, role: 'FRONT_DESK', active: true, email: `desk-${randomUUID()}@payment.test`, displayName: 'Front desk' } }),
+      db.user.create({ data: { tenantId: t.id, branchId: otherBranch.id, role: 'BILLING', active: true, email: `other-billing-${randomUUID()}@payment.test`, displayName: 'Other branch billing' } }),
+    ]);
+
+    const summary = await processPendingPaymentAuthorityIntents([t.id]);
+    expect(summary).toMatchObject({ inspected: 1, failed: 1, claimed: 0 });
+    expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { id: intent.id } })).toMatchObject({ status: 'failed', attemptCount: 10, lastErrorCode: 'processing_lease_exhausted' });
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'payment.authority.processing_lease_exhausted', resourceId: intent.id } })).toBe(1);
+    const terminalTask = await db.staffTask.findFirstOrThrow({
+      where: { tenantId: t.id, status: 'OPEN', priority: 'CRITICAL', metadata: { path: ['paymentAuthorityIntentId'], equals: intent.id } },
+    });
+
+    const auth = (userId: string, role: 'BILLING' | 'FRONT_DESK', branchId?: string) => ({
+      authorization: `Bearer ${app.jwt.sign({ userId, tenantId: t.id, branchId, role, type: 'access' })}`,
+    });
+    expect((await app.inject({
+      method: 'POST', url: `/v1/payments/payment-authority-intents/${intent.id}/requeue`,
+      headers: auth(frontDesk.id, 'FRONT_DESK'), payload: { reason: 'Reviewed provider state and approved retry.' },
+    })).statusCode).toBe(403);
+    expect((await app.inject({
+      method: 'POST', url: `/v1/payments/payment-authority-intents/${intent.id}/requeue`,
+      headers: auth(billing.id, 'BILLING'), payload: { reason: 'short' },
+    })).statusCode).toBe(400);
+    expect((await app.inject({
+      method: 'POST', url: `/v1/payments/payment-authority-intents/${intent.id}/requeue`,
+      headers: auth(otherBranchBilling.id, 'BILLING', otherBranch.id), payload: { reason: 'Reviewed provider state and approved retry.' },
+    })).statusCode).toBe(403);
+    const recovered = await app.inject({
+      method: 'POST', url: `/v1/payments/payment-authority-intents/${intent.id}/requeue`,
+      headers: auth(billing.id, 'BILLING'), payload: { reason: 'Provider state was reviewed; retry is approved.' },
+    });
+    expect(recovered.statusCode).toBe(202);
+    expect(recovered.json()).toMatchObject({ id: intent.id, status: 'completed', attemptCount: 1 });
+    expect((await db.staffTask.findUniqueOrThrow({ where: { id: terminalTask.id } })).status).toBe('COMPLETED');
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'payment.authority.exhaustion_requeued', resourceId: intent.id, actorUserId: billing.id } })).toBe(1);
+  });
+
+  it('raises terminal evidence when the final ordinary provider retry fails', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Provider', lastName: 'Unsupported' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Unsupported provider',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CANCELED', channel: 'EMAIL',
+    } });
+    const pr = await makePaymentRequest(t.id, t.branchId, {
+      appointmentId: appointment.id, status: 'cancelled', providerReference: `external_${randomUUID()}`, paymentUrl: null, publicToken: null,
+    });
+    const intent = await db.paymentAuthorityIntent.create({ data: {
+      tenantId: t.id, branchId: t.branchId, appointmentId: appointment.id, paymentRequestId: pr.id,
+      operation: 'deactivate', provider: 'unsupported', providerReference: pr.providerReference, status: 'pending', attemptCount: 9,
+    } });
+
+    await processAppointmentPaymentAuthorityIntents(t.id, appointment.id);
+
+    expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { id: intent.id } })).toMatchObject({ status: 'failed', attemptCount: 10, lastErrorCode: 'provider_deactivation_not_supported' });
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'payment.authority.retry_exhausted', resourceId: intent.id } })).toBe(1);
+    expect(await db.staffTask.count({ where: { tenantId: t.id, status: 'OPEN', priority: 'CRITICAL', metadata: { path: ['paymentAuthorityIntentId'], equals: intent.id } } })).toBe(1);
+  });
+
+  it('never creates or reclaims payment authority for a sequentially cancelled appointment', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Cancelled', lastName: 'Sequential' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Cancelled deposit', value: 100,
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CANCELED', channel: 'EMAIL',
+    } });
+    await db.depositRule.create({ data: {
+      tenantId: t.id, branchId: t.branchId, name: 'General deposit', ruleType: 'appointment', description: 'all', amountType: 'fixed', amountValue: 25,
+    } });
+
+    const sync = await runInTenantContext({ tenantId: t.id, actorId: patient.id, actorRole: 'BILLING', source: 'request' },
+      () => db.$transaction(tx => synchronizeDepositForAppointmentTx(tx, t.id, appointment.id)));
+    expect(sync).toMatchObject({ applied: false, created: false, reason: 'appointment_not_collectible' });
+    expect(await db.depositRequirement.count({ where: { tenantId: t.id, appointmentId: appointment.id } })).toBe(0);
+
+    const staleRequirement = await db.depositRequirement.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id,
+      status: 'required', requiredAmount: 25, reason: 'manual stale requirement', mode: 'live',
+    } });
+    const claim = await runInTenantContext({ tenantId: t.id, actorId: patient.id, actorRole: 'BILLING', source: 'request' }, () => claimPaymentLink(t.id, appointment.id, {
+      branchId: t.branchId, patientId: patient.id, mode: 'live',
+    }));
+    expect(claim).toEqual({ kind: 'ineligible', reason: 'appointment_cancelled_or_deleted' });
+    expect(await db.paymentRequest.count({ where: { tenantId: t.id, appointmentId: appointment.id } })).toBe(0);
+
+    const settled = await makePaymentRequest(t.id, t.branchId, {
+      patientId: patient.id,
+      appointmentId: appointment.id,
+      status: 'collected',
+      mode: 'mock',
+      providerReference: `mock_${randomUUID()}`,
+    });
+    await db.depositRequirement.update({
+      where: { id: staleRequirement.id },
+      data: { status: 'collected', collectedAmount: 25, paymentRequestId: settled.id },
+    });
+    await runInTenantContext({ tenantId: t.id, actorId: patient.id, actorRole: 'BILLING', source: 'request' },
+      () => db.$transaction(tx => handleAppointmentCancellationDepositTx(tx, t.id, appointment.id)));
+    expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: settled.id } })).toMatchObject({ status: 'collected', paymentUrl: null, publicToken: null });
+    expect(await db.depositRequirement.findUniqueOrThrow({ where: { id: staleRequirement.id } })).toMatchObject({ status: 'collected', paymentRequestId: settled.id });
+    expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { paymentRequestId_operation: { paymentRequestId: settled.id, operation: 'deactivate' } } })).toMatchObject({ status: 'completed' });
+
+    const untraceableExternalLink = await makePaymentRequest(t.id, t.branchId, {
+      patientId: patient.id,
+      appointmentId: appointment.id,
+      status: 'link_sent',
+      mode: 'live',
+      providerReference: null,
+      paymentUrl: 'https://provider.example/untraceable-authority',
+    });
+    await runInTenantContext({ tenantId: t.id, actorId: patient.id, actorRole: 'BILLING', source: 'request' },
+      () => db.$transaction(tx => handleAppointmentCancellationDepositTx(tx, t.id, appointment.id)));
+    expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: untraceableExternalLink.id } })).toMatchObject({ status: 'cancelled', paymentUrl: null, publicToken: null });
+    const quarantined = await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { paymentRequestId_operation: { paymentRequestId: untraceableExternalLink.id, operation: 'deactivate' } } });
+    expect(quarantined).toMatchObject({ status: 'quarantined', lastErrorCode: 'provider_reference_missing' });
+    expect(await db.staffTask.count({ where: { tenantId: t.id, status: 'OPEN', priority: 'CRITICAL', metadata: { path: ['paymentAuthorityIntentId'], equals: quarantined.id } } })).toBe(1);
+  });
+
+  it('revokes a provider link immediately when cancellation wins while the provider call is in flight', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Controlled', lastName: 'Race' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Controlled cancellation race', value: 100,
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CONFIRMED', channel: 'EMAIL',
+    } });
+    await db.depositRequirement.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, appointmentId: appointment.id,
+      status: 'required', requiredAmount: 25, reason: 'Race deposit', mode: 'live',
+    } });
+    const context = { tenantId: t.id, actorId: patient.id, actorRole: 'BILLING' as const, source: 'request' as const };
+    const claim = await runInTenantContext(context, () => claimPaymentLink(t.id, appointment.id, { branchId: t.branchId, patientId: patient.id, mode: 'live' }));
+    if (!claim || claim.kind !== 'claimed') throw new Error('expected provider reservation');
+
+    const providerReference = `plink_${randomUUID()}`;
+    let signalCancellationFence!: () => void;
+    const cancellationFenceHeld = new Promise<void>(resolve => { signalCancellationFence = resolve; });
+    let releaseCancellation!: () => void;
+    const cancellationCommitGate = new Promise<void>(resolve => { releaseCancellation = resolve; });
+    const cancellationFlow = runInTenantContext(context, () => db.$transaction(async tx => {
+      await acquireAppointmentPaymentAuthorityFence(tx, t.id, appointment.id);
+      await tx.appointment.update({ where: { id: appointment.id }, data: { status: 'CANCELED' } });
+      await handleAppointmentCancellationDepositTx(tx, t.id, appointment.id);
+      signalCancellationFence();
+      await cancellationCommitGate;
+    }));
+    await cancellationFenceHeld;
+
+    let signalProviderBoundary!: () => void;
+    const providerBoundaryStarted = new Promise<void>(resolve => { signalProviderBoundary = resolve; });
+    const priorSecret = env.STRIPE_SECRET_KEY;
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: providerReference, active: false }) });
+    vi.stubGlobal('fetch', fetchMock);
+    let persisted;
+    try {
+      Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_controlled_cancellation_race' });
+      const providerFlow = (async () => {
+        signalProviderBoundary();
+        return runInTenantContext(context, () => persistProviderOutcome(t.id, appointment.id, claim.paymentRequestId, {
+          currency: 'USD', status: 'pending', providerMode: 'live', providerReference,
+          paymentUrl: 'https://pay.example/provider-race',
+        }, new Date(Date.now() + 3_600_000), 'stripe'));
+      })();
+      await providerBoundaryStarted;
+      releaseCancellation();
+      [persisted] = await Promise.all([providerFlow, cancellationFlow]);
+    } finally {
+      releaseCancellation();
+      await cancellationFlow.catch(() => undefined);
+      Object.assign(env, { STRIPE_SECRET_KEY: priorSecret });
+      vi.unstubAllGlobals();
+    }
+
+    expect(persisted).toMatchObject({ count: 0, revocationQueued: true, appointmentIneligible: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: claim.paymentRequestId } })).toMatchObject({ status: 'cancelled', paymentUrl: null, publicToken: null, providerReference });
+    expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { paymentRequestId_operation: { paymentRequestId: claim.paymentRequestId, operation: 'deactivate' } } })).toMatchObject({ status: 'completed', providerReference });
+    expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'payment.authority.provider_return_revoked', resourceId: claim.paymentRequestId } })).toBe(1);
+  });
+
+  it('quarantines a cancelled provider return with no reference for explicit operator reconciliation', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Missing', lastName: 'Reference' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Unknown provider outcome',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CANCELED', channel: 'EMAIL',
+    } });
+    const pr = await makePaymentRequest(t.id, t.branchId, {
+      patientId: patient.id, appointmentId: appointment.id, status: 'provider_pending', providerReference: null, paymentUrl: null,
+    });
+
+    const result = await runInTenantContext({ tenantId: t.id, actorId: patient.id, actorRole: 'BILLING', source: 'request' }, () => persistProviderOutcome(
+      t.id, appointment.id, pr.id,
+      { currency: 'USD', status: 'unknown', providerMode: 'live' },
+      new Date(), 'stripe',
+    ));
+
+    expect(result).toMatchObject({ count: 0, revocationQueued: false, appointmentIneligible: true });
+    const intent = await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { paymentRequestId_operation: { paymentRequestId: pr.id, operation: 'deactivate' } } });
+    expect(intent).toMatchObject({ status: 'quarantined', attemptCount: 0, lastErrorCode: 'provider_reference_missing' });
+    expect(await db.staffTask.count({ where: { tenantId: t.id, status: 'OPEN', priority: 'CRITICAL', metadata: { path: ['paymentRequestId'], equals: pr.id } } })).toBe(1);
+    expect(await processPendingPaymentAuthorityIntents([t.id])).toMatchObject({ inspected: 0, claimed: 0, completed: 0 });
+    expect((await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { id: intent.id } })).status).toBe('quarantined');
+  });
+
+  it('deactivates an exact provider return after the appointment was hard-deleted in flight', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Deleted', lastName: 'Race' } });
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Deleted provider race',
+      startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 88_200_000), status: 'CONFIRMED', channel: 'EMAIL',
+    } });
+    const pr = await makePaymentRequest(t.id, t.branchId, {
+      patientId: appointment.patientId, appointmentId: appointment.id, status: 'provider_pending', providerReference: null, paymentUrl: null,
+    });
+    await db.appointment.delete({ where: { id: appointment.id } });
+    const providerReference = `plink_${randomUUID()}`;
+    const priorSecret = env.STRIPE_SECRET_KEY;
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ id: providerReference, active: false }) });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_deleted_appointment_race' });
+      const result = await runInTenantContext({ tenantId: t.id, actorId: randomUUID(), actorRole: 'BILLING', source: 'request' }, () => persistProviderOutcome(
+        t.id, appointment.id, pr.id,
+        { currency: 'USD', status: 'pending', providerMode: 'live', providerReference, paymentUrl: 'https://pay.example/deleted-race' },
+        new Date(Date.now() + 3_600_000), 'stripe',
+      ));
+      expect(result).toMatchObject({ appointmentIneligible: true, revocationQueued: true });
+    } finally {
+      Object.assign(env, { STRIPE_SECRET_KEY: priorSecret });
+      vi.unstubAllGlobals();
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).toMatchObject({ appointmentId: null, status: 'cancelled', paymentUrl: null, publicToken: null, providerReference });
+    expect(await db.paymentAuthorityIntent.findUniqueOrThrow({ where: { paymentRequestId_operation: { paymentRequestId: pr.id, operation: 'deactivate' } } })).toMatchObject({ appointmentId: null, status: 'completed', providerReference });
   });
 
   it('rejects a webhook with an invalid signature (400)', async () => {
@@ -436,7 +694,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
         providerKey: 'stripe',
         outcome,
       }));
-    expect(finalized.status).toBe('collected');
+    expect(finalized?.status).toBe('collected');
     const afterFinalizeRequirement = await db.depositRequirement.findUniqueOrThrow({ where: { id: requirement.id } });
     expect(afterFinalizeRequirement.status).toBe('collected');
     expect(afterFinalizeRequirement.paymentRequestId).toBe(claim.paymentRequestId);

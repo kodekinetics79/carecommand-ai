@@ -15,6 +15,13 @@ import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
 import type { Prisma } from '../../generated/prisma/client';
+import { appointmentCanHoldPaymentAuthority, lockAppointmentPaymentState } from '../../lib/appointmentPaymentAuthorityFence';
+import {
+  PAYMENT_AUTHORITY_MAX_ATTEMPTS,
+  processAppointmentPaymentAuthorityIntents,
+  processPaymentRequestAuthorityIntents,
+  revokeAppointmentPaymentAuthorityTx,
+} from '../../lib/paymentAuthority';
 
 // ===========================================================================
 // Appointment Checkout — appointment-linked deposit/payment status, payment
@@ -42,13 +49,10 @@ type PaymentLinkOutcome = {
 };
 
 type PaymentLinkClaim =
+  | { kind: 'ineligible'; reason: 'appointment_cancelled_or_deleted' }
   | { kind: 'existing' | 'resume'; requirementId: string; paymentRequestId: string }
   | { kind: 'pending' | 'unknown'; requirementId: string; paymentRequestId: string }
   | { kind: 'claimed'; requirementId: string; paymentRequestId: string; publicToken: string };
-
-function paymentLinkLockKey(tenantId: string, appointmentId: string) {
-  return `payment-link:${tenantId}:${appointmentId}`;
-}
 
 export async function claimPaymentLink(
   tenantId: string,
@@ -56,7 +60,11 @@ export async function claimPaymentLink(
   input: { branchId: string; patientId: string | null; mode: string },
 ): Promise<PaymentLinkClaim | null> {
   return db.$transaction(async tx => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${paymentLinkLockKey(tenantId, appointmentId)})::bigint)`;
+    const appointment = await lockAppointmentPaymentState(tx, tenantId, appointmentId);
+    if (!appointmentCanHoldPaymentAuthority(appointment)) {
+      if (appointment) await revokeAppointmentPaymentAuthorityTx(tx, { tenantId, appointmentId, reason: 'appointment_cancelled' });
+      return { kind: 'ineligible', reason: 'appointment_cancelled_or_deleted' } as const;
+    }
     const requirement = await tx.depositRequirement.findFirst({
       where: { tenantId, appointmentId, status: { notIn: ['cancelled', 'waived'] } },
       orderBy: { createdAt: 'desc' },
@@ -130,13 +138,88 @@ export async function persistProviderOutcome(
   paymentRequestId: string,
   outcome: PaymentLinkOutcome,
   linkExpiresAt: Date,
-) {
-  return db.$transaction(async tx => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${paymentLinkLockKey(tenantId, appointmentId)})::bigint)`;
-    return tx.paymentRequest.updateMany({
+  providerKey?: string,
+): Promise<{ count: number; revocationQueued: boolean; appointmentIneligible: boolean }> {
+  const result = await db.$transaction(async tx => {
+    const appointment = await lockAppointmentPaymentState(tx, tenantId, appointmentId);
+    if (!appointmentCanHoldPaymentAuthority(appointment)) {
+      const request = await tx.paymentRequest.findFirst({
+        where: {
+          id: paymentRequestId,
+          tenantId,
+          ...(appointment ? { appointmentId } : { OR: [{ appointmentId }, { appointmentId: null }] }),
+        },
+        include: { paymentProviderConnection: { select: { providerKey: true } } },
+      });
+      if (!request) return { count: 0, revocationQueued: false, appointmentIneligible: true };
+      const provider = providerKey
+        ?? request.paymentProviderConnection?.providerKey
+        ?? (outcome.providerReference?.startsWith('plink_') || outcome.providerReference?.startsWith('cs_') || outcome.providerReference?.startsWith('pi_') ? 'stripe' : 'unknown');
+      const settled = ['collected', 'paid', 'refunded'].includes(request.status);
+      await tx.paymentRequest.update({
+        where: { id: request.id },
+        data: {
+          status: settled ? request.status : 'cancelled', paymentUrl: null, publicToken: null,
+          providerReference: outcome.providerReference ?? request.providerReference,
+          linkExpiresAt: new Date(), currency: outcome.currency, mode: outcome.providerMode,
+        },
+      });
+      const providerReference = outcome.providerReference ?? request.providerReference;
+      const revocationQueued = Boolean(providerReference);
+      await tx.paymentAuthorityIntent.upsert({
+        where: { paymentRequestId_operation: { paymentRequestId: request.id, operation: 'deactivate' } },
+        create: {
+          tenantId, branchId: request.branchId, patientId: request.patientId, appointmentId: request.appointmentId,
+          paymentRequestId: request.id, operation: 'deactivate', provider,
+          providerReference, status: revocationQueued ? 'pending' : 'quarantined',
+          lastErrorCode: revocationQueued ? null : 'provider_reference_missing',
+        },
+        update: {
+          provider, providerReference, status: revocationQueued ? 'pending' : 'quarantined',
+          attemptCount: 0, lastAttemptAt: null, completedAt: null,
+          lastErrorCode: revocationQueued ? null : 'provider_reference_missing',
+        },
+      });
+      await tx.auditEvent.create({ data: {
+        tenantId,
+        action: 'payment.authority.provider_return_revoked',
+        resource: 'paymentRequest',
+        resourceId: request.id,
+        metadata: {
+          appointmentId,
+          provider,
+          providerReferencePresent: Boolean(providerReference),
+          providerDeactivationQueued: revocationQueued,
+          priorStatus: request.status,
+          settledStatusPreserved: settled,
+        },
+      } });
+      if (!revocationQueued) {
+        const existingTask = await tx.staffTask.findFirst({
+          where: {
+            tenantId,
+            status: { in: ['OPEN', 'IN_PROGRESS'] },
+            metadata: { path: ['paymentRequestId'], equals: request.id },
+          },
+          select: { id: true },
+        });
+        if (!existingTask) {
+          await tx.staffTask.create({ data: {
+            tenantId, branchId: request.branchId,
+            title: 'Reconcile payment link created after appointment cancellation',
+            priority: 'CRITICAL', status: 'OPEN',
+            metadata: { source: 'payment_authority', paymentRequestId: request.id, appointmentId, errorCode: 'provider_reference_missing' },
+          } });
+        }
+      }
+      return { count: 0, revocationQueued, appointmentIneligible: true };
+    }
+    const updated = await tx.paymentRequest.updateMany({
       where: { id: paymentRequestId, tenantId, appointmentId, status: 'provider_pending' },
       data: {
-        status: outcome.status === 'paid' ? 'reconciliation_required_paid' : 'reconciliation_required',
+        status: outcome.paymentUrl
+          ? (outcome.status === 'paid' ? 'reconciliation_required_paid' : 'reconciliation_required')
+          : 'provider_outcome_unknown',
         currency: outcome.currency,
         mode: outcome.providerMode,
         paymentUrl: outcome.paymentUrl,
@@ -144,7 +227,64 @@ export async function persistProviderOutcome(
         linkExpiresAt,
       },
     });
+    return { count: updated.count, revocationQueued: false, appointmentIneligible: false };
   });
+  if (result.revocationQueued) await processPaymentRequestAuthorityIntents(tenantId, paymentRequestId);
+  return result;
+}
+
+async function readReusablePaymentLink(
+  tenantId: string,
+  appointmentId: string,
+  requirementId: string,
+  paymentRequestId: string,
+  auditRequest?: Parameters<typeof audit>[0],
+) {
+  const result = await db.$transaction(async tx => {
+    const appointment = await lockAppointmentPaymentState(tx, tenantId, appointmentId);
+    if (!appointmentCanHoldPaymentAuthority(appointment)) {
+      if (appointment) await revokeAppointmentPaymentAuthorityTx(tx, { tenantId, appointmentId, reason: 'appointment_cancelled' });
+      return { paymentRequest: null, appointmentIneligible: true };
+    }
+    const paymentRequest = await tx.paymentRequest.findFirst({
+      where: {
+        id: paymentRequestId,
+        tenantId,
+        appointmentId,
+        status: { in: ['link_sent', 'collected'] },
+        paymentAuthorityIntents: { none: { operation: 'deactivate' } },
+      },
+    });
+    if (paymentRequest) {
+      const requirement = await tx.depositRequirement.findFirst({
+        where: {
+          id: requirementId,
+          tenantId,
+          appointmentId,
+          paymentRequestId,
+          status: { notIn: ['cancelled', 'waived', 'refunded'] },
+        },
+        select: { id: true },
+      });
+      if (!requirement) return { paymentRequest: null, appointmentIneligible: false };
+      if (auditRequest) {
+        await tx.auditEvent.create({ data: {
+          tenantId,
+          actorUserId: auditRequest.auth.userId,
+          action: 'payment.link.read',
+          resource: 'paymentRequest',
+          resourceId: paymentRequest.id,
+          requestId: auditRequest.id,
+          ipAddress: auditRequest.ip,
+          userAgent: auditRequest.headers['user-agent'],
+          metadata: { appointmentId, reused: true },
+        } });
+      }
+    }
+    return { paymentRequest, appointmentIneligible: false };
+  });
+  if (result.appointmentIneligible) await processAppointmentPaymentAuthorityIntents(tenantId, appointmentId);
+  return result;
 }
 
 export async function finalizePaymentLink(
@@ -153,7 +293,19 @@ export async function finalizePaymentLink(
 ) {
   const tenantId = request.auth.tenantId;
   return db.$transaction(async tx => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${paymentLinkLockKey(tenantId, input.appointmentId)})::bigint)`;
+    const appointment = await lockAppointmentPaymentState(tx, tenantId, input.appointmentId);
+    if (!appointmentCanHoldPaymentAuthority(appointment)) {
+      if (appointment) {
+        await revokeAppointmentPaymentAuthorityTx(tx, {
+          tenantId,
+          appointmentId: input.appointmentId,
+          actorUserId: request.auth.userId,
+          requestId: request.id,
+          reason: 'appointment_cancelled',
+        });
+      }
+      return null;
+    }
     // Serialize with the Stripe webhook's request-scoped reconciliation lock.
     // If Stripe wins the race and marks the request collected, finalization
     // observes that terminal state and must never regress it to link_sent.
@@ -162,6 +314,26 @@ export async function finalizePaymentLink(
       where: { id: input.paymentRequestId, tenantId, appointmentId: input.appointmentId },
     });
     if (!paymentRequest) throw new Error('payment_link_reservation_missing');
+    const requirement = await tx.depositRequirement.findFirst({
+      where: {
+        id: input.requirementId,
+        tenantId,
+        appointmentId: input.appointmentId,
+        paymentRequestId: paymentRequest.id,
+        status: { notIn: ['cancelled', 'waived', 'refunded'] },
+      },
+      select: { id: true },
+    });
+    if (!requirement) {
+      await revokeAppointmentPaymentAuthorityTx(tx, {
+        tenantId,
+        appointmentId: input.appointmentId,
+        actorUserId: request.auth.userId,
+        requestId: request.id,
+        reason: 'deposit_policy_changed',
+      });
+      return null;
+    }
     if (paymentRequest.status === 'link_sent') return paymentRequest;
     if (paymentRequest.status === 'collected') {
       await tx.depositRequirement.updateMany({
@@ -249,6 +421,62 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
     return { provider: s.provider, mode: s.mode, configured: s.configured, mock: s.mock, setupRequired: s.setupRequired };
   });
 
+  // Exhausted remote deactivation is deliberately recoverable only through a
+  // narrow, reasoned operator action. Local checkout authority remains revoked
+  // while the durable provider operation is reset for another bounded cycle.
+  app.post('/payment-authority-intents/:id/requeue', { preHandler: requireRoles('OWNER', 'ADMIN', 'BILLING') }, async (request, reply) => {
+    const { id } = idParam.parse(request.params);
+    const body = z.object({ reason: z.string().trim().min(10).max(500) }).strict().parse(request.body ?? {});
+    const reset = await db.$transaction(async tx => {
+      const intent = await tx.paymentAuthorityIntent.findFirst({
+        where: { id, tenantId: request.auth.tenantId },
+        include: { paymentRequest: { select: { status: true, paymentUrl: true, publicToken: true } }, appointment: { select: { status: true, deletedAt: true } } },
+      });
+      if (!intent) return { kind: 'missing' as const };
+      assertBranchAccess(request, intent.branchId);
+      const exhausted = intent.operation === 'deactivate'
+        && intent.status === 'failed'
+        && intent.attemptCount >= PAYMENT_AUTHORITY_MAX_ATTEMPTS;
+      const locallyRevoked = ['cancelled', 'collected', 'paid', 'refunded'].includes(intent.paymentRequest.status)
+        && !intent.paymentRequest.paymentUrl
+        && !intent.paymentRequest.publicToken;
+      const appointmentStillIneligible = !intent.appointment
+        || intent.appointment.status === 'CANCELED'
+        || Boolean(intent.appointment.deletedAt);
+      if (!exhausted || !locallyRevoked || !appointmentStillIneligible) return { kind: 'conflict' as const };
+      const updated = await tx.paymentAuthorityIntent.updateMany({
+        where: { id: intent.id, tenantId: request.auth.tenantId, status: 'failed', attemptCount: intent.attemptCount, updatedAt: intent.updatedAt },
+        data: { status: 'pending', attemptCount: 0, lastAttemptAt: null, lastErrorCode: null, completedAt: null },
+      });
+      if (updated.count !== 1) return { kind: 'conflict' as const };
+      await tx.auditEvent.create({ data: {
+        tenantId: request.auth.tenantId,
+        actorUserId: request.auth.userId,
+        action: 'payment.authority.exhaustion_requeued',
+        resource: 'paymentAuthorityIntent',
+        resourceId: intent.id,
+        requestId: request.id,
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+        metadata: { reason: body.reason, priorAttemptCount: intent.attemptCount, priorErrorCode: intent.lastErrorCode, paymentRequestId: intent.paymentRequestId },
+      } });
+      await tx.staffTask.updateMany({
+        where: {
+          tenantId: request.auth.tenantId,
+          status: { in: ['OPEN', 'IN_PROGRESS'] },
+          metadata: { path: ['paymentAuthorityIntentId'], equals: intent.id },
+        },
+        data: { status: 'COMPLETED' },
+      });
+      return { kind: 'reset' as const, appointmentId: intent.appointmentId };
+    });
+    if (reset.kind === 'missing') throw app.httpErrors.notFound('Payment authority intent not found');
+    if (reset.kind === 'conflict') throw app.httpErrors.conflict('Only exhausted deactivation intents with locally revoked authority can be requeued');
+    if (reset.appointmentId) await processAppointmentPaymentAuthorityIntents(request.auth.tenantId, reset.appointmentId);
+    const intent = await db.paymentAuthorityIntent.findFirstOrThrow({ where: { id, tenantId: request.auth.tenantId } });
+    return reply.code(202).send({ id: intent.id, status: intent.status, attemptCount: intent.attemptCount, lastErrorCode: intent.lastErrorCode });
+  });
+
   // ----- Appointment payment/deposit status (view only; PROVIDER-safe) -----
   app.get('/appointments/:id/payment', { preHandler: [requireFeature('appointments'), requirePermission('billing:read')] }, async request => {
     const { id } = idParam.parse(request.params);
@@ -302,6 +530,9 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
     if (!claim) {
       return reply.code(200).send({ status: 'not_required', message: 'No deposit is required for this appointment.' });
     }
+    if (claim.kind === 'ineligible') {
+      return reply.code(409).send({ status: 'appointment_cancelled', error: claim.reason, message: 'A payment link cannot be created for a cancelled appointment.' });
+    }
     if (claim.kind === 'pending') {
       return reply.code(202).send({ status: 'link_creation_in_progress', retryable: true, paymentRequestId: claim.paymentRequestId });
     }
@@ -309,9 +540,15 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
       return reply.code(409).send({ status: 'reconciliation_required', retryable: false, paymentRequestId: claim.paymentRequestId, message: 'The payment provider outcome is unknown. Reconcile with the provider before retrying to avoid a duplicate link.' });
     }
     if (claim.kind === 'existing') {
-      const existing = await db.paymentRequest.findUniqueOrThrow({ where: { id: claim.paymentRequestId } });
       const state = await loadAppointmentPaymentState(request.auth.tenantId, id);
-      await audit(request, { action: 'payment.link.read', resource: 'paymentRequest', resourceId: existing.id, metadata: { appointmentId: id, reused: true } });
+      const reusable = await readReusablePaymentLink(request.auth.tenantId, id, claim.requirementId, claim.paymentRequestId, request);
+      if (reusable.appointmentIneligible) {
+        return reply.code(409).send({ status: 'appointment_cancelled', error: 'payment_authority_revoked', retryable: false, paymentRequestId: claim.paymentRequestId });
+      }
+      const existing = reusable.paymentRequest;
+      if (!existing) {
+        return reply.code(409).send({ status: 'reconciliation_required', error: 'payment_link_reservation_changed', retryable: false, paymentRequestId: claim.paymentRequestId });
+      }
       return reply.code(200).send({ status: 'link_created', reused: true, payment: buildPaymentView(id, appointment.patientId, state, false), checkoutUrl: existing.paymentUrl, publicToken: existing.publicToken });
     }
 
@@ -342,17 +579,21 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
         outcome = await provider.createPaymentLink(ctx);
       } catch (error) {
         request.log.error({ err: error }, 'Payment link provider outcome is unknown');
-        await db.paymentRequest.updateMany({
-          where: { id: claim.paymentRequestId, status: 'provider_pending' },
-          data: { status: 'provider_outcome_unknown' },
-        });
+        const boundary = await persistProviderOutcome(request.auth.tenantId, id, claim.paymentRequestId, {
+          currency: 'USD', status: 'unknown', providerMode: providerStatus.mode,
+        }, new Date(), provider.providerKey);
+        if (boundary.appointmentIneligible) {
+          return reply.code(409).send({ status: 'appointment_cancelled', error: 'payment_authority_revoked', retryable: false, paymentRequestId: claim.paymentRequestId });
+        }
         return reply.code(502).send({ status: 'reconciliation_required', error: 'payment_provider_outcome_unknown', retryable: false, paymentRequestId: claim.paymentRequestId });
       }
       if (!outcome.paymentUrl) {
-        await db.paymentRequest.updateMany({
-          where: { id: claim.paymentRequestId, status: 'provider_pending' },
-          data: { status: 'provider_outcome_unknown', providerReference: outcome.providerReference },
-        });
+        const boundary = await persistProviderOutcome(
+          request.auth.tenantId, id, claim.paymentRequestId, outcome, new Date(), provider.providerKey,
+        );
+        if (boundary.appointmentIneligible) {
+          return reply.code(409).send({ status: 'appointment_cancelled', error: boundary.revocationQueued ? 'provider_link_revoked' : 'payment_authority_revoked', retryable: false, paymentRequestId: claim.paymentRequestId });
+        }
         return reply.code(502).send({ status: 'reconciliation_required', error: 'no_payment_url', retryable: false, paymentRequestId: claim.paymentRequestId });
       }
       let persisted;
@@ -363,10 +604,14 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
           claim.paymentRequestId,
           outcome,
           new Date(Date.now() + LINK_TTL_HOURS * 3600 * 1000),
+          provider.providerKey,
         );
       } catch (error) {
         request.log.error({ err: error, paymentRequestId: claim.paymentRequestId }, 'Provider created a payment link but its local outcome could not be persisted');
         return reply.code(503).send({ status: 'reconciliation_required', error: 'payment_provider_outcome_persistence_failed', retryable: false, paymentRequestId: claim.paymentRequestId });
+      }
+      if (persisted.appointmentIneligible) {
+        return reply.code(409).send({ status: 'appointment_cancelled', error: 'provider_link_revoked', retryable: false, paymentRequestId: claim.paymentRequestId });
       }
       if (persisted.count !== 1) {
         return reply.code(409).send({ status: 'reconciliation_required', error: 'payment_link_reservation_changed', retryable: false, paymentRequestId: claim.paymentRequestId });
@@ -388,8 +633,20 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
       return reply.code(503).send({ status: 'reconciliation_required', error: 'payment_link_local_finalize_failed', retryable: true, paymentRequestId: claim.paymentRequestId });
     }
 
+    if (!paymentRequest) {
+      await processAppointmentPaymentAuthorityIntents(request.auth.tenantId, id);
+      return reply.code(409).send({ status: 'appointment_cancelled', error: 'payment_authority_revoked', retryable: false, paymentRequestId: claim.paymentRequestId });
+    }
+
     const state = await loadAppointmentPaymentState(request.auth.tenantId, id);
-    return reply.code(claim.kind === 'resume' ? 200 : 201).send({ status: 'link_created', reused: claim.kind === 'resume', mode: outcome.providerMode, checkoutUrl: paymentRequest.paymentUrl, publicToken: paymentRequest.publicToken, payment: buildPaymentView(id, appointment.patientId, state, false) });
+    const reusable = await readReusablePaymentLink(request.auth.tenantId, id, claim.requirementId, claim.paymentRequestId);
+    if (reusable.appointmentIneligible) {
+      return reply.code(409).send({ status: 'appointment_cancelled', error: 'payment_authority_revoked', retryable: false, paymentRequestId: claim.paymentRequestId });
+    }
+    if (!reusable.paymentRequest) {
+      return reply.code(409).send({ status: 'reconciliation_required', error: 'payment_link_reservation_changed', retryable: false, paymentRequestId: claim.paymentRequestId });
+    }
+    return reply.code(claim.kind === 'resume' ? 200 : 201).send({ status: 'link_created', reused: claim.kind === 'resume', mode: outcome.providerMode, checkoutUrl: reusable.paymentRequest.paymentUrl, publicToken: reusable.paymentRequest.publicToken, payment: buildPaymentView(id, appointment.patientId, state, false) });
   });
 
   // ----- Waive a deposit requirement (audited; no money movement) ----------

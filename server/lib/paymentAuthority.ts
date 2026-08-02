@@ -3,10 +3,11 @@ import { env } from '../config/env';
 import { resolveActiveJobTenantIds } from './jobTenantResolver';
 import { captureException } from './observability';
 import { runWithJobTenantContext } from './tenantContext';
+import { acquireAppointmentPaymentAuthorityFence } from './appointmentPaymentAuthorityFence';
 
 const PROCESSING_LEASE_MS = 5 * 60_000;
 const RETRY_DELAY_MS = 60_000;
-const MAX_ATTEMPTS = 10;
+export const PAYMENT_AUTHORITY_MAX_ATTEMPTS = 10;
 
 type RevocationInput = {
   tenantId: string;
@@ -18,7 +19,7 @@ type RevocationInput = {
 
 function providerFor(row: { providerReference: string | null; paymentProviderConnection: { providerKey: string } | null; mode: string }): string {
   if (row.paymentProviderConnection?.providerKey) return row.paymentProviderConnection.providerKey;
-  if (row.providerReference?.startsWith('plink_') || row.providerReference?.startsWith('cs_')) return 'stripe';
+  if (row.providerReference?.startsWith('plink_') || row.providerReference?.startsWith('cs_') || row.providerReference?.startsWith('pi_')) return 'stripe';
   return row.mode === 'mock' ? 'mock' : 'unknown';
 }
 
@@ -30,13 +31,12 @@ export async function revokeAppointmentPaymentAuthorityTx(
   tx: Prisma.TransactionClient,
   input: RevocationInput,
 ): Promise<{ revoked: number; intentIds: string[] }> {
+  await acquireAppointmentPaymentAuthorityFence(tx, input.tenantId, input.appointmentId);
   const requests = await tx.paymentRequest.findMany({
     where: {
       tenantId: input.tenantId,
       appointmentId: input.appointmentId,
-      status: { notIn: ['collected', 'paid', 'refunded'] },
       OR: [
-        { status: { not: 'cancelled' } },
         { paymentUrl: { not: null } },
         { publicToken: { not: null } },
         { paymentAuthorityIntents: { none: { operation: 'deactivate' } } },
@@ -47,36 +47,47 @@ export async function revokeAppointmentPaymentAuthorityTx(
   const intentIds: string[] = [];
   let revoked = 0;
   for (const payment of requests) {
+    const settled = ['collected', 'paid', 'refunded'].includes(payment.status);
     const changed = await tx.paymentRequest.updateMany({
       where: {
         id: payment.id,
         tenantId: input.tenantId,
-        status: { notIn: ['collected', 'paid', 'refunded'] },
         OR: [
-          { status: { not: 'cancelled' } },
           { paymentUrl: { not: null } },
           { publicToken: { not: null } },
           { paymentAuthorityIntents: { none: { operation: 'deactivate' } } },
         ],
       },
-      data: { status: 'cancelled', paymentUrl: null, publicToken: null, linkExpiresAt: new Date() },
+      data: {
+        // Preserve settled financial truth while removing the checkout
+        // capability. A reusable provider link must still be deactivated after
+        // cancellation even when one payment has already settled.
+        status: settled ? payment.status : 'cancelled',
+        paymentUrl: null,
+        publicToken: null,
+        linkExpiresAt: new Date(),
+      },
     });
     if (changed.count !== 1) continue;
     revoked += 1;
-    await tx.depositRequirement.updateMany({
-      where: {
-        tenantId: input.tenantId,
-        paymentRequestId: payment.id,
-        status: { notIn: ['collected', 'cancelled', 'waived', 'refunded'] },
-      },
-      data: { paymentRequestId: null, status: 'required' },
-    });
-    await tx.depositRequirement.updateMany({
-      where: { tenantId: input.tenantId, paymentRequestId: payment.id, status: 'cancelled' },
-      data: { paymentRequestId: null },
-    });
+    if (!settled) {
+      await tx.depositRequirement.updateMany({
+        where: {
+          tenantId: input.tenantId,
+          paymentRequestId: payment.id,
+          status: { notIn: ['collected', 'cancelled', 'waived', 'refunded'] },
+        },
+        data: { paymentRequestId: null, status: 'required' },
+      });
+      await tx.depositRequirement.updateMany({
+        where: { tenantId: input.tenantId, paymentRequestId: payment.id, status: 'cancelled' },
+        data: { paymentRequestId: null },
+      });
+    }
     const provider = providerFor(payment);
-    const localOnly = provider === 'mock' || !payment.providerReference;
+    const missingExternalReference = provider !== 'mock' && Boolean(payment.paymentUrl) && !payment.providerReference;
+    const localOnly = provider === 'mock' || (!payment.providerReference && !missingExternalReference);
+    const authorityStatus = missingExternalReference ? 'quarantined' : localOnly ? 'completed' : 'pending';
     const intent = await tx.paymentAuthorityIntent.upsert({
       where: { paymentRequestId_operation: { paymentRequestId: payment.id, operation: 'deactivate' } },
       create: {
@@ -88,13 +99,30 @@ export async function revokeAppointmentPaymentAuthorityTx(
         operation: 'deactivate',
         provider,
         providerReference: payment.providerReference,
-        status: localOnly ? 'completed' : 'pending',
+        status: authorityStatus,
+        lastErrorCode: missingExternalReference ? 'provider_reference_missing' : null,
         completedAt: localOnly ? new Date() : null,
       },
       update: {},
       select: { id: true },
     });
     intentIds.push(intent.id);
+    if (missingExternalReference) {
+      await tx.staffTask.create({ data: {
+        tenantId: input.tenantId,
+        branchId: payment.branchId,
+        title: 'Reconcile payment authority with a missing provider reference',
+        priority: 'CRITICAL',
+        status: 'OPEN',
+        metadata: {
+          source: 'payment_authority',
+          paymentAuthorityIntentId: intent.id,
+          paymentRequestId: payment.id,
+          appointmentId: input.appointmentId,
+          errorCode: 'provider_reference_missing',
+        },
+      } });
+    }
     await tx.auditEvent.create({
       data: {
         tenantId: input.tenantId,
@@ -103,7 +131,15 @@ export async function revokeAppointmentPaymentAuthorityTx(
         resource: 'paymentRequest',
         resourceId: payment.id,
         requestId: input.requestId,
-        metadata: { appointmentId: input.appointmentId, reason: input.reason, provider, providerDeactivationQueued: !localOnly },
+        metadata: {
+          appointmentId: input.appointmentId,
+          reason: input.reason,
+          provider,
+          providerDeactivationQueued: authorityStatus === 'pending',
+          manualReconciliationRequired: missingExternalReference,
+          priorStatus: payment.status,
+          settledStatusPreserved: settled,
+        },
       },
     });
   }
@@ -164,7 +200,7 @@ function emptySummary(): PaymentAuthorityDrainSummary {
 
 async function drainTenantPaymentAuthorityIntents(
   tenantId: string,
-  input: { appointmentId?: string; allowImmediateFailedRetry: boolean; now: Date },
+  input: { appointmentId?: string; paymentRequestId?: string; allowImmediateFailedRetry: boolean; now: Date },
 ): Promise<PaymentAuthorityDrainSummary> {
   const summary = emptySummary();
   const retryBefore = new Date(input.now.getTime() - RETRY_DELAY_MS);
@@ -173,10 +209,11 @@ async function drainTenantPaymentAuthorityIntents(
     where: {
       tenantId,
       ...(input.appointmentId ? { appointmentId: input.appointmentId } : {}),
+      ...(input.paymentRequestId ? { paymentRequestId: input.paymentRequestId } : {}),
       operation: 'deactivate',
       OR: [
-        { status: 'pending', attemptCount: { lt: MAX_ATTEMPTS } },
-        { status: 'failed', attemptCount: { lt: MAX_ATTEMPTS }, ...(input.allowImmediateFailedRetry ? {} : { OR: [{ lastAttemptAt: null }, { lastAttemptAt: { lte: retryBefore } }] }) },
+        { status: 'pending', attemptCount: { lt: PAYMENT_AUTHORITY_MAX_ATTEMPTS } },
+        { status: 'failed', attemptCount: { lt: PAYMENT_AUTHORITY_MAX_ATTEMPTS }, ...(input.allowImmediateFailedRetry ? {} : { OR: [{ lastAttemptAt: null }, { lastAttemptAt: { lte: retryBefore } }] }) },
         { status: 'processing', OR: [{ lastAttemptAt: null }, { lastAttemptAt: { lte: leaseExpiredBefore } }] },
       ],
     },
@@ -186,7 +223,7 @@ async function drainTenantPaymentAuthorityIntents(
 
   for (const intent of intents) {
     const recoveredLease = intent.status === 'processing';
-    if (recoveredLease && intent.attemptCount >= MAX_ATTEMPTS) {
+    if (recoveredLease && intent.attemptCount >= PAYMENT_AUTHORITY_MAX_ATTEMPTS) {
       const exhausted = await runWithJobTenantContext(tenantId, async tx => {
         const result = await tx.paymentAuthorityIntent.updateMany({
           where: { id: intent.id, tenantId, status: 'processing', attemptCount: intent.attemptCount },
@@ -199,6 +236,21 @@ async function drainTenantPaymentAuthorityIntents(
             resource: 'paymentAuthorityIntent',
             resourceId: intent.id,
             metadata: { paymentRequestId: intent.paymentRequestId, attemptCount: intent.attemptCount },
+          } });
+          await tx.staffTask.create({ data: {
+            tenantId,
+            branchId: intent.branchId,
+            title: 'Reconcile exhausted payment authority deactivation',
+            priority: 'CRITICAL',
+            status: 'OPEN',
+            metadata: {
+              source: 'payment_authority',
+              paymentAuthorityIntentId: intent.id,
+              paymentRequestId: intent.paymentRequestId,
+              appointmentId: intent.appointmentId,
+              errorCode: 'processing_lease_exhausted',
+              attemptCount: intent.attemptCount,
+            },
           } });
         }
         return result;
@@ -245,6 +297,32 @@ async function drainTenantPaymentAuthorityIntents(
       const failed = await runWithJobTenantContext(tenantId, tx => tx.paymentAuthorityIntent.updateMany({
         where: { id: intent.id, tenantId, status: 'processing', attemptCount: claimedAttemptCount },
         data: { status: 'failed', lastErrorCode: code },
+      }).then(async result => {
+        if (result.count === 1 && claimedAttemptCount >= PAYMENT_AUTHORITY_MAX_ATTEMPTS) {
+          await tx.auditEvent.create({ data: {
+            tenantId,
+            action: 'payment.authority.retry_exhausted',
+            resource: 'paymentAuthorityIntent',
+            resourceId: intent.id,
+            metadata: { paymentRequestId: intent.paymentRequestId, attemptCount: claimedAttemptCount, errorCode: code },
+          } });
+          await tx.staffTask.create({ data: {
+            tenantId,
+            branchId: intent.branchId,
+            title: 'Reconcile exhausted payment authority deactivation',
+            priority: 'CRITICAL',
+            status: 'OPEN',
+            metadata: {
+              source: 'payment_authority',
+              paymentAuthorityIntentId: intent.id,
+              paymentRequestId: intent.paymentRequestId,
+              appointmentId: intent.appointmentId,
+              errorCode: code,
+              attemptCount: claimedAttemptCount,
+            },
+          } });
+        }
+        return result;
       }), 'worker:payment-authority');
       if (failed.count === 1) summary.failed += 1;
     }
@@ -262,6 +340,18 @@ export async function processAppointmentPaymentAuthorityIntents(tenantId: string
     // the pending/failed intent remains durable for reconciliation.
     captureException(error instanceof Error ? error : new Error(String(error)), {
       route: 'payment-authority:inline-drain', tenantId,
+    });
+    return { ...emptySummary(), tenantErrors: 1 };
+  }
+}
+
+/** Immediate exact-request drain, including a provider return after a hard-deleted appointment. */
+export async function processPaymentRequestAuthorityIntents(tenantId: string, paymentRequestId: string): Promise<PaymentAuthorityDrainSummary> {
+  try {
+    return await drainTenantPaymentAuthorityIntents(tenantId, { paymentRequestId, allowImmediateFailedRetry: true, now: new Date() });
+  } catch (error) {
+    captureException(error instanceof Error ? error : new Error(String(error)), {
+      route: 'payment-authority:request-inline-drain', tenantId,
     });
     return { ...emptySummary(), tenantErrors: 1 };
   }
