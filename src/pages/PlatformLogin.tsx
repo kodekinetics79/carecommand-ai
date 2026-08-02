@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { ShieldCheck, Loader2, Lock, Mail, KeyRound, Building2, Activity, Layers, Eye, EyeOff } from 'lucide-react';
-import { platformAdmin, setPlatformToken } from '../lib/platformAdmin';
+import { platformAdmin } from '../lib/platformAdmin';
 
 export default function PlatformLogin() {
   const navigate = useNavigate();
@@ -17,14 +17,13 @@ export default function PlatformLogin() {
     setBusy(true); setError(null);
     try {
       if (mfaToken) {
-        const r = await platformAdmin.mfaVerify(code, mfaToken);
-        setPlatformToken(r.token);
+        await platformAdmin.mfaVerify(code, mfaToken);
         navigate('/platform');
         return;
       }
-      const r = await platformAdmin.login(email, password);
+      const r = await platformAdmin.login(email.trim().toLowerCase(), password);
       if (r.mfaRequired && r.mfaToken) { setMfaToken(r.mfaToken); return; }
-      if (r.token) { setPlatformToken(r.token); navigate('/platform'); }
+      if (r.user) navigate('/platform');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sign in failed');
     } finally {

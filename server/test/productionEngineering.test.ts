@@ -110,6 +110,20 @@ describe('production engineering repository gates', () => {
     expect(verifier).toContain('npm run test:e2e');
   });
 
+  it('regenerates the ignored Prisma client explicitly without a postinstall hook or database credential', () => {
+    const manifest = JSON.parse(read('package.json')) as { scripts: Record<string, string> };
+    const verifier = read('scripts/verify-clean-clone.sh');
+    const prismaConfig = read('prisma.config.ts');
+    expect(manifest.scripts.postinstall).toBeUndefined();
+    expect(manifest.scripts['api:typecheck']).toContain('npm run db:generate');
+    expect(manifest.scripts.build).toContain('npm run db:generate');
+    expect(manifest.scripts.test).toContain('npm run db:generate');
+    expect(manifest.scripts['db:generate']).toContain('PRISMA_GENERATE_ONLY=true');
+    expect(prismaConfig).toContain("process.env.PRISMA_GENERATE_ONLY === 'true'");
+    expect(verifier).toContain('rm -rf "$checkout/server/generated/prisma"');
+    expect(verifier).toContain('test -f "$checkout/server/generated/prisma/client.ts"');
+  });
+
   it('keeps the schema-owner secret in an explicit isolated migration command', () => {
     const migration = read('scripts/deploy-migrations.sh');
     expect(migration).toContain('RELEASE_MIGRATION_ACK');

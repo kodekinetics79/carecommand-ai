@@ -11,6 +11,14 @@ The platform console uses a database principal separate from both the schema own
 
 `requirePlatformAccess` validates an active `PlatformUser`, enforces application RBAC, and binds that identity to the complete Fastify request lifecycle. `platformDb` pins every tenant-control query to a transaction and writes the actor ID and role as transaction-local PostgreSQL settings. RLS then revalidates that persisted identity. Missing, disabled, malformed, or role-mismatched identities see no control rows and cannot mutate them.
 
+Browser login places a unique, 15-minute platform session JWT only in the
+`HttpOnly`, host-only `cc_platform_session` cookie. The console never receives
+or stores that bearer credential in JavaScript or Web Storage. Cookie-authenticated
+mutations require the matching `cc_platform_csrf` double-submit value; the SPA
+keeps the returned value only in module memory and can restore it through
+`/v1/platform/auth/csrf`. Login/MFA rotates the session, and logout commits an
+attributed session-id hash to platform audit before clearing both cookies.
+
 ## Privilege boundary
 
 `app_rls` has no privileges on `PlatformUser`, `PlatformConfig`, `PlatformIntegration`, or `PlatformAuditEvent`. This prevents a compromised tenant runtime from reading platform identities, encrypted provider configuration, or the global security ledger.
@@ -29,9 +37,10 @@ Platform audit is append-only at the database privilege layer. Tenant lifecycle 
 
 1. Apply migrations with `DATABASE_MIGRATION_URL`. The migration creates `app_platform` without a password if it does not exist.
 2. Provision/rotate the `app_platform` password through the infrastructure secret manager. Never put it in a migration or repository file.
-3. Set `PLATFORM_DATABASE_URL` in the API environment and deploy the application.
-4. Run `server/test/platformDatabasePlane.integration.test.ts` against a disposable migrated database.
-5. Verify platform login, overview counts, announcement creation, suspended-tenant visibility, and the negative PHI permission probe.
+3. Follow `docs/PLATFORM_OWNER_PROVISIONING.md` to create the first owner with
+   the explicit audited one-shot command; never use the synthetic seed.
+4. Set `PLATFORM_DATABASE_URL` in the API environment and deploy the application.
+5. Run `server/test/platformDatabasePlane.integration.test.ts` against a disposable migrated database.
+6. Verify platform login, overview counts, announcement creation, suspended-tenant visibility, and the negative PHI permission probe.
 
 Any role posture failure is a release blocker. Do not solve it with table ownership, `BYPASSRLS`, a superuser connection, or membership in the migration-owner role.
-

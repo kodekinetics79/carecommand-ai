@@ -44,6 +44,9 @@ The backend is an operational platform boundary, not an EHR. It stores clinic op
 - Production must keep short-lived access tokens, HttpOnly cookie-backed refresh rotation, and a real identity provider or SSO gateway.
 - Passwords must be stored only as salted hashes. The seeded local admin account is for development only.
 - Refresh and logout require a double-submit CSRF header/cookie match. Login/refresh rotate and return the CSRF value for module-memory use; `/v1/auth/csrf` bootstraps a separate-origin SPA after reload without putting credentials in local storage.
+- Platform operators use a separate 15-minute HttpOnly cookie session. Platform
+  mutations require double-submit CSRF, login/MFA rotates the cookie, logout is
+  server-revoked and audited, and no platform bearer is persisted in JavaScript.
 - The advisory room must stay business-only: revenue, growth, front desk, operations, reputation, and competitor guidance only. Clinical advice stays out of scope even when using LLM providers.
 - Revenue Protection is operational, not clinical: it handles insurance readiness, copay/deposit capture, prior auth tracking, and payment follow-up. Provider credentials are server-side only; mock fallback is used when live sandbox credentials are absent or invalid.
 - Integration readiness is configuration-aware: mock and placeholder providers never claim live status, and connection tests only record safe metadata rather than PHI or card data.
@@ -53,6 +56,9 @@ The backend is an operational platform boundary, not an EHR. It stores clinic op
 - Apply migrations with `npm run db:deploy`.
 - Generate the Prisma client with `npm run db:generate`.
 - Seed only an explicitly confirmed disposable test database with `npm run db:seed`; see `docs/testing/SYNTHETIC_DATA_CATALOG.md`.
+- Provision the first platform owner only with the acknowledged
+  `npm run platform:owner:provision -- --ack=CREATE_INITIAL_PLATFORM_OWNER`
+  workflow in `docs/PLATFORM_OWNER_PROVISIONING.md`.
 - Use encrypted managed PostgreSQL backups with point-in-time recovery in production.
 - Run Redis as a managed durable service with alerting and dead-letter monitoring.
 - Treat provider productivity as snapshot data sourced from the operational database, not a clinical source of truth.
