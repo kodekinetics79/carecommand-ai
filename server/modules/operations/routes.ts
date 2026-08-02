@@ -10,10 +10,68 @@ import { requireFeature } from '../../lib/entitlements';
 import { sendMessage, type SendResult } from '../../lib/commsProvider';
 import type { CommChannel } from '../../lib/campaigns';
 import { getRequestPermissions, requirePermission } from '../../lib/permissions';
+import {
+  digestMatches, inventoryEvidenceDigest, inventoryKeyDigest, inventoryRequestDigest,
+  isHighEntropyIdempotencyKey, parseInventoryKeyring,
+} from '../../lib/inventoryIdempotency';
+import { configurationCheckResponse, evaluateProviderReadiness, providerRuntimeConfiguration, publicProviderReadiness } from '../../lib/integrationReadiness';
+import { recordIntegrationRun } from '../../lib/integrationRunLog';
 
 const channel = z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']);
 const uuid = z.string().uuid();
 const listLimit = z.object({ limit: z.coerce.number().int().min(1).max(100).default(50) });
+const inventoryCreationSchema = z.object({
+  branchId: uuid, name: z.string().trim().min(2).max(160), category: z.string().trim().min(2).max(100),
+  currentStock: z.coerce.number().int().min(0), unit: z.string().trim().min(1).max(40), reorderLevel: z.coerce.number().int().min(0),
+  expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
+    const date = new Date(`${value}T00:00:00.000Z`);
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+  }).optional(),
+  unitCost: z.coerce.number().min(0), usagePerWeek: z.coerce.number().int().min(0), supplier: z.string().trim().min(2).max(160),
+});
+
+function inventoryDatabaseCode(error: unknown): string | undefined {
+  const queue: unknown[] = [error];
+  const seen = new Set<object>();
+  for (let inspected = 0; inspected < 30 && queue.length; inspected += 1) {
+    const candidate = queue.shift();
+    if (!candidate || typeof candidate !== 'object' || seen.has(candidate)) continue;
+    seen.add(candidate);
+    const record = candidate as Record<string, unknown>;
+    for (const key of ['originalCode', 'sqlState', 'code']) {
+      const value = record[key];
+      if (typeof value === 'string' && /^[0-9A-Z]{5}$/.test(value) && value !== 'P2010') return value;
+    }
+    for (const value of Object.values(record)) if (value && typeof value === 'object') queue.push(value);
+  }
+  return undefined;
+}
+
+function sendInventoryDatabaseError(reply: FastifyReply, error: unknown) {
+  const code = inventoryDatabaseCode(error);
+  if (code === '42501') return reply.code(403).send({ error: 'inventory_authority_rejected' });
+  if (code === 'P0002') return reply.code(404).send({ error: 'inventory_not_found' });
+  if (code === '40001') return reply.code(409).send({ error: 'inventory_version_conflict', message: 'Inventory changed concurrently; reload and retry.' });
+  if (code === '55000') return reply.code(409).send({ error: 'inventory_state_conflict' });
+  if (code === '22023' || code === '23514') return reply.code(400).send({ error: 'invalid_inventory_request' });
+  if (code === '23503' || code === '23505') return reply.code(409).send({ error: 'inventory_conflict' });
+  throw error;
+}
+
+function canonicalInventoryCreation(input: z.infer<typeof inventoryCreationSchema>): string {
+  return JSON.stringify({
+    branchId: input.branchId, name: input.name, category: input.category,
+    currentStock: input.currentStock, unit: input.unit, reorderLevel: input.reorderLevel,
+    expiryDate: input.expiryDate ?? null, unitCost: input.unitCost,
+    usagePerWeek: input.usagePerWeek, supplier: input.supplier,
+  });
+}
+
+function publicInventoryItem<T extends { writerEpoch: number }>(item: T): Omit<T, 'writerEpoch'> {
+  const { writerEpoch, ...publicItem } = item;
+  void writerEpoch;
+  return publicItem;
+}
 // Route guards are classified by data class + action. Avoid a shared "staff"
 // role list: it previously made unrelated PHI, revenue, integration, and
 // clinical-review surfaces available to every authenticated tenant role.
@@ -94,7 +152,7 @@ type IntegrationCatalogEntry = {
 
 const integrationCatalog: IntegrationCatalogEntry[] = [
   {
-    key: 'whatsapp-business',
+    key: 'whatsapp_business',
     name: 'WhatsApp Business',
     category: 'Communication',
     description: 'Two-way appointment follow-up and patient outreach.',
@@ -184,7 +242,7 @@ const integrationCatalog: IntegrationCatalogEntry[] = [
     providerType: 'placeholder',
   },
   {
-    key: 'twilio_sms',
+    key: 'twilio',
     name: 'Twilio SMS',
     category: 'Communication',
     description: 'SMS reminder and follow-up adapter placeholder.',
@@ -193,21 +251,12 @@ const integrationCatalog: IntegrationCatalogEntry[] = [
     providerType: 'placeholder',
   },
   {
-    key: 'sendgrid_smtp',
+    key: 'sendgrid',
     name: 'SendGrid / SMTP',
     category: 'Communication',
     description: 'Email delivery adapter placeholder.',
     supportedWorkflows: ['Review requests', 'Campaign emails'],
     envVars: ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS'],
-    providerType: 'placeholder',
-  },
-  {
-    key: 'whatsapp',
-    name: 'WhatsApp',
-    category: 'Communication',
-    description: 'WhatsApp provider readiness.',
-    supportedWorkflows: ['Patient reminders', 'Campaign replies'],
-    envVars: ['WHATSAPP_ACCESS_TOKEN'],
     providerType: 'placeholder',
   },
   {
@@ -220,7 +269,7 @@ const integrationCatalog: IntegrationCatalogEntry[] = [
     providerType: 'placeholder',
   },
   {
-    key: 'facebook_meta',
+    key: 'meta',
     name: 'Facebook / Meta',
     category: 'Reputation / Marketing',
     description: 'Social publishing and marketing placeholder.',
@@ -361,14 +410,14 @@ function integrationModeLabel(mode: 'mock' | 'sandbox' | 'live', configured: boo
   if (!configured && mode === 'live') return 'Live Not Configured';
   if (!configured && mode === 'sandbox') return 'Sandbox Ready';
   if (mode === 'mock') return 'Mock Mode';
-  if (mode === 'live') return 'Live Active';
-  return 'Sandbox Active';
+  if (mode === 'live') return 'Live Configured';
+  return 'Sandbox Configured';
 }
 
 async function buildIntegrationStatuses(tenantId: string) {
-  type IntegrationRow = { id: string; key: string; status: string; lastSyncAt: Date | null };
-  type PaymentConnectionRow = { id: string; providerKey: string; status: string; mode: string; lastSyncAt: Date | null };
-  type IntegrationLogRow = { provider: string; createdAt: Date };
+  type IntegrationRow = { id: string; key: string; status: string; lastSyncAt: Date | null; updatedAt: Date };
+  type PaymentConnectionRow = { id: string; providerKey: string; status: string; mode: string; lastSyncAt: Date | null; updatedAt: Date };
+  type IntegrationLogRow = { provider: string; providerMode: string; operation: string; status: string; createdAt: Date; responseSummary: unknown; configurationFingerprint: string | null };
 
   const [dbIntegrations, paymentConnections, logs] = await Promise.all([
     db.integration.findMany({ where: { tenantId } }),
@@ -383,72 +432,23 @@ async function buildIntegrationStatuses(tenantId: string) {
   return integrationCatalog.map(entry => {
     const integrationRow = dbIntegrations.find(row => row.key === entry.key);
     const paymentRow = paymentConnections.find(row => row.providerKey === entry.key);
-    const latestLog = logs.find((log: IntegrationLogRow) => log.provider === entry.key || log.provider === entry.name.toLowerCase());
 
     const missingEnvVars = entry.envVars.filter((name: string) => !isEnvSet(name));
+    const runtime = providerRuntimeConfiguration(entry.key);
 
-    let mode: 'mock' | 'sandbox' | 'live' = 'mock';
-    let configured = false;
-    let health: 'healthy' | 'degraded' | 'disconnected' | 'not_configured' = 'not_configured';
-    let lastSyncAt: string | null = null;
-    let label: string;
-
-    if (entry.key === 'whatsapp-business') {
-      configured = integrationRow?.status === 'CONNECTED';
-      mode = configured ? 'live' : 'mock';
-      health = integrationRow?.status === 'ERROR' ? 'degraded' : configured ? 'healthy' : 'disconnected';
-      lastSyncAt = integrationRow?.lastSyncAt?.toISOString() ?? null;
-    } else if (entry.key === 'stedi') {
-      configured = env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY);
-      mode = configured ? (env.STEDI_TEST_MODE ? 'sandbox' : 'live') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.key === 'stripe') {
-      const liveConfigured = env.PAYMENT_PROVIDER === 'stripe' && Boolean(env.STRIPE_SECRET_KEY);
-      configured = liveConfigured || Boolean(paymentRow);
-      mode = configured ? ((env.STRIPE_SECRET_KEY?.startsWith('sk_live_') ?? false) ? 'live' : 'sandbox') : 'mock';
-      health = configured ? (paymentRow?.status === 'connected' ? 'healthy' : 'degraded') : 'not_configured';
-      lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.key === 'ollama') {
-      configured = env.AI_PROVIDER === 'ollama' && Boolean(env.OLLAMA_BASE_URL);
-      mode = configured ? 'sandbox' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.key === 'openai') {
-      configured = env.AI_PROVIDER === 'openai' && Boolean(env.OPENAI_API_KEY);
-      mode = configured ? 'live' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.key === 'claude') {
-      configured = env.AI_PROVIDER === 'claude' && Boolean(env.CLAUDE_API_KEY);
-      mode = configured ? 'live' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.key === 'retell') {
-      configured = Boolean(env.RETELL_API_KEY && env.RETELL_FROM_NUMBER);
-      mode = !configured ? 'mock' : env.RETELL_API_KEY!.startsWith('mock') ? 'sandbox' : 'live';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (entry.providerType === 'placeholder') {
-      configured = false;
-      mode = 'mock';
-      health = 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    }
-
-    if (entry.providerType === 'payments' && entry.key !== 'stripe') {
-      const connection = paymentConnections.find((row: PaymentConnectionRow) => row.providerKey === entry.key);
-      configured = Boolean(connection?.status === 'connected');
-      mode = configured ? (connection?.mode === 'live' ? 'live' : 'sandbox') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = connection?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
-    }
-
-    if (!configured && entry.providerType === 'placeholder') {
-      label = 'Live Not Configured';
-    } else {
-      label = integrationModeLabel(mode, configured);
-    }
+    const mode = runtime.mode;
+    const readiness = evaluateProviderReadiness({
+      provider: entry.key, selected: runtime.selected, credentialMaterial: runtime.credentialMaterial,
+      tenantId, mode, implementation: entry.providerType,
+      requiredCredentialCount: runtime.requiredCredentialCount,
+      durableRow: integrationRow ?? paymentRow,
+      latestRun: logs.find((log: IntegrationLogRow) => log.provider === entry.key && log.providerMode === mode && log.operation === 'test-connection'),
+      fingerprintSecret: env.INTEGRATION_FINGERPRINT_SECRET,
+    });
+    const configured = readiness.configured;
+    const health = readiness.health === 'unverified' ? 'degraded' : readiness.health;
+    const lastSyncAt = readiness.lastContactAt ?? integrationRow?.lastSyncAt?.toISOString() ?? paymentRow?.lastSyncAt?.toISOString() ?? null;
+    const label = readiness.operational ? `${mode === 'live' ? 'Live' : 'Sandbox'} Operational` : integrationModeLabel(mode, configured);
 
     return {
       key: entry.key,
@@ -458,12 +458,13 @@ async function buildIntegrationStatuses(tenantId: string) {
       supportedWorkflows: entry.supportedWorkflows,
       mode,
       modeLabel: label,
+      ...publicProviderReadiness(readiness),
       configured,
       health,
       lastSyncAt,
       missingEnvVars,
       riskLevel: !configured ? 'high' : health === 'degraded' ? 'medium' : 'low',
-      action: 'Test connection',
+      action: 'Check configuration',
       integrationId: integrationRow?.id ?? null,
       providerConnectionId: paymentRow?.id ?? null,
       databaseStatus: integrationRow?.status ?? paymentRow?.status ?? null,
@@ -695,20 +696,142 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
 
   app.get('/inventory', { preHandler: inventoryRead }, async request => {
     const query = listLimit.extend({ branchId: uuid.optional() }).parse(request.query);
-    return db.inventoryItem.findMany({ where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) }, take: query.limit, orderBy: { name: 'asc' } });
+    const rows = await db.inventoryItem.findMany({ where: { tenantId: request.auth.tenantId, branchId: scopedBranch(request, query.branchId) }, take: query.limit, orderBy: { name: 'asc' } });
+    return rows.map(publicInventoryItem);
   });
+  app.post('/inventory/:id/legacy-receipt', { preHandler: inventoryManage }, async (request, reply) => {
+    const { id } = z.object({ id: uuid }).parse(request.params);
+    const body = z.object({
+      originalCreation: inventoryCreationSchema,
+      confirmation: z.literal('BIND_REVIEWED_LEGACY_ITEM_TO_THIS_KEY'),
+      stockHistoryReviewed: z.literal(true),
+      evidenceReference: z.string().regex(/^[A-Za-z0-9._:-]{8,80}$/),
+    }).parse(request.body);
+    await requireTenantBranch(request, body.originalCreation.branchId);
+    const rawKey = Array.isArray(request.headers['idempotency-key']) ? request.headers['idempotency-key'][0] : request.headers['idempotency-key'];
+    if (typeof rawKey !== 'string' || !isHighEntropyIdempotencyKey(rawKey)) {
+      return reply.code(400).send({ error: 'inventory_idempotency_key_required' });
+    }
+    const ring = parseInventoryKeyring(env.INVENTORY_IDEMPOTENCY_KEYRING, env.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION);
+    if (ring.length === 0) return reply.code(503).send({ error: 'inventory_idempotency_not_configured' });
+    const item = await db.inventoryItem.findFirst({ where: {
+      id, tenantId: request.auth.tenantId, branchId: body.originalCreation.branchId,
+    } });
+    if (!item) throw app.httpErrors.notFound('Inventory item not found');
+    const active = ring[0]!;
+    const canonical = canonicalInventoryCreation(body.originalCreation);
+    try {
+      await db.$queryRaw`
+        SELECT app_bind_legacy_inventory_receipt(
+          ${request.auth.tenantId}::uuid, ${item.branchId}::uuid, ${item.id}::uuid,
+          ${body.originalCreation.name}, ${body.originalCreation.category}, ${body.originalCreation.unit},
+          ${body.originalCreation.reorderLevel}, ${body.originalCreation.expiryDate ?? null}::date,
+          ${body.originalCreation.unitCost}::numeric, ${body.originalCreation.usagePerWeek}, ${body.originalCreation.supplier},
+          ${active.version}, ${inventoryKeyDigest(active, request.auth.tenantId, item.branchId, rawKey)},
+          ${inventoryRequestDigest(active, request.auth.tenantId, item.branchId, canonical)},
+          ${body.stockHistoryReviewed}, ${inventoryEvidenceDigest(active, request.auth.tenantId, item.branchId, body.evidenceReference)}, ${body.confirmation}
+        )
+      `;
+    } catch (error) {
+      if (inventoryDatabaseCode(error) === '23505') return reply.code(409).send({ error: 'inventory_legacy_binding_conflict' });
+      return sendInventoryDatabaseError(reply, error);
+    }
+    return reply.code(201).send({ itemId: item.id, state: 'legacy_receipt_bound' });
+  });
+
+  app.post('/inventory/cutover/activate', { preHandler: inventoryManage }, async (request, reply) => {
+    const body = z.object({
+      branchId: uuid,
+      confirmation: z.literal('OLD_WRITERS_DRAINED_AND_LEGACY_RETRIES_REQUIRE_EXPLICIT_BINDING'),
+    }).parse(request.body);
+    await requireTenantBranch(request, body.branchId);
+    let rows: Array<{ reconciledRows: number }>;
+    try {
+      rows = await db.$queryRaw<Array<{ reconciledRows: number }>>`
+        SELECT app_activate_inventory_epoch2(${request.auth.tenantId}::uuid, ${body.branchId}::uuid, ${body.confirmation}) AS "reconciledRows"
+      `;
+    } catch (error) {
+      return sendInventoryDatabaseError(reply, error);
+    }
+    const result = { activated: true, reconciledRows: rows[0]?.reconciledRows ?? 0, state: 'active_with_legacy_ambiguity' };
+    return reply.send(result);
+  });
+
   // Inventory creation preserves the former OWNER/ADMIN/MANAGER gate; stock
   // updates preserve the former FRONT_DESK operational membership separately.
   app.post('/inventory', { preHandler: inventoryManage }, async (request, reply) => {
-    const input = z.object({
-      branchId: uuid, name: z.string().min(2).max(160), category: z.string().min(2).max(100),
-      currentStock: z.coerce.number().int().min(0), unit: z.string().min(1).max(40), reorderLevel: z.coerce.number().int().min(0),
-      expiryDate: z.coerce.date().optional(), unitCost: z.coerce.number().min(0), usagePerWeek: z.coerce.number().int().min(0), supplier: z.string().min(2).max(160),
-    }).parse(request.body);
+    const input = inventoryCreationSchema.parse(request.body);
     await requireTenantBranch(request, input.branchId);
-    const row = await db.inventoryItem.create({ data: { tenantId: request.auth.tenantId, ...input } });
-    await audit(request, { action: 'inventory.created', resource: 'inventoryItem', resourceId: row.id });
-    return reply.code(201).send(row);
+    const rawIdempotencyKey = Array.isArray(request.headers['idempotency-key'])
+      ? request.headers['idempotency-key'][0]
+      : request.headers['idempotency-key'];
+    if (typeof rawIdempotencyKey !== 'string' || !isHighEntropyIdempotencyKey(rawIdempotencyKey)) {
+      return reply.code(400).send({ error: 'inventory_idempotency_key_required', message: 'Idempotency-Key must be a UUIDv4 or canonical unpadded base64url encoding of exactly 32 random bytes.' });
+    }
+    const ring = parseInventoryKeyring(env.INVENTORY_IDEMPOTENCY_KEYRING, env.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION);
+    if (ring.length === 0) return reply.code(503).send({ error: 'inventory_idempotency_not_configured' });
+    const canonicalRequest = canonicalInventoryCreation(input);
+    const digestCandidates = ring.map(key => ({
+      key,
+      keyDigest: inventoryKeyDigest(key, request.auth.tenantId, input.branchId, rawIdempotencyKey),
+    }));
+    const findReceipt = () => db.inventoryCreationReceipt.findFirst({
+      where: {
+        tenantId: request.auth.tenantId, branchId: input.branchId,
+        keyDigest: { in: digestCandidates.map(candidate => candidate.keyDigest) },
+      },
+      include: { inventoryItem: true },
+    });
+    const replay = async (): Promise<boolean> => {
+      const receipt = await findReceipt();
+      if (!receipt) return false;
+      const key = ring.find(candidate => candidate.version === receipt.keyVersion);
+      if (!key || !digestMatches(receipt.requestDigest, inventoryRequestDigest(key, request.auth.tenantId, input.branchId, canonicalRequest))) {
+        reply.code(409).send({ error: 'inventory_idempotency_conflict', message: 'This idempotency key is already bound to a different creation request.' });
+        return true;
+      }
+      reply.code(200).send(publicInventoryItem(receipt.inventoryItem));
+      return true;
+    };
+    if (await replay()) return reply;
+    const cutover = await db.inventoryCutoverState.findUnique({
+      where: { tenantId_branchId: { tenantId: request.auth.tenantId, branchId: input.branchId } },
+    });
+    if (cutover?.state === 'RECONCILIATION_REQUIRED') {
+      return reply.code(409).send({
+        error: 'inventory_cutover_reconciliation_required',
+        message: 'Legacy inventory retry ambiguity is quarantined. Bind known legacy retries, drain old writers, then run the explicit activation step.',
+      });
+    }
+    const explicitIntent = Array.isArray(request.headers['x-inventory-intent']) ? request.headers['x-inventory-intent'][0] : request.headers['x-inventory-intent'];
+    if (cutover?.legacyAmbiguity && explicitIntent !== 'new') {
+      return reply.code(409).send({
+        error: 'inventory_explicit_new_intent_required',
+        message: 'This branch crossed an unkeyed legacy epoch. Unrecognized keys require X-Inventory-Intent: new so a legacy retry cannot silently duplicate stock.',
+      });
+    }
+
+    const active = digestCandidates[0]!;
+    let row;
+    try {
+      const created = await db.$queryRaw<Array<{ id: string }>>`
+        SELECT app_create_inventory_epoch2(
+          ${request.auth.tenantId}::uuid, ${input.branchId}::uuid, ${input.name}, ${input.category},
+          ${input.currentStock}, ${input.unit}, ${input.reorderLevel}, ${input.expiryDate ?? null}::date,
+          ${input.unitCost}::numeric, ${input.usagePerWeek}, ${input.supplier}, ${active.key.version},
+          ${active.keyDigest}, ${inventoryRequestDigest(active.key, request.auth.tenantId, input.branchId, canonicalRequest)},
+          ${explicitIntent === 'new'}
+        ) AS id
+      `;
+      row = await db.inventoryItem.findUniqueOrThrow({ where: { id: created[0]!.id } });
+    } catch (error) {
+      if (inventoryDatabaseCode(error) === '23505') {
+        if (await replay()) return reply;
+        return reply.code(409).send({ error: 'inventory_idempotency_conflict' });
+      }
+      return sendInventoryDatabaseError(reply, error);
+    }
+    return reply.code(201).send(publicInventoryItem(row));
   });
   app.patch('/inventory/:id', { preHandler: inventoryWrite }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
@@ -731,13 +854,18 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     const existing = await db.inventoryItem.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!existing) throw app.httpErrors.notFound('Inventory item not found');
     assertBranchAccess(request, existing.branchId);
-    const nextStock = input.currentStock ?? (input.restockBy ? existing.currentStock + input.restockBy : existing.currentStock);
-    const row = await db.inventoryItem.update({
-      where: { id },
-      data: { currentStock: nextStock, reorderLevel: input.reorderLevel ?? existing.reorderLevel },
-    });
-    await audit(request, { action: 'inventory.restocked', resource: 'inventoryItem', resourceId: id, metadata: { from: existing.currentStock, to: nextStock } });
-    return row;
+    try {
+      await db.$queryRaw`
+        SELECT app_update_inventory_stock(
+          ${request.auth.tenantId}::uuid, ${existing.branchId}::uuid, ${existing.id}::uuid, ${existing.version},
+          ${input.currentStock ?? null}::integer, ${input.restockBy ?? null}::integer, ${input.reorderLevel ?? null}::integer
+        )
+      `;
+    } catch (error) {
+      return sendInventoryDatabaseError(reply, error);
+    }
+    const row = await db.inventoryItem.findUniqueOrThrow({ where: { id } });
+    return publicInventoryItem(row);
   });
 
   // Partner-report policy: OWNER/ADMIN/MANAGER/PROVIDER may read and
@@ -959,7 +1087,10 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   });
 
   app.get('/integrations', { preHandler: integrationsRead }, async request => {
-    return db.integration.findMany({ where: { tenantId: request.auth.tenantId }, orderBy: { name: 'asc' } });
+    return db.integration.findMany({
+      where: { tenantId: request.auth.tenantId }, orderBy: { name: 'asc' },
+      select: { id: true, key: true, name: true, category: true, status: true, lastSyncAt: true, createdAt: true, updatedAt: true },
+    });
   });
   app.patch('/integrations/:id', { preHandler: integrationsManage }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
@@ -986,56 +1117,44 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
     const selected = statuses.find(entry => entry.key === provider);
     if (!selected) throw app.httpErrors.notFound('Integration provider not found');
 
-    await db.integrationRunLog.create({
-      data: {
+    await recordIntegrationRun(db, {
         tenantId: request.auth.tenantId,
-        branchId: request.auth.branchId ?? undefined,
+        branchId: request.auth.branchId,
         provider: selected.key,
         providerMode: selected.mode,
-        operation: 'connection.test',
-        status: selected.configured ? 'success' : 'not_configured',
-        requestSummary: {
+        operation: 'configuration-check',
+        status: selected.configured ? 'configured' : 'not_configured',
+        request: {
           provider: selected.key,
           category: selected.category,
         },
-        responseSummary: {
+        response: {
           mode: selected.modeLabel,
           health: selected.health,
           configured: selected.configured,
+          providerContacted: false,
+          verified: false,
         },
-        errorMessage: selected.configured ? null : 'Provider not configured',
-      },
+        errorCode: selected.configured ? null : 'PROVIDER_NOT_CONFIGURED',
+        configurationFingerprint: null,
     });
 
-    if (selected.integrationId) {
-      await db.integration.update({
-        where: { id: selected.integrationId },
-        data: { lastSyncAt: new Date() },
-      });
-    }
-    if (selected.providerConnectionId) {
-      await db.paymentProviderConnection.update({
-        where: { id: selected.providerConnectionId },
-        data: { lastSyncAt: new Date() },
-      });
-    }
-
     await audit(request, {
-      action: 'integration.tested',
+      action: 'integration.configurationChecked',
       resource: 'integration',
       resourceId: selected.integrationId ?? selected.providerConnectionId ?? selected.key,
       metadata: { provider: selected.key, configured: selected.configured, mode: selected.mode },
     });
 
     return reply.send({
+      ...configurationCheckResponse(selected),
       providerKey: selected.key,
       providerName: selected.name,
       category: selected.category,
       mode: selected.mode,
       modeLabel: selected.modeLabel,
-      configured: selected.configured,
       health: selected.health,
-      message: selected.configured ? 'Connection test recorded.' : 'Provider is not configured yet.',
+      message: selected.configured ? 'Configuration checked; this endpoint did not contact the provider.' : 'Provider is not configured yet.',
       lastCheckedAt: new Date().toISOString(),
       supportedWorkflows: selected.supportedWorkflows,
       missingEnvVars: selected.missingEnvVars,

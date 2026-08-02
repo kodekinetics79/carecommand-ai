@@ -24,6 +24,9 @@ const productionProfile = {
   CORS_ORIGINS: 'https://pilot.carecommand.example.com',
   COOKIE_SAMESITE: 'none' as const,
   METRICS_TOKEN: 'metrics-test-token',
+  INVENTORY_IDEMPOTENCY_KEYRING: 'v1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY',
+  INVENTORY_IDEMPOTENCY_ACTIVE_VERSION: 'v1',
+  INTEGRATION_FINGERPRINT_SECRET: 'v1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY',
 };
 
 describe('env schema — copied local quickstart', () => {

@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { isIP } from 'node:net';
 import { booleanString } from '../lib/booleanString';
+import { parseInventoryKeyring } from '../lib/inventoryIdempotency';
+import { parseIntegrationFingerprintKey } from '../lib/integrationReadiness';
 
 // Security-sensitive subprocesses receive a deliberately small environment.
 // A dynamic import is required here: a static side-effect import would hydrate
@@ -108,6 +110,9 @@ const baseEnvSchema = z.object({
   // staged rollout; JWT_REFRESH_SECRET is used with domain separation if unset.
   // The secret never appears in queue payloads.
   JOB_ENVELOPE_SECRET: z.string().min(32).optional(),
+  INVENTORY_IDEMPOTENCY_KEYRING: z.string().optional(),
+  INVENTORY_IDEMPOTENCY_ACTIVE_VERSION: z.preprocess(value => value === '' ? undefined : value, z.string().regex(/^v[1-9][0-9]{0,5}$/).optional()),
+  INTEGRATION_FINGERPRINT_SECRET: z.preprocess(value => value === '' ? undefined : value, z.string().optional()),
   // Auth hardening (Phase A). Optional dedicated key for encrypting MFA secrets
   // at rest; if unset, a key is derived from JWT_SECRET.
   AUTH_ENCRYPTION_KEY: z.string().optional(),
@@ -248,6 +253,16 @@ const baseEnvSchema = z.object({
 // Cross-field production hardening. Exported so tests can exercise the schema
 // in isolation (see server/test/envSchema.test.ts).
 export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
+  try {
+    parseInventoryKeyring(cfg.INVENTORY_IDEMPOTENCY_KEYRING, cfg.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION);
+  } catch (error) {
+    ctx.addIssue({ code: 'custom', path: ['INVENTORY_IDEMPOTENCY_KEYRING'], message: (error as Error).message });
+  }
+  try {
+    parseIntegrationFingerprintKey(cfg.INTEGRATION_FINGERPRINT_SECRET);
+  } catch (error) {
+    ctx.addIssue({ code: 'custom', path: ['INTEGRATION_FINGERPRINT_SECRET'], message: (error as Error).message });
+  }
   // Missing production configuration is rejected when platformDb is
   // constructed. Keeping that boot-time check outside this reusable schema
   // preserves isolated env-schema tests and tooling that never load platform.
@@ -323,6 +338,16 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
     const addProfileIssue = (path: string, message: string) => {
       ctx.addIssue({ code: 'custom', path: [path], message });
     };
+
+    if (!cfg.INVENTORY_IDEMPOTENCY_KEYRING) {
+      addProfileIssue('INVENTORY_IDEMPOTENCY_KEYRING', `${cfg.DEPLOYMENT_PROFILE} deployments require a versioned inventory idempotency HMAC ring.`);
+    }
+    if (!cfg.INVENTORY_IDEMPOTENCY_ACTIVE_VERSION) {
+      addProfileIssue('INVENTORY_IDEMPOTENCY_ACTIVE_VERSION', `${cfg.DEPLOYMENT_PROFILE} deployments require an explicit active inventory key version.`);
+    }
+    if (!cfg.INTEGRATION_FINGERPRINT_SECRET) {
+      addProfileIssue('INTEGRATION_FINGERPRINT_SECRET', `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated integration fingerprint key.`);
+    }
 
     if (cfg.NODE_ENV !== 'production') {
       addProfileIssue('NODE_ENV', `${cfg.DEPLOYMENT_PROFILE} deployments require NODE_ENV=production.`);

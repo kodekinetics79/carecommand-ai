@@ -18,6 +18,7 @@ const { runInTenantContext } = await import('../lib/tenantContext');
 const { cancelAppointmentWithFinancialFence } = await import('../lib/deposits');
 const { PLANS } = await import('../modules/subscriptions/catalog');
 const { env } = await import('../config/env');
+const { integrationCorrelationDigest } = await import('../lib/integrationRunLog');
 
 let app: FastifyInstance;
 const tenants: string[] = [];
@@ -726,13 +727,13 @@ describe('independent revenue/payments findings closure', () => {
         tenantId: t.id,
         operation: 'refund.create',
         status: 'failed',
-        requestSummary: { path: ['operationCaseId'], equals: operation.id },
+        correlationDigest: integrationCorrelationDigest(env.INTEGRATION_FINGERPRINT_SECRET ?? env.JWT_SECRET, t.id, 'refund.create', operation.id),
       } })).toBe(0);
       expect(await db.integrationRunLog.count({ where: {
         tenantId: t.id,
         operation: 'refund.create',
         status: 'superseded',
-        requestSummary: { path: ['operationCaseId'], equals: operation.id },
+        correlationDigest: integrationCorrelationDigest(env.INTEGRATION_FINGERPRINT_SECRET ?? env.JWT_SECRET, t.id, 'refund.create', operation.id),
       } })).toBe(1);
       expect(await db.auditEvent.count({ where: {
         tenantId: t.id,

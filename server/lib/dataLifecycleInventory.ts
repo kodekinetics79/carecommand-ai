@@ -78,7 +78,7 @@ const SECURITY_AND_IDENTITY = [
 
 const TENANT_OPERATIONAL_AND_CONFIGURATION = [
   'Tenant', 'Branch', 'AutopilotPlaybook', 'AutopilotApproval', 'Campaign',
-  'InventoryItem', 'Integration', 'ProviderProfile', 'ProviderAvailability',
+  'InventoryItem', 'InventoryCreationReceipt', 'InventoryCutoverState', 'Integration', 'ProviderProfile', 'ProviderAvailability',
   'SchedulingPolicy', 'ProviderTimeOff', 'StaffProfile', 'StaffTask',
   'RevenueSnapshot', 'InsurancePayer', 'PaymentProviderConnection', 'DepositRule',
   'IntegrationRunLog', 'Competitor', 'CompetitorReviewInsight',

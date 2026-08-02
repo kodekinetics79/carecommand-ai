@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Pool, type PoolClient } from 'pg';
 
-export type RlsBehaviorMode = 'MUTABLE' | 'MUTABLE_NO_DELETE' | 'APPEND_ONLY' | 'READ_ONLY';
+export type RlsBehaviorMode = 'MUTABLE' | 'MUTABLE_NO_DELETE' | 'APPEND_ONLY' | 'READ_ONLY' | 'FUNCTION_ONLY';
 
 export type RlsTableAdapter = {
   table: string;
@@ -96,8 +96,12 @@ const READ_ONLY_EVIDENCE = new Set([
   // auth integration tests, but generic tenant CRUD must not own authority.
   'User',
   'UserClinicAccess',
+  'InventoryItem',
+  'InventoryCreationReceipt',
+  'InventoryCutoverState',
 ]);
 export const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
+const FUNCTION_MUTATED_READ_ONLY = new Set(['InventoryItem', 'InventoryCreationReceipt', 'InventoryCutoverState']);
 const MUTABLE_NO_DELETE = new Set([
   'CampaignDelivery',
   'CampaignDestinationSuppression',
@@ -125,6 +129,8 @@ export const RLS_TABLE_ADAPTERS: readonly RlsTableAdapter[] = schemaProtectedTab
   ownershipColumn: table === 'Tenant' ? 'id' : 'tenantId',
   mode: table === 'Tenant'
     ? 'READ_ONLY'
+    : FUNCTION_MUTATED_READ_ONLY.has(table)
+      ? 'FUNCTION_ONLY'
     : READ_ONLY_EVIDENCE.has(table)
       ? 'READ_ONLY'
     : APPEND_ONLY.has(table)
@@ -315,6 +321,23 @@ export class RlsBehaviorHarness {
       );
       return { count: Number(result.rows[0]?.count ?? 0), exported: result.rows[0]?.exported.length ?? 0 };
     });
+  }
+
+  async governedInventoryDml(): Promise<{ stock: OperationResult; epoch: OperationResult; insert: OperationResult; receiptInsert: OperationResult; stateUpdate: OperationResult }> {
+    const item = this.fixture('InventoryItem');
+    const attempt = async (sql: string, values: unknown[] = []): Promise<OperationResult> => {
+      try {
+        const count = await this.runtimeTransaction('A', async client => (await client.query(sql, values)).rowCount ?? 0);
+        return { count, changed: count > 0 };
+      } catch (error) { return { count: 0, errorCode: sqlState(error) }; }
+    };
+    return {
+      stock: await attempt('UPDATE "InventoryItem" SET "currentStock"="currentStock"+1 WHERE id=$1', [item.row.id]),
+      epoch: await attempt('UPDATE "InventoryItem" SET "writerEpoch"=2 WHERE id=$1', [item.row.id]),
+      insert: await attempt('INSERT INTO "InventoryItem" SELECT (jsonb_populate_record(NULL::"InventoryItem", $1::jsonb)).*', [JSON.stringify(this.nonConflictingClone('InventoryItem', item.row))]),
+      receiptInsert: await attempt('INSERT INTO "InventoryCreationReceipt" SELECT (jsonb_populate_record(NULL::"InventoryCreationReceipt", $1::jsonb)).*', [JSON.stringify(this.nonConflictingClone('InventoryCreationReceipt', this.fixture('InventoryCreationReceipt').row))]),
+      stateUpdate: await attempt('UPDATE "InventoryCutoverState" SET state=state WHERE "tenantId"=$1', [this.tenantA]),
+    };
   }
 
   async querySurfaces(table: string, context: 'A' | 'B' | 'NONE'): Promise<QuerySurfaceResult> {
@@ -1108,6 +1131,15 @@ export class RlsBehaviorHarness {
       values.set('providerEventId', `evt-${tenantId.slice(0, 8)}`);
       values.set('providerMessageId', `SM-${tenantId.slice(0, 8)}`);
       values.set('statusCode', 'delivered');
+    }
+    if (table === 'InventoryCreationReceipt') {
+      values.set('keyVersion', 'v1');
+      values.set('keyDigest', createHash('sha256').update(`inventory-key:${tenantId}`).digest('hex'));
+      values.set('requestDigest', createHash('sha256').update(`inventory-request:${tenantId}`).digest('hex'));
+    }
+    if (table === 'InventoryCutoverState') {
+      values.set('state', 'RECONCILIATION_REQUIRED');
+      values.set('legacyAmbiguity', true);
     }
     const readOnlyEvidence = READ_ONLY_EVIDENCE.has(table);
     const record = await this.insertRecord(table, values, readOnlyEvidence ? undefined : tenantId);

@@ -15,7 +15,6 @@ import {
   Search,
   ServerCog,
   ShieldCheck,
-  Sparkles,
   Users2,
   DollarSign,
   Building2,
@@ -51,7 +50,7 @@ interface ControlPlaneOverview {
     adminUsers: number;
     inactiveUsers: number;
     clinics: number;
-    activeIntegrations: number;
+    operationalIntegrations: number;
     sandboxIntegrations: number;
     mockIntegrations: number;
     failedIntegrations: number;
@@ -204,6 +203,8 @@ export default function ControlPlane() {
   const [selectedRole, setSelectedRole] = useState('OWNER');
   const [userSearch, setUserSearch] = useState('');
   const [savingAction, setSavingAction] = useState<string | null>(null);
+  const [integrationActionMessage, setIntegrationActionMessage] = useState<string | null>(null);
+  const [integrationActionError, setIntegrationActionError] = useState<string | null>(null);
   const [editingAccessUserId, setEditingAccessUserId] = useState<string | null>(null);
   const [accessDraft, setAccessDraft] = useState<{ branchIds: string[]; primaryBranchId?: string }>({ branchIds: [] });
   const [auditFilters, setAuditFilters] = useState({ userId: '', module: '', action: '', from: '', to: '' });
@@ -385,9 +386,14 @@ export default function ControlPlane() {
   async function testIntegration(provider: string) {
     if (!canManage) return;
     setSavingAction(`integration:${provider}`);
+    setIntegrationActionMessage(null);
+    setIntegrationActionError(null);
     try {
-      await apiRequest(`/v1/control-plane/integrations/${provider}/test`, { method: 'POST' });
+      const result = await apiRequest<{ message?: string }>(`/v1/control-plane/integrations/${provider}/test`, { method: 'POST' });
       await loadData();
+      setIntegrationActionMessage(result.message ?? 'Integration check completed. Review the refreshed readiness evidence.');
+    } catch (err) {
+      setIntegrationActionError(err instanceof Error ? err.message : 'Integration check failed. Retry after reviewing provider configuration.');
     } finally {
       setSavingAction(null);
     }
@@ -420,7 +426,7 @@ export default function ControlPlane() {
     { title: 'Active users', value: overview?.summary.activeUsers ?? 0, subtitle: 'Signed in and active', icon: <CheckCircle2 className="w-4 h-4" />, accent: 'emerald' as const },
     { title: 'Admin users', value: overview?.summary.adminUsers ?? 0, subtitle: 'OWNER / ADMIN', icon: <ShieldCheck className="w-4 h-4" />, accent: 'violet' as const },
     { title: 'Clinics', value: overview?.summary.clinics ?? 0, subtitle: 'Branches in tenant', icon: <Building2 className="w-4 h-4" />, accent: 'amber' as const },
-    { title: 'Integration health', value: `${overview?.summary.activeIntegrations ?? 0}/${overview?.integrations.length ?? 0}`, subtitle: 'Active integrations', icon: <Network className="w-4 h-4" />, accent: 'indigo' as const },
+    { title: 'Integration health', value: `${overview?.summary.operationalIntegrations ?? 0}/${overview?.integrations.length ?? 0}`, subtitle: 'Verified operational integrations', icon: <Network className="w-4 h-4" />, accent: 'indigo' as const },
     { title: 'Readiness', value: `${overview?.summary.productionReadinessScore ?? 0}%`, subtitle: 'Production readiness', icon: <BadgeCheck className="w-4 h-4" />, accent: 'emerald' as const },
   ];
 
@@ -429,7 +435,7 @@ export default function ControlPlane() {
       <PageHeader
         title="Control Plane"
         subtitle="Enterprise governance for access, security posture, audit, integrations, insurance rails, finance rails, and system health."
-        badge={loading ? 'Loading…' : `Readiness ${overview?.summary.productionReadinessScore ?? 0}%`}
+        badge={loading ? 'Loading…' : error ? 'Data unavailable' : `Readiness ${overview?.summary.productionReadinessScore ?? 0}%`}
         badgeColor="violet"
         actions={
           <button
@@ -443,8 +449,8 @@ export default function ControlPlane() {
       />
 
       {error && (
-        <div className="rounded-2xl border border-[var(--red-soft)] bg-[var(--red-soft)] p-4 text-sm text-red-v">
-          {error}
+        <div className="rounded-2xl border border-[var(--red-soft)] bg-[var(--red-soft)] p-4 text-sm text-red-v" role="alert">
+          Control Plane data is unavailable; zero, empty, or healthy state is not inferred. <button type="button" className="font-semibold underline" onClick={() => void loadData()}>Retry</button>
         </div>
       )}
 
@@ -466,6 +472,7 @@ export default function ControlPlane() {
         })}
       </div>
 
+      {!loading && !error && <>
       {activeTab === 'overview' && (
         <div className="space-y-6">
           <div className="grid gap-3 grid-cols-2 xl:grid-cols-6">
@@ -1043,15 +1050,17 @@ export default function ControlPlane() {
 
       {activeTab === 'integrations' && (
         <div className="space-y-4">
+          {integrationActionMessage && <div className="rounded-xl border border-[var(--green-soft)] bg-[var(--green-soft)] p-3 text-sm text-emerald-v" role="status">{integrationActionMessage}</div>}
+          {integrationActionError && <div className="rounded-xl border border-[var(--red-soft)] bg-[var(--red-soft)] p-3 text-sm text-red-v" role="alert">{integrationActionError}</div>}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard title="Active" value={overview?.summary.activeIntegrations ?? 0} subtitle="Configured and healthy" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-            <StatCard title="Sandbox" value={overview?.summary.sandboxIntegrations ?? 0} subtitle="Sandbox ready/active" icon={<Sparkles className="w-4 h-4" />} accent="violet" />
-            <StatCard title="Mock" value={overview?.summary.mockIntegrations ?? 0} subtitle="Not configured" icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
-            <StatCard title="Failed" value={overview?.summary.failedIntegrations ?? 0} subtitle="Needs attention" icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
+            <StatCard title="Configured" value={error ? '—' : integrations.filter(row => row.configured).length} subtitle={error ? 'Unavailable' : 'Credential requirements met'} icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
+            <StatCard title="Operational" value={error ? '—' : integrations.filter(row => row.operational).length} subtitle={error ? 'Unavailable' : 'Fresh verified provider contact'} icon={<Network className="w-4 h-4" />} accent="violet" />
+            <StatCard title="Mock" value={error ? '—' : integrations.filter(row => row.mode === 'mock').length} subtitle={error ? 'Unavailable' : 'Not configured'} icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
+            <StatCard title="Degraded" value={error ? '—' : integrations.filter(row => row.health === 'degraded').length} subtitle={error ? 'Unavailable' : 'Needs attention'} icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
           </div>
           <BentoCard title="Integration Hub" subtitle="Honest provider readiness">
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {integrations.map(row => (
+              {!error && integrations.map(row => (
                 <div key={row.key} className="rounded-2xl border border-[var(--b1)] p-4">
                   <div className="flex items-center justify-between gap-2">
                     <div>
@@ -1063,7 +1072,11 @@ export default function ControlPlane() {
                   <p className="mt-2 text-[11px] text-t3">{row.description}</p>
                   <div className="mt-2 flex flex-wrap gap-1.5">{row.supportedWorkflows.map(workflow => <span key={workflow} className="badge badge-indigo">{workflow}</span>)}</div>
                   {row.missingEnvVars.length > 0 && <p className="mt-2 text-[11px] text-t3">Missing env: {row.missingEnvVars.join(', ')}</p>}
-                  <button type="button" onClick={() => void testIntegration(row.key)} disabled={!canManage} className="mt-3 inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40">Test connection</button>
+                  <div className="mt-2 grid grid-cols-2 gap-1 text-[10px] text-t3">
+                    <span>Configured: {row.configured ? 'Yes' : 'No'}</span><span>Contacted: {row.providerContacted ? 'Yes' : 'No'}</span>
+                    <span>Verified: {row.verified ? 'Yes' : 'No'}</span><span>Operational: {row.operational ? 'Yes' : 'No'}</span>
+                  </div>
+                  <button type="button" onClick={() => void testIntegration(row.key)} disabled={!canManage || savingAction === `integration:${row.key}`} className="mt-3 inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40">{savingAction === `integration:${row.key}` ? 'Checking…' : row.key === 'stripe' && row.configured ? 'Test live connection' : 'Check configuration'}</button>
                 </div>
               ))}
             </div>
@@ -1182,6 +1195,7 @@ export default function ControlPlane() {
           </BentoCard>
         </div>
       )}
+      </>}
     </div>
   );
 }

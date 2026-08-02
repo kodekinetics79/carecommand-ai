@@ -12,6 +12,8 @@ import { eligibilityProviderStatus } from '../../lib/insuranceIntelligence';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { Prisma } from '../../generated/prisma/client';
 import { lockClinicAccessMutation } from '../../lib/clinicAccessSafety';
+import { integrationRunLogWriter, recordIntegrationRun, serializeIntegrationRun } from '../../lib/integrationRunLog';
+import { configurationCheckResponse, evaluateProviderReadiness, providerConfigurationFingerprint, providerRuntimeConfiguration, publicProviderReadiness } from '../../lib/integrationReadiness';
 
 const ownerAdminRoles = requireRoles('OWNER', 'ADMIN');
 const uuid = z.string().uuid();
@@ -94,6 +96,7 @@ const integrationDefinitions = [
   { key: 'whatsapp_business', name: 'WhatsApp Business', category: 'Communications', envVars: ['WHATSAPP_ACCESS_TOKEN'], providerType: 'communications' },
   { key: 'google_business_profile', name: 'Google Business Profile', category: 'Reputation / Marketing', envVars: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'], providerType: 'marketing' },
   { key: 'meta', name: 'Meta / Facebook', category: 'Reputation / Marketing', envVars: ['META_APP_ID', 'META_APP_SECRET'], providerType: 'marketing' },
+  { key: 'retell', name: 'Retell AI Voice', category: 'AI Voice', envVars: ['RETELL_API_KEY', 'RETELL_FROM_NUMBER'], providerType: 'communications' },
   { key: 'ollama', name: 'Ollama', category: 'AI Providers', envVars: ['AI_PROVIDER', 'OLLAMA_BASE_URL', 'OLLAMA_MODEL'], providerType: 'ai' },
   { key: 'openai', name: 'OpenAI', category: 'AI Providers', envVars: ['AI_PROVIDER', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL'], providerType: 'ai' },
   { key: 'claude', name: 'Claude', category: 'AI Providers', envVars: ['AI_PROVIDER', 'CLAUDE_API_KEY', 'CLAUDE_BASE_URL', 'CLAUDE_MODEL'], providerType: 'ai' },
@@ -120,8 +123,8 @@ function formatMode(mode: string, configured: boolean) {
   if (!configured && mode === 'live') return 'Live Not Configured';
   if (!configured && mode === 'sandbox') return 'Sandbox Ready';
   if (!configured) return 'Mock Mode';
-  if (mode === 'live') return 'Live Active';
-  if (mode === 'sandbox') return 'Sandbox Active';
+  if (mode === 'live') return 'Live Configured';
+  if (mode === 'sandbox') return 'Sandbox Configured';
   return 'Mock Mode';
 }
 
@@ -180,45 +183,21 @@ async function buildIntegrationRows(tenantId: string) {
   return integrationDefinitions.map(definition => {
     const integrationRow = integrationRows.find(row => row.key === definition.key);
     const paymentRow = paymentConnections.find(row => row.providerKey === definition.key);
-    const latestLog = logs.find(log => log.provider === definition.key || log.provider === definition.name.toLowerCase());
     const missingEnvVars = definition.envVars.filter(name => !process.env[name]);
+    const runtime = providerRuntimeConfiguration(definition.key);
 
-    let mode: 'mock' | 'sandbox' | 'live';
-    let configured: boolean;
-    let health: 'healthy' | 'degraded' | 'disconnected' | 'not_configured';
-    let lastSyncAt: string | null;
-
-    if (definition.key === 'stedi') {
-      configured = env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY);
-      mode = configured ? (env.STEDI_TEST_MODE ? 'sandbox' : 'live') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else if (definition.key === 'stripe') {
-      configured = env.PAYMENT_PROVIDER === 'stripe' && Boolean(env.STRIPE_SECRET_KEY);
-      mode = configured ? (env.STRIPE_SECRET_KEY?.startsWith('sk_live_') ? 'live' : 'sandbox') : 'mock';
-      health = configured ? (paymentRow?.status === 'connected' ? 'healthy' : 'degraded') : 'not_configured';
-      lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
-    } else if (definition.providerType === 'insurance') {
-      configured = Boolean(integrationRow?.status === 'CONNECTED');
-      mode = configured ? 'sandbox' : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = integrationRow?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
-    } else if (definition.providerType === 'payments') {
-      configured = Boolean(paymentRow?.status === 'connected');
-      mode = configured ? (paymentRow?.mode === 'live' ? 'live' : 'sandbox') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
-    } else if (definition.providerType === 'ai') {
-      configured = (env.AI_PROVIDER === definition.key) && Boolean(process.env[`${definition.key.toUpperCase()}_API_KEY`] || process.env.OLLAMA_BASE_URL);
-      mode = configured ? (definition.key === 'ollama' ? 'sandbox' : 'live') : 'mock';
-      health = configured ? 'healthy' : 'not_configured';
-      lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
-    } else {
-      configured = Boolean(integrationRow?.status === 'CONNECTED');
-      mode = configured ? 'live' : 'mock';
-      health = configured ? 'healthy' : 'disconnected';
-      lastSyncAt = integrationRow?.lastSyncAt?.toISOString() ?? null;
-    }
+    const mode = runtime.mode;
+    const readiness = evaluateProviderReadiness({
+      provider: definition.key, selected: runtime.selected, credentialMaterial: runtime.credentialMaterial,
+      tenantId, mode, implementation: definition.providerType,
+      requiredCredentialCount: runtime.requiredCredentialCount,
+      durableRow: integrationRow ?? paymentRow,
+      latestRun: logs.find(log => log.provider === definition.key && log.providerMode === mode && log.operation === 'test-connection'),
+      fingerprintSecret: env.INTEGRATION_FINGERPRINT_SECRET,
+    });
+    const configured = readiness.configured;
+    const health = readiness.health === 'unverified' ? 'degraded' : readiness.health;
+    const lastSyncAt = readiness.lastContactAt ?? integrationRow?.lastSyncAt?.toISOString() ?? paymentRow?.lastSyncAt?.toISOString() ?? null;
 
     return {
       key: definition.key,
@@ -235,7 +214,8 @@ async function buildIntegrationRows(tenantId: string) {
               ? ['Advisory brief', 'Summaries', 'Workflow suggestions']
               : ['Monitoring'],
       mode,
-      modeLabel: formatMode(mode, configured),
+      modeLabel: readiness.operational ? `${mode === 'live' ? 'Live' : 'Sandbox'} Operational` : formatMode(mode, configured),
+      ...publicProviderReadiness(readiness),
       configured,
       health,
       lastSyncAt,
@@ -451,10 +431,9 @@ function productionReadinessScore(overview: {
   return Math.round((checks.filter(Boolean).length / checks.length) * 100);
 }
 
-function buildSecurityPosture(_tenantId: string, integrationRows: Array<{ health: string; configured: boolean; category: string; mode: string; modeLabel: string; name: string; key: string }>, paymentRows: Array<{ configured: boolean; mode: string; modeLabel: string; name: string; provider: string }>, auditCount: number) {
+function buildSecurityPosture(_tenantId: string, integrationRows: Array<{ health: string; configured: boolean; verified: boolean; operational: boolean; category: string; mode: string; modeLabel: string; name: string; key: string }>, _paymentRows: Array<{ configured: boolean; mode: string; modeLabel: string; name: string; provider: string }>, auditCount: number) {
   const mockIntegrations = integrationRows.filter(row => row.mode === 'mock').length;
   const sandboxIntegrations = integrationRows.filter(row => row.mode === 'sandbox').length;
-  const liveIntegrations = integrationRows.filter(row => row.mode === 'live').length;
   const failedIntegrations = integrationRows.filter(row => row.health === 'degraded').length;
   const securityAlerts = [
     env.NODE_ENV === 'production' ? null : {
@@ -504,9 +483,9 @@ function buildSecurityPosture(_tenantId: string, integrationRows: Array<{ health
     auth: Boolean(env.JWT_SECRET && env.JWT_REFRESH_SECRET),
     https: env.NODE_ENV === 'production',
     secrets: Boolean(env.JWT_SECRET && env.JWT_REFRESH_SECRET),
-    integrations: liveIntegrations + sandboxIntegrations + mockIntegrations,
-    insurance: integrationRows.some(row => row.category === 'Insurance') ? 1 : 0,
-    payments: paymentRows.length,
+    integrations: integrationRows.filter(row => row.operational).length,
+    insurance: integrationRows.some(row => row.category === 'Insurance' && row.operational) ? 1 : 0,
+    payments: integrationRows.some(row => row.category === 'Payments' && row.operational) ? 1 : 0,
     rbac: true,
     audit: auditCount > 0,
   });
@@ -532,14 +511,15 @@ function buildSecurityPosture(_tenantId: string, integrationRows: Array<{ health
     alerts: securityAlerts,
     riskLabel,
     readinessScore,
+    readinessBasis: 'Fresh fingerprint-bound successful provider contact; catalog presence and configuration alone contribute zero integration readiness.',
     integrationSummary: {
-      active: liveIntegrations,
+      operational: integrationRows.filter(row => row.operational).length,
       sandbox: sandboxIntegrations,
       mock: mockIntegrations,
       failed: failedIntegrations,
     },
-    paymentRailsStatus: paymentRows.some(row => row.configured) ? 'configured' : 'mock',
-    insuranceRailsStatus: integrationRows.some(row => row.category === 'Insurance' && row.configured) ? 'configured' : 'mock',
+    paymentRailsStatus: integrationRows.some(row => row.category === 'Payments' && row.operational) ? 'operational' : integrationRows.some(row => row.category === 'Payments' && row.configured) ? 'configured-unverified' : 'not-configured',
+    insuranceRailsStatus: integrationRows.some(row => row.category === 'Insurance' && row.operational) ? 'operational' : integrationRows.some(row => row.category === 'Insurance' && row.configured) ? 'configured-unverified' : 'not-configured',
   };
 }
 
@@ -587,7 +567,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
     const activeUsers = users.filter(user => user.active).length;
     const adminUsers = users.filter(user => ['OWNER', 'ADMIN'].includes(user.role)).length;
     const inactiveUsers = users.length - activeUsers;
-    const activeIntegrations = integrations.filter(row => row.configured && row.health === 'healthy').length;
+    const operationalIntegrations = integrations.filter(row => row.operational).length;
     const sandboxIntegrations = integrations.filter(row => row.mode === 'sandbox').length;
     const mockIntegrations = integrations.filter(row => row.mode === 'mock').length;
     const failedIntegrations = integrations.filter(row => row.health === 'degraded').length;
@@ -610,7 +590,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
         adminUsers,
         inactiveUsers,
         clinics: branches.length,
-        activeIntegrations,
+        operationalIntegrations,
         sandboxIntegrations,
         mockIntegrations,
         failedIntegrations,
@@ -1064,25 +1044,41 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
     const selected = integrations.find(row => row.key === provider);
     if (!selected) throw app.httpErrors.notFound('Integration provider not found');
     const branchId = request.auth.branchId ?? null;
+    const durableRow = selected.providerConnectionId
+      ? await db.paymentProviderConnection.findUnique({ where: { id: selected.providerConnectionId }, select: { id: true, status: true, updatedAt: true } })
+      : selected.integrationId
+        ? await db.integration.findUnique({ where: { id: selected.integrationId }, select: { id: true, status: true, updatedAt: true } })
+        : null;
+    const runtime = providerRuntimeConfiguration(provider);
+    const stripeFingerprint = provider === 'stripe'
+      ? providerConfigurationFingerprint(env.INTEGRATION_FINGERPRINT_SECRET, {
+        tenantId: request.auth.tenantId, provider, mode: selected.mode, implementation: 'payments',
+        credentialMaterial: runtime.credentialMaterial.filter((value): value is string => Boolean(value)), durableRow,
+      })
+      : null;
 
     const commonFields = {
-      providerKey: provider, providerName: selected.name, modeLabel: selected.modeLabel,
-      health: selected.health, supportedWorkflows: selected.supportedWorkflows,
+      providerKey: provider, providerName: selected.name,
+      supportedWorkflows: selected.supportedWorkflows,
       missingEnvVars: selected.missingEnvVars, riskLevel: selected.riskLevel,
     };
+    const refreshedReadiness = async () => (await buildIntegrationRows(request.auth.tenantId)).find(row => row.key === provider) ?? selected;
 
     // Not configured → honest not_configured; never claim a successful test.
     if (!selected.configured) {
       const note = `${selected.name} is not configured; no live connection test was performed.${selected.missingEnvVars?.length ? ` Missing: ${selected.missingEnvVars.join(', ')}.` : ''}`;
-      await db.integrationRunLog.create({
-        data: {
+      await recordIntegrationRun(db, {
           tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
-          operation: 'test-connection', status: 'not_configured',
-          requestSummary: { provider }, responseSummary: { status: 'not_configured', note },
-        },
+        operation: 'configuration-check', status: 'not_configured',
+          request: { provider }, response: { status: 'not_configured', configured: false, providerContacted: false, verified: false },
+          errorCode: 'PROVIDER_NOT_CONFIGURED',
       });
       await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: 'not_configured' } });
-      return reply.send({ ...commonFields, status: 'not_configured', configured: false, verified: false, note, message: note });
+      return reply.send({
+        ...commonFields, ...configurationCheckResponse(selected), status: 'not_configured', configured: false,
+        credentialPresent: selected.credentialPresent, providerContacted: false, verified: false, operational: false,
+        note, message: note,
+      });
     }
 
     // Configured + we have a live adapter → make a REAL reachability probe (Stripe).
@@ -1093,25 +1089,40 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
         const res = await fetch('https://api.stripe.com/v1/balance', { headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}` }, signal: controller.signal });
         const ok = res.ok;
         const note = ok ? 'Live Stripe API reachable (GET /v1/balance).' : `Stripe API returned HTTP ${res.status}.`;
-        await db.integrationRunLog.create({
-          data: {
+        await recordIntegrationRun(db, {
             tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
             operation: 'test-connection', status: ok ? 'success' : 'error',
-            requestSummary: { provider }, responseSummary: { status: ok ? 'success' : 'error', note },
-          },
+            request: { provider }, response: { status: ok ? 'success' : 'error', configured: true, providerContacted: true, verified: ok },
+            errorCode: ok ? null : 'PROVIDER_HTTP_ERROR', configurationFingerprint: stripeFingerprint,
         });
         await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: ok ? 'success' : 'error' } });
-        return reply.code(ok ? 200 : 502).send({ ...commonFields, status: ok ? 'success' : 'error', configured: true, verified: ok, note, message: note });
-      } catch (error) {
-        const note = `Stripe API unreachable: ${(error as Error).message?.slice(0, 200) ?? 'network error'}.`;
-        await db.integrationRunLog.create({
-          data: {
+        const currentReadiness = await refreshedReadiness();
+        return reply.code(ok ? 200 : 502).send({
+          ...commonFields,
+          checkResult: { providerKey: provider, status: ok ? 'success' : 'error', configured: true, credentialPresent: true, providerContacted: true, verified: ok, operational: ok },
+          currentReadiness,
+          status: ok ? 'success' : 'error', configured: true, credentialPresent: true,
+          providerContacted: true, verified: ok, operational: ok,
+          health: ok ? 'healthy' : 'degraded', note, message: note,
+        });
+      } catch {
+        const note = 'Stripe API could not be reached. Review network access and provider configuration, then retry.';
+        await recordIntegrationRun(db, {
             tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
-            operation: 'test-connection', status: 'error', requestSummary: { provider }, errorMessage: note,
-          },
+            operation: 'test-connection', status: 'error', request: { provider },
+            response: { configured: true, providerContacted: false, verified: false },
+            errorCode: 'PROVIDER_NETWORK_ERROR',
+            configurationFingerprint: stripeFingerprint,
         });
         await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: 'error' } });
-        return reply.code(502).send({ ...commonFields, status: 'error', configured: true, verified: false, note, message: note });
+        const currentReadiness = await refreshedReadiness();
+        return reply.code(502).send({
+          ...commonFields,
+          checkResult: { providerKey: provider, status: 'error', configured: true, credentialPresent: true, providerContacted: false, verified: false, operational: false },
+          currentReadiness,
+          status: 'error', configured: true, credentialPresent: true,
+          providerContacted: false, verified: false, operational: false, health: 'degraded', note, message: note,
+        });
       } finally {
         clearTimeout(timer);
       }
@@ -1120,15 +1131,17 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
     // Configured, but no live connectivity probe is implemented for this provider —
     // report configuration presence honestly (NOT a verified live connection).
     const note = `${selected.name} is configured. A live connectivity probe is not implemented for this provider, so configuration presence is reported rather than verified reachability.`;
-    await db.integrationRunLog.create({
-      data: {
+    await recordIntegrationRun(db, {
         tenantId: request.auth.tenantId, branchId, provider, providerMode: selected.mode,
-        operation: 'test-connection', status: 'configured',
-        requestSummary: { provider }, responseSummary: { status: 'configured', verified: false, note },
-      },
+        operation: 'configuration-check', status: 'configured',
+        request: { provider }, response: { status: 'configured', configured: true, providerContacted: false, verified: false },
     });
     await audit(request, { action: 'controlPlane.integration.tested', resource: 'integration', resourceId: provider, metadata: { status: 'configured' } });
-    return reply.send({ ...commonFields, status: 'configured', configured: true, verified: false, note, message: note });
+    return reply.send({
+      ...commonFields, ...configurationCheckResponse(selected), status: 'configured', configured: true,
+      credentialPresent: selected.credentialPresent, providerContacted: false, verified: false, operational: false,
+      note, message: note,
+    });
   });
 
   app.get('/integrations/:provider/runs', { preHandler: ownerAdminRoles }, async request => {
@@ -1138,17 +1151,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
-    return runs.map(run => ({
-      id: run.id,
-      provider: run.provider,
-      providerMode: run.providerMode,
-      operation: run.operation,
-      status: run.status,
-      requestSummary: run.requestSummary ?? null,
-      responseSummary: run.responseSummary ?? null,
-      errorMessage: run.errorMessage ?? null,
-      createdAt: run.createdAt.toISOString(),
-    }));
+    return runs.map(serializeIntegrationRun);
   });
 
   app.get('/insurance-rails', { preHandler: ownerAdminRoles }, async request => buildInsuranceRails(request.auth.tenantId));
@@ -1171,7 +1174,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
         ? `${provider} synthetic sandbox is ready. No patient 270 was submitted.`
         : `${provider} live configuration prerequisites are present. No network request or patient 270 was submitted.`
       : `${provider} is not ready. Missing or unavailable: ${status.missing.join(', ') || 'implemented adapter selection'}. No patient 270 was submitted.`;
-    await db.integrationRunLog.create({
+    await integrationRunLogWriter(db).create({
       data: {
         tenantId: request.auth.tenantId, branchId, provider, providerMode,
         operation: 'configuration-check', status: outcomeStatus,
@@ -1193,17 +1196,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
-    return logs.map(log => ({
-      id: log.id,
-      provider: log.provider,
-      providerMode: log.providerMode,
-      operation: log.operation,
-      status: log.status,
-      requestSummary: log.requestSummary ?? null,
-      responseSummary: log.responseSummary ?? null,
-      errorMessage: log.errorMessage ?? null,
-      createdAt: log.createdAt.toISOString(),
-    }));
+    return logs.map(serializeIntegrationRun);
   });
 
   app.get('/finance-rails', { preHandler: ownerAdminRoles }, async request => buildFinanceRails(request.auth.tenantId));
@@ -1227,7 +1220,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       const note = simulated
         ? `${provider} is in mock/demo mode — no real payment link is created and nothing is persisted.`
         : `${provider} is not configured. Connect ${provider} (set credentials) to generate a real payment link.`;
-      await db.integrationRunLog.create({
+      await integrationRunLogWriter(db).create({
         data: {
           tenantId: request.auth.tenantId, branchId, provider, providerMode: simulated ? 'mock' : 'unconfigured',
           operation: 'test-payment-link', status: outcomeStatus,
@@ -1245,7 +1238,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
     // payment session is a money-capable object and must be reserved against a
     // real, authorized PaymentRequest before any provider mutation.
     const note = 'Provider is configured. Connectivity tests do not create payment sessions; use an authorized appointment checkout to validate end to end.';
-    await db.integrationRunLog.create({
+    await integrationRunLogWriter(db).create({
       data: {
         tenantId: request.auth.tenantId, branchId, provider, providerMode: status.mode,
         operation: 'test-payment-link', status: 'blocked_non_mutating',
@@ -1262,17 +1255,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
-    return logs.map(log => ({
-      id: log.id,
-      provider: log.provider,
-      providerMode: log.providerMode,
-      operation: log.operation,
-      status: log.status,
-      requestSummary: log.requestSummary ?? null,
-      responseSummary: log.responseSummary ?? null,
-      errorMessage: log.errorMessage ?? null,
-      createdAt: log.createdAt.toISOString(),
-    }));
+    return logs.map(serializeIntegrationRun);
   });
 
   app.get('/system-health', { preHandler: ownerAdminRoles }, async request => buildSystemHealth(request.auth.tenantId));

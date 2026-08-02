@@ -1,0 +1,31 @@
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+
+const files = execFileSync('rg', ['--files', 'server/modules', 'server/lib'], { encoding: 'utf8' })
+  .trim().split('\n').filter(file => file.endsWith('.ts'));
+const violations: string[] = [];
+
+for (const file of files) {
+  const source = readFileSync(file, 'utf8');
+  if (/\b(?:requestSummary|responseSummary):\s*(?:run|row|log)\.(?:requestSummary|responseSummary)/.test(source)) {
+    violations.push(`${file}: returns stored IntegrationRunLog JSON without the shared serializer`);
+  }
+  if (/\bintegrationRunLog\.(?:create|createMany|update|updateMany|upsert)\b/.test(source)
+      && !file.endsWith('/integrationRunLog.ts')) {
+    violations.push(`${file}: writes IntegrationRunLog without integrationRunLogWriter/recordIntegrationRun`);
+  }
+  if (/\$executeRaw(?:Unsafe)?[\s\S]{0,400}(?:INSERT|UPDATE)[\s\S]{0,120}IntegrationRunLog/i.test(source)) {
+    violations.push(`${file}: raw SQL can bypass the typed writer contract`);
+  }
+  if (/DISABLE\s+TRIGGER[\s\S]{0,100}integration_run_log_minimized/i.test(source)) {
+    violations.push(`${file}: disables the at-rest minimization fence`);
+  }
+}
+
+const migration = readFileSync('prisma/migrations/20260802020000_m18_inventory_integration_hardening/migration.sql', 'utf8');
+for (const required of ['app_minimize_integration_summary', 'integration_run_log_minimized', 'UPDATE "IntegrationRunLog"']) {
+  if (!migration.includes(required)) violations.push(`migration: missing ${required}`);
+}
+
+if (violations.length) throw new Error(`IntegrationRunLog boundary violations:\n${violations.join('\n')}`);
+console.log(`IntegrationRunLog boundary OK (${files.length} source files checked)`);

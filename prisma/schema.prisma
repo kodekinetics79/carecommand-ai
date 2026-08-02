@@ -118,6 +118,8 @@ model Tenant {
   campaigns                           Campaign[]
   reviews                             Review[]
   inventoryItems                      InventoryItem[]
+  inventoryCreationReceipts           InventoryCreationReceipt[]
+  inventoryCutoverStates              InventoryCutoverState[]
   partnerReports                      PartnerReport[]
   integrations                        Integration[]
   providers                           ProviderProfile[]
@@ -294,6 +296,8 @@ model Branch {
   patients                       Patient[]
   appointments                   Appointment[]
   inventoryItems                 InventoryItem[]
+  inventoryCreationReceipts      InventoryCreationReceipt[]
+  inventoryCutoverStates         InventoryCutoverState[]
   partnerReports                 PartnerReport[]
   staffTasks                     StaffTask[]
   revenueSnapshots               RevenueSnapshot[]
@@ -626,17 +630,57 @@ model InventoryItem {
   currentStock Int
   unit         String
   reorderLevel Int
-  expiryDate   DateTime?
+  expiryDate   DateTime? @db.Date
   unitCost     Decimal   @default(0) @db.Decimal(12, 2)
   usagePerWeek Int       @default(0)
   supplier     String
+  writerEpoch  Int
+  version      Int       @default(1)
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   tenant       Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch       Branch    @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  creationReceipt InventoryCreationReceipt?
 
   @@index([tenantId, branchId, category])
   @@index([tenantId, expiryDate])
+  @@unique([tenantId, branchId, id])
+}
+
+/// Immutable, keyed receipt for inventory creation. It deliberately lives
+/// apart from mutable stock so restocking cannot change replay semantics.
+model InventoryCreationReceipt {
+  id            String        @id @default(uuid()) @db.Uuid
+  tenantId      String        @db.Uuid
+  branchId      String        @db.Uuid
+  inventoryItemId String      @unique @db.Uuid
+  keyVersion    String
+  keyDigest     String
+  requestDigest String
+  createdAt     DateTime      @default(now())
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch        Branch        @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  inventoryItem InventoryItem @relation(fields: [tenantId, branchId, inventoryItemId], references: [tenantId, branchId, id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@unique([tenantId, branchId, keyDigest])
+  @@unique([tenantId, branchId, inventoryItemId])
+  @@index([tenantId, branchId, createdAt])
+}
+
+model InventoryCutoverState {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @db.Uuid
+  branchId          String   @db.Uuid
+  state             String
+  legacyAmbiguity   Boolean  @default(true)
+  activatedAt       DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch            Branch   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@unique([tenantId, branchId])
+  @@index([tenantId, state])
 }
 
 model PartnerReport {
@@ -1369,11 +1413,14 @@ model IntegrationRunLog {
   requestSummary  Json?
   responseSummary Json?
   errorMessage    String?
+  configurationFingerprint String?
+  correlationDigest String?
   createdAt       DateTime @default(now())
   tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   branch          Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, provider, operation, createdAt])
+  @@index([tenantId, operation, correlationDigest])
 }
 
 model Competitor {

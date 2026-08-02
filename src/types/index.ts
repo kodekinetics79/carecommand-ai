@@ -377,8 +377,15 @@ export interface SecurityPosture {
   environmentMode?: string;
   riskLabel?: string;
   readinessScore?: number;
+  readinessBasis?: string;
   paymentRailsStatus?: string;
   insuranceRailsStatus?: string;
+  integrationSummary?: {
+    operational: number;
+    sandbox: number;
+    mock: number;
+    failed: number;
+  };
   auditEventCount: number;
   loginEventCount: number;
   integrations: Array<{
@@ -443,6 +450,10 @@ export interface IntegrationStatus {
   mode: 'mock' | 'sandbox' | 'live';
   modeLabel: string;
   configured: boolean;
+  credentialPresent: boolean;
+  providerContacted: boolean;
+  verified: boolean;
+  operational: boolean;
   health: 'healthy' | 'degraded' | 'disconnected' | 'not_configured';
   lastSyncAt: string | null;
   missingEnvVars: string[];
