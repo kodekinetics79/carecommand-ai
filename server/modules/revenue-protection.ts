@@ -3843,8 +3843,35 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
           version: { increment: 1 },
         } });
         const row = await tx.paymentOperationCase.findUniqueOrThrow({ where: { id } });
-        if (transition.count === 0 && row.status === 'succeeded') {
-          await tx.auditEvent.create({ data: paymentAuditData(request, `payment.${prepared.row.kind}.provider_transport_error.webhook_superseded`, 'paymentOperationCase', id, { paymentRequestId: prepared.payment.id }) });
+        const rowEvidence = asRecord(row.evidence);
+        const authenticatedProviderStateSuperseded = transition.count === 0 && (
+          row.status === 'succeeded'
+          || (prepared.row.kind === 'refund'
+            && rowEvidence.providerRequestAccepted === true
+            && (
+              row.status === 'provider_pending'
+              || (row.status === 'provider_failed' && ['PROVIDER_REFUND_ACTION_REQUIRED', 'PROVIDER_REFUND_STATUS_UNKNOWN'].includes(row.lastErrorCode ?? ''))
+              || (row.status === 'failed' && row.lastErrorCode === 'PROVIDER_REFUND_FAILED')
+            ))
+        );
+        if (authenticatedProviderStateSuperseded) {
+          await tx.integrationRunLog.create({ data: {
+            tenantId: prepared.payment.tenantId,
+            branchId: prepared.payment.branchId,
+            provider: 'stripe',
+            providerMode: prepared.payment.mode,
+            operation: prepared.row.kind === 'refund' ? 'refund.create' : 'checkout.session.expire',
+            status: 'superseded',
+            requestSummary: { operationCaseId: id, paymentRequestId: prepared.payment.id },
+            responseSummary: { retainedStatus: row.status, retainedErrorCode: row.lastErrorCode, authenticatedProviderState: true },
+            errorMessage: 'PROVIDER_TRANSPORT_ERROR_WEBHOOK_SUPERSEDED',
+          } });
+          await tx.auditEvent.create({ data: paymentAuditData(request, `payment.${prepared.row.kind}.provider_transport_error.webhook_superseded`, 'paymentOperationCase', id, {
+            paymentRequestId: prepared.payment.id,
+            retainedStatus: row.status,
+            retainedErrorCode: row.lastErrorCode,
+            providerRequestAccepted: rowEvidence.providerRequestAccepted === true,
+          }) });
           return { row, webhookSuperseded: true };
         }
         await tx.integrationRunLog.create({ data: {
@@ -3861,7 +3888,15 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         return { row, webhookSuperseded: false };
       });
       if (failureResult.webhookSuperseded) {
-        return reply.send({ ...operationCaseView(failureResult.row), providerOperationRequired: true, providerOperationSucceeded: true });
+        const providerOperationSucceeded = failureResult.row.status === 'succeeded';
+        const payload = {
+          ...operationCaseView(failureResult.row),
+          providerOperationRequired: true,
+          providerOperationSucceeded,
+          providerResponseSuperseded: true,
+          retryable: false,
+        };
+        return providerOperationSucceeded ? reply.send(payload) : reply.code(409).send(payload);
       }
       request.log.error({ err: error, operationCaseId: id }, 'Payment provider operation failed without claiming success');
       return reply.code(503).send({

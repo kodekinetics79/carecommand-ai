@@ -517,6 +517,127 @@ describe('independent revenue/payments findings closure', () => {
     }
   });
 
+  it.each([
+    { providerStatus: 'pending', expectedStatus: 'provider_pending', expectedErrorCode: null, expectedLifecycleState: null },
+    { providerStatus: 'requires_action', expectedStatus: 'provider_failed', expectedErrorCode: 'PROVIDER_REFUND_ACTION_REQUIRED', expectedLifecycleState: 'action_required' },
+    { providerStatus: 'provider_reviewing', expectedStatus: 'provider_failed', expectedErrorCode: 'PROVIDER_REFUND_STATUS_UNKNOWN', expectedLifecycleState: 'status_unknown' },
+  ])('retains authenticated $providerStatus refund lifecycle truth when its initiate request later loses transport', async scenario => {
+    const t = await tenant();
+    const charge = `ch_${randomUUID()}`;
+    const payment = await db.paymentRequest.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      amount: 75,
+      currency: 'USD',
+      status: 'collected',
+      reason: `Authenticated ${scenario.providerStatus} refund transport race`,
+      mode: 'live',
+      providerReference: charge,
+    } });
+    await db.paymentTransaction.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      paymentRequestId: payment.id,
+      amount: 75,
+      currency: 'USD',
+      status: 'succeeded',
+      mode: 'live',
+      providerReference: charge,
+    } });
+    const operation = await db.paymentOperationCase.create({ data: {
+      tenantId: t.id,
+      branchId: t.branchId,
+      paymentRequestId: payment.id,
+      kind: 'refund',
+      status: 'approved',
+      amount: 25,
+      currency: 'USD',
+      reason: 'Signed provider lifecycle must supersede a later local transport error.',
+      evidence: { references: [`transport-race-${scenario.providerStatus}`] },
+      requestedByUserId: t.ownerId,
+      approvedByUserId: t.reviewerId,
+      approvedAt: new Date(),
+      paymentLedgerVersion: payment.ledgerVersion,
+      providerTargetAmount: 25,
+    } });
+    const priorProvider = env.PAYMENT_PROVIDER;
+    const priorKey = env.STRIPE_SECRET_KEY;
+    const priorFetch = globalThis.fetch;
+    const refundReference = `re_${randomUUID()}`;
+    try {
+      env.PAYMENT_PROVIDER = 'stripe';
+      env.STRIPE_SECRET_KEY = `sk_test_authenticated_transport_race_${scenario.providerStatus}`;
+      globalThis.fetch = vi.fn(async () => {
+        const signed = await webhook({
+          id: `evt_${randomUUID()}`,
+          type: 'refund.updated',
+          data: { object: {
+            id: refundReference,
+            charge,
+            amount: 2500,
+            currency: 'usd',
+            status: scenario.providerStatus,
+            metadata: { carecommand_operation_id: operation.id },
+          } },
+        });
+        expect(signed.statusCode).toBe(200);
+        throw new Error('synthetic transport loss after authenticated provider lifecycle delivery');
+      });
+
+      const initiated = await app.inject({
+        method: 'POST',
+        url: `/v1/revenue-protection/payment-operations/${operation.id}/initiate`,
+        headers: headers(t, t.reviewerId),
+        payload: { version: operation.version },
+      });
+      expect(initiated.statusCode).toBe(409);
+      expect(initiated.json()).toMatchObject({
+        status: scenario.expectedStatus,
+        lastErrorCode: scenario.expectedErrorCode,
+        providerLifecycleState: scenario.expectedLifecycleState,
+        providerOperationSucceeded: false,
+        providerResponseSuperseded: true,
+        retryable: false,
+        refundReservationHeld: true,
+        refundReservationReleaseAllowed: false,
+      });
+      const retained = await db.paymentOperationCase.findUniqueOrThrow({ where: { id: operation.id } });
+      expect(retained).toMatchObject({
+        status: scenario.expectedStatus,
+        lastErrorCode: scenario.expectedErrorCode,
+        providerReference: refundReference,
+        fanoutStatus: 'not_required',
+      });
+      expect(retained.evidence).toMatchObject({ providerRequestAccepted: true, providerStatus: scenario.providerStatus });
+      expect(await db.integrationRunLog.count({ where: {
+        tenantId: t.id,
+        operation: 'refund.create',
+        status: 'failed',
+        requestSummary: { path: ['operationCaseId'], equals: operation.id },
+      } })).toBe(0);
+      expect(await db.integrationRunLog.count({ where: {
+        tenantId: t.id,
+        operation: 'refund.create',
+        status: 'superseded',
+        requestSummary: { path: ['operationCaseId'], equals: operation.id },
+      } })).toBe(1);
+      expect(await db.auditEvent.count({ where: {
+        tenantId: t.id,
+        resourceId: operation.id,
+        action: 'payment.refund.provider_operation.failed',
+      } })).toBe(0);
+      expect(await db.auditEvent.count({ where: {
+        tenantId: t.id,
+        resourceId: operation.id,
+        action: 'payment.refund.provider_transport_error.webhook_superseded',
+      } })).toBe(1);
+    } finally {
+      env.PAYMENT_PROVIDER = priorProvider;
+      env.STRIPE_SECRET_KEY = priorKey;
+      globalThis.fetch = priorFetch;
+    }
+  });
+
   it('never downgrades a transport-uncertain refund to a releasable manual failure when provider configuration disappears before retry', async () => {
     const t = await tenant();
     const charge = `ch_${randomUUID()}`;
