@@ -10,18 +10,17 @@ const owner = 'postgresql://schema_owner:owner-secret@db.example.com:5432/careco
 const probe = `postgresql://app_provider_probe:${password}@db.example.com:5432/carecommand`;
 
 describe('provider probe least-privilege provisioning plan', () => {
-  it('rejects every preexisting cluster role before grants and enables LOGIN only after EXECUTE is finalized', () => {
+  it('rejects every preexisting cluster role and leaves the migration-created principal NOLOGIN', () => {
     const migration = readFileSync(new URL('../../prisma/migrations/20260802023000_m18_provider_attestation_boundary/migration.sql', import.meta.url), 'utf8');
     const reject = migration.indexOf("IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_provider_probe') THEN");
     const create = migration.indexOf('CREATE ROLE app_provider_probe NOLOGIN');
     const grant = migration.indexOf('GRANT EXECUTE ON FUNCTION app_record_provider_probe_attestation');
-    const login = migration.indexOf('ALTER ROLE app_provider_probe LOGIN');
     expect(reject).toBeGreaterThan(0);
     expect(reject).toBeLessThan(create);
     expect(migration.slice(reject, create)).toContain("ERRCODE='55000'");
     expect(migration).toContain('PASSWORD NULL');
     expect(create).toBeLessThan(grant);
-    expect(grant).toBeLessThan(login);
+    expect(migration).not.toContain('ALTER ROLE app_provider_probe LOGIN');
     expect(migration).not.toContain('ALTER ROLE app_provider_probe PASSWORD NULL');
   });
 
@@ -30,8 +29,16 @@ describe('provider probe least-privilege provisioning plan', () => {
     expect(source).toContain('WITH exact_probe_sessions AS MATERIALIZED');
     expect(source).toContain("datname=current_database() AND usename='app_provider_probe'");
     expect(source).toContain('terminatedSessions = await terminateExactProbeSessions(client)');
-    expect(source.indexOf('rotated = true;')).toBeLessThan(source.lastIndexOf('terminatedSessions = await terminateExactProbeSessions(client)'));
-    expect(source.lastIndexOf('terminatedSessions = await terminateExactProbeSessions(client)')).toBeLessThan(source.indexOf('await assertDirectProbe(plan.probeUrl!)'));
+    expect(source).toContain('ALTER ROLE app_provider_probe NOLOGIN PASSWORD NULL');
+    expect(source).toContain('ALTER ROLE app_provider_probe LOGIN PASSWORD');
+    const enable = source.indexOf('ALTER ROLE app_provider_probe LOGIN PASSWORD');
+    const postEnableTermination = source.indexOf('terminateExactProbeSessions(client)', enable);
+    const directVerification = source.indexOf('await verifyDirectProbe(plan.probeUrl!)', enable);
+    expect(source.indexOf('ALTER ROLE app_provider_probe NOLOGIN PASSWORD NULL')).toBeLessThan(enable);
+    expect(enable).toBeLessThan(postEnableTermination);
+    expect(postEnableTermination).toBeLessThan(directVerification);
+    expect(source).toContain('assertOwnerPosture(initialPosture, true)');
+    expect(source).toContain('assertOwnerPosture(await readOwnerPosture(client), false)');
   });
 
   it('accepts direct rotation only with an explicit acknowledgement and same database target', () => {

@@ -115,8 +115,9 @@ async function readOwnerPosture(client: PoolClient): Promise<PostureRow> {
   return result.rows[0]!;
 }
 
-function assertOwnerPosture(posture: PostureRow): void {
-  if (!posture.exists || !posture.rolcanlogin || posture.unsafe_flags
+function assertOwnerPosture(posture: PostureRow, expectedLogin?: boolean): void {
+  if (!posture.exists || posture.unsafe_flags
+    || (expectedLogin !== undefined && posture.rolcanlogin !== expectedLogin)
     || Number(posture.memberships) !== 0 || Number(posture.owned_objects) !== 0
     || posture.public_create || Number(posture.table_privileges) !== 0
     || Number(posture.public_table_privileges) !== 0 || !posture.target_execute) {
@@ -171,13 +172,17 @@ async function terminateExactProbeSessions(client: PoolClient): Promise<number> 
   return terminated.rows[0]?.count ?? 0;
 }
 
-export async function provisionProviderProbeRole(input: NodeJS.ProcessEnv = process.env): Promise<{
+export async function provisionProviderProbeRole(
+  input: NodeJS.ProcessEnv = process.env,
+  dependencies: { verifyDirectProbe?: (url: string) => Promise<void> } = {},
+): Promise<{
   action: ProviderProbeProvisionAction; databaseName: string; endpoint: string; terminatedSessions: number;
 }> {
   const plan = buildProviderProbeProvisionPlan(input);
+  const verifyDirectProbe = dependencies.verifyDirectProbe ?? assertDirectProbe;
   const owner = new Pool({ connectionString: plan.ownerUrl, max: 1 });
   const client = await owner.connect();
-  let rotated = false;
+  let rotationMutationStarted = false;
   let terminatedSessions = 0;
   try {
     await client.query(`SELECT pg_advisory_lock(hashtextextended('carecommand:provider-probe-provision',0))`);
@@ -186,11 +191,21 @@ export async function provisionProviderProbeRole(input: NodeJS.ProcessEnv = proc
       || ['app_rls', 'app_platform', 'app_provider_probe'].includes(identity.rows[0]?.user ?? '')) {
       throw new Error('Migration-owner connection identity mismatch.');
     }
-    assertOwnerPosture(await readOwnerPosture(client));
+    const initialPosture = await readOwnerPosture(client);
+    if (plan.action === 'verify') {
+      assertOwnerPosture(initialPosture, true);
+      await verifyDirectProbe(plan.probeUrl!);
+      assertOwnerPosture(await readOwnerPosture(client), true);
+      return { action: plan.action, databaseName: plan.databaseName, endpoint: plan.endpoint, terminatedSessions };
+    }
+    // Validate every non-login property before changing a cluster-global role.
+    // Rotation may start from the migration-created/disabled NOLOGIN state or
+    // from an already active LOGIN state.
+    assertOwnerPosture(initialPosture);
     if (plan.action === 'disable') {
-      await client.query('ALTER ROLE app_provider_probe PASSWORD NULL');
+      await client.query('ALTER ROLE app_provider_probe NOLOGIN PASSWORD NULL');
       terminatedSessions = await terminateExactProbeSessions(client);
-      assertOwnerPosture(await readOwnerPosture(client));
+      assertOwnerPosture(await readOwnerPosture(client), false);
       if (plan.probeUrl) {
         let rejected = false;
         try { await assertDirectProbe(plan.probeUrl); } catch { rejected = true; }
@@ -198,22 +213,23 @@ export async function provisionProviderProbeRole(input: NodeJS.ProcessEnv = proc
       }
       return { action: plan.action, databaseName: plan.databaseName, endpoint: plan.endpoint, terminatedSessions };
     }
-    if (plan.action === 'rotate') {
-      const password = decodeURIComponent(new URL(plan.probeUrl!).password);
-      const quoted = await client.query<{ literal: string }>('SELECT quote_literal($1) literal', [password]);
-      await client.query(`ALTER ROLE app_provider_probe PASSWORD ${quoted.rows[0]!.literal}`);
-      rotated = true;
-      // PostgreSQL password rotation does not evict authenticated sessions.
-      // Close only the exact probe principal in this database before proving
-      // that the new direct credential and least-privilege posture work.
-      terminatedSessions = await terminateExactProbeSessions(client);
-    }
-    await assertDirectProbe(plan.probeUrl!);
-    assertOwnerPosture(await readOwnerPosture(client));
+    rotationMutationStarted = true;
+    // Quiesce first so trust/peer/certificate authentication cannot race the
+    // credential transition. Password and LOGIN are then enabled atomically.
+    await client.query('ALTER ROLE app_provider_probe NOLOGIN PASSWORD NULL');
+    terminatedSessions += await terminateExactProbeSessions(client);
+    assertOwnerPosture(await readOwnerPosture(client), false);
+    const password = decodeURIComponent(new URL(plan.probeUrl!).password);
+    const quoted = await client.query<{ literal: string }>('SELECT quote_literal($1) literal', [password]);
+    await client.query(`ALTER ROLE app_provider_probe LOGIN PASSWORD ${quoted.rows[0]!.literal}`);
+    terminatedSessions += await terminateExactProbeSessions(client);
+    assertOwnerPosture(await readOwnerPosture(client), true);
+    await verifyDirectProbe(plan.probeUrl!);
+    assertOwnerPosture(await readOwnerPosture(client), true);
     return { action: plan.action, databaseName: plan.databaseName, endpoint: plan.endpoint, terminatedSessions };
   } catch (error) {
-    if (rotated) {
-      await client.query('ALTER ROLE app_provider_probe PASSWORD NULL').catch(() => undefined);
+    if (rotationMutationStarted) {
+      await client.query('ALTER ROLE app_provider_probe NOLOGIN PASSWORD NULL').catch(() => undefined);
       await terminateExactProbeSessions(client).catch(() => undefined);
     }
     throw error;

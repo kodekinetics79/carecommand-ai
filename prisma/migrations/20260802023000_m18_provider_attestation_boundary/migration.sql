@@ -233,4 +233,3 @@ REVOKE ALL ON SEQUENCE "IntegrationVerificationAttestation_sequence_seq" FROM PU
 REVOKE ALL ON FUNCTION app_provider_attestation_immutable() FROM PUBLIC, app_rls, app_platform, app_provider_probe;
 REVOKE ALL ON FUNCTION app_record_provider_probe_attestation(uuid,uuid,text,text,text,uuid,boolean,boolean,text) FROM PUBLIC, app_rls, app_platform;
 GRANT EXECUTE ON FUNCTION app_record_provider_probe_attestation(uuid,uuid,text,text,text,uuid,boolean,boolean,text) TO app_provider_probe;
-ALTER ROLE app_provider_probe LOGIN;

@@ -2,9 +2,10 @@
 
 `app_provider_probe` is a direct-login, function-only database principal used by
 the API to append durable provider reachability attestations. It is not the API
-tenant role, platform role, or migration owner. The migration creates the role
-as `NOLOGIN PASSWORD NULL`, grants only the append function, and enables `LOGIN`
-as its final step. No password or usable URL is stored in source control.
+tenant role, platform role, or migration owner. The migration creates and leaves
+the role as `NOLOGIN PASSWORD NULL` while granting only the append function.
+No password or usable URL is stored in source control. `NOLOGIN` is mandatory:
+a NULL password alone does not prevent trust, peer, or certificate login.
 
 PostgreSQL roles, passwords, and login attributes are cluster-global. Migration
 `20260802023000_m18_provider_attestation_boundary` therefore rejects **every**
@@ -22,7 +23,7 @@ principal is safe to reuse. This is an intentional deployment stop.
    role is unused. Never drop, rename, clear the password, or terminate sessions
    merely to bypass the migration guard.
 2. Apply the reviewed migrations as the schema owner. Confirm the newly created
-   role has `LOGIN`, a NULL password, no memberships, and no active sessions.
+   role has `NOLOGIN`, a NULL password, no memberships, and no active sessions.
 3. Generate a unique password of at least 32 high-entropy characters in the
    production secret manager. Do not place it in shell history, tickets, logs,
    Render Blueprint source, or `.env` files committed to Git.
@@ -55,13 +56,22 @@ empty disposable local PostgreSQL 18 cluster whose administrative database is
 
 ```sh
 PROVIDER_PROBE_MIGRATION_SAFETY_ACK=RUN_ON_EMPTY_LOCAL_POSTGRES_18_CLUSTER \
+PROVIDER_PROBE_TEST_AUTH_MODE=password \
 DATABASE_MIGRATION_URL=postgresql://...@127.0.0.1:PORT/postgres \
 npm run verify:provider-probe-migration-safety
 ```
 
 The verifier refuses non-loopback endpoints, non-PostgreSQL-18 servers, any
 existing non-template database, and any reserved application role. It exercises
-and removes only uniquely prefixed test databases and reserved test roles.
+and removes only uniquely prefixed test databases and reserved test roles. Run
+it once with password authentication and again on a separate PostgreSQL 18
+cluster configured for trust authentication using
+`PROVIDER_PROBE_TEST_AUTH_MODE=trust`; the latter proves `NOLOGIN` blocks the
+otherwise password-independent authentication path before activation and after
+disable. Before migrations, the verifier also authenticates a preexisting
+`LOGIN` canary with a deliberately wrong password: trust mode must accept it and
+password mode must reject it. This prevents a password-authenticated cluster
+from being mislabeled as trust evidence.
 
 ## Unshipped migration rejection and retry
 
@@ -91,7 +101,7 @@ npm run db:deploy
 This is a reviewed recovery step, not behavior embedded in the deployment
 wrapper. Confirm the retried ledger contains 117 finished current migrations,
 the prior current-checksum attempt is marked rolled back, and the newly created
-probe role still has a NULL password before running credential provisioning.
+probe role still has `NOLOGIN` and a NULL password before credential provisioning.
 
 ## Rotate or initially activate
 
@@ -103,13 +113,15 @@ PROVIDER_PROBE_PROVISION_ACK=ROTATE_OR_DISABLE_PROVIDER_PROBE_CREDENTIAL \
 npm run provider-probe:provision
 ```
 
-The command validates the migration-owner identity and role posture, rotates the
-password, terminates only exact `app_provider_probe` sessions in the named
-database, opens a direct `session_user=app_provider_probe` connection using the
-new credential, verifies the function-only boundary, and rechecks posture. It
-never prints the URL or password. If direct verification fails after rotation,
-it automatically sets the role password to NULL and terminates exact-role
-sessions again before returning an error.
+The command validates the migration-owner identity and non-login role posture,
+then runs a serialized, staged fail-safe transition: one atomic `ALTER ROLE`
+sets `NOLOGIN PASSWORD NULL`, exact `app_provider_probe` sessions in the named
+database are terminated, and a second atomic `ALTER ROLE` sets `LOGIN` with the
+fresh password. It rechecks the active posture, opens a direct
+`session_user=app_provider_probe` connection, verifies the function-only
+boundary, and rechecks posture again. It never prints the URL or password. If
+any rotation step fails, it restores `NOLOGIN PASSWORD NULL` and terminates
+exact target-database sessions before returning an error.
 
 Store the already-prepared URL as the API's `PROVIDER_PROBE_DATABASE_URL`, deploy
 the API, run a non-production provider connection test, and confirm a pending
@@ -129,8 +141,8 @@ restore, role changes, credential rotation, and before a pilot activation.
 ## Rollback / emergency disable
 
 First remove `PROVIDER_PROBE_DATABASE_URL` from the API and stop provider tests.
-Then disable direct login by clearing the database password and terminating only
-direct `app_provider_probe` sessions in the named database:
+Then disable direct login by atomically setting `NOLOGIN PASSWORD NULL` and
+terminating only direct `app_provider_probe` sessions in the named database:
 
 ```sh
 PROVIDER_PROBE_PROVISION_ACTION=disable \
@@ -139,7 +151,7 @@ npm run provider-probe:provision
 ```
 
 Supplying the old `PROVIDER_PROBE_DATABASE_URL` to this one-shot command is
-recommended: after clearing the password and terminating exact-role sessions,
+recommended: after enforcing `NOLOGIN PASSWORD NULL` and terminating exact-role sessions,
 the command also proves that the old URL can no longer open a new connection.
 It never prints that URL. This does not delete immutable attestation evidence.
 The API fails provider-test writes closed until a newly generated credential is

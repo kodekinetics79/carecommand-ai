@@ -98,15 +98,15 @@ suite('M18 provider attestation trust boundary', () => {
   beforeAll(async () => {
     // Passwords are test-only, random, and removed in afterAll. Production
     // provisioning remains external to migrations.
-    const passwordPosture = await owner.query<{ role: string; password_is_null: boolean }>(
-      `SELECT rolname AS role, rolpassword IS NULL AS password_is_null FROM pg_authid
+    const passwordPosture = await owner.query<{ role: string; can_login: boolean; password_is_null: boolean }>(
+      `SELECT rolname AS role,rolcanlogin AS can_login,rolpassword IS NULL AS password_is_null FROM pg_authid
        WHERE rolname IN ('app_provider_probe','app_rls') ORDER BY rolname`,
     );
     expect(passwordPosture.rows).toEqual([
-      { role: 'app_provider_probe', password_is_null: true },
-      { role: 'app_rls', password_is_null: true },
+      { role: 'app_provider_probe', can_login: false, password_is_null: true },
+      { role: 'app_rls', can_login: true, password_is_null: true },
     ]);
-    await owner.query(`ALTER ROLE app_provider_probe PASSWORD '${probePassword}'`);
+    await owner.query(`ALTER ROLE app_provider_probe LOGIN PASSWORD '${probePassword}'`);
     await owner.query(`ALTER ROLE app_rls PASSWORD '${appPassword}'`);
     probe = directPool('app_provider_probe', probePassword);
     directApp = directPool('app_rls', appPassword);
@@ -133,7 +133,7 @@ suite('M18 provider attestation trust boundary', () => {
   afterAll(async () => {
     await owner.query('DELETE FROM "IntegrationVerificationAttestation" WHERE "tenantId" = ANY($1::uuid[])', [[tenantA, tenantB]]).catch(() => undefined);
     await owner.query('DELETE FROM "Tenant" WHERE id = ANY($1::uuid[])', [[tenantA, tenantB]]).catch(() => undefined);
-    await owner.query('ALTER ROLE app_provider_probe PASSWORD NULL').catch(() => undefined);
+    await owner.query('ALTER ROLE app_provider_probe NOLOGIN PASSWORD NULL').catch(() => undefined);
     await owner.query('ALTER ROLE app_rls PASSWORD NULL').catch(() => undefined);
     await probe?.end().catch(() => undefined);
     await directApp?.end().catch(() => undefined);

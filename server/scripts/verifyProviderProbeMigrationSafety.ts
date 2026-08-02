@@ -13,9 +13,12 @@ const SAFETY_ACK = 'RUN_ON_EMPTY_LOCAL_POSTGRES_18_CLUSTER';
 const DATABASE_PREFIX = 'carecommand_probe_safety_';
 const OTHER_ROLE = 'carecommand_probe_safety_other';
 const OLD_PASSWORD = 'OldProbeCredential-0123456789-ABCDEFG';
+const WRONG_CANARY_PASSWORD = 'WrongCanaryCredential-0123456789-XYZ';
 const FIRST_PASSWORD = 'FirstProbeRotation-0123456789-ABCDEFG';
 const SECOND_PASSWORD = 'SecondProbeRotation-0123456789-ABCDEFG';
+const FAILURE_PASSWORD = 'FailureProbeRotation-0123456789-ABCDEFG';
 const PROVIDER_PROBE_MIGRATION = '20260802023000_m18_provider_attestation_boundary';
+type TestAuthenticationMode = 'password' | 'trust';
 
 function invariant(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -69,13 +72,28 @@ function resolveRejectedMigration(url: string): Promise<{ code: number; output: 
 async function expectNewLoginRejected(url: string): Promise<void> {
   const client = new Client({ connectionString: url });
   client.on('error', () => undefined);
+  let rejected = false;
   try {
     await client.connect();
   } catch {
-    return;
+    rejected = true;
+  } finally {
+    await client.end().catch(() => undefined);
   }
-  await client.end().catch(() => undefined);
-  throw new Error('A stale provider-probe credential unexpectedly opened a new session.');
+  if (!rejected) throw new Error('A stale provider-probe credential unexpectedly opened a new session.');
+}
+
+async function expectNewLoginAccepted(url: string): Promise<void> {
+  const client = new Client({ connectionString: url });
+  client.on('error', () => undefined);
+  try {
+    await client.connect();
+    const identity = await client.query<{ user: string }>('SELECT session_user "user"');
+    invariant(identity.rows[0]?.user === 'app_provider_probe',
+      'Authentication canary connected as an unexpected principal.');
+  } finally {
+    await client.end().catch(() => undefined);
+  }
 }
 
 async function main(): Promise<void> {
@@ -89,6 +107,9 @@ async function main(): Promise<void> {
     'Provider-probe migration safety verification requires a loopback PostgreSQL endpoint.');
   invariant(decodeURIComponent(parsed.pathname.slice(1)) === 'postgres',
     'Provider-probe migration safety verification requires the postgres administrative database.');
+  const authenticationMode = process.env.PROVIDER_PROBE_TEST_AUTH_MODE as TestAuthenticationMode | undefined;
+  invariant(authenticationMode === 'password' || authenticationMode === 'trust',
+    'Set PROVIDER_PROBE_TEST_AUTH_MODE=password or trust to describe the disposable cluster authentication policy.');
 
   const suffix = `${process.pid}_${randomBytes(3).toString('hex')}`;
   const foreignDatabase = `${DATABASE_PREFIX}foreign_${suffix}`;
@@ -114,6 +135,9 @@ async function main(): Promise<void> {
     await admin.query(`CREATE DATABASE ${quotedIdentifier(rejectedDatabase)}`);
     await admin.query(`CREATE ROLE app_provider_probe LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '${OLD_PASSWORD}'`);
     await admin.query(`GRANT CONNECT ON DATABASE ${quotedIdentifier(foreignDatabase)} TO app_provider_probe`);
+    const wrongCanaryUrl = databaseUrl(adminUrl, foreignDatabase, 'app_provider_probe', WRONG_CANARY_PASSWORD);
+    if (authenticationMode === 'trust') await expectNewLoginAccepted(wrongCanaryUrl);
+    else await expectNewLoginRejected(wrongCanaryUrl);
     const passwordBefore = await admin.query<{ password: string; foreign_acl: string }>(`
       SELECT (SELECT rolpassword FROM pg_authid WHERE rolname='app_provider_probe') password,
         (SELECT datacl::text FROM pg_database WHERE datname=$1) foreign_acl
@@ -188,15 +212,18 @@ async function main(): Promise<void> {
       `Same-target canonical retry did not complete after explicit role cleanup: ${retried.output}`);
     const retriedOwner = new Pool({ connectionString: rejectedUrl, max: 1 });
     try {
-      const retryState = await retriedOwner.query<{ finished: number; rolled_back: number; password_null: boolean }>(`
+      const retryState = await retriedOwner.query<{
+        finished: number; rolled_back: number; login: boolean; password_null: boolean;
+      }>(`
         SELECT (SELECT count(*)::integer FROM "_prisma_migrations"
             WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) finished,
           (SELECT count(*)::integer FROM "_prisma_migrations"
             WHERE migration_name=$1 AND rolled_back_at IS NOT NULL) rolled_back,
+          (SELECT rolcanlogin FROM pg_roles WHERE rolname='app_provider_probe') login,
           (SELECT rolpassword IS NULL FROM pg_authid WHERE rolname='app_provider_probe') password_null
       `, [PROVIDER_PROBE_MIGRATION]);
       invariant(retryState.rows[0]?.finished === 117 && retryState.rows[0]?.rolled_back === 1
-        && retryState.rows[0]?.password_null,
+        && !retryState.rows[0]?.login && retryState.rows[0]?.password_null,
       `Same-target retry ledger/posture mismatch: ${JSON.stringify(retryState.rows[0] ?? {})}`);
     } finally {
       await retriedOwner.end();
@@ -220,7 +247,7 @@ async function main(): Promise<void> {
           ('00000000-0000-0000-0000-000000000001',$1,now(),'20260802020000_m18_inventory_integration_hardening',now(),1),
           ('00000000-0000-0000-0000-000000000002',$2,NULL,$3,now(),0)`, [
         '4439246729d9e9e6217ca0b46f96da77e723b80c13cca586b1c07fd0aa6b292d',
-        'b9ce34c94dbd5b28766df262e12c55be49c0e2c0e864179f573143a144d40f8d',
+        'e0b58dbd9002b7d8e0f2f48be9f797663612212350c838d807f40731504e2034',
         PROVIDER_PROBE_MIGRATION,
       ]);
       const staleRejected = await runCanonicalDeploy(staleLedgerUrl);
@@ -253,13 +280,14 @@ async function main(): Promise<void> {
             'public.app_record_provider_probe_attestation(uuid,uuid,text,text,text,uuid,boolean,boolean,text)','EXECUTE') execute
         FROM pg_roles r WHERE r.rolname='app_provider_probe'
       `);
-      invariant(state.rows[0]?.migrations === 117 && state.rows[0]?.login
+      invariant(state.rows[0]?.migrations === 117 && !state.rows[0]?.login
         && state.rows[0]?.password_null && state.rows[0]?.execute,
       `Clean bootstrap posture mismatch: ${JSON.stringify(state.rows[0] ?? {})}`);
     } finally {
       await cleanOwner.end();
     }
     await expectNewLoginRejected(databaseUrl(adminUrl, cleanDatabase, 'app_provider_probe', OLD_PASSWORD));
+    await expectNewLoginRejected(databaseUrl(adminUrl, cleanDatabase, 'app_provider_probe', ''));
 
     await admin.query(`CREATE ROLE ${OTHER_ROLE} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '${FIRST_PASSWORD}'`);
     await admin.query(`GRANT CONNECT ON DATABASE ${quotedIdentifier(foreignDatabase)} TO ${OTHER_ROLE}`);
@@ -271,6 +299,12 @@ async function main(): Promise<void> {
       PROVIDER_PROBE_DATABASE_URL: firstProbeUrl,
     });
     invariant(firstRotation.terminatedSessions === 0, 'Initial activation unexpectedly found a target probe session.');
+    const activeVerification = await provisionProviderProbeRole({
+      PROVIDER_PROBE_PROVISION_ACTION: 'verify',
+      DATABASE_MIGRATION_URL: cleanUrl,
+      PROVIDER_PROBE_DATABASE_URL: firstProbeUrl,
+    });
+    invariant(activeVerification.action === 'verify', 'Active LOGIN posture verification did not complete.');
 
     const targetProbe = new Client({ connectionString: firstProbeUrl });
     targetProbe.on('error', () => undefined);
@@ -309,19 +343,69 @@ async function main(): Promise<void> {
       'Target rotation disrupted or privileged the exact role session in another database.');
     const otherAfter = await other.query<{ pid: number }>('SELECT pg_backend_pid() pid');
     invariant(Number(otherAfter.rows[0]?.pid) === otherPid, 'Target rotation disrupted an unrelated cross-database principal.');
-    await expectNewLoginRejected(databaseUrl(adminUrl, foreignDatabase, 'app_provider_probe', FIRST_PASSWORD));
+    if (authenticationMode === 'password') {
+      await expectNewLoginRejected(databaseUrl(adminUrl, foreignDatabase, 'app_provider_probe', FIRST_PASSWORD));
+    }
 
-    await provisionProviderProbeRole({
+    const disableHeld = new Client({ connectionString: secondProbeUrl });
+    disableHeld.on('error', () => undefined);
+    await disableHeld.connect();
+    openClients.add(disableHeld);
+
+    const disabled = await provisionProviderProbeRole({
       PROVIDER_PROBE_PROVISION_ACTION: 'disable',
       PROVIDER_PROBE_PROVISION_ACK,
       DATABASE_MIGRATION_URL: cleanUrl,
       PROVIDER_PROBE_DATABASE_URL: secondProbeUrl,
     });
+    invariant(disabled.terminatedSessions === 1,
+      `Disable terminated ${disabled.terminatedSessions} sessions instead of the held target session.`);
+    let disableHeldRejected = false;
+    try { await disableHeld.query('SELECT 1'); } catch { disableHeldRejected = true; }
+    invariant(disableHeldRejected, 'Disable left a held target-database probe session alive.');
+    openClients.delete(disableHeld);
+    await disableHeld.end().catch(() => undefined);
     const crossAfterDisable = await crossProbe.query<{ pid: number }>('SELECT pg_backend_pid() pid');
     invariant(Number(crossAfterDisable.rows[0]?.pid) === crossProbePid,
       'Target disable unexpectedly terminated the other-database probe session.');
     await expectNewLoginRejected(secondProbeUrl);
-    console.log('Provider probe migration safety PASS: rejected preexisting credential without mutation; reviewed same-target retry, stale-ledger rejection, clean 117/117 bootstrap, and scoped provisioning verified on PostgreSQL 18.');
+    await expectNewLoginRejected(databaseUrl(adminUrl, cleanDatabase, 'app_provider_probe', ''));
+    const disabledPosture = await admin.query<{ login: boolean; password_null: boolean }>(`
+      SELECT rolcanlogin login,rolpassword IS NULL password_null
+      FROM pg_authid WHERE rolname='app_provider_probe'
+    `);
+    invariant(!disabledPosture.rows[0]?.login && disabledPosture.rows[0]?.password_null,
+      'Disable did not restore NOLOGIN PASSWORD NULL.');
+    let disabledVerifyRejected = false;
+    try {
+      await provisionProviderProbeRole({
+        PROVIDER_PROBE_PROVISION_ACTION: 'verify',
+        DATABASE_MIGRATION_URL: cleanUrl,
+        PROVIDER_PROBE_DATABASE_URL: secondProbeUrl,
+      });
+    } catch { disabledVerifyRejected = true; }
+    invariant(disabledVerifyRejected, 'Read-only verification accepted the disabled NOLOGIN posture.');
+    const failureProbeUrl = databaseUrl(adminUrl, cleanDatabase, 'app_provider_probe', FAILURE_PASSWORD);
+    let injectedFailureObserved = false;
+    try {
+      await provisionProviderProbeRole({
+        PROVIDER_PROBE_PROVISION_ACTION: 'rotate',
+        PROVIDER_PROBE_PROVISION_ACK,
+        DATABASE_MIGRATION_URL: cleanUrl,
+        PROVIDER_PROBE_DATABASE_URL: failureProbeUrl,
+      }, { verifyDirectProbe: async () => { throw new Error('injected post-activation verification failure'); } });
+    } catch (error) {
+      injectedFailureObserved = String(error).includes('injected post-activation verification failure');
+    }
+    invariant(injectedFailureObserved, 'Could not inject the post-activation verification failure.');
+    const failurePosture = await admin.query<{ login: boolean; password_null: boolean }>(`
+      SELECT rolcanlogin login,rolpassword IS NULL password_null
+      FROM pg_authid WHERE rolname='app_provider_probe'
+    `);
+    invariant(!failurePosture.rows[0]?.login && failurePosture.rows[0]?.password_null,
+      'Rotation verification failure did not restore NOLOGIN PASSWORD NULL.');
+    await expectNewLoginRejected(failureProbeUrl);
+    console.log(`Provider probe migration safety PASS (${authenticationMode} auth canary proven): rejected preexisting credential without mutation; reviewed same-target retry, stale-ledger rejection, clean 117/117 NOLOGIN bootstrap, scoped activation/rotation, and disabled SECDEF reachability on PostgreSQL 18.`);
   } catch (error) {
     operationError = error;
   } finally {
