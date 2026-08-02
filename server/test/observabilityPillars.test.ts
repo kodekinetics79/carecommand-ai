@@ -91,7 +91,10 @@ describe('slo — objectives are well-formed and discoverable', () => {
     for (const provider of [process.env.PAYMENT_PROVIDER, process.env.INSURANCE_PROVIDER, process.env.AI_PROVIDER]) {
       if (provider && provider !== json.profile) expect(body).not.toContain(`"${provider}"`);
     }
-    for (const secret of [process.env.JWT_SECRET, process.env.STRIPE_SECRET_KEY, process.env.RETELL_API_KEY, process.env.TWILIO_AUTH_TOKEN]) {
+    for (const secret of [
+      process.env.JWT_SECRET, process.env.RECEPTIONIST_BOOKING_TOKEN_SECRET,
+      process.env.STRIPE_SECRET_KEY, process.env.RETELL_API_KEY, process.env.TWILIO_AUTH_TOKEN,
+    ]) {
       if (secret) expect(body).not.toContain(secret);
     }
   });

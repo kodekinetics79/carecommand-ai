@@ -63,6 +63,14 @@ The backend is an operational platform boundary, not an EHR. It stores clinic op
 - Run Redis as a managed durable service with alerting and dead-letter monitoring.
 - Treat provider productivity as snapshot data sourced from the operational database, not a clinical source of truth.
 
+### AI receptionist booking-slot evidence
+
+- `check_availability` issues five-minute, single-use provider/slot tokens. The server-held record binds the active tenant, call, campaign, location, branch, provider, canonical service and duration, local slot and timezone, intake-tool fingerprint, and Retell agent/version.
+- `IdempotencyKey` is a generic operational table outside tenant RLS and must never be treated as an integrity boundary by itself. Booking-token records are authenticated with a domain-separated HMAC over the opaque token and canonical evidence; verification uses a constant-time comparison before any stored field is trusted.
+- `RECEPTIONIST_BOOKING_TOKEN_SECRET` must be an independent high-entropy secret in production, pilot, and enterprise deployments. Development/test may use the domain-separated `JWT_REFRESH_SECRET` fallback.
+- A new availability check retires earlier offers for that call and prunes at most 100 expired rows. A successful booking consumes its exact token in the appointment transaction; rollback restores it, and durable same-call booking evidence governs safe retries.
+- Raw tokens and MACs are credentials: never place them in appointment requests, audits, business events, telemetry, or logs.
+
 ## Deployment Checklist
 
 1. Provision separate development, staging, and production databases.

@@ -2553,7 +2553,10 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
     // keys pass through (preserving collected intake fields) but the security-
     // sensitive fields are length-capped; liveTools re-sanitizes on top.
     const fnArgs = z.object({
-      appointment_date: z.string().max(40).optional(),
+      // Date validation belongs to the signed live tool so malformed provider
+      // arguments receive a truthful HTTP 200 fail-closed response instead of
+      // escaping through request-schema error handling as a webhook failure.
+      appointment_date: z.unknown().optional(),
       appointment_time: z.string().max(40).optional(),
       first_name: z.string().max(80).optional(),
       last_name: z.string().max(80).optional(),
@@ -2729,7 +2732,7 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
         }
       }
       let trustedCampaignId = existing?.campaignId ?? undefined;
-      if (['book_appointment', 'check_availability'].includes(body.name) && body.call?.agent_id && body.call.agent_version !== undefined) {
+      if (['book_appointment', 'check_availability', 'list_booking_providers'].includes(body.name) && body.call?.agent_id && body.call.agent_version !== undefined) {
         const candidates = await tx.receptionistCampaign.findMany({
           where: {
             tenantId,
@@ -2777,7 +2780,7 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
       return reply.code(200).send({ allowed: false, needs_human: true, message: 'The active receptionist deployment could not be verified. I cannot access or change patient information.' });
     }
 
-    if (['book_appointment', 'check_availability'].includes(body.name)) {
+    if (['book_appointment', 'check_availability', 'list_booking_providers'].includes(body.name)) {
       const selectorMismatch = (query.campaignId !== undefined && query.campaignId !== activeCall.campaignId)
         || (query.clinicId !== undefined && query.clinicId !== activeCall.clinicId);
       if (selectorMismatch) {
@@ -2842,12 +2845,12 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
     // verified, active call's safety quota. This preserves bounded fail-closed
     // behavior during rate-store outages while still rejecting unsigned query
     // selector mismatches before they can consume a trusted call's quota.
-    if (['book_appointment', 'check_availability'].includes(body.name) && (!activeCall.campaignId || !activeCall.clinicId)) {
+    if (['book_appointment', 'check_availability', 'list_booking_providers'].includes(body.name) && (!activeCall.campaignId || !activeCall.clinicId)) {
       await flagRetellIngressReview(tenantId, providerCallId, 'Book tool could not resolve one trusted campaign from persisted call authority');
       return reply.code(200).send({ booked: false, needs_human: true, message: 'I cannot safely select the booking campaign. I recorded a staff review request.' });
     }
 
-    const SAFE_WITHOUT_RECORDING_GRANT = new Set(['record_recording_preference', 'record_do_not_call', 'request_human_handoff', 'take_message', 'report_emergency', 'check_availability']);
+    const SAFE_WITHOUT_RECORDING_GRANT = new Set(['record_recording_preference', 'record_do_not_call', 'request_human_handoff', 'take_message', 'report_emergency', 'check_availability', 'list_booking_providers']);
     if (!SAFE_WITHOUT_RECORDING_GRANT.has(body.name)) {
       const callState = await db.receptionistCallLog.findFirst({ where: { tenantId, retellCallId: providerCallId }, select: { recordingConsentStatus: true } });
       if (callState?.recordingConsentStatus !== 'GRANTED') {
@@ -2857,7 +2860,7 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
 
     let trustedToolArgs: Record<string, unknown> = body.args;
     let trustedBooking: TrustedBookingContext | undefined;
-    if (['book_appointment', 'check_availability'].includes(body.name)) {
+    if (['book_appointment', 'check_availability', 'list_booking_providers'].includes(body.name)) {
       const isBookingMutation = body.name === 'book_appointment';
       const campaign = activeCall.campaignId
         ? await db.receptionistCampaign.findFirst({

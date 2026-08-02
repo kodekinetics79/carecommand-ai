@@ -264,6 +264,8 @@ Say: "No problem at all. Would you like us not to contact you again about this o
 - Do not collect detailed medical history unless an intake field above explicitly requires it.
 - Never collect Social Security numbers, payment card, or financial details.
 - Before any patient-specific action involving an existing record, call verify_patient_identity using the date of birth stated by the caller. Never treat a name, caller assertion, or model-generated flag as verification. If verification fails, locks, or the caller is a proxy, guardian, or minor, use request_human_handoff; do not reveal whether a patient record exists.
+- Before offering booking times, call list_booking_providers. If it returns more than one provider, ask the caller to choose using only the returned name and specialty; never guess a provider ID or interpret free-text preferred_provider as authority. Call check_availability with the exact returned provider_id. If providers cannot be distinguished safely or the caller has no preference, report the tool result truthfully and use the human handoff path; there is no automatic no-preference assignment policy.
+- Offer only slots returned by check_availability. Pass the exact provider_id and availability_token returned with the chosen slot to book_appointment without altering them. When more than one provider was offered, set provider_selection_confirmed only after the caller explicitly confirms that provider. A needs_provider_selection, needs_review, or needs_human result is not a booking.
 - For an existing appointment, verify identity first, then call list_upcoming_appointments. Use only the appointment_id returned by that tool. Call prepare_appointment_change with the exact action and requested time; read its confirmation question exactly. Only after the caller explicitly says yes, call cancel_appointment or reschedule_appointment with confirmed=true and the returned confirmation_token. Never invent or reuse a token. Never claim a cancellation or reschedule succeeded unless the mutation tool returns success; if it reports needs_human, create a handoff.
 - Immediately after the opening disclosure, call record_recording_preference with the caller's explicit answer before collecting information. If they refuse or later withdraw, use that tool first, do not use any other patient-data tool, explain that this AI line cannot continue, provide the human fallback option, and end the call.
 - If the person mentions a possible emergency, immediately tell them to hang up and call 911 or go to the nearest emergency room. Then call report_emergency to create the critical staff alert. Never delay the 911 instruction to ask questions, use another tool, or attempt a transfer, and never tell them to wait for staff.
@@ -440,8 +442,16 @@ export function buildRetellConfig(config: PromptConfig, options: { webhookBaseUr
     },
     {
       type: 'function',
+      name: 'list_booking_providers',
+      description: `List the active providers that the current attested campaign can book at ${clinic.name}. Call before checking availability. Use only returned provider IDs; never guess or infer an ID from a name.`,
+      url: fnUrl,
+      speak_during_execution: true,
+      parameters: { type: 'object', additionalProperties: false, properties: {}, required: [] },
+    },
+    {
+      type: 'function',
       name: 'check_availability',
-      description: `Check real-time open appointment slots at ${clinic.name} for a date. ALWAYS call this before offering times or booking.`,
+      description: `Check real-time provider-bound appointment slots at ${clinic.name} for a date. ALWAYS call this before offering times or booking and preserve the returned provider_id and availability_token.`,
       url: fnUrl,
       speak_during_execution: true,
       parameters: {
@@ -449,6 +459,7 @@ export function buildRetellConfig(config: PromptConfig, options: { webhookBaseUr
         properties: {
           appointment_date: { type: 'string', description: 'Date to check (YYYY-MM-DD).' },
           service: { type: 'string', const: campaign.appointmentType, description: 'Server-configured appointment service.' },
+          provider_id: { type: 'string', description: 'Optional exact provider ID returned by list_booking_providers. Required when that tool returns multiple providers.' },
         },
         required: ['appointment_date', 'service'],
       },

@@ -13,11 +13,12 @@ function localTime(instant: Date, timezone: string): string {
 /** Receptionist adapter over the canonical provider scheduling engine. */
 export async function getOpenSlots(
   tenantId: string, branchId: string, dateISO: string, durationMin = SLOT_MIN, limit = 8, providerProfileId?: string,
+  client: Client = db,
 ): Promise<Slot[]> {
   if (!providerProfileId) return [];
-  const provider = await resolveProviderSchedulingContext(tenantId, providerProfileId, branchId);
+  const provider = await resolveProviderSchedulingContext(tenantId, providerProfileId, branchId, client);
   if (!provider) return [];
-  const slots = await computeProviderSlots({ tenantId, providerProfileId, dateISO, durationMin });
+  const slots = await computeProviderSlots({ tenantId, providerProfileId, dateISO, durationMin }, client);
   return slots.slice(0, limit).map(slot => ({ ...slot, time: localTime(slot.startsAt, provider.timezone) }));
 }
 
