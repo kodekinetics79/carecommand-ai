@@ -37,7 +37,12 @@ import {
   isRpmAggregateQuarantineError,
   RPM_AGGREGATE_LOCK_TIMEOUT_MS,
 } from '../../lib/connectedCare/rpmReadinessService';
-import { isVerifiedRpmConsentMetadata, RPM_CONSENT_TEMPLATE, rpmConsentDisclosureSha256 } from '../../lib/connectedCare/rpmConsent';
+import {
+  isVerifiedRpmConsentMetadata,
+  nextConsentEvidenceCapturedAt,
+  RPM_CONSENT_TEMPLATE,
+  rpmConsentDisclosureSha256,
+} from '../../lib/connectedCare/rpmConsent';
 
 const uuid = z.string().uuid();
 const manageRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER');
@@ -141,13 +146,24 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
       select: { resourceId: true, metadata: true },
     });
-    const verifiedByPatient = new Map<string, boolean>();
+    const evidenceByPatient = new Map<string, Record<string, unknown>[]>();
     for (const event of consentEvidence) {
-      if (!event.resourceId || verifiedByPatient.has(event.resourceId)) continue;
+      if (!event.resourceId) continue;
       const metadata = event.metadata && typeof event.metadata === 'object' && !Array.isArray(event.metadata) ? event.metadata as Record<string, unknown> : null;
-      verifiedByPatient.set(event.resourceId, isVerifiedRpmConsentMetadata(metadata));
+      if (!metadata) continue;
+      const versions = evidenceByPatient.get(event.resourceId) ?? [];
+      versions.push(metadata);
+      evidenceByPatient.set(event.resourceId, versions);
     }
     const consentByPatient = new Map(consentRows.map(consent => [consent.patientId, consent]));
+    const verifiedByPatient = new Map(consentRows.map(consent => {
+      const decisionAt = consent.granted ? consent.grantedAt : consent.revokedAt;
+      const matchingVersion = evidenceByPatient.get(consent.patientId)?.find(metadata =>
+        metadata.granted === consent.granted
+        && metadata.evidenceCapturedAt === decisionAt?.toISOString(),
+      );
+      return [consent.patientId, isVerifiedRpmConsentMetadata(matchingVersion ?? null)] as const;
+    }));
     await audit(request, { action: 'connectedcare.enrollment.list_read', resource: 'patientDeviceEnrollment', metadata: { count: rows.length, lifecycleFilter: 'active_patient_matching_branch' } });
     return rows.map(r => {
       const consent = consentByPatient.get(r.patientId);
@@ -298,16 +314,33 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
     }).parse(request.body);
     const tenantId = request.auth.tenantId;
     const { patient } = await assertPatientEnrollmentAccess(request, input.patientId);
-    const evidenceVersion = randomUUID();
-    const evidenceCapturedAt = new Date();
-    const period = rpmPeriodBounds(evidenceCapturedAt);
-    const row = await db.$transaction(async tx => {
+    const requestedPeriod = rpmPeriodBounds(new Date());
+    const result = await db.$transaction(async tx => {
       if (input.consentType === 'rpm') {
-        await lockRpmEvidence(tx, tenantId, input.patientId, period.start, patient.branchId);
+        await lockRpmEvidence(tx, tenantId, input.patientId, requestedPeriod.start, patient.branchId);
       } else {
         await lockConnectedCarePatientLifecycle(tx, tenantId, input.patientId, patient.branchId);
       }
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`rpm-consent:${tenantId}:${input.patientId}:${input.consentType}`})::bigint)`;
+      const previousVersion = await tx.auditEvent.findFirst({
+        where: {
+          tenantId,
+          action: 'connectedcare.consent.version_created',
+          resource: 'patientConsent',
+          resourceId: input.patientId,
+          metadata: { path: ['consentType'], equals: input.consentType },
+        },
+        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
+        select: { occurredAt: true },
+      });
+      const evidenceCapturedAt = nextConsentEvidenceCapturedAt(new Date(), previousVersion?.occurredAt);
+      const evidenceVersion = randomUUID();
+      const period = rpmPeriodBounds(evidenceCapturedAt);
+      if (input.consentType === 'rpm' && period.start.getTime() !== requestedPeriod.start.getTime()) {
+        // The global evidence lock is already held, so taking the corrected
+        // UTC-period lock cannot race a signoff across the month boundary.
+        await lockRpmEvidence(tx, tenantId, input.patientId, period.start, patient.branchId);
+      }
       const current = await tx.patientConsent.upsert({
         where: { tenantId_patientId_consentType: { tenantId, patientId: input.patientId, consentType: input.consentType } },
         create: { tenantId, patientId: input.patientId, consentType: input.consentType, granted: input.granted, method: input.method, grantedAt: input.granted ? evidenceCapturedAt : null, revokedAt: input.granted ? null : evidenceCapturedAt },
@@ -346,10 +379,10 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
           userAgent: request.headers['user-agent'], mutationResourceId: current.id,
         });
       }
-      return current;
+      return { row: current, evidenceVersion, evidenceCapturedAt };
     });
-    if (input.consentType === 'rpm') await computeAndStoreRpmReadiness(tenantId, input.patientId, evidenceCapturedAt).catch(() => {});
-    return reply.code(201).send({ ...row, evidenceVersion, evidenceModel: 'immutable_audit_version' });
+    if (input.consentType === 'rpm') await computeAndStoreRpmReadiness(tenantId, input.patientId, result.evidenceCapturedAt).catch(() => {});
+    return reply.code(201).send({ ...result.row, evidenceVersion: result.evidenceVersion, evidenceModel: 'immutable_audit_version' });
   });
 
   // Sync logs

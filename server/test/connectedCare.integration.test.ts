@@ -1313,8 +1313,36 @@ describe('connected care — enrollment, webhook ingest, RPM readiness (integrat
     const versions = await db.auditEvent.findMany({ where: { tenantId: t.id, action: 'connectedcare.consent.version_created', resourceId: t.patientId }, orderBy: { occurredAt: 'asc' } });
     expect(versions).toHaveLength(2);
     expect(versions.map(v => (v.metadata as { granted: boolean }).granted)).toEqual([true, false]);
+    expect(versions[1]!.occurredAt.getTime()).toBeGreaterThan(versions[0]!.occurredAt.getTime());
+    const enrollment = (await app.inject({ method: 'GET', url: '/v1/connected-care/enrollments', headers: admin })).json()[0];
+    expect(enrollment.rpmConsent).toMatchObject({ granted: false, verifiedEvidence: true });
     const readiness = (await app.inject({ method: 'GET', url: '/v1/connected-care/rpm-readiness', headers: admin })).json() as Array<{ requirements: Array<{ key: string; met: boolean }> }>;
     expect(readiness[0]?.requirements.find(r => r.key === 'consent')?.met).toBe(false);
+  });
+
+  it('serializes concurrent same-instant RPM consent decisions into a strict evidence chronology', async () => {
+    const t = await makeTenant('enterprise');
+    const admin = auth(tok(t.id, t.adminUserId));
+    await app.inject({ method: 'POST', url: '/v1/connected-care/enrollments', headers: admin, payload: { patientId: t.patientId, providerKey: 'manual' } });
+    const responses = await Promise.all([
+      app.inject({ method: 'POST', url: '/v1/connected-care/consent', headers: admin, payload: rpmConsentPayload(t.patientId, true, 'written') }),
+      app.inject({ method: 'POST', url: '/v1/connected-care/consent', headers: admin, payload: rpmConsentPayload(t.patientId, false, 'written') }),
+    ]);
+    expect(responses.map(response => response.statusCode)).toEqual([201, 201]);
+    const versions = await db.auditEvent.findMany({
+      where: { tenantId: t.id, action: 'connectedcare.consent.version_created', resourceId: t.patientId },
+      orderBy: { occurredAt: 'asc' },
+    });
+    expect(versions).toHaveLength(2);
+    expect(versions[1]!.occurredAt.getTime()).toBeGreaterThan(versions[0]!.occurredAt.getTime());
+    const latestGranted = (versions[1]!.metadata as { granted: boolean }).granted;
+    expect((await db.patientConsent.findUniqueOrThrow({
+      where: { tenantId_patientId_consentType: { tenantId: t.id, patientId: t.patientId, consentType: 'rpm' } },
+    })).granted).toBe(latestGranted);
+    const enrollment = (await app.inject({ method: 'GET', url: '/v1/connected-care/enrollments', headers: admin })).json()[0];
+    expect(enrollment.rpmConsent).toMatchObject({ granted: latestGranted, verifiedEvidence: true });
+    const readiness = (await app.inject({ method: 'GET', url: '/v1/connected-care/rpm-readiness', headers: admin })).json()[0];
+    expect(readiness.requirements.find((requirement: { key: string }) => requirement.key === 'consent').met).toBe(latestGranted);
   });
 
   it('quarantines legacy consent rows until the canonical disclosure is attested', async () => {

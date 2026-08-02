@@ -13,6 +13,21 @@ export function rpmConsentDisclosureSha256(): string {
   return createHash('sha256').update(RPM_CONSENT_TEMPLATE.disclosure, 'utf8').digest('hex');
 }
 
+/**
+ * Allocate consent evidence time only after the per-consent lock is held.
+ * JavaScript Date and Prisma round timestamps to milliseconds, so advancing
+ * one millisecond prevents UUID ordering from becoming a false chronology
+ * when two decisions share the same wall-clock instant.
+ */
+export function nextConsentEvidenceCapturedAt(now: Date, previousOccurredAt?: Date | null): Date {
+  const nowMs = now.getTime();
+  if (!Number.isFinite(nowMs)) throw new RangeError('Consent evidence time must be a valid Date');
+  const previousMs = previousOccurredAt?.getTime();
+  if (previousMs === undefined) return new Date(nowMs);
+  if (!Number.isFinite(previousMs)) throw new RangeError('Previous consent evidence time must be a valid Date');
+  return new Date(Math.max(nowMs, previousMs + 1));
+}
+
 export function isVerifiedRpmConsentMetadata(metadata: Record<string, unknown> | null): boolean {
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   const capturedAt = typeof metadata?.evidenceCapturedAt === 'string' ? new Date(metadata.evidenceCapturedAt) : null;
