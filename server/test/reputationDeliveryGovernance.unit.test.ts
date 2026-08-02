@@ -10,11 +10,17 @@ describe('review-request delivery governance contract', () => {
   const provider = read('server/lib/commsProvider.ts');
   const crmRoutes = read('server/modules/campaigns/routes.ts');
   const campaigns = read('server/lib/campaigns.ts');
+  const roleDb = read('server/lib/reviewDeliveryDb.ts');
+  const rolePosture = read('server/lib/reviewDeliveryRolePosture.ts');
+  const disposable = read('server/scripts/withDisposableRlsDatabase.ts');
+  const apiEntry = read('server/index.ts');
+  const workerEntry = read('server/workers/index.ts');
+  const operationsRoutes = read('server/modules/operations/routes.ts');
 
   it('makes reputation truth function-owned and binds every provider attempt to one ordinal', () => {
     expect(migration).toContain('app_transition_reputation_case');
     expect(migration).toContain('app_create_review_request');
-    expect(migration).toContain('REVOKE UPDATE,DELETE ON TABLE "ReputationCase"');
+    expect(migration).toContain('REVOKE INSERT,UPDATE,DELETE ON TABLE "ReputationCase"');
     expect(migration).toContain('GRANT SELECT ON TABLE "ReviewRequest" TO app_rls');
     expect(migration).toContain('"attemptNumber"<>delivery."attemptCount"');
     expect(migration).toContain('CampaignProviderIntent_review_attempt_key');
@@ -53,5 +59,44 @@ describe('review-request delivery governance contract', () => {
     expect(migration).toContain("p_status='delivered'");
     expect(migration).not.toMatch(/app_record_review_request_callback[\s\S]{0,5000}ratingReceived/);
     expect(migration).not.toContain('app_resolve_review_request_provider_message');
+    expect(migration).toContain("status='SUBMITTED',\"sentAt\"=NULL");
+    expect(migration).toContain("status='DELIVERED',\"sentAt\"=mutation_time");
+  });
+
+  it('advertises delivery governance by exact channel instead of claiming broad completion', () => {
+    expect(operationsRoutes).toContain("requestDeliveryGovernedChannels: ['sms']");
+    expect(operationsRoutes).toContain("requestDeliveryUnsupportedChannels: ['email', 'whatsapp', 'push', 'call', 'video']");
+    expect(operationsRoutes).toContain('deliveryRequiresAuthenticatedProviderCallback: true');
+    expect(operationsRoutes).not.toContain('requestDeliveryLifecycleComplete');
+    expect(operationsRoutes).not.toContain('requestDeliveryMissingControls');
+  });
+
+  it('rejects spoofed or over-privileged worker/webhook principal topology', () => {
+    expect(migration).toContain('rolcreatedb OR rolcreaterole OR rolreplication OR rolinherit');
+    expect(migration).toContain('member IN (worker_oid,webhook_oid) OR roleid IN (worker_oid,webhook_oid)');
+    expect(rolePosture).toContain('posture.currentPrincipal !== posture.sessionPrincipal');
+    expect(rolePosture).toContain('posture.outboundMemberships !== 1');
+    expect(rolePosture).toContain('posture.expectedOutboundMemberships !== 1');
+    expect(rolePosture).toContain('posture.inboundMembers !== 0');
+    expect(rolePosture).toContain('posture.createDb || posture.createRole || posture.replication');
+    expect(rolePosture).toContain('posture.ownsCurrentDatabase || posture.ownsPublicRoutine');
+    expect(migration).toContain('Review delivery group roles must own no database, schema, relation, or routine');
+    expect(disposable).toContain('Cluster-global scratch principals are independently attempted');
+    expect(migration).toContain('FROM PUBLIC,app_rls,app_webhook,app_worker');
+  });
+
+  it('disconnects lazy dedicated pools during API and worker shutdown', () => {
+    expect(roleDb).toContain('let disconnecting: Promise<void> | null = null');
+    expect(roleDb).toContain('if (disconnecting) return disconnecting');
+    expect(apiEntry).toContain('await disconnectReviewDeliveryDatabases()');
+    expect(workerEntry).toContain('await disconnectReviewDeliveryDatabases()');
+  });
+
+  it('returns authoritative replay state and enqueues only dispatchable states', () => {
+    expect(migration).toContain("jsonb_build_object('id',existing.id,'state',existing.state,'created',false)");
+    expect(migration).toContain("jsonb_build_object('id',intent_id,'state','QUEUED','created',true)");
+    expect(operationsRoutes).toContain("['QUEUED', 'RETRY_PENDING'].includes(queued.state)");
+    expect(operationsRoutes).toContain('reply.code(queued.replayed ? 200 : 202)');
+    expect(operationsRoutes).toContain('accepted: !queued.replayed');
   });
 });

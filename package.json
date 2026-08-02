@@ -26,7 +26,7 @@
     "rls:verify": "tsx server/scripts/verifyRlsCatalog.ts",
     "rls:verify:role": "tsx server/scripts/verifyRlsStatus.ts",
     "rls:docs": "tsx server/scripts/verifyRlsCatalog.ts --write-docs",
-    "test:rls:behavior": "tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run server/test/rlsBehavioralCoverage.integration.test.ts",
+    "test:rls:behavior": "tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run server/test/rlsBehavioralCoverage.integration.test.ts server/test/reputationDeliveryRoles.integration.test.ts server/test/reputationDeliveryLifecycle.integration.test.ts",
     "verify:reputation-lifecycle": "REPUTATION_DIRTY_UPGRADE_TEST=1 tsx server/scripts/withDisposableRlsDatabase.ts -- npx vitest run server/test/reputationLifecycleMigration.integration.test.ts",
     "test:reputation:unit": "vitest run --config server/scripts/vitest.reputationUnit.config.ts server/test/reputationTruthfulness.unit.test.ts server/test/reputationIdempotency.unit.test.ts server/test/clinicRadarTruthfulness.unit.test.tsx",
     "verify:no-production-demo-artifacts": "tsx server/scripts/verifyNoProductionDemoArtifacts.ts",

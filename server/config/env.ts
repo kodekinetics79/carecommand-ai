@@ -80,6 +80,12 @@ const baseEnvSchema = z.object({
   // never use blanket `trustProxy: true` on a directly reachable origin.
   TRUSTED_PROXY_CIDRS: z.string().default(''),
   DATABASE_URL: z.string().min(1),
+  // Dedicated LOGIN principals for the reputation delivery worker and signed
+  // provider callback ingress. They are members of exactly one NOLOGIN group
+  // role (app_worker/app_webhook); owner credentials and SET ROLE URLs are
+  // rejected by runtime posture checks.
+  WORKER_DATABASE_URL: z.string().url().optional(),
+  WEBHOOK_DATABASE_URL: z.string().url().optional(),
   // Dedicated least-privilege control-plane role. Production requires this
   // unless the local E2E harness is explicitly enabled; it must not reuse the
   // tenant runtime principal.
@@ -332,6 +338,32 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
         'PLATFORM_DATABASE_URL',
         `${cfg.DEPLOYMENT_PROFILE} deployments require the dedicated app_platform database principal.`,
       );
+    }
+    if (!cfg.WORKER_DATABASE_URL) {
+      addProfileIssue('WORKER_DATABASE_URL', `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated app_worker database principal.`);
+    }
+    if (!cfg.WEBHOOK_DATABASE_URL) {
+      addProfileIssue('WEBHOOK_DATABASE_URL', `${cfg.DEPLOYMENT_PROFILE} deployments require a dedicated app_webhook database principal.`);
+    }
+    if (cfg.WORKER_DATABASE_URL && cfg.WEBHOOK_DATABASE_URL) {
+      try {
+        const runtime = new URL(cfg.DATABASE_URL);
+        const worker = new URL(cfg.WORKER_DATABASE_URL);
+        const webhook = new URL(cfg.WEBHOOK_DATABASE_URL);
+        const migration = cfg.DATABASE_MIGRATION_URL ? new URL(cfg.DATABASE_MIGRATION_URL) : null;
+        const principals = [runtime.username, worker.username, webhook.username];
+        if (!worker.username || !webhook.username || new Set(principals).size !== principals.length) {
+          addProfileIssue('WORKER_DATABASE_URL', 'Runtime, worker, and webhook database principals must be distinct.');
+        }
+        if (worker.searchParams.has('options') || webhook.searchParams.has('options')) {
+          addProfileIssue('WORKER_DATABASE_URL', 'Worker/webhook URLs must authenticate directly and must not use SET ROLE options.');
+        }
+        if (migration && [worker.username, webhook.username].includes(migration.username)) {
+          addProfileIssue('WORKER_DATABASE_URL', 'Worker/webhook principals must not reuse migration-owner credentials.');
+        }
+      } catch {
+        addProfileIssue('WORKER_DATABASE_URL', 'Worker/webhook database URLs must be valid PostgreSQL URLs.');
+      }
     }
     if (!cfg.QUEUES_ENABLED) {
       addProfileIssue(

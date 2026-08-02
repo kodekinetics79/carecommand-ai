@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { env } from '../config/env';
 import { canonicalCampaignDestination } from './campaigns';
 import { sendAuthorizedReviewRequestAttempt } from './commsProvider';
-import { runWithJobTenantContext } from './tenantContext';
+import { runWithReviewWorkerContext } from './reviewDeliveryDb';
 
 const secret = () => env.JOB_ENVELOPE_SECRET ?? env.JWT_REFRESH_SECRET;
 const digest = (domain: string, ...parts: string[]) => createHmac('sha256', secret())
@@ -51,7 +51,7 @@ function safeFailureCode(reason?: string): string {
 }
 
 export async function processReviewRequestDeliveryIntent(tenantId: string, intentId: string): Promise<string> {
-  const row = await runWithJobTenantContext(tenantId, async tx => {
+  const row = await runWithReviewWorkerContext(tenantId, async tx => {
     const rows = await tx.$queryRaw<PendingIntent[]>`
       SELECT i.id,i."tenantId",i."patientId",i.channel,i.provider,i."destinationHash",i."contentHash",i."attemptCount",
         r.message,p.phone,p.email
@@ -61,9 +61,13 @@ export async function processReviewRequestDeliveryIntent(tenantId: string, inten
       WHERE i."tenantId"=${tenantId}::uuid AND i.id=${intentId}::uuid AND p."deletedAt" IS NULL
       LIMIT 1`;
     const candidate = rows[0];
-    if (!candidate || !['sms', 'email'].includes(candidate.channel)) return null;
-    const channel = candidate.channel as 'sms' | 'email';
-    const destination = channel === 'sms' ? candidate.phone : candidate.email;
+    if (!candidate) return null;
+    if (candidate.channel !== 'sms') {
+      await tx.$queryRaw`SELECT app_dead_letter_review_request_preflight(${tenantId}::uuid,${intentId}::uuid,'UNSUPPORTED_CHANNEL'::text)`;
+      return null;
+    }
+    const channel = 'sms' as const;
+    const destination = candidate.phone;
     if (!destination) return null;
     let canonical: string;
     let destinationHash: string;
@@ -89,38 +93,52 @@ export async function processReviewRequestDeliveryIntent(tenantId: string, inten
       SELECT app_claim_review_request_provider_attempt(${tenantId}::uuid,${intentId}::uuid,${attemptKey}::text) AS id`;
     if (!attempt[0]?.id) throw new Error('review_request_attempt_claim_failed');
     return { ...candidate, channel, destination, attemptKey, attemptId: attempt[0].id };
-  }, 'worker:review-request-delivery');
+  });
   if (!row) return 'stale_or_suppressed';
 
-  const callbackPath = row.channel === 'sms'
-    ? `/v1/crm/webhooks/delivery/twilio?tenantId=${encodeURIComponent(tenantId)}&reviewIntentId=${encodeURIComponent(intentId)}`
-    : undefined;
-  const result = await sendAuthorizedReviewRequestAttempt(
-    row.channel, row.destination, REVIEW_REQUEST_SUBJECT, row.message, row.attemptKey,
-    { tenantId, intentId, attemptId: row.attemptId }, callbackPath,
-  );
-  const submitted = Boolean(result.providerMessageId) && (result.status === 'sent' || result.status === 'pending');
-  const ambiguous = result.status === 'pending' && !result.providerMessageId;
-  const outcome = submitted ? 'submitted' : ambiguous ? 'ambiguous' : result.status === 'suppressed' ? 'suppressed' : 'definite_failure';
-  const failureCode = submitted ? null : ambiguous ? 'AMBIGUOUS_PROVIDER_OUTCOME'
-    : result.status === 'suppressed' ? 'SUPPRESSED' : safeFailureCode(result.failureReason);
-  return runWithJobTenantContext(tenantId, async tx => {
+  return runWithReviewWorkerContext(tenantId, async tx => {
+    await tx.$executeRaw`SET LOCAL statement_timeout='10s'`;
+    await tx.$executeRaw`SET LOCAL idle_in_transaction_session_timeout='15s'`;
+    const finalAuthorization = await tx.$queryRaw<Array<{ authorized: boolean }>>`
+      SELECT app_authorize_review_request_provider_io(${tenantId}::uuid,${intentId}::uuid,${row.attemptId}::uuid,
+        ${canonicalCampaignDestination(row.destination, 'sms')}::text,${row.destinationHash}::text,
+        ${row.contentHash}::text) AS authorized`;
+    if (!finalAuthorization[0]?.authorized) {
+      const suppressed = await tx.$queryRaw<Array<{ state: string }>>`
+        SELECT app_complete_review_request_attempt(${tenantId}::uuid,${intentId}::uuid,${row.attemptId}::uuid,
+          'suppressed'::text,NULL::text,'SUPPRESSED'::text) AS state`;
+      return suppressed[0]?.state ?? 'stale';
+    }
+    // This provider call runs while the final-authorization transaction holds
+    // the same destination advisory fence used by every revocation writer.
+    // The earlier CLAIMED commit remains durable if this transaction crashes,
+    // so recovery dead-letters the ambiguous outcome instead of resending.
+    const callbackPath = `/v1/crm/webhooks/delivery/twilio?tenantId=${encodeURIComponent(tenantId)}&reviewIntentId=${encodeURIComponent(intentId)}`;
+    const result = await sendAuthorizedReviewRequestAttempt(
+      'sms', row.destination, REVIEW_REQUEST_SUBJECT, row.message, row.attemptKey,
+      { tenantId, intentId, attemptId: row.attemptId }, callbackPath, tx,
+    );
+    const submitted = Boolean(result.providerMessageId) && (result.status === 'sent' || result.status === 'pending');
+    const ambiguous = result.status === 'pending' && !result.providerMessageId;
+    const outcome = submitted ? 'submitted' : ambiguous ? 'ambiguous' : result.status === 'suppressed' ? 'suppressed' : 'definite_failure';
+    const failureCode = submitted ? null : ambiguous ? 'AMBIGUOUS_PROVIDER_OUTCOME'
+      : result.status === 'suppressed' ? 'SUPPRESSED' : safeFailureCode(result.failureReason);
     const completed = await tx.$queryRaw<Array<{ state: string }>>`
       SELECT app_complete_review_request_attempt(${tenantId}::uuid,${intentId}::uuid,${row.attemptId}::uuid,
         ${outcome}::text,${result.providerMessageId ?? null}::text,${failureCode}::text) AS state`;
     return completed[0]?.state ?? 'stale';
-  }, 'worker:review-request-delivery');
+  });
 }
 
 export async function dispatchDueReviewRequests(tenantId: string, limit = 25): Promise<number> {
-  await runWithJobTenantContext(tenantId, tx => tx.$queryRaw`
+  await runWithReviewWorkerContext(tenantId, tx => tx.$queryRaw`
     SELECT app_reconcile_stale_review_request_claims(${tenantId}::uuid)
-  `, 'worker:review-request-delivery-recovery');
-  const ids = await runWithJobTenantContext(tenantId, tx => tx.$queryRaw<Array<{ id: string }>>`
+  `);
+  const ids = await runWithReviewWorkerContext(tenantId, tx => tx.$queryRaw<Array<{ id: string }>>`
     SELECT id FROM "ReviewRequestDeliveryIntent"
     WHERE "tenantId"=${tenantId}::uuid AND state IN ('QUEUED','RETRY_PENDING') AND "nextAttemptAt"<=clock_timestamp()
     ORDER BY "nextAttemptAt",id LIMIT ${limit}`,
-  'worker:review-request-delivery');
+  );
   for (const row of ids) {
     try {
       await processReviewRequestDeliveryIntent(tenantId, row.id);

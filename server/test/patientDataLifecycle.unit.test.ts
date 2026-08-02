@@ -23,6 +23,12 @@ describe('patient data lifecycle inventory and fail-closed export bounds', () =>
       action: 'ARCHIVE_PATIENT_IDENTITY_ONLY',
       patientErasureDisposition: 'review_required',
     });
+    expect(DATA_LIFECYCLE_INVENTORY.find(entry => entry.model === 'ReviewRequestDeliveryDisposition')).toMatchObject({
+      policyClasses: ['audit', 'evidence', 'security'],
+      action: 'APPEND_ONLY_PRESERVE',
+      automation: 'none',
+      patientErasureDisposition: 'not_directly_patient_scoped',
+    });
   });
 
   it('returns a blocked result instead of partial data above the inline domain limit', async () => {

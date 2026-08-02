@@ -45,6 +45,8 @@ interface ApiReviewRequest {
     maxAttempts: number;
     nextAttemptAt: string;
     lastFailureCode?: string | null;
+    submittedAt?: string | null;
+    updatedAt: string;
   } | null;
 }
 
@@ -59,8 +61,10 @@ interface ReputationResponse {
   reviewRequests: ApiReviewRequest[];
   contracts: {
     caseFieldsAreStoredRecords: boolean;
-    requestDeliveryLifecycleComplete: true;
-    requestDeliveryMissingControls: string[];
+    requestDeliveryGovernedChannels: ['sms'];
+    requestDeliveryUnsupportedChannels: string[];
+    providerSubmissionIsNotDelivery: true;
+    deliveryRequiresAuthenticatedProviderCallback: true;
     externalPublicationPerformed: false;
   };
 }
@@ -151,8 +155,10 @@ export default function Reviews() {
     reviewRequests: [],
     contracts: {
       caseFieldsAreStoredRecords: true,
-      requestDeliveryLifecycleComplete: true,
-      requestDeliveryMissingControls: [],
+      requestDeliveryGovernedChannels: ['sms'],
+      requestDeliveryUnsupportedChannels: ['email', 'whatsapp', 'push', 'call', 'video'],
+      providerSubmissionIsNotDelivery: true,
+      deliveryRequiresAuthenticatedProviderCallback: true,
       externalPublicationPerformed: false,
     },
   });
@@ -162,6 +168,10 @@ export default function Reviews() {
   const [caseReasons, setCaseReasons] = useState<Record<string, string>>({});
   const [requestReasons, setRequestReasons] = useState<Record<string, string>>({});
   const [requestBusy, setRequestBusy] = useState<string | null>(null);
+  const [requestSuccess, setRequestSuccess] = useState<string | null>(null);
+  const [deliveryDispositions, setDeliveryDispositions] = useState<Record<string, 'confirmed_not_sent' | 'confirmed_sent' | 'outcome_unknown'>>({});
+  const [deliveryEvidence, setDeliveryEvidence] = useState<Record<string, string>>({});
+  const [deliveryAttestations, setDeliveryAttestations] = useState<Record<string, boolean>>({});
   const avgRating = reviewRecords.length > 0 ? (reviewRecords.reduce((sum, review) => sum + review.rating, 0) / reviewRecords.length).toFixed(1) : '—';
   const positiveCount = reviewRecords.filter(review => review.sentiment === 'positive').length;
   const unrespondedNegative = reviewRecords.filter(review => review.sentiment === 'negative' && review.responseStatus !== 'external_response_attested');
@@ -217,23 +227,41 @@ export default function Reviews() {
     }
   }
 
-  async function mutateReviewRequest(item: ApiReviewRequest, action: 'dispatch' | 'requeue') {
+  async function mutateReviewRequest(item: ApiReviewRequest, action: 'dispatch' | 'disposition') {
     const reason = requestReasons[item.id]?.trim();
-    if (!reason) {
+    if (action === 'dispatch' && !reason) {
       setMutationError('Enter a delivery reason before continuing.');
       return;
     }
     setRequestBusy(item.id);
     setMutationError(null);
+    setRequestSuccess(null);
     try {
+      const disposition = deliveryDispositions[item.id] ?? 'outcome_unknown';
+      const evidenceReference = deliveryEvidence[item.id]?.trim();
+      if (action === 'disposition' && (!item.deliveryIntent || !evidenceReference || !deliveryAttestations[item.id])) {
+        setMutationError('Select a verified outcome, provide its evidence reference, and attest that you checked provider records.');
+        return;
+      }
       await apiRequest(action === 'dispatch'
         ? `/v1/reviews/requests/${item.id}/dispatch`
-        : `/v1/reviews/requests/delivery-intents/${item.deliveryIntent?.id}/requeue`, {
+        : `/v1/reviews/requests/delivery-intents/${item.deliveryIntent?.id}/disposition`, {
         method: 'POST',
         headers: action === 'dispatch' ? { 'Idempotency-Key': crypto.randomUUID() } : undefined,
-        body: JSON.stringify(action === 'dispatch' ? { reason, expectedUpdatedAt: item.updatedAt } : { reason }),
+        body: JSON.stringify(action === 'dispatch' ? { reason, expectedUpdatedAt: item.updatedAt } : {
+          expectedUpdatedAt: item.deliveryIntent!.updatedAt,
+          disposition,
+          reasonCode: 'provider_console_verified',
+          attested: true,
+          evidenceReference,
+        }),
       });
       setRequestReasons(current => ({ ...current, [item.id]: '' }));
+      setRequestSuccess(action === 'dispatch'
+        ? 'The request was queued. Provider submission and final delivery remain unconfirmed until persisted evidence arrives.'
+        : disposition === 'confirmed_not_sent'
+          ? 'The verified not-sent disposition was recorded and one bounded retry was authorized.'
+          : 'The provider outcome disposition was recorded. No resend was authorized.');
       await retryReputation();
     } catch (error) {
       setMutationError(error instanceof Error ? error.message : 'The review-request action failed.');
@@ -271,6 +299,7 @@ export default function Reviews() {
         </div>
       )}
       {mutationError && <div role="alert" aria-live="assertive" tabIndex={-1} className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{mutationError}</div>}
+      {requestSuccess && <div role="status" aria-live="polite" className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{requestSuccess}</div>}
 
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <StatCard title="Avg Rating" value={avgRating} subtitle="Loaded review records" icon={<Star className="w-4 h-4" />} accent="amber" />
@@ -413,15 +442,38 @@ export default function Reviews() {
                   </div>
                   <div className="text-right shrink-0">
                     <p className="text-xs font-bold text-t1">{request.ratingReceived ? `${request.ratingReceived}★` : '—'}</p>
-                    <p className="text-[10px] text-t3">{request.respondedAt ? `Response timestamp ${new Date(request.respondedAt).toLocaleDateString()}` : request.sentAt ? `Provider-submitted ${new Date(request.sentAt).toLocaleDateString()}` : 'Not submitted'}</p>
+                    <p className="text-[10px] text-t3">{request.respondedAt
+                      ? `Response timestamp ${new Date(request.respondedAt).toLocaleDateString()}`
+                      : request.sentAt
+                        ? `Confirmed delivered ${new Date(request.sentAt).toLocaleDateString()}`
+                        : request.deliveryIntent?.submittedAt
+                          ? `Provider-submitted ${new Date(request.deliveryIntent.submittedAt).toLocaleDateString()} · delivery unconfirmed`
+                          : 'Not submitted'}</p>
                   </div>
                   </div>
-                  {(request.status === 'PENDING' || request.deliveryIntent?.state === 'DLQ') && (
+                  {request.status === 'PENDING' && request.channel !== 'SMS' && (
+                    <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-2 text-[10px] font-semibold text-amber-900">
+                      Email delivery is not yet supported; use the approved manual workflow. No automated dispatch is available.
+                    </p>
+                  )}
+                  {((request.status === 'PENDING' && request.channel === 'SMS') || request.deliveryIntent?.state === 'DLQ') && (
                     <div className="mt-3 space-y-2">
-                      <label className="block text-[10px] font-bold text-t3" htmlFor={`request-reason-${request.id}`}>Delivery action reason</label>
-                      <input id={`request-reason-${request.id}`} value={requestReasons[request.id] ?? ''} onChange={event => setRequestReasons(current => ({ ...current, [request.id]: event.target.value }))} maxLength={500} className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-2 py-1.5 text-xs" placeholder="Consent and destination reviewed" />
-                      <button type="button" disabled={requestBusy === request.id} onClick={() => mutateReviewRequest(request, request.status === 'PENDING' ? 'dispatch' : 'requeue')} className="rounded-lg bg-[var(--indigo-soft)] px-3 py-1.5 text-xs font-semibold text-indigo disabled:opacity-40">
-                        {requestBusy === request.id ? 'Working…' : request.status === 'PENDING' ? 'Queue review request' : 'Authorize one bounded retry'}
+                      {request.status === 'PENDING' && <>
+                        <label className="block text-[10px] font-bold text-t3" htmlFor={`request-reason-${request.id}`}>Delivery action reason</label>
+                        <input id={`request-reason-${request.id}`} value={requestReasons[request.id] ?? ''} onChange={event => setRequestReasons(current => ({ ...current, [request.id]: event.target.value }))} maxLength={500} className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-2 py-1.5 text-xs" placeholder="Consent and destination reviewed" />
+                      </>}
+                      {request.deliveryIntent?.state === 'DLQ' && <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-2">
+                        <p className="text-[10px] text-amber-900">Ambiguous provider outcomes are never resent automatically. Only documented confirmation that nothing was sent can authorize one bounded retry.</p>
+                        <select aria-label={`Verified provider outcome for ${request.id}`} value={deliveryDispositions[request.id] ?? 'outcome_unknown'} onChange={event => setDeliveryDispositions(current => ({ ...current, [request.id]: event.target.value as 'confirmed_not_sent' | 'confirmed_sent' | 'outcome_unknown' }))} className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-xs">
+                          <option value="outcome_unknown">Outcome remains unknown — close without resend</option>
+                          <option value="confirmed_sent">Provider confirms submitted — close without resend</option>
+                          <option value="confirmed_not_sent">Provider confirms not sent — authorize bounded retry</option>
+                        </select>
+                        <input aria-label={`Provider evidence reference for ${request.id}`} value={deliveryEvidence[request.id] ?? ''} onChange={event => setDeliveryEvidence(current => ({ ...current, [request.id]: event.target.value }))} className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-xs" placeholder="provider:REFERENCE123" />
+                        <label className="flex items-start gap-2 text-[10px] text-amber-900"><input type="checkbox" checked={deliveryAttestations[request.id] ?? false} onChange={event => setDeliveryAttestations(current => ({ ...current, [request.id]: event.target.checked }))} />I checked the provider record identified above and attest this disposition is accurate.</label>
+                      </div>}
+                      <button type="button" disabled={requestBusy === request.id} onClick={() => mutateReviewRequest(request, request.status === 'PENDING' ? 'dispatch' : 'disposition')} className="rounded-lg bg-[var(--indigo-soft)] px-3 py-1.5 text-xs font-semibold text-indigo disabled:opacity-40">
+                        {requestBusy === request.id ? 'Working…' : request.status === 'PENDING' ? 'Queue SMS review request' : 'Record verified disposition'}
                       </button>
                     </div>
                   )}

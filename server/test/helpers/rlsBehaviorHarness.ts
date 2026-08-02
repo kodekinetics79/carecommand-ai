@@ -102,6 +102,7 @@ const READ_ONLY_EVIDENCE = new Set([
   'ReviewRequest',
   'ReviewRequestDeliveryIntent',
   'ReviewRequestDeliveryCallbackEvent',
+  'ReviewRequestDeliveryDisposition',
 ]);
 export const FUNCTION_ONLY_RLS = new Set(['ReceptionistOutboundProviderSubmission']);
 const MUTABLE_NO_DELETE = new Set([
@@ -1006,6 +1007,39 @@ export class RlsBehaviorHarness {
       values.set('provider', 'mock');
     }
     if (table === 'ReputationCase') values.set('workflowStatus', 'new');
+    if (table === 'ReviewRequest') {
+      values.set('channel', 'SMS');
+      values.set('status', 'PENDING');
+      values.delete('sentAt');
+      values.delete('respondedAt');
+      values.delete('ratingReceived');
+    }
+    if (table === 'ReviewRequestDeliveryIntent') {
+      values.set('channel', 'sms');
+      values.set('purpose', 'REPUTATION_REVIEW_REQUEST');
+      values.set('provider', 'dev_mock');
+      values.set('idempotencyKey', createHash('sha256').update(`review-intent:${tenantId}`).digest('hex'));
+      values.set('destinationHash', createHash('sha256').update(`review-destination:${tenantId}`).digest('hex'));
+      values.set('contentHash', createHash('sha256').update(`review-content:${tenantId}`).digest('hex'));
+      values.set('state', 'QUEUED');
+      values.set('attemptCount', 0);
+      values.set('maxAttempts', 3);
+    }
+    if (table === 'ReviewRequestDeliveryCallbackEvent') {
+      values.set('provider', 'twilio');
+      values.set('providerAccountId', `AC${tenantId.replaceAll('-', '').slice(0, 18)}`);
+      values.set('providerEventId', `SM${tenantId.replaceAll('-', '').slice(0, 18)}:delivered`);
+      values.set('providerMessageId', `SM${tenantId.replaceAll('-', '').slice(0, 18)}`);
+      values.set('payloadHash', createHash('sha256').update(`review-callback:${tenantId}`).digest('hex'));
+      values.set('statusCode', 'delivered');
+    }
+    if (table === 'ReviewRequestDeliveryDisposition') {
+      values.set('version', 1);
+      values.set('disposition', 'outcome_unknown');
+      values.set('reasonCode', 'internal_incident_verified');
+      values.set('attestationVersion', 'review-delivery-disposition-v1');
+      values.set('evidenceReference', `incident:${tenantId.replaceAll('-', '').slice(0, 16)}`);
+    }
     if (table === 'Review') {
       values.set('platform', 'internal');
       values.set('responseStatus', 'unresponded');

@@ -32,6 +32,7 @@ import { campaignApprovalIsCurrent, claimCampaignExecution } from '../../lib/cam
 import { campaignTenantTimezone, isWithinQuietHours } from './jobs';
 import { lockSuppressionFences } from '../../lib/receptionist/dncFence';
 import { reviewRequestCallbackPayloadDigest } from '../../lib/reviewRequestDelivery';
+import { runWithReviewWebhookContext } from '../../lib/reviewDeliveryDb';
 
 // ===========================================================================
 // CRM Campaign / Reactivation engine routes (mounted at /v1/crm — distinct from
@@ -1053,7 +1054,7 @@ export const crmWebhookRoutes: FastifyPluginAsync = async app => {
       const statusCode = ['failed', 'undelivered'].includes(providerStatus) ? providerStatus
         : providerStatus === 'delivered' ? 'delivered'
           : providerStatus === 'sent' ? 'sent' : 'accepted';
-      const result = await runWithTenantContext(reviewBinding.data.tenantId, async tx => {
+      const result = await runWithReviewWebhookContext(reviewBinding.data.tenantId, async tx => {
         const rows = await tx.$queryRaw<Array<{ result: string }>>`
           SELECT app_record_review_request_callback(${reviewBinding.data.tenantId}::uuid,${reviewBinding.data.reviewIntentId}::uuid,
             'twilio'::text,${fields.data.AccountSid}::text,${`${fields.data.MessageSid}:${providerStatus}`}::text,

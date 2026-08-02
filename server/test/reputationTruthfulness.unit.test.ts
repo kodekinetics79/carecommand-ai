@@ -47,7 +47,7 @@ describe('reputation and review truthfulness', () => {
 
   it('requires evidence and reports that the application performed no external publication', () => {
     const source = readFileSync(join(process.cwd(), 'server/modules/operations/routes.ts'), 'utf8');
-    const migration = readFileSync(join(process.cwd(), 'prisma/migrations/20260801150000_reputation_lifecycle_integrity/migration.sql'), 'utf8');
+    const migration = readFileSync(join(process.cwd(), 'prisma/migrations/20260802024000_reputation_lifecycle_integrity/migration.sql'), 'utf8');
     expect(source).toContain("action: z.literal('record_external_response')");
     expect(source).toContain("kind: z.literal('provider_receipt')");
     expect(source).toContain("kind: z.literal('https_url')");
@@ -56,7 +56,7 @@ describe('reputation and review truthfulness', () => {
     expect(source).toContain('externalPublicationPerformed: false');
     expect(source).toContain('app_record_review_response');
     expect(source).toContain('app_queue_review_request_delivery');
-    expect(source).toContain('app_requeue_review_request_dlq');
+    expect(source).toContain('app_dispose_review_request_dlq');
     expect(migration).toContain("'review.externalResponseAttested'");
     expect(migration).toContain('externalPublicationPerformed');
     expect(migration).toContain('providerVerificationPerformed');

@@ -304,7 +304,9 @@ BEGIN
   IF TG_TABLE_NAME='ReputationLegacyIntegrityEvent' THEN
     RAISE EXCEPTION 'ReputationLegacyIntegrityEvent is immutable' USING ERRCODE='42501';
   END IF;
-  IF current_user='app_rls' THEN
+  IF current_user='app_rls'
+    OR (current_user=session_user AND pg_has_role(session_user,'app_rls','member')
+      AND NOT COALESCE((SELECT r.rolsuper FROM pg_roles r WHERE r.rolname=session_user),false)) THEN
     IF TG_OP='INSERT' AND (
       NEW.platform <> 'internal'
       OR NOT (NEW."responseStatus"='unresponded' AND NEW.responded=FALSE

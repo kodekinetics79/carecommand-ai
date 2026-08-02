@@ -538,7 +538,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
         orderBy: { createdAt: 'desc' },
         include: { branch: { select: { name: true } }, deliveryIntent: { select: {
           id: true, state: true, attemptCount: true, maxAttempts: true, nextAttemptAt: true,
-          lastFailureCode: true, submittedAt: true, completedAt: true, deadLetteredAt: true,
+          lastFailureCode: true, submittedAt: true, completedAt: true, deadLetteredAt: true, updatedAt: true,
         } } },
       }),
       db.reputationCase.count({ where: { tenantId: request.auth.tenantId, branchId, workflowStatus: { in: activeCaseStatuses } } }),
@@ -560,9 +560,10 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       reviewRequests,
       contracts: {
         caseFieldsAreStoredRecords: true,
-        requestDeliveryLifecycleComplete: true,
-        requestDeliveryMissingControls: [],
+        requestDeliveryGovernedChannels: ['sms'],
+        requestDeliveryUnsupportedChannels: ['email', 'whatsapp', 'push', 'call', 'video'],
         providerSubmissionIsNotDelivery: true,
+        deliveryRequiresAuthenticatedProviderCallback: true,
         externalPublicationPerformed: false,
       },
     };
@@ -606,38 +607,60 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       if (!review) throw app.httpErrors.notFound('Review request not found');
       assertBranchAccess(request, review.branchId);
       if (!review.patient) throw app.httpErrors.conflict('Review request has no active patient destination');
-      const normalizedChannel = review.channel === 'SMS' ? 'sms' : review.channel === 'EMAIL' ? 'email' : null;
-      if (!normalizedChannel) throw app.httpErrors.conflict('This review-request channel is not supported');
-      const destination = normalizedChannel === 'sms' ? review.patient.phone : review.patient.email;
+      const normalizedChannel = review.channel === 'SMS' ? 'sms' : null;
+      if (!normalizedChannel) throw app.httpErrors.conflict('Only Twilio SMS review requests are supported until email delivery callbacks are governed');
+      const destination = review.patient.phone;
       if (!destination) throw app.httpErrors.conflict('Patient destination is unavailable');
       const status = channelStatus(normalizedChannel);
       if (status.setupRequired) throw app.httpErrors.serviceUnavailable('The selected delivery provider is not configured');
       const provider = status.provider;
-      if (!['twilio', 'email_http', 'dev_mock'].includes(provider)) throw app.httpErrors.conflict('Provider is not supported for review requests');
+      if (!['twilio', 'dev_mock'].includes(provider)) throw app.httpErrors.conflict('Provider is not supported for review requests');
       const destinationHash = reviewRequestDestinationDigest(request.auth.tenantId, normalizedChannel, destination);
       const contentHash = reviewRequestContentDigest(request.auth.tenantId, REVIEW_REQUEST_SUBJECT, review.message);
       const idempotencyKey = reviewRequestQueueDigest(request.auth.tenantId, id, rawKey);
-      const rows = await tx.$queryRaw<Array<{ id: string | null }>>`
+      const rows = await tx.$queryRaw<Array<{ result: { id: string; state: string; created: boolean } | null }>>`
         SELECT app_queue_review_request_delivery(${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${id}::uuid,
           ${new Date(input.expectedUpdatedAt)}::timestamp,${provider}::text,${idempotencyKey}::text,${destinationHash}::text,
           ${contentHash}::text,${input.reason}::text,${request.id}::text,${request.ip}::text,
-          ${request.headers['user-agent'] ?? null}::text) AS id`;
-      if (!rows[0]?.id) throw app.httpErrors.conflict('Review request changed or is not dispatchable; reload before retrying');
-      return rows[0].id;
+          ${request.headers['user-agent'] ?? null}::text) AS result`;
+      const authorization = rows[0]?.result;
+      if (!authorization) throw app.httpErrors.conflict('Review request changed or is not dispatchable; reload before retrying');
+      const persisted = await tx.reviewRequestDeliveryIntent.findFirst({ where: {
+        id: authorization.id, tenantId: request.auth.tenantId,
+      }, select: { id: true, state: true } });
+      if (!persisted) throw app.httpErrors.conflict('Review-request delivery state is unavailable');
+      return { ...persisted, replayed: !authorization.created };
     });
-    await enqueueComplianceTenantJob('review-request-delivery-dispatch', request.auth.tenantId);
-    return reply.code(202).send({ intentId: queued, status: 'QUEUED', delivered: false });
+    if (['QUEUED', 'RETRY_PENDING'].includes(queued.state)) {
+      await enqueueComplianceTenantJob('review-request-delivery-dispatch', request.auth.tenantId);
+    }
+    return reply.code(queued.replayed ? 200 : 202).send({
+      intentId: queued.id,
+      status: queued.state,
+      delivered: queued.state === 'DELIVERED',
+      replayed: queued.replayed,
+      accepted: !queued.replayed && queued.state === 'QUEUED',
+    });
   });
 
-  app.post('/reviews/requests/delivery-intents/:id/requeue', { preHandler: crmWrite }, async request => {
+  app.post('/reviews/requests/delivery-intents/:id/disposition', { preHandler: crmWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const input = z.object({ reason: z.string().trim().min(3).max(500) }).strict().parse(request.body);
-    const rows = await runWithTenantContext(request.auth.tenantId, tx => tx.$queryRaw<Array<{ id: string | null }>>`
-      SELECT app_requeue_review_request_dlq(${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${id}::uuid,
-        ${input.reason}::text,${request.id}::text,${request.ip}::text,${request.headers['user-agent'] ?? null}::text) AS id`);
-    if (!rows[0]?.id) throw app.httpErrors.conflict('Delivery intent is not in the dead-letter queue');
-    await enqueueComplianceTenantJob('review-request-delivery-dispatch', request.auth.tenantId);
-    return { intentId: rows[0].id, status: 'QUEUED' };
+    const input = z.object({
+      expectedUpdatedAt: z.string().datetime(),
+      disposition: z.enum(['confirmed_not_sent', 'confirmed_sent', 'outcome_unknown']),
+      reasonCode: z.enum(['provider_console_verified', 'carrier_support_verified', 'internal_incident_verified']),
+      attested: z.literal(true),
+      evidenceReference: z.string().regex(/^(provider|carrier|incident):[A-Za-z0-9_-]{8,160}$/),
+    }).strict().parse(request.body);
+    const rows = await runWithTenantContext(request.auth.tenantId, tx => tx.$queryRaw<Array<{ result: string }>>`
+      SELECT app_dispose_review_request_dlq(${request.auth.tenantId}::uuid,${request.auth.userId}::uuid,${id}::uuid,
+        ${new Date(input.expectedUpdatedAt)}::timestamp,${input.disposition}::text,${input.reasonCode}::text,
+        'review-delivery-disposition-v1'::text,${input.evidenceReference}::text,${request.id}::text,${request.ip}::text,
+        ${request.headers['user-agent'] ?? null}::text) AS result`);
+    const result = rows[0]?.result ?? 'stale';
+    if (result === 'stale') throw app.httpErrors.conflict('Delivery intent changed or is not in the dead-letter queue; reload before retrying');
+    if (result === 'retry_pending') await enqueueComplianceTenantJob('review-request-delivery-dispatch', request.auth.tenantId);
+    return { intentId: id, status: result === 'retry_pending' ? 'RETRY_PENDING' : 'FAILED', disposition: input.disposition };
   });
 
   // RLS (B-3): RevenueLeak is tenant-isolated — reads/writes run under context.

@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const ownerUrl = process.env.SYNTHETIC_DATABASE_URL;
 const destructiveUpgradeEnabled = process.env.REPUTATION_DIRTY_UPGRADE_TEST === '1';
-const migrationSql = readFileSync(new URL('../../prisma/migrations/20260801150000_reputation_lifecycle_integrity/migration.sql', import.meta.url), 'utf8');
+const migrationSql = readFileSync(new URL('../../prisma/migrations/20260802024000_reputation_lifecycle_integrity/migration.sql', import.meta.url), 'utf8');
 const pool = ownerUrl && destructiveUpgradeEnabled ? new Pool({ connectionString: ownerUrl, max: 4 }) : null;
 
 const ids = {

@@ -5,6 +5,53 @@
 CREATE UNIQUE INDEX "ReviewRequest_tenantId_branchId_id_key"
   ON "ReviewRequest"("tenantId","branchId",id);
 
+-- Extend the retained CRM vocabularies exactly; do not layer a contradictory
+-- second CHECK over the original launch contract.
+ALTER TABLE "CampaignConsentEvidenceEvent" DROP CONSTRAINT "CampaignConsentEvidenceEvent_bounded_check";
+ALTER TABLE "CampaignConsentEvidenceEvent" ADD CONSTRAINT "CampaignConsentEvidenceEvent_bounded_check" CHECK (
+  channel IN ('sms','email','whatsapp') AND purpose IN ('MARKETING','REPUTATION_REVIEW_REQUEST')
+  AND (purpose<>'REPUTATION_REVIEW_REQUEST' OR ("patientId" IS NOT NULL AND "leadId" IS NULL AND channel IN ('sms','email')))
+  AND length("captureMethod") BETWEEN 3 AND 40 AND length(source) BETWEEN 3 AND 40
+  AND ("policyVersion" IS NULL OR length("policyVersion") BETWEEN 1 AND 100)
+  AND ("evidenceReference" IS NULL OR "evidenceReference" ~ '^(consent|import|document|form|record):[A-Za-z0-9_-]{8,160}$')
+  AND (jurisdiction IS NULL OR length(jurisdiction) BETWEEN 2 AND 100)
+  AND ("disclosureTextHash" IS NULL OR "disclosureTextHash" ~ '^[0-9a-f]{64}$')
+  AND (NOT granted OR ("policyVersion" IS NOT NULL AND "disclosureTextHash" IS NOT NULL
+    AND "evidenceReference" IS NOT NULL AND jurisdiction IS NOT NULL
+    AND "captureMethod" IN ('written','import_verified') AND source IN ('patient_written','verified_import')
+    AND ("expiresAt" IS NULL OR "expiresAt">"occurredAt")))
+);
+ALTER TABLE "CampaignProviderIntent" DROP CONSTRAINT "CampaignProviderIntent_purpose_check";
+ALTER TABLE "CampaignProviderIntent" ADD CONSTRAINT "CampaignProviderIntent_purpose_check" CHECK (
+  purpose IN ('marketing_campaign','crm_manual','care_operations','portal_authentication','reputation_review_request')
+);
+
+DO $roles$
+DECLARE worker_oid oid; webhook_oid oid;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_worker') THEN
+    CREATE ROLE app_worker NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='app_webhook') THEN
+    CREATE ROLE app_webhook NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT;
+  END IF;
+  SELECT oid INTO worker_oid FROM pg_roles WHERE rolname='app_worker';
+  SELECT oid INTO webhook_oid FROM pg_roles WHERE rolname='app_webhook';
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE oid IN (worker_oid,webhook_oid)
+      AND (rolcanlogin OR rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication OR rolinherit))
+    OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member IN (worker_oid,webhook_oid) OR roleid IN (worker_oid,webhook_oid)) THEN
+    RAISE EXCEPTION 'Review delivery group roles have unsafe attributes or preexisting membership topology' USING ERRCODE='42501';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_database WHERE datdba IN (worker_oid,webhook_oid))
+    OR EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner IN (worker_oid,webhook_oid))
+    OR EXISTS (SELECT 1 FROM pg_class WHERE relowner IN (worker_oid,webhook_oid))
+    OR EXISTS (SELECT 1 FROM pg_proc WHERE proowner IN (worker_oid,webhook_oid)) THEN
+    RAISE EXCEPTION 'Review delivery group roles must own no database, schema, relation, or routine' USING ERRCODE='42501';
+  END IF;
+END
+$roles$;
+GRANT USAGE ON SCHEMA public TO app_worker,app_webhook;
+
 -- Legacy request states are not provider evidence. Preserve a bounded receipt
 -- before canonicalization and fail closed for every delivery-looking claim.
 INSERT INTO "ReputationLegacyIntegrityEvent"
@@ -32,10 +79,10 @@ UPDATE "ReviewRequest" SET
 ALTER TABLE "ReviewRequest" ADD CONSTRAINT "ReviewRequest_delivery_state_check" CHECK (
   (status='PENDING' AND "sentAt" IS NULL AND "respondedAt" IS NULL AND "ratingReceived" IS NULL)
   OR (status='QUEUED' AND "sentAt" IS NULL AND "respondedAt" IS NULL AND "ratingReceived" IS NULL)
-  OR (status='SUBMITTED' AND "sentAt" IS NOT NULL AND "respondedAt" IS NULL AND "ratingReceived" IS NULL)
+  OR (status='SUBMITTED' AND "sentAt" IS NULL AND "respondedAt" IS NULL AND "ratingReceived" IS NULL)
   OR (status='DELIVERED' AND "sentAt" IS NOT NULL AND "respondedAt" IS NULL AND "ratingReceived" IS NULL)
-  OR (status='FAILED' AND "respondedAt" IS NULL AND "ratingReceived" IS NULL)
-  OR (status='DLQ' AND "respondedAt" IS NULL AND "ratingReceived" IS NULL)
+  OR (status='FAILED' AND "sentAt" IS NULL AND "respondedAt" IS NULL AND "ratingReceived" IS NULL)
+  OR (status='DLQ' AND "sentAt" IS NULL AND "respondedAt" IS NULL AND "ratingReceived" IS NULL)
   OR (status='SUPPRESSED' AND "sentAt" IS NULL AND "respondedAt" IS NULL AND "ratingReceived" IS NULL)
 );
 
@@ -65,14 +112,14 @@ CREATE TABLE "ReviewRequestDeliveryIntent" (
   "updatedAt" timestamp(3) NOT NULL DEFAULT clock_timestamp(),
   CONSTRAINT "ReviewRequestDeliveryIntent_binding_check" CHECK (
     purpose='REPUTATION_REVIEW_REQUEST'
-    AND channel IN ('sms','email') AND provider IN ('twilio','email_http','dev_mock')
+    AND channel='sms' AND provider IN ('twilio','dev_mock')
     AND "idempotencyKey" ~ '^[0-9a-f]{64}$'
     AND "destinationHash" ~ '^[0-9a-f]{64}$' AND "contentHash" ~ '^[0-9a-f]{64}$'
     AND "attemptCount" BETWEEN 0 AND "maxAttempts" AND "maxAttempts" BETWEEN 1 AND 5
     AND state IN ('QUEUED','CLAIMED','SUBMITTED','RETRY_PENDING','DELIVERED','FAILED','DLQ','SUPPRESSED')
     AND ("providerMessageId" IS NULL OR length("providerMessageId") BETWEEN 3 AND 200)
     AND ("lastFailureCode" IS NULL OR "lastFailureCode" IN
-      ('SUPPRESSED','PROVIDER_REJECTED','AMBIGUOUS_PROVIDER_OUTCOME','PROVIDER_DELIVERY_FAILED','INVALID_DESTINATION','PROVIDER_NOT_CONFIGURED','AUTHORIZATION_BINDING_INVALID'))
+      ('SUPPRESSED','PROVIDER_REJECTED','AMBIGUOUS_PROVIDER_OUTCOME','PROVIDER_DELIVERY_FAILED','INVALID_DESTINATION','PROVIDER_NOT_CONFIGURED','AUTHORIZATION_BINDING_INVALID','UNSUPPORTED_CHANNEL'))
   ),
   CONSTRAINT "ReviewRequestDeliveryIntent_tenant_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"(id) ON DELETE RESTRICT,
   CONSTRAINT "ReviewRequestDeliveryIntent_branch_fkey" FOREIGN KEY ("tenantId","branchId") REFERENCES "Branch"("tenantId",id) ON DELETE RESTRICT ON UPDATE RESTRICT,
@@ -135,19 +182,52 @@ CREATE UNIQUE INDEX "ReviewRequestDeliveryCallbackEvent_tenantId_id_key"
 CREATE INDEX "ReviewRequestDeliveryCallbackEvent_intent_received_idx"
   ON "ReviewRequestDeliveryCallbackEvent"("tenantId","intentId","receivedAt" DESC);
 
+CREATE TABLE "ReviewRequestDeliveryDisposition" (
+  id uuid PRIMARY KEY,
+  "tenantId" uuid NOT NULL,
+  "branchId" uuid NOT NULL,
+  "intentId" uuid NOT NULL,
+  "actorUserId" uuid NOT NULL,
+  version integer NOT NULL,
+  disposition text NOT NULL,
+  "reasonCode" text NOT NULL,
+  "attestationVersion" text NOT NULL,
+  "evidenceReference" text NOT NULL,
+  "createdAt" timestamp(3) NOT NULL DEFAULT clock_timestamp(),
+  CONSTRAINT "ReviewRequestDeliveryDisposition_bounded_check" CHECK (
+    version BETWEEN 1 AND 5
+    AND disposition IN ('confirmed_not_sent','confirmed_sent','outcome_unknown')
+    AND "reasonCode" IN ('provider_console_verified','carrier_support_verified','internal_incident_verified')
+    AND "attestationVersion"='review-delivery-disposition-v1'
+    AND "evidenceReference" ~ '^(provider|carrier|incident):[A-Za-z0-9_-]{8,160}$'
+  ),
+  CONSTRAINT "ReviewRequestDeliveryDisposition_tenant_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"(id) ON DELETE RESTRICT,
+  CONSTRAINT "ReviewRequestDeliveryDisposition_branch_fkey" FOREIGN KEY ("tenantId","branchId") REFERENCES "Branch"("tenantId",id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT "ReviewRequestDeliveryDisposition_intent_fkey" FOREIGN KEY ("tenantId","branchId","intentId") REFERENCES "ReviewRequestDeliveryIntent"("tenantId","branchId",id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT "ReviewRequestDeliveryDisposition_actor_fkey" FOREIGN KEY ("tenantId","actorUserId") REFERENCES "User"("tenantId",id) ON DELETE RESTRICT ON UPDATE RESTRICT
+);
+CREATE UNIQUE INDEX "ReviewRequestDeliveryDisposition_intent_version_key"
+  ON "ReviewRequestDeliveryDisposition"("intentId",version);
+CREATE UNIQUE INDEX "ReviewRequestDeliveryDisposition_tenantId_id_key"
+  ON "ReviewRequestDeliveryDisposition"("tenantId",id);
+
 CREATE OR REPLACE FUNCTION app_reputation_runtime_mutation_guard()
 RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public AS $guard$
 BEGIN
   IF TG_TABLE_NAME='ReviewRequestDeliveryCallbackEvent' AND TG_OP IN ('UPDATE','DELETE') THEN
     RAISE EXCEPTION 'Review-request callback evidence is function-only and immutable' USING ERRCODE='42501';
   END IF;
-  IF current_user='app_rls' THEN
+  IF current_user IN ('app_rls','app_worker','app_webhook')
+    OR (current_user=session_user
+      AND (pg_has_role(session_user,'app_rls','member') OR pg_has_role(session_user,'app_worker','member')
+        OR pg_has_role(session_user,'app_webhook','member'))
+      AND NOT COALESCE((SELECT r.rolsuper FROM pg_roles r WHERE r.rolname=session_user),false)) THEN
     RAISE EXCEPTION 'Reputation workflow mutation requires a governed primitive' USING ERRCODE='42501';
   END IF;
   RETURN CASE WHEN TG_OP='DELETE' THEN OLD ELSE NEW END;
 END
 $guard$;
-CREATE TRIGGER "ReputationCase_function_only" BEFORE UPDATE OR DELETE ON "ReputationCase"
+CREATE TRIGGER "ReputationCase_function_only" BEFORE INSERT OR UPDATE OR DELETE ON "ReputationCase"
   FOR EACH ROW EXECUTE FUNCTION app_reputation_runtime_mutation_guard();
 CREATE TRIGGER "ReviewRequest_function_only" BEFORE INSERT OR UPDATE OR DELETE ON "ReviewRequest"
   FOR EACH ROW EXECUTE FUNCTION app_reputation_runtime_mutation_guard();
@@ -155,13 +235,70 @@ CREATE TRIGGER "ReviewRequestDeliveryIntent_function_only" BEFORE UPDATE OR DELE
   FOR EACH ROW EXECUTE FUNCTION app_reputation_runtime_mutation_guard();
 CREATE TRIGGER "ReviewRequestDeliveryCallbackEvent_immutable" BEFORE INSERT OR UPDATE OR DELETE ON "ReviewRequestDeliveryCallbackEvent"
   FOR EACH ROW EXECUTE FUNCTION app_reputation_runtime_mutation_guard();
+CREATE TRIGGER "ReviewRequestDeliveryDisposition_immutable" BEFORE UPDATE OR DELETE ON "ReviewRequestDeliveryDisposition"
+  FOR EACH ROW EXECUTE FUNCTION app_reputation_runtime_mutation_guard();
+
+-- Every consent/revocation/suppression writer and the final send authorization
+-- take the identical destination fence. A revocation that wins the fence is
+-- visible to the authorization check; an authorization that wins owns only the
+-- provider call executed while its transaction retains this lock.
+CREATE FUNCTION app_review_request_destination_fence_guard()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public SET row_security=off AS $guard$
+DECLARE tenant_id uuid; channel_name text; patient_id uuid; destination text; destination_hash text; new_row jsonb;
+BEGIN
+  new_row:=to_jsonb(NEW);
+  tenant_id:=(new_row->>'tenantId')::uuid;
+  IF TG_TABLE_NAME='CampaignDestinationSuppression' THEN
+    IF new_row->>'channel'='sms' THEN
+      PERFORM pg_advisory_xact_lock(hashtextextended('crm-destination:'||tenant_id::text||':sms:'||(new_row->>'destinationHash'),0));
+    END IF;
+    RETURN NEW;
+  ELSIF TG_TABLE_NAME='ReceptionistOptOut' THEN
+    destination:=receptionist_canonical_suppression_destination(new_row->>'contactPhone');
+    IF destination<>'' AND new_row->>'channel' IN ('ALL','SMS') THEN
+      destination_hash:=encode(sha256(convert_to(destination,'UTF8')),'hex');
+      PERFORM pg_advisory_xact_lock(hashtextextended('crm-destination:'||tenant_id::text||':sms:'||destination_hash,0));
+    END IF;
+    RETURN NEW;
+  END IF;
+  patient_id:=NULLIF(new_row->>'patientId','')::uuid;
+  channel_name:=lower(CASE
+    WHEN TG_TABLE_NAME='ConsentEvent' THEN new_row->>'purpose'
+    ELSE new_row->>'channel' END);
+  IF patient_id IS NOT NULL AND channel_name='sms' THEN
+    SELECT receptionist_canonical_suppression_destination(p.phone) INTO destination
+      FROM public."Patient" p WHERE p."tenantId"=tenant_id AND p.id=patient_id;
+    IF coalesce(destination,'')<>'' THEN
+      destination_hash:=encode(sha256(convert_to(destination,'UTF8')),'hex');
+      PERFORM pg_advisory_xact_lock(hashtextextended('crm-destination:'||tenant_id::text||':sms:'||destination_hash,0));
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$guard$;
+CREATE TRIGGER "CampaignConsentEvidenceEvent_review_destination_fence" BEFORE INSERT ON "CampaignConsentEvidenceEvent"
+  FOR EACH ROW EXECUTE FUNCTION app_review_request_destination_fence_guard();
+CREATE TRIGGER "ConsentEvent_review_destination_fence" BEFORE INSERT ON "ConsentEvent"
+  FOR EACH ROW EXECUTE FUNCTION app_review_request_destination_fence_guard();
+CREATE TRIGGER "CommunicationConsent_review_destination_fence" BEFORE INSERT OR UPDATE ON "CommunicationConsent"
+  FOR EACH ROW EXECUTE FUNCTION app_review_request_destination_fence_guard();
+CREATE TRIGGER "CampaignSuppression_review_destination_fence" BEFORE INSERT OR UPDATE ON "CampaignSuppression"
+  FOR EACH ROW EXECUTE FUNCTION app_review_request_destination_fence_guard();
+CREATE TRIGGER "CampaignDestinationSuppression_review_destination_fence" BEFORE INSERT OR UPDATE ON "CampaignDestinationSuppression"
+  FOR EACH ROW EXECUTE FUNCTION app_review_request_destination_fence_guard();
+CREATE TRIGGER "ReceptionistOptOut_review_destination_fence" BEFORE INSERT OR UPDATE ON "ReceptionistOptOut"
+  FOR EACH ROW EXECUTE FUNCTION app_review_request_destination_fence_guard();
 
 CREATE FUNCTION app_review_request_provider_intent_guard()
 RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public AS $guard$
 DECLARE delivery public."ReviewRequestDeliveryIntent"%ROWTYPE;
 BEGIN
   IF NEW.purpose<>'reputation_review_request' THEN RETURN NEW; END IF;
-  IF current_user='app_rls' THEN
+  IF current_user IN ('app_rls','app_worker','app_webhook')
+    OR (current_user=session_user
+      AND (pg_has_role(session_user,'app_rls','member') OR pg_has_role(session_user,'app_worker','member')
+        OR pg_has_role(session_user,'app_webhook','member'))
+      AND NOT COALESCE((SELECT r.rolsuper FROM pg_roles r WHERE r.rolname=session_user),false)) THEN
     RAISE EXCEPTION 'Review-request provider attempts require the worker primitive' USING ERRCODE='42501';
   END IF;
   IF TG_OP='UPDATE' AND ROW(OLD."reviewRequestDeliveryIntentId",OLD."attemptNumber")
@@ -204,8 +341,7 @@ BEGIN
     VALUES(request_id,p_tenant_id,p_branch_id,p_patient_id,p_channel::public."Channel",btrim(p_request_type),'PENDING',btrim(p_message),mutation_time,mutation_time);
   INSERT INTO public."AuditEvent"(id,"tenantId","actorUserId",action,resource,"resourceId","requestId","ipAddress","userAgent",metadata,"occurredAt")
     VALUES(gen_random_uuid(),p_tenant_id,p_actor_user_id,'reviewRequest.created','reviewRequest',request_id::text,p_request_id,p_ip_address,p_user_agent,
-      jsonb_build_object('branchId',p_branch_id,'patientId',p_patient_id,'channel',p_channel,
-        'messageHash',encode(sha256(convert_to(btrim(p_message),'UTF8')),'hex')),mutation_time);
+      jsonb_build_object('branchId',p_branch_id,'channel',p_channel,'messageEvidence','content_digest_recorded'),mutation_time);
   RETURN request_id;
 END
 $fn$;
@@ -238,7 +374,7 @@ BEGIN
   INSERT INTO public."AuditEvent"(id,"tenantId","actorUserId",action,resource,"resourceId","requestId","ipAddress","userAgent",metadata,"occurredAt")
   VALUES(gen_random_uuid(),p_tenant_id,p_actor_user_id,'reputationCase.triaged','reputationCase',p_case_id::text,
     p_request_id,p_ip_address,p_user_agent,jsonb_build_object('previousStatus',case_row."workflowStatus",'status',p_status,
-    'reasonHash',encode(sha256(convert_to(btrim(p_reason),'UTF8')),'hex')),mutation_time);
+    'reasonCode',CASE WHEN p_status='resolved' THEN 'workflow_resolved' ELSE 'workflow_triage' END),mutation_time);
   RETURN p_case_id;
 END
 $fn$;
@@ -247,7 +383,7 @@ CREATE FUNCTION app_queue_review_request_delivery(
   p_tenant_id uuid,p_actor_user_id uuid,p_request_id uuid,p_expected_updated_at timestamp(3),
   p_provider text,p_idempotency_key text,p_destination_hash text,p_content_hash text,
   p_reason text,p_http_request_id text,p_ip_address text,p_user_agent text
-) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,public SET row_security=off AS $fn$
 DECLARE request_row public."ReviewRequest"%ROWTYPE; patient_row public."Patient"%ROWTYPE;
   actor_branch uuid; existing public."ReviewRequestDeliveryIntent"%ROWTYPE; evidence public."CampaignConsentEvidenceEvent"%ROWTYPE;
@@ -266,15 +402,15 @@ BEGIN
   SELECT * INTO patient_row FROM public."Patient" WHERE id=request_row."patientId" AND "tenantId"=p_tenant_id
     AND "branchId"=request_row."branchId" AND "deletedAt" IS NULL FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Review request patient is unavailable' USING ERRCODE='23503'; END IF;
-  IF request_row.channel::text NOT IN ('SMS','EMAIL')
-     OR (request_row.channel::text='SMS' AND p_provider NOT IN ('twilio','dev_mock'))
-     OR (request_row.channel::text='EMAIL' AND p_provider NOT IN ('email_http','dev_mock')) THEN
+  IF request_row.channel::text<>'SMS' OR p_provider NOT IN ('twilio','dev_mock') THEN
     RAISE EXCEPTION 'Review-request channel/provider is unsupported' USING ERRCODE='23514';
   END IF;
   SELECT * INTO existing FROM public."ReviewRequestDeliveryIntent" WHERE "reviewRequestId"=p_request_id;
   IF FOUND THEN
     IF existing."idempotencyKey"=p_idempotency_key AND existing."destinationHash"=p_destination_hash
-       AND existing."contentHash"=p_content_hash AND existing.provider=p_provider THEN RETURN existing.id; END IF;
+       AND existing."contentHash"=p_content_hash AND existing.provider=p_provider THEN
+      RETURN jsonb_build_object('id',existing.id,'state',existing.state,'created',false);
+    END IF;
     RAISE EXCEPTION 'Review-request idempotency binding conflict' USING ERRCODE='23505';
   END IF;
   IF request_row.status<>'PENDING' OR request_row."updatedAt" IS DISTINCT FROM p_expected_updated_at THEN RETURN NULL; END IF;
@@ -317,8 +453,8 @@ BEGIN
   INSERT INTO public."AuditEvent"(id,"tenantId","actorUserId",action,resource,"resourceId","requestId","ipAddress","userAgent",metadata,"occurredAt")
   VALUES(gen_random_uuid(),p_tenant_id,p_actor_user_id,'reviewRequest.deliveryQueued','reviewRequest',request_row.id::text,
     p_http_request_id,p_ip_address,p_user_agent,jsonb_build_object('intentId',intent_id,'channel',lower(request_row.channel::text),
-    'provider',p_provider,'reasonHash',encode(sha256(convert_to(btrim(p_reason),'UTF8')),'hex'),'purpose','REPUTATION_REVIEW_REQUEST'),mutation_time);
-  RETURN intent_id;
+    'provider',p_provider,'reasonCode','staff_dispatch_authorized','purpose','REPUTATION_REVIEW_REQUEST'),mutation_time);
+  RETURN jsonb_build_object('id',intent_id,'state','QUEUED','created',true);
 END
 $fn$;
 
@@ -331,7 +467,9 @@ RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public
 DECLARE claimed uuid; intent public."ReviewRequestDeliveryIntent"%ROWTYPE; patient public."Patient"%ROWTYPE;
   evidence public."CampaignConsentEvidenceEvent"%ROWTYPE; raw_destination_hash text; database_now timestamp(3):=clock_timestamp();
 BEGIN
-  IF NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
+  IF current_user=session_user OR NOT pg_has_role(session_user,'app_worker','member')
+    OR pg_has_role(session_user,'app_rls','member') OR pg_has_role(session_user,'app_webhook','member')
+    OR NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
     OR NULLIF(current_setting('app.current_context_source',true),'') IS DISTINCT FROM 'worker'
     OR p_destination_hash !~ '^[0-9a-f]{64}$' OR p_content_hash !~ '^[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'Review-request worker context is invalid' USING ERRCODE='42501'; END IF;
@@ -339,12 +477,12 @@ BEGIN
   IF NOT FOUND OR intent.state NOT IN ('QUEUED','RETRY_PENDING') OR intent."nextAttemptAt">database_now
     OR intent."attemptCount">=intent."maxAttempts" OR intent."destinationHash"<>p_destination_hash
     OR intent."contentHash"<>p_content_hash THEN RETURN NULL; END IF;
+  raw_destination_hash:=encode(sha256(convert_to(p_canonical_destination,'UTF8')),'hex');
+  PERFORM pg_advisory_xact_lock(hashtextextended('crm-destination:'||p_tenant_id::text||':'||intent.channel||':'||raw_destination_hash,0));
   SELECT * INTO patient FROM public."Patient" WHERE id=intent."patientId" AND "tenantId"=p_tenant_id
     AND "branchId"=intent."branchId" AND "deletedAt" IS NULL FOR SHARE;
   IF NOT FOUND OR receptionist_canonical_suppression_destination(
       CASE WHEN intent.channel='email' THEN patient.email ELSE patient.phone END)<>p_canonical_destination THEN RETURN NULL; END IF;
-  raw_destination_hash:=encode(sha256(convert_to(p_canonical_destination,'UTF8')),'hex');
-  PERFORM pg_advisory_xact_lock(hashtextextended('crm-destination:'||p_tenant_id::text||':'||intent.channel||':'||raw_destination_hash,0));
   SELECT * INTO evidence FROM public."CampaignConsentEvidenceEvent" e
     WHERE e."tenantId"=p_tenant_id AND e."patientId"=intent."patientId" AND e."leadId" IS NULL
       AND e.channel=intent.channel AND e.purpose='REPUTATION_REVIEW_REQUEST' AND e."occurredAt"<=database_now
@@ -377,7 +515,9 @@ CREATE FUNCTION app_claim_review_request_provider_attempt(
 ) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public SET row_security=off AS $fn$
 DECLARE intent public."ReviewRequestDeliveryIntent"%ROWTYPE; attempt_id uuid:=gen_random_uuid(); existing public."CampaignProviderIntent"%ROWTYPE;
 BEGIN
-  IF NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
+  IF current_user=session_user OR NOT pg_has_role(session_user,'app_worker','member')
+    OR pg_has_role(session_user,'app_rls','member') OR pg_has_role(session_user,'app_webhook','member')
+    OR NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
     OR NULLIF(current_setting('app.current_context_source',true),'') IS DISTINCT FROM 'worker'
     OR p_attempt_key !~ '^[0-9a-f]{64}$' THEN
     RAISE EXCEPTION 'Review-request provider-attempt context is invalid' USING ERRCODE='42501';
@@ -400,17 +540,71 @@ BEGIN
 END
 $fn$;
 
+CREATE FUNCTION app_authorize_review_request_provider_io(
+  p_tenant_id uuid,p_intent_id uuid,p_attempt_id uuid,p_canonical_destination text,
+  p_destination_hash text,p_content_hash text
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public SET row_security=off AS $fn$
+DECLARE intent public."ReviewRequestDeliveryIntent"%ROWTYPE; attempt public."CampaignProviderIntent"%ROWTYPE;
+  patient public."Patient"%ROWTYPE; evidence public."CampaignConsentEvidenceEvent"%ROWTYPE;
+  raw_destination_hash text; database_now timestamp(3):=clock_timestamp();
+BEGIN
+  IF current_user=session_user OR NOT pg_has_role(session_user,'app_worker','member')
+    OR pg_has_role(session_user,'app_rls','member') OR pg_has_role(session_user,'app_webhook','member')
+    OR NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
+    OR NULLIF(current_setting('app.current_context_source',true),'') IS DISTINCT FROM 'worker'
+    OR p_destination_hash !~ '^[0-9a-f]{64}$' OR p_content_hash !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'Review-request provider-I/O context is invalid' USING ERRCODE='42501'; END IF;
+  SELECT * INTO intent FROM public."ReviewRequestDeliveryIntent"
+    WHERE "tenantId"=p_tenant_id AND id=p_intent_id FOR UPDATE;
+  SELECT * INTO attempt FROM public."CampaignProviderIntent"
+    WHERE "tenantId"=p_tenant_id AND id=p_attempt_id AND "reviewRequestDeliveryIntentId"=p_intent_id FOR UPDATE;
+  IF intent.id IS NULL OR attempt.id IS NULL OR intent.state<>'CLAIMED' OR attempt.state<>'CLAIMED'
+    OR intent.channel<>'sms' OR intent.provider NOT IN ('twilio','dev_mock')
+    OR ROW(attempt."attemptNumber",attempt."destinationHash",attempt."contentHash")
+      IS DISTINCT FROM ROW(intent."attemptCount",p_destination_hash,p_content_hash)
+    OR ROW(intent."destinationHash",intent."contentHash") IS DISTINCT FROM ROW(p_destination_hash,p_content_hash) THEN RETURN false; END IF;
+  raw_destination_hash:=encode(sha256(convert_to(p_canonical_destination,'UTF8')),'hex');
+  PERFORM pg_advisory_xact_lock(hashtextextended('crm-destination:'||p_tenant_id::text||':sms:'||raw_destination_hash,0));
+  SELECT * INTO patient FROM public."Patient" WHERE id=intent."patientId" AND "tenantId"=p_tenant_id
+    AND "branchId"=intent."branchId" AND "deletedAt" IS NULL FOR SHARE;
+  IF NOT FOUND OR receptionist_canonical_suppression_destination(patient.phone)<>p_canonical_destination THEN RETURN false; END IF;
+  SELECT * INTO evidence FROM public."CampaignConsentEvidenceEvent" e
+    WHERE e."tenantId"=p_tenant_id AND e."patientId"=intent."patientId" AND e."leadId" IS NULL
+      AND e.channel='sms' AND e.purpose='REPUTATION_REVIEW_REQUEST' AND e."occurredAt"<=database_now
+    ORDER BY e."occurredAt" DESC,e.granted ASC,e."createdAt" DESC,e.id DESC LIMIT 1;
+  RETURN FOUND AND evidence.granted IS TRUE AND evidence."policyVersion" IS NOT NULL
+    AND evidence."disclosureTextHash" ~ '^[0-9a-f]{64}$' AND evidence."evidenceReference" IS NOT NULL
+    AND evidence.jurisdiction IS NOT NULL
+    AND ((evidence."captureMethod"='written' AND evidence.source='patient_written')
+      OR (evidence."captureMethod"='import_verified' AND evidence.source='verified_import'))
+    AND (evidence."expiresAt" IS NULL OR evidence."expiresAt">database_now)
+    AND NOT EXISTS (SELECT 1 FROM public."ConsentEvent" c WHERE c."tenantId"=p_tenant_id AND c."patientId"=intent."patientId"
+      AND c.purpose::text IN ('SMS','MARKETING') AND c.granted=false AND c."occurredAt">=evidence."occurredAt")
+    AND NOT EXISTS (SELECT 1 FROM public."CommunicationConsent" c WHERE c."tenantId"=p_tenant_id AND c."patientId"=intent."patientId"
+      AND c."leadId" IS NULL AND c.channel='sms' AND c.status='opted_out')
+    AND NOT EXISTS (SELECT 1 FROM public."CampaignSuppression" s WHERE s."tenantId"=p_tenant_id AND s."patientId"=intent."patientId"
+      AND s."leadId" IS NULL AND s.channel='sms' AND s.active)
+    AND NOT EXISTS (SELECT 1 FROM public."CampaignDestinationSuppression" d WHERE d."tenantId"=p_tenant_id
+      AND d."destinationHash"=raw_destination_hash AND d.channel IN ('sms','whatsapp') AND d.active)
+    AND NOT EXISTS (SELECT 1 FROM public."ReceptionistOptOut" o WHERE o."tenantId"=p_tenant_id AND o."revokedAt" IS NULL
+      AND o.channel::text IN ('ALL','SMS')
+      AND receptionist_canonical_suppression_destination(o."contactPhone")=p_canonical_destination);
+END
+$fn$;
+
 CREATE FUNCTION app_complete_review_request_attempt(
   p_tenant_id uuid,p_intent_id uuid,p_attempt_id uuid,p_outcome text,p_provider_message_id text,p_failure_code text
 ) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public SET row_security=off AS $fn$
 DECLARE intent public."ReviewRequestDeliveryIntent"%ROWTYPE; attempt public."CampaignProviderIntent"%ROWTYPE;
   mutation_time timestamp(3):=clock_timestamp(); next_state text;
 BEGIN
-  IF NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
+  IF current_user=session_user OR NOT pg_has_role(session_user,'app_worker','member')
+    OR pg_has_role(session_user,'app_rls','member') OR pg_has_role(session_user,'app_webhook','member')
+    OR NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
     OR NULLIF(current_setting('app.current_context_source',true),'') IS DISTINCT FROM 'worker' THEN
     RAISE EXCEPTION 'Review-request worker context is invalid' USING ERRCODE='42501'; END IF;
   IF p_failure_code IS NOT NULL AND p_failure_code NOT IN
-    ('SUPPRESSED','PROVIDER_REJECTED','AMBIGUOUS_PROVIDER_OUTCOME','PROVIDER_DELIVERY_FAILED','INVALID_DESTINATION','PROVIDER_NOT_CONFIGURED','AUTHORIZATION_BINDING_INVALID') THEN
+    ('SUPPRESSED','PROVIDER_REJECTED','AMBIGUOUS_PROVIDER_OUTCOME','PROVIDER_DELIVERY_FAILED','INVALID_DESTINATION','PROVIDER_NOT_CONFIGURED','AUTHORIZATION_BINDING_INVALID','UNSUPPORTED_CHANNEL') THEN
     RAISE EXCEPTION 'Review-request failure code is invalid' USING ERRCODE='23514'; END IF;
   SELECT * INTO intent FROM public."ReviewRequestDeliveryIntent" WHERE id=p_intent_id AND "tenantId"=p_tenant_id FOR UPDATE;
   IF NOT FOUND OR intent.state<>'CLAIMED' THEN RETURN 'stale'; END IF;
@@ -422,21 +616,21 @@ BEGIN
       "resultStatus"='pending',"submittedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=attempt.id;
     UPDATE public."ReviewRequestDeliveryIntent" SET state='SUBMITTED',"providerMessageId"=p_provider_message_id,
       "submittedAt"=mutation_time,"lastFailureCode"=NULL,"updatedAt"=mutation_time WHERE id=p_intent_id;
-    UPDATE public."ReviewRequest" SET status='SUBMITTED',"sentAt"=mutation_time,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+    UPDATE public."ReviewRequest" SET status='SUBMITTED',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
     next_state:='submitted';
   ELSIF p_outcome='suppressed' THEN
     UPDATE public."CampaignProviderIntent" SET state='SUPPRESSED',"resultStatus"='suppressed',
       "failureReason"=coalesce(p_failure_code,'SUPPRESSED'),"completedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=attempt.id;
     UPDATE public."ReviewRequestDeliveryIntent" SET state='SUPPRESSED',"lastFailureCode"=coalesce(p_failure_code,'SUPPRESSED'),
       "completedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=p_intent_id;
-    UPDATE public."ReviewRequest" SET status='SUPPRESSED',"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+    UPDATE public."ReviewRequest" SET status='SUPPRESSED',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
     next_state:='suppressed';
   ELSIF p_outcome='definite_failure' AND intent."attemptCount"<intent."maxAttempts" THEN
     UPDATE public."CampaignProviderIntent" SET state='FAILED',"resultStatus"='failed',
       "failureReason"=coalesce(p_failure_code,'PROVIDER_REJECTED'),"completedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=attempt.id;
     UPDATE public."ReviewRequestDeliveryIntent" SET state='RETRY_PENDING',"lastFailureCode"=coalesce(p_failure_code,'PROVIDER_REJECTED'),
-      "nextAttemptAt"=mutation_time+make_interval(secs=least(3600,30*power(2,intent."attemptCount"-1))::int),"updatedAt"=mutation_time WHERE id=p_intent_id;
-    UPDATE public."ReviewRequest" SET status='QUEUED',"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+      "nextAttemptAt"=mutation_time+make_interval(secs => least(3600,30*power(2,intent."attemptCount"-1))::int),"updatedAt"=mutation_time WHERE id=p_intent_id;
+    UPDATE public."ReviewRequest" SET status='QUEUED',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
     next_state:='retry_pending';
   ELSE
     UPDATE public."CampaignProviderIntent" SET state=CASE WHEN p_outcome='definite_failure' THEN 'FAILED' ELSE 'PENDING_PROVIDER' END,
@@ -445,7 +639,7 @@ BEGIN
       "completedAt"=CASE WHEN p_outcome='definite_failure' THEN mutation_time ELSE NULL END,"updatedAt"=mutation_time WHERE id=attempt.id;
     UPDATE public."ReviewRequestDeliveryIntent" SET state='DLQ',"lastFailureCode"=coalesce(p_failure_code,'AMBIGUOUS_PROVIDER_OUTCOME'),
       "deadLetteredAt"=mutation_time,"completedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=p_intent_id;
-    UPDATE public."ReviewRequest" SET status='DLQ',"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+    UPDATE public."ReviewRequest" SET status='DLQ',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
     INSERT INTO public."StaffTask"(id,"tenantId","branchId",title,priority,status,metadata,"updatedAt")
     SELECT gen_random_uuid(),intent."tenantId",intent."branchId",'Reconcile review-request delivery','high','OPEN',
       jsonb_build_object('source','review_request_delivery_dlq','intentId',intent.id::text,'reviewRequestId',intent."reviewRequestId"::text,
@@ -468,7 +662,9 @@ CREATE FUNCTION app_record_review_request_callback(
 DECLARE intent public."ReviewRequestDeliveryIntent"%ROWTYPE; prior public."ReviewRequestDeliveryCallbackEvent"%ROWTYPE;
   event_id uuid:=gen_random_uuid(); mutation_time timestamp(3):=clock_timestamp(); mapped text;
 BEGIN
-  IF NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
+  IF current_user=session_user OR NOT pg_has_role(session_user,'app_webhook','member')
+    OR pg_has_role(session_user,'app_rls','member') OR pg_has_role(session_user,'app_worker','member')
+    OR NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
     OR NULLIF(current_setting('app.current_context_source',true),'') IS DISTINCT FROM 'webhook'
     OR p_provider<>'twilio' OR p_provider_account_id !~ '^AC[A-Za-z0-9]{16,64}$'
     OR p_provider_message_id !~ '^SM[A-Za-z0-9]{16,64}$'
@@ -490,25 +686,31 @@ BEGIN
     "providerEventId","providerMessageId","payloadHash","statusCode")
   VALUES(event_id,p_tenant_id,intent."branchId",intent.id,p_provider,p_provider_account_id,p_event_id,p_provider_message_id,p_payload_hash,p_status);
   mapped:=CASE WHEN p_status='delivered' THEN 'delivered' WHEN p_status IN ('failed','undelivered','bounced') THEN 'failed' ELSE 'accepted' END;
-  IF mapped='delivered' AND intent.state='SUBMITTED' THEN
-    UPDATE public."CampaignProviderIntent" SET "resultStatus"='sent',"completedAt"=mutation_time,"updatedAt"=mutation_time
+  IF mapped='delivered' AND intent.state IN ('SUBMITTED','DLQ') THEN
+    UPDATE public."CampaignProviderIntent" SET state='SUBMITTED',"resultStatus"='sent',"completedAt"=mutation_time,"updatedAt"=mutation_time
       WHERE "tenantId"=p_tenant_id AND "reviewRequestDeliveryIntentId"=intent.id
-        AND "providerMessageId"=p_provider_message_id AND state='SUBMITTED' AND "completedAt" IS NULL;
+        AND "providerMessageId"=p_provider_message_id AND state IN ('SUBMITTED','PENDING_PROVIDER');
     UPDATE public."ReviewRequestDeliveryIntent" SET state='DELIVERED',"completedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=intent.id;
-    UPDATE public."ReviewRequest" SET status='DELIVERED',"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
-  ELSIF mapped='failed' AND intent.state='SUBMITTED' THEN
-    UPDATE public."CampaignProviderIntent" SET "resultStatus"='failed',"failureReason"='PROVIDER_DELIVERY_FAILED',
+    UPDATE public."ReviewRequest" SET status='DELIVERED',"sentAt"=mutation_time,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+    UPDATE public."StaffTask" SET status='COMPLETED',"updatedAt"=mutation_time,
+      metadata=metadata||jsonb_build_object('resolution','late_provider_delivered','requiresStaffReconciliation',false)
+      WHERE "tenantId"=p_tenant_id AND status IN ('OPEN','IN_PROGRESS')
+        AND metadata->>'source'='review_request_delivery_dlq' AND metadata->>'intentId'=intent.id::text;
+  ELSIF mapped='failed' AND intent.state IN ('SUBMITTED','DLQ') THEN
+    -- state records that provider submission occurred; resultStatus records
+    -- the later terminal delivery failure without rewriting that history.
+    UPDATE public."CampaignProviderIntent" SET state='SUBMITTED',"resultStatus"='failed',"failureReason"='PROVIDER_DELIVERY_FAILED',
       "completedAt"=mutation_time,"updatedAt"=mutation_time
       WHERE "tenantId"=p_tenant_id AND "reviewRequestDeliveryIntentId"=intent.id
-        AND "providerMessageId"=p_provider_message_id AND state='SUBMITTED' AND "completedAt" IS NULL;
-    IF intent."attemptCount"<intent."maxAttempts" THEN
+        AND "providerMessageId"=p_provider_message_id AND state IN ('SUBMITTED','PENDING_PROVIDER');
+    IF intent.state='SUBMITTED' AND intent."attemptCount"<intent."maxAttempts" THEN
       UPDATE public."ReviewRequestDeliveryIntent" SET state='RETRY_PENDING',"providerMessageId"=NULL,"lastFailureCode"='PROVIDER_DELIVERY_FAILED',
-        "nextAttemptAt"=mutation_time+make_interval(secs=least(3600,30*power(2,intent."attemptCount"-1))::int),"updatedAt"=mutation_time WHERE id=intent.id;
+        "nextAttemptAt"=mutation_time+make_interval(secs => least(3600,30*power(2,intent."attemptCount"-1))::int),"updatedAt"=mutation_time WHERE id=intent.id;
       UPDATE public."ReviewRequest" SET status='QUEUED',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
     ELSE
       UPDATE public."ReviewRequestDeliveryIntent" SET state='DLQ',"lastFailureCode"='PROVIDER_DELIVERY_FAILED',
         "deadLetteredAt"=mutation_time,"completedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=intent.id;
-      UPDATE public."ReviewRequest" SET status='DLQ',"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+      UPDATE public."ReviewRequest" SET status='DLQ',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
       INSERT INTO public."StaffTask"(id,"tenantId","branchId",title,priority,status,metadata,"updatedAt")
       SELECT gen_random_uuid(),intent."tenantId",intent."branchId",'Reconcile review-request delivery','high','OPEN',
         jsonb_build_object('source','review_request_delivery_dlq','intentId',intent.id::text,
@@ -516,6 +718,15 @@ BEGIN
       WHERE NOT EXISTS(SELECT 1 FROM public."StaffTask" t WHERE t."tenantId"=intent."tenantId"
         AND t.status IN ('OPEN','IN_PROGRESS') AND t.metadata->>'source'='review_request_delivery_dlq'
         AND t.metadata->>'intentId'=intent.id::text);
+    END IF;
+    IF intent.state='DLQ' THEN
+      UPDATE public."ReviewRequestDeliveryIntent" SET state='FAILED',"lastFailureCode"='PROVIDER_DELIVERY_FAILED',
+        "completedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=intent.id;
+      UPDATE public."ReviewRequest" SET status='FAILED',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+      UPDATE public."StaffTask" SET status='COMPLETED',"updatedAt"=mutation_time,
+        metadata=metadata||jsonb_build_object('resolution','late_provider_failed','requiresStaffReconciliation',false)
+        WHERE "tenantId"=p_tenant_id AND status IN ('OPEN','IN_PROGRESS')
+          AND metadata->>'source'='review_request_delivery_dlq' AND metadata->>'intentId'=intent.id::text;
     END IF;
   END IF;
   INSERT INTO public."AuditEvent"(id,"tenantId",action,resource,"resourceId","requestId","ipAddress","userAgent",metadata,"occurredAt")
@@ -525,27 +736,47 @@ BEGIN
 END
 $fn$;
 
-CREATE FUNCTION app_requeue_review_request_dlq(
-  p_tenant_id uuid,p_actor_user_id uuid,p_intent_id uuid,p_reason text,p_request_id text,p_ip_address text,p_user_agent text
-) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public SET row_security=off AS $fn$
+CREATE FUNCTION app_dispose_review_request_dlq(
+  p_tenant_id uuid,p_actor_user_id uuid,p_intent_id uuid,p_expected_updated_at timestamp(3),
+  p_disposition text,p_reason_code text,p_attestation_version text,p_evidence_reference text,
+  p_request_id text,p_ip_address text,p_user_agent text
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public SET row_security=off AS $fn$
 DECLARE intent public."ReviewRequestDeliveryIntent"%ROWTYPE; actor_branch uuid; mutation_time timestamp(3):=clock_timestamp();
+  disposition_id uuid:=gen_random_uuid(); next_state text;
 BEGIN
   actor_branch:=app_reputation_authorized_branch(p_tenant_id,p_actor_user_id);
-  IF length(btrim(coalesce(p_reason,''))) NOT BETWEEN 3 AND 500 THEN RAISE EXCEPTION 'DLQ reconciliation reason is invalid' USING ERRCODE='23514'; END IF;
+  IF p_disposition NOT IN ('confirmed_not_sent','confirmed_sent','outcome_unknown')
+    OR p_reason_code NOT IN ('provider_console_verified','carrier_support_verified','internal_incident_verified')
+    OR p_attestation_version<>'review-delivery-disposition-v1'
+    OR p_evidence_reference !~ '^(provider|carrier|incident):[A-Za-z0-9_-]{8,160}$' THEN
+    RAISE EXCEPTION 'DLQ disposition evidence is invalid' USING ERRCODE='23514'; END IF;
   SELECT * INTO intent FROM public."ReviewRequestDeliveryIntent" WHERE id=p_intent_id AND "tenantId"=p_tenant_id FOR UPDATE;
-  IF NOT FOUND OR intent.state<>'DLQ' OR intent."attemptCount">=5 THEN RETURN NULL; END IF;
+  IF NOT FOUND OR intent.state<>'DLQ' OR intent."updatedAt" IS DISTINCT FROM p_expected_updated_at THEN RETURN 'stale'; END IF;
   IF actor_branch IS NOT NULL AND intent."branchId" IS DISTINCT FROM actor_branch THEN RAISE EXCEPTION 'Intent belongs to another branch' USING ERRCODE='42501'; END IF;
-  UPDATE public."ReviewRequestDeliveryIntent" SET state='RETRY_PENDING',"maxAttempts"=intent."attemptCount"+1,"providerMessageId"=NULL,
-    "lastFailureCode"=NULL,"nextAttemptAt"=mutation_time,"deadLetteredAt"=NULL,"completedAt"=NULL,"updatedAt"=mutation_time WHERE id=intent.id;
-  UPDATE public."ReviewRequest" SET status='QUEUED',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+  INSERT INTO public."ReviewRequestDeliveryDisposition"(id,"tenantId","branchId","intentId","actorUserId",version,
+    disposition,"reasonCode","attestationVersion","evidenceReference")
+  VALUES(disposition_id,p_tenant_id,intent."branchId",intent.id,p_actor_user_id,greatest(1,intent."attemptCount"),
+    p_disposition,p_reason_code,p_attestation_version,p_evidence_reference);
+  IF p_disposition='confirmed_not_sent' AND intent."attemptCount"<5 THEN
+    UPDATE public."ReviewRequestDeliveryIntent" SET state='RETRY_PENDING',"maxAttempts"=intent."attemptCount"+1,"providerMessageId"=NULL,
+      "lastFailureCode"=NULL,"nextAttemptAt"=mutation_time,"deadLetteredAt"=NULL,"completedAt"=NULL,"updatedAt"=mutation_time WHERE id=intent.id;
+    UPDATE public."ReviewRequest" SET status='QUEUED',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+    next_state:='retry_pending';
+  ELSE
+    UPDATE public."ReviewRequestDeliveryIntent" SET state='FAILED',"completedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=intent.id;
+    UPDATE public."ReviewRequest" SET status='FAILED',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+    next_state:='closed_without_resend';
+  END IF;
   UPDATE public."StaffTask" SET status='COMPLETED',"updatedAt"=mutation_time,
-    metadata=metadata||jsonb_build_object('resolution','manual_requeue','requiresStaffReconciliation',false)
+    metadata=metadata||jsonb_build_object('resolution',p_disposition,'requiresStaffReconciliation',false,
+      'dispositionId',disposition_id::text)
   WHERE "tenantId"=p_tenant_id AND status IN ('OPEN','IN_PROGRESS') AND metadata->>'source'='review_request_delivery_dlq' AND metadata->>'intentId'=intent.id::text;
   INSERT INTO public."AuditEvent"(id,"tenantId","actorUserId",action,resource,"resourceId","requestId","ipAddress","userAgent",metadata,"occurredAt")
-  VALUES(gen_random_uuid(),p_tenant_id,p_actor_user_id,'reviewRequest.deliveryRequeued','reviewRequestDeliveryIntent',intent.id::text,
-    p_request_id,p_ip_address,p_user_agent,jsonb_build_object('reasonHash',encode(sha256(convert_to(btrim(p_reason),'UTF8')),'hex'),
-      'authorizedAttemptNumber',intent."attemptCount"+1,'boundedManualAttempt',true),mutation_time);
-  RETURN intent.id;
+  VALUES(gen_random_uuid(),p_tenant_id,p_actor_user_id,'reviewRequest.deliveryDispositionRecorded','reviewRequestDeliveryIntent',intent.id::text,
+    p_request_id,p_ip_address,p_user_agent,jsonb_build_object('dispositionId',disposition_id,'disposition',p_disposition,
+      'reasonCode',p_reason_code,'attestationVersion',p_attestation_version,'authorizedAttemptNumber',
+      CASE WHEN next_state='retry_pending' THEN intent."attemptCount"+1 ELSE NULL END,'result',next_state),mutation_time);
+  RETURN next_state;
 END
 $fn$;
 
@@ -553,19 +784,23 @@ CREATE FUNCTION app_reconcile_stale_review_request_claims(p_tenant_id uuid)
 RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public SET row_security=off AS $fn$
 DECLARE intent public."ReviewRequestDeliveryIntent"%ROWTYPE; reconciled integer:=0; mutation_time timestamp(3):=clock_timestamp();
 BEGIN
-  IF NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
+  IF current_user=session_user OR NOT pg_has_role(session_user,'app_worker','member')
+    OR pg_has_role(session_user,'app_rls','member') OR pg_has_role(session_user,'app_webhook','member')
+    OR NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
     OR NULLIF(current_setting('app.current_context_source',true),'') IS DISTINCT FROM 'worker' THEN
     RAISE EXCEPTION 'Review-request stale-claim reconciliation context is invalid' USING ERRCODE='42501'; END IF;
   FOR intent IN SELECT * FROM public."ReviewRequestDeliveryIntent" i
-    WHERE i."tenantId"=p_tenant_id AND i.state='CLAIMED' AND i."claimedAt"<=mutation_time-interval '5 minutes'
-    ORDER BY i."claimedAt" FOR UPDATE SKIP LOCKED LIMIT 100
+    WHERE i."tenantId"=p_tenant_id AND (
+      (i.state='CLAIMED' AND i."claimedAt"<=mutation_time-interval '5 minutes')
+      OR (i.state='SUBMITTED' AND i."submittedAt"<=mutation_time-interval '24 hours'))
+    ORDER BY coalesce(i."submittedAt",i."claimedAt") FOR UPDATE SKIP LOCKED LIMIT 100
   LOOP
-    UPDATE public."CampaignProviderIntent" SET state='PENDING_PROVIDER',"resultStatus"='pending',
+    UPDATE public."CampaignProviderIntent" SET state=CASE WHEN state='CLAIMED' THEN 'PENDING_PROVIDER' ELSE 'SUBMITTED' END,"resultStatus"='pending',
       "failureReason"='AMBIGUOUS_PROVIDER_OUTCOME',"updatedAt"=mutation_time
-      WHERE "tenantId"=p_tenant_id AND "reviewRequestDeliveryIntentId"=intent.id AND state='CLAIMED';
+      WHERE "tenantId"=p_tenant_id AND "reviewRequestDeliveryIntentId"=intent.id AND state IN ('CLAIMED','SUBMITTED');
     UPDATE public."ReviewRequestDeliveryIntent" SET state='DLQ',"lastFailureCode"='AMBIGUOUS_PROVIDER_OUTCOME',
       "deadLetteredAt"=mutation_time,"completedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=intent.id;
-    UPDATE public."ReviewRequest" SET status='DLQ',"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+    UPDATE public."ReviewRequest" SET status='DLQ',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
     INSERT INTO public."StaffTask"(id,"tenantId","branchId",title,priority,status,metadata,"updatedAt")
     SELECT gen_random_uuid(),p_tenant_id,intent."branchId",'Reconcile review-request delivery','high','OPEN',
       jsonb_build_object('source','review_request_delivery_dlq','intentId',intent.id::text,
@@ -573,8 +808,9 @@ BEGIN
     WHERE NOT EXISTS(SELECT 1 FROM public."StaffTask" t WHERE t."tenantId"=p_tenant_id AND t.status IN ('OPEN','IN_PROGRESS')
       AND t.metadata->>'source'='review_request_delivery_dlq' AND t.metadata->>'intentId'=intent.id::text);
     INSERT INTO public."AuditEvent"(id,"tenantId",action,resource,"resourceId",metadata,"occurredAt")
-      VALUES(gen_random_uuid(),p_tenant_id,'reviewRequest.staleClaimDeadLettered','reviewRequestDeliveryIntent',intent.id::text,
-        jsonb_build_object('failureCode','AMBIGUOUS_PROVIDER_OUTCOME'),mutation_time);
+      VALUES(gen_random_uuid(),p_tenant_id,CASE WHEN intent.state='SUBMITTED' THEN 'reviewRequest.staleSubmissionDeadLettered'
+        ELSE 'reviewRequest.staleClaimDeadLettered' END,'reviewRequestDeliveryIntent',intent.id::text,
+        jsonb_build_object('failureCode','AMBIGUOUS_PROVIDER_OUTCOME','priorState',intent.state),mutation_time);
     reconciled:=reconciled+1;
   END LOOP;
   RETURN reconciled;
@@ -585,16 +821,18 @@ CREATE FUNCTION app_dead_letter_review_request_preflight(p_tenant_id uuid,p_inte
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public SET row_security=off AS $fn$
 DECLARE intent public."ReviewRequestDeliveryIntent"%ROWTYPE; mutation_time timestamp(3):=clock_timestamp();
 BEGIN
-  IF NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
+  IF current_user=session_user OR NOT pg_has_role(session_user,'app_worker','member')
+    OR pg_has_role(session_user,'app_rls','member') OR pg_has_role(session_user,'app_webhook','member')
+    OR NULLIF(current_setting('app.current_tenant_id',true),'') IS DISTINCT FROM p_tenant_id::text
     OR NULLIF(current_setting('app.current_context_source',true),'') IS DISTINCT FROM 'worker'
-    OR p_failure_code NOT IN ('INVALID_DESTINATION','AUTHORIZATION_BINDING_INVALID') THEN
+    OR p_failure_code NOT IN ('INVALID_DESTINATION','AUTHORIZATION_BINDING_INVALID','UNSUPPORTED_CHANNEL') THEN
     RAISE EXCEPTION 'Review-request preflight failure context is invalid' USING ERRCODE='42501'; END IF;
   SELECT * INTO intent FROM public."ReviewRequestDeliveryIntent" WHERE "tenantId"=p_tenant_id AND id=p_intent_id
     AND state IN ('QUEUED','RETRY_PENDING') FOR UPDATE;
   IF NOT FOUND THEN RETURN NULL; END IF;
   UPDATE public."ReviewRequestDeliveryIntent" SET state='DLQ',"lastFailureCode"=p_failure_code,
     "deadLetteredAt"=mutation_time,"completedAt"=mutation_time,"updatedAt"=mutation_time WHERE id=intent.id;
-  UPDATE public."ReviewRequest" SET status='DLQ',"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
+  UPDATE public."ReviewRequest" SET status='DLQ',"sentAt"=NULL,"updatedAt"=mutation_time WHERE id=intent."reviewRequestId";
   INSERT INTO public."StaffTask"(id,"tenantId","branchId",title,priority,status,metadata,"updatedAt") VALUES(
     gen_random_uuid(),p_tenant_id,intent."branchId",'Reconcile review-request delivery','high','OPEN',
     jsonb_build_object('source','review_request_delivery_dlq','intentId',intent.id::text,
@@ -612,30 +850,43 @@ REVOKE ALL ON FUNCTION app_create_review_request(uuid,uuid,uuid,uuid,text,text,t
 GRANT EXECUTE ON FUNCTION app_create_review_request(uuid,uuid,uuid,uuid,text,text,text,text,text,text) TO app_rls;
 REVOKE ALL ON FUNCTION app_queue_review_request_delivery(uuid,uuid,uuid,timestamp,text,text,text,text,text,text,text,text) FROM PUBLIC,app_rls;
 GRANT EXECUTE ON FUNCTION app_queue_review_request_delivery(uuid,uuid,uuid,timestamp,text,text,text,text,text,text,text,text) TO app_rls;
-REVOKE ALL ON FUNCTION app_claim_review_request_delivery(uuid,uuid,text,text,text) FROM PUBLIC,app_rls;
-GRANT EXECUTE ON FUNCTION app_claim_review_request_delivery(uuid,uuid,text,text,text) TO app_rls;
-REVOKE ALL ON FUNCTION app_claim_review_request_provider_attempt(uuid,uuid,text) FROM PUBLIC,app_rls;
-GRANT EXECUTE ON FUNCTION app_claim_review_request_provider_attempt(uuid,uuid,text) TO app_rls;
-REVOKE ALL ON FUNCTION app_complete_review_request_attempt(uuid,uuid,uuid,text,text,text) FROM PUBLIC,app_rls;
-GRANT EXECUTE ON FUNCTION app_complete_review_request_attempt(uuid,uuid,uuid,text,text,text) TO app_rls;
-REVOKE ALL ON FUNCTION app_record_review_request_callback(uuid,uuid,text,text,text,text,text,text,text,text,text) FROM PUBLIC,app_rls;
-GRANT EXECUTE ON FUNCTION app_record_review_request_callback(uuid,uuid,text,text,text,text,text,text,text,text,text) TO app_rls;
-REVOKE ALL ON FUNCTION app_requeue_review_request_dlq(uuid,uuid,uuid,text,text,text,text) FROM PUBLIC,app_rls;
-GRANT EXECUTE ON FUNCTION app_requeue_review_request_dlq(uuid,uuid,uuid,text,text,text,text) TO app_rls;
-REVOKE ALL ON FUNCTION app_reconcile_stale_review_request_claims(uuid) FROM PUBLIC,app_rls;
-GRANT EXECUTE ON FUNCTION app_reconcile_stale_review_request_claims(uuid) TO app_rls;
-REVOKE ALL ON FUNCTION app_dead_letter_review_request_preflight(uuid,uuid,text) FROM PUBLIC,app_rls;
-GRANT EXECUTE ON FUNCTION app_dead_letter_review_request_preflight(uuid,uuid,text) TO app_rls;
+REVOKE ALL ON FUNCTION app_claim_review_request_delivery(uuid,uuid,text,text,text) FROM PUBLIC,app_rls,app_webhook,app_worker;
+GRANT EXECUTE ON FUNCTION app_claim_review_request_delivery(uuid,uuid,text,text,text) TO app_worker;
+REVOKE ALL ON FUNCTION app_claim_review_request_provider_attempt(uuid,uuid,text) FROM PUBLIC,app_rls,app_webhook,app_worker;
+GRANT EXECUTE ON FUNCTION app_claim_review_request_provider_attempt(uuid,uuid,text) TO app_worker;
+REVOKE ALL ON FUNCTION app_authorize_review_request_provider_io(uuid,uuid,uuid,text,text,text) FROM PUBLIC,app_rls,app_webhook,app_worker;
+GRANT EXECUTE ON FUNCTION app_authorize_review_request_provider_io(uuid,uuid,uuid,text,text,text) TO app_worker;
+REVOKE ALL ON FUNCTION app_complete_review_request_attempt(uuid,uuid,uuid,text,text,text) FROM PUBLIC,app_rls,app_webhook,app_worker;
+GRANT EXECUTE ON FUNCTION app_complete_review_request_attempt(uuid,uuid,uuid,text,text,text) TO app_worker;
+REVOKE ALL ON FUNCTION app_record_review_request_callback(uuid,uuid,text,text,text,text,text,text,text,text,text) FROM PUBLIC,app_rls,app_webhook,app_worker;
+GRANT EXECUTE ON FUNCTION app_record_review_request_callback(uuid,uuid,text,text,text,text,text,text,text,text,text) TO app_webhook;
+REVOKE ALL ON FUNCTION app_dispose_review_request_dlq(uuid,uuid,uuid,timestamp,text,text,text,text,text,text,text) FROM PUBLIC,app_rls;
+GRANT EXECUTE ON FUNCTION app_dispose_review_request_dlq(uuid,uuid,uuid,timestamp,text,text,text,text,text,text,text) TO app_rls;
+REVOKE ALL ON FUNCTION app_reconcile_stale_review_request_claims(uuid) FROM PUBLIC,app_rls,app_webhook,app_worker;
+GRANT EXECUTE ON FUNCTION app_reconcile_stale_review_request_claims(uuid) TO app_worker;
+REVOKE ALL ON FUNCTION app_dead_letter_review_request_preflight(uuid,uuid,text) FROM PUBLIC,app_rls,app_webhook,app_worker;
+GRANT EXECUTE ON FUNCTION app_dead_letter_review_request_preflight(uuid,uuid,text) TO app_worker;
 
 ALTER TABLE "ReviewRequestDeliveryIntent" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "ReviewRequestDeliveryIntent" FORCE ROW LEVEL SECURITY;
 CREATE POLICY rls_review_request_intent_select ON "ReviewRequestDeliveryIntent" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY rls_review_request_intent_worker_select ON "ReviewRequestDeliveryIntent" FOR SELECT TO app_worker USING (app_rls_tenant_allowed("tenantId"));
 ALTER TABLE "ReviewRequestDeliveryCallbackEvent" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "ReviewRequestDeliveryCallbackEvent" FORCE ROW LEVEL SECURITY;
 CREATE POLICY rls_review_request_callback_select ON "ReviewRequestDeliveryCallbackEvent" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
+ALTER TABLE "ReviewRequestDeliveryDisposition" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "ReviewRequestDeliveryDisposition" FORCE ROW LEVEL SECURITY;
+CREATE POLICY rls_review_request_disposition_select ON "ReviewRequestDeliveryDisposition" FOR SELECT TO app_rls USING (app_rls_tenant_allowed("tenantId"));
 
-REVOKE UPDATE,DELETE ON TABLE "ReputationCase" FROM app_rls;
-REVOKE UPDATE,DELETE ON TABLE "ReviewRequest" FROM app_rls;
-REVOKE ALL ON TABLE "ReviewRequestDeliveryIntent","ReviewRequestDeliveryCallbackEvent" FROM PUBLIC,app_rls;
-GRANT SELECT ON TABLE "ReviewRequestDeliveryIntent","ReviewRequestDeliveryCallbackEvent" TO app_rls;
+CREATE POLICY rls_review_request_worker_select ON "ReviewRequest" FOR SELECT TO app_worker USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY rls_patient_review_worker_select ON "Patient" FOR SELECT TO app_worker USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY rls_campaign_provider_intent_review_worker_select ON "CampaignProviderIntent" FOR SELECT TO app_worker USING (app_rls_tenant_allowed("tenantId"));
+CREATE POLICY rls_tenant_review_worker_select ON "Tenant" FOR SELECT TO app_worker USING (app_rls_tenant_allowed(id));
+
+REVOKE INSERT,UPDATE,DELETE ON TABLE "ReputationCase" FROM app_rls;
+REVOKE INSERT,UPDATE,DELETE ON TABLE "ReviewRequest" FROM app_rls;
+REVOKE ALL ON TABLE "ReviewRequestDeliveryIntent","ReviewRequestDeliveryCallbackEvent","ReviewRequestDeliveryDisposition" FROM PUBLIC,app_rls,app_worker,app_webhook;
+GRANT SELECT ON TABLE "ReviewRequestDeliveryIntent","ReviewRequestDeliveryCallbackEvent","ReviewRequestDeliveryDisposition" TO app_rls;
 GRANT SELECT ON TABLE "ReviewRequest" TO app_rls;
+GRANT SELECT ON TABLE "ReviewRequestDeliveryIntent","ReviewRequest","Patient","CampaignProviderIntent","Tenant" TO app_worker;
+GRANT EXECUTE ON FUNCTION app_rls_tenant_allowed(uuid) TO app_worker;

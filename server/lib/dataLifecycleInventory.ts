@@ -65,6 +65,7 @@ const AUDIT_AND_COMPLIANCE_EVIDENCE = [
   'SecurityScanResult', 'BusinessEvent', 'CampaignInboundEvent',
   'CampaignLegacyIntegrityEvent', 'CampaignLegacyApprovalSnapshot',
   'ReputationLegacyIntegrityEvent', 'ReviewRequestDeliveryCallbackEvent',
+  'ReviewRequestDeliveryDisposition',
   'PlatformAuditEvent', 'DeviceEvent', 'DeviceProviderSyncLog', 'AIUsageLog',
   'AIEvaluation',
 ] as const;

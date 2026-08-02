@@ -758,7 +758,7 @@ describe('cross-module endpoint authorization', () => {
 
     await Promise.all([
       ...Array.from({ length: 12 }, (_, index) => db.reviewRequest.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, patientId: patientA.id, channel: 'SMS', requestType: `synthetic-${index}`, status: 'PENDING', message: 'Stored pending request' } })),
-      db.reviewRequest.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, patientId: patientA.id, channel: 'EMAIL', requestType: 'synthetic', status: 'SUBMITTED', message: 'Stored submitted request', sentAt: new Date() } }),
+      db.reviewRequest.create({ data: { tenantId: tenant.id, branchId: tenant.branchA, patientId: patientA.id, channel: 'EMAIL', requestType: 'synthetic', status: 'SUBMITTED', message: 'Stored submitted request' } }),
     ]);
     const reputation = await app.inject({ method: 'GET', url: '/v1/reputation?limit=1', headers: headers(tenant, 'OWNER') });
     expect(reputation.statusCode).toBe(200);
@@ -766,7 +766,10 @@ describe('cross-module endpoint authorization', () => {
       summary: { pendingReviewRequests: 12 },
       contracts: {
         caseFieldsAreStoredRecords: true,
-        requestDeliveryLifecycleComplete: true,
+        requestDeliveryGovernedChannels: ['sms'],
+        requestDeliveryUnsupportedChannels: ['email', 'whatsapp', 'push', 'call', 'video'],
+        providerSubmissionIsNotDelivery: true,
+        deliveryRequiresAuthenticatedProviderCallback: true,
         externalPublicationPerformed: false,
       },
     });
@@ -793,7 +796,8 @@ describe('cross-module endpoint authorization', () => {
     expect(response.json()).toMatchObject({
       summary: { unresolvedCases: 0, avgBadReviewRisk: null, avgNpsScore: null, pendingReviewRequests: 0 },
       cases: [], reviewRequests: [],
-      contracts: { requestDeliveryLifecycleComplete: true, externalPublicationPerformed: false },
+      contracts: { requestDeliveryGovernedChannels: ['sms'], requestDeliveryUnsupportedChannels: ['email', 'whatsapp', 'push', 'call', 'video'],
+        providerSubmissionIsNotDelivery: true, deliveryRequiresAuthenticatedProviderCallback: true, externalPublicationPerformed: false },
     });
   });
 

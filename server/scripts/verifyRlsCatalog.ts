@@ -87,6 +87,7 @@ const TENANT_READ_ONLY_EVIDENCE_TABLES = new Set([
   'ReviewRequest',
   'ReviewRequestDeliveryIntent',
   'ReviewRequestDeliveryCallbackEvent',
+  'ReviewRequestDeliveryDisposition',
 ]);
 const TENANT_MUTABLE_NO_DELETE_TABLES = new Set([
   'CampaignDelivery',
@@ -115,6 +116,11 @@ const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
     'Immutable authenticated provider callback evidence.',
     'TenantContext-scoped SELECT; callback function is the sole append path.',
     'Replay/collision/authentication proof and direct DML denial.',
+  ),
+  ReviewRequestDeliveryDisposition: tenantFunctionOwned(
+    'Immutable structured staff disposition evidence for ambiguous review delivery.',
+    'TenantContext-scoped SELECT; app_dispose_review_request_dlq() is the sole append path.',
+    'Attestation/evidence/version validation plus direct INSERT/UPDATE/DELETE denial.',
   ),
   PartnerReport: tenantFunctionOwned(
     'Clinical partner-report workflow; direct runtime mutation is prohibited.',

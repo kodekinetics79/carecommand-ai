@@ -150,6 +150,7 @@ model Tenant {
   reviewRequests                      ReviewRequest[]
   reviewRequestDeliveryIntents        ReviewRequestDeliveryIntent[]
   reviewRequestDeliveryCallbackEvents ReviewRequestDeliveryCallbackEvent[]
+  reviewRequestDeliveryDispositions   ReviewRequestDeliveryDisposition[]
   reputationLegacyIntegrityEvents     ReputationLegacyIntegrityEvent[]
   notificationTemplates               NotificationTemplate[]
   aiGuardrails                        AiGuardrail[]
@@ -277,6 +278,7 @@ model User {
   paymentReconciliationsReviewed  PaymentReconciliationCase[] @relation("PaymentReconciliationReviewer")
   paymentOperationsRequested      PaymentOperationCase[] @relation("PaymentOperationRequester")
   paymentOperationsApproved       PaymentOperationCase[] @relation("PaymentOperationApprover")
+  reviewRequestDeliveryDispositions ReviewRequestDeliveryDisposition[]
 
   @@unique([tenantId, email])
   @@unique([tenantId, id])
@@ -325,6 +327,7 @@ model Branch {
   reviewRequests                 ReviewRequest[]
   reviewRequestDeliveryIntents   ReviewRequestDeliveryIntent[]
   reviewRequestDeliveryCallbackEvents ReviewRequestDeliveryCallbackEvent[]
+  reviewRequestDeliveryDispositions ReviewRequestDeliveryDisposition[]
   userClinicAccesses             UserClinicAccess[]
   appointmentRequests            AppointmentRequest[]
   devices                        Device[]
@@ -1512,6 +1515,7 @@ model ReviewRequestDeliveryIntent {
   patient           Patient   @relation(fields: [tenantId, branchId, patientId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
   callbackEvents    ReviewRequestDeliveryCallbackEvent[]
   providerAttempts  CampaignProviderIntent[]
+  dispositions      ReviewRequestDeliveryDisposition[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, branchId, id])
@@ -1540,6 +1544,28 @@ model ReviewRequestDeliveryCallbackEvent {
   @@unique([provider, providerAccountId, providerEventId])
   @@unique([tenantId, id])
   @@index([tenantId, intentId, receivedAt(sort: Desc)])
+}
+
+/// Immutable, structured staff evidence for ambiguous provider outcomes.
+model ReviewRequestDeliveryDisposition {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @db.Uuid
+  branchId           String   @db.Uuid
+  intentId           String   @db.Uuid
+  actorUserId        String   @db.Uuid
+  version            Int
+  disposition        String
+  reasonCode         String
+  attestationVersion String
+  evidenceReference  String
+  createdAt          DateTime @default(now())
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  branch             Branch   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  intent             ReviewRequestDeliveryIntent @relation(fields: [tenantId, branchId, intentId], references: [tenantId, branchId, id], onDelete: Restrict, onUpdate: Restrict)
+  actor              User     @relation(fields: [tenantId, actorUserId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([intentId, version])
+  @@unique([tenantId, id])
 }
 
 model ReputationLegacyIntegrityEvent {

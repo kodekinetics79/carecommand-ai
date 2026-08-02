@@ -17,8 +17,10 @@ import {
   setCampaignLockTimeout,
   type CommChannel, type CommunicationPurpose,
 } from './campaigns';
-import { runWithJobTenantContext, runWithTenantContext } from './tenantContext';
+import { runWithTenantContext } from './tenantContext';
 import { campaignApprovalIsCurrent } from './campaignLifecycle';
+import { runWithReviewWorkerContext } from './reviewDeliveryDb';
+import type { Prisma } from '../generated/prisma/client';
 
 // ===========================================================================
 // Real communications send abstraction. Dependency-free (raw HTTP, matching the
@@ -405,15 +407,19 @@ async function sendToConfiguredProvider(
  * consent or suppression itself and is intentionally not used by HTTP routes.
  */
 export async function sendAuthorizedReviewRequestAttempt(
-  channel: 'sms' | 'email',
+  channel: 'sms',
   destination: string,
   subject: string,
   body: string,
   attemptKey: string,
   authorization: { tenantId: string; intentId: string; attemptId: string },
   statusCallbackPath?: string,
+  authorizationTx?: Prisma.TransactionClient,
 ): Promise<SendResult> {
-  const authorized = await runWithJobTenantContext(authorization.tenantId, async tx => {
+  if ((channel as string) !== 'sms') {
+    return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'review_request_sms_only' };
+  }
+  const validate = async (tx: Prisma.TransactionClient) => {
     const rows = await tx.$queryRaw<Array<{ channel: string; phone: string | null; email: string | null; message: string }>>`
       SELECT i.channel,p.phone,p.email,r.message
       FROM "CampaignProviderIntent" a
@@ -426,10 +432,11 @@ export async function sendAuthorizedReviewRequestAttempt(
     const exact = rows[0];
     if (!exact || exact.channel !== channel || exact.message !== body || subject !== 'How was your visit?') return false;
     const ownedDestination = channel === 'sms' ? exact.phone : exact.email;
-    return channel === 'sms'
-      ? toE164(ownedDestination ?? '') === toE164(destination)
-      : (ownedDestination ?? '').trim().toLowerCase() === destination.trim().toLowerCase();
-  }, 'worker:review-request-provider-boundary');
+    return exact.channel === 'sms' && toE164(ownedDestination ?? '') === toE164(destination);
+  };
+  const authorized = authorizationTx
+    ? await validate(authorizationTx)
+    : await runWithReviewWorkerContext(authorization.tenantId, validate);
   if (!authorized) return { ok: false, status: 'failed', mode: 'configured_pending_provider', failureReason: 'durable_authorization_invalid' };
   const status = channelStatus(channel);
   if (status.setupRequired) return { ok: false, status: 'setup_required', mode: 'setup_required' };
