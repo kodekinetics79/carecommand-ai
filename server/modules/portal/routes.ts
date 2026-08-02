@@ -1052,12 +1052,12 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     try {
       outcome = await db.$transaction(async tx => {
       if (!await lockActivePatient(tx, { tenantId, patientId })) return { inactive: true } as const;
-      const [events, voiceConsents, patient, voiceOptOuts] = await Promise.all([
-        tx.consentEvent.findMany({ where: { tenantId, patientId }, orderBy: { occurredAt: 'desc' } }),
-        tx.communicationConsent.findMany({ where: { tenantId, patientId, channel: 'voice' }, orderBy: { capturedAt: 'desc' }, select: { status: true } }),
-        tx.patient.findFirst({ where: { tenantId, id: patientId, deletedAt: null }, select: { phone: true } }),
-        tx.receptionistOptOut.findMany({ where: { tenantId, revokedAt: null, channel: { in: ['ALL', 'VOICE'] }, contactPhone: { not: null } }, select: { contactPhone: true } }),
-      ]);
+      // Interactive transactions use one physical PostgreSQL connection; keep
+      // its reads serialized so the adapter never receives concurrent work.
+      const events = await tx.consentEvent.findMany({ where: { tenantId, patientId }, orderBy: { occurredAt: 'desc' } });
+      const voiceConsents = await tx.communicationConsent.findMany({ where: { tenantId, patientId, channel: 'voice' }, orderBy: { capturedAt: 'desc' }, select: { status: true } });
+      const patient = await tx.patient.findFirst({ where: { tenantId, id: patientId, deletedAt: null }, select: { phone: true } });
+      const voiceOptOuts = await tx.receptionistOptOut.findMany({ where: { tenantId, revokedAt: null, channel: { in: ['ALL', 'VOICE'] }, contactPhone: { not: null } }, select: { contactPhone: true } });
       if (!patient) return { inactive: true } as const;
       const latest = (purpose: string) => events.find(event => event.purpose === purpose)?.granted ?? false;
       const phone = canonicalDncDestination(patient.phone ?? '');

@@ -228,11 +228,11 @@ export async function buildPatientDataExport(tx: TenantTxClient, input: PatientD
   const patientWhere = { tenantId: input.tenantId, patientId: input.patientId };
   const branchScope = input.branchId ? { branchId: input.branchId } : {};
   const branchPatientWhere = { ...patientWhere, ...branchScope };
-  const [appointmentAnchors, leadAnchors, readingAnchors] = await Promise.all([
-    tx.appointment.findMany({ where: branchPatientWhere, select: { id: true }, orderBy: { id: 'asc' }, take: PATIENT_DATA_EXPORT_MAX_RECORDS_PER_DOMAIN + 1 }),
-    tx.lead.findMany({ where: patientWhere, select: { id: true }, orderBy: { id: 'asc' }, take: PATIENT_DATA_EXPORT_MAX_RECORDS_PER_DOMAIN + 1 }),
-    tx.deviceReading.findMany({ where: branchPatientWhere, select: { id: true }, orderBy: { id: 'asc' }, take: PATIENT_DATA_EXPORT_MAX_RECORDS_PER_DOMAIN + 1 }),
-  ]);
+  // Interactive Prisma transactions share one physical PostgreSQL client, so
+  // issue each query serially instead of creating concurrent promises on it.
+  const appointmentAnchors = await tx.appointment.findMany({ where: branchPatientWhere, select: { id: true }, orderBy: { id: 'asc' }, take: PATIENT_DATA_EXPORT_MAX_RECORDS_PER_DOMAIN + 1 });
+  const leadAnchors = await tx.lead.findMany({ where: patientWhere, select: { id: true }, orderBy: { id: 'asc' }, take: PATIENT_DATA_EXPORT_MAX_RECORDS_PER_DOMAIN + 1 });
+  const readingAnchors = await tx.deviceReading.findMany({ where: branchPatientWhere, select: { id: true }, orderBy: { id: 'asc' }, take: PATIENT_DATA_EXPORT_MAX_RECORDS_PER_DOMAIN + 1 });
   const oversizedAnchor = [
     ['appointments', appointmentAnchors.length],
     ['leads', leadAnchors.length],
@@ -502,40 +502,40 @@ export async function buildPatientDataExport(tx: TenantTxClient, input: PatientD
     'receptionistOutboundProviderIntents', 'campaignSuppressions', 'campaignDeliveries',
     'campaignProviderIntents', 'campaignConsentEvidenceEvents',
   ] as const;
-  const conflictRows = await Promise.all([
-    tx.appointmentRequest.findFirst({
+  const conflictRows = [
+    await tx.appointmentRequest.findFirst({
       where: { tenantId: input.tenantId, ...branchScope, AND: [appointmentRequestOwnership, { NOT: appointmentRequestWhere }] },
       select: { id: true },
     }),
-    tx.paymentRequest.findFirst({
+    await tx.paymentRequest.findFirst({
       where: { tenantId: input.tenantId, ...branchScope, AND: [paymentRequestOwnership, { NOT: paymentRequestWhere }] },
       select: { id: true },
     }),
-    tx.patientIntakePacket.findFirst({
+    await tx.patientIntakePacket.findFirst({
       where: { tenantId: input.tenantId, AND: [intakePacketOwnership, { NOT: intakePacketWhere }] },
       select: { id: true },
     }),
-    tx.patientConsentRecord.findFirst({
+    await tx.patientConsentRecord.findFirst({
       where: { tenantId: input.tenantId, AND: [patientConsentOwnership, { NOT: patientConsentWhere }] },
       select: { id: true },
     }),
-    tx.readingAlert.findFirst({ where: { tenantId: input.tenantId, ...branchScope, AND: [readingAlertOwnership, { NOT: readingAlertWhere }] }, select: { id: true } }),
-    tx.priorAuthorization.findFirst({ where: { tenantId: input.tenantId, ...branchScope, AND: [priorAuthorizationOwnership, { NOT: priorAuthorizationWhere }] }, select: { id: true } }),
-    tx.paymentTransaction.findFirst({ where: { tenantId: input.tenantId, ...branchScope, AND: [paymentTransactionOwnership, { NOT: paymentTransactionWhere }] }, select: { id: true } }),
-    tx.depositRequirement.findFirst({ where: { tenantId: input.tenantId, ...branchScope, AND: [depositRequirementOwnership, { NOT: depositRequirementWhere }] }, select: { id: true } }),
-    tx.revenueProtectionAlert.findFirst({ where: { tenantId: input.tenantId, ...branchScope, AND: [revenueAlertOwnership, { NOT: revenueAlertWhere }] }, select: { id: true } }),
-    tx.notificationEvent.findFirst({ where: { tenantId: input.tenantId, AND: [notificationOwnership, { NOT: notificationWhere }] }, select: { id: true } }),
-    tx.eligibilityVerification.findFirst({ where: { ...branchPatientWhere, NOT: eligibilityWhere }, select: { id: true } }),
-    tx.patientResponsibilityEstimate.findFirst({ where: { ...branchPatientWhere, NOT: responsibilityWhere }, select: { id: true } }),
-    tx.communicationConsent.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
-    tx.receptionistVoiceConsentEvent.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
-    tx.receptionistCallTarget.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
-    tx.receptionistOutboundProviderIntent.findFirst({ where: { tenantId: input.tenantId, AND: [receptionistOutboundIntentOwnership, { NOT: receptionistOutboundIntentWhere }] }, select: { id: true } }),
-    tx.campaignSuppression.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
-    tx.campaignDelivery.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
-    tx.campaignProviderIntent.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
-    tx.campaignConsentEvidenceEvent.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
-  ]);
+    await tx.readingAlert.findFirst({ where: { tenantId: input.tenantId, ...branchScope, AND: [readingAlertOwnership, { NOT: readingAlertWhere }] }, select: { id: true } }),
+    await tx.priorAuthorization.findFirst({ where: { tenantId: input.tenantId, ...branchScope, AND: [priorAuthorizationOwnership, { NOT: priorAuthorizationWhere }] }, select: { id: true } }),
+    await tx.paymentTransaction.findFirst({ where: { tenantId: input.tenantId, ...branchScope, AND: [paymentTransactionOwnership, { NOT: paymentTransactionWhere }] }, select: { id: true } }),
+    await tx.depositRequirement.findFirst({ where: { tenantId: input.tenantId, ...branchScope, AND: [depositRequirementOwnership, { NOT: depositRequirementWhere }] }, select: { id: true } }),
+    await tx.revenueProtectionAlert.findFirst({ where: { tenantId: input.tenantId, ...branchScope, AND: [revenueAlertOwnership, { NOT: revenueAlertWhere }] }, select: { id: true } }),
+    await tx.notificationEvent.findFirst({ where: { tenantId: input.tenantId, AND: [notificationOwnership, { NOT: notificationWhere }] }, select: { id: true } }),
+    await tx.eligibilityVerification.findFirst({ where: { ...branchPatientWhere, NOT: eligibilityWhere }, select: { id: true } }),
+    await tx.patientResponsibilityEstimate.findFirst({ where: { ...branchPatientWhere, NOT: responsibilityWhere }, select: { id: true } }),
+    await tx.communicationConsent.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
+    await tx.receptionistVoiceConsentEvent.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
+    await tx.receptionistCallTarget.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
+    await tx.receptionistOutboundProviderIntent.findFirst({ where: { tenantId: input.tenantId, AND: [receptionistOutboundIntentOwnership, { NOT: receptionistOutboundIntentWhere }] }, select: { id: true } }),
+    await tx.campaignSuppression.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
+    await tx.campaignDelivery.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
+    await tx.campaignProviderIntent.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
+    await tx.campaignConsentEvidenceEvent.findFirst({ where: { tenantId: input.tenantId, AND: [directOrLeadOwnership, { NOT: directOrLeadWhere }] }, select: { id: true } }),
+  ];
   const attributionConflictIndex = conflictRows.findIndex(Boolean);
   const attributionConflict = attributionConflictIndex < 0 ? undefined : conflictDomains[attributionConflictIndex];
   if (attributionConflict) {
