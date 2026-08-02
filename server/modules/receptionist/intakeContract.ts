@@ -299,11 +299,22 @@ export function compileIntakeContract(input: IntakeContractInput): { snapshot: I
       const: true,
       description: 'Provider-reported final caller confirmation of the complete appointment selection.',
     },
+    provider_id: stringProperty('Optional exact provider identifier returned by list_booking_providers or check_availability. Never guess this value.', 36, {
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
+    }),
+    provider_selection_confirmed: {
+      type: 'boolean',
+      const: true,
+      description: 'Set only after the caller explicitly confirms the server-returned provider when more than one provider is available.',
+    },
+    availability_token: stringProperty('Short-lived opaque token returned with the exact selected slot by check_availability. Never invent or alter it.', 36, {
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
+    }),
   };
   if (locationIds.length) properties.location_id = stringProperty('Chosen eligible clinic location.', 36, { enum: locationIds });
   const required = new Set([
     'first_name', 'last_name', 'appointment_date', 'appointment_time', 'service',
-    'intake_contract_fingerprint', 'intake_schema_revision', 'booking_confirmed',
+    'intake_contract_fingerprint', 'intake_schema_revision', 'booking_confirmed', 'availability_token',
   ]);
   for (const field of fields) {
     const key = intakeFieldKey(field);

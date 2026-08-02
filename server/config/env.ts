@@ -104,6 +104,10 @@ const baseEnvSchema = z.object({
   RLS_ENFORCE_RUNTIME_ROLE: booleanString(false),
   JWT_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
+  // Dedicated HMAC key for short-lived receptionist provider/slot evidence.
+  // Pilot and enterprise deployments must set an independent value; demo/test
+  // may use the domain-separated JWT refresh key fallback.
+  RECEPTIONIST_BOOKING_TOKEN_SECRET: z.string().min(32).optional(),
   // Dedicated HMAC key for tenant-scoped BullMQ envelopes. Optional for a
   // staged rollout; JWT_REFRESH_SECRET is used with domain separation if unset.
   // The secret never appears in queue payloads.
@@ -297,6 +301,40 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
         'PORTAL_TOKEN_OUTBOX_PATH must not be set when NODE_ENV=production: it writes raw patient sign-in tokens to disk. ' +
         'Unset it, or set E2E_TEST_MODE=true ONLY for the local browser E2E harness (never on a real deployment).',
     });
+  }
+  if (!cfg.RECEPTIONIST_BOOKING_TOKEN_SECRET
+    && ((cfg.NODE_ENV === 'production' && !cfg.E2E_TEST_MODE) || cfg.DEPLOYMENT_PROFILE !== 'demo')) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['RECEPTIONIST_BOOKING_TOKEN_SECRET'],
+      message: 'Production, pilot, and enterprise deployments require a dedicated receptionist booking-token HMAC secret.',
+    });
+  }
+  const independentBookingKeyRequired = cfg.NODE_ENV === 'production'
+    || cfg.DEPLOYMENT_PROFILE === 'pilot'
+    || cfg.DEPLOYMENT_PROFILE === 'enterprise';
+  if (cfg.RECEPTIONIST_BOOKING_TOKEN_SECRET && independentBookingKeyRequired) {
+    const cryptographicRoots = [
+      ['JWT_SECRET', cfg.JWT_SECRET],
+      ['JWT_REFRESH_SECRET', cfg.JWT_REFRESH_SECRET],
+      ['JOB_ENVELOPE_SECRET', cfg.JOB_ENVELOPE_SECRET],
+      ['AUTH_ENCRYPTION_KEY', cfg.AUTH_ENCRYPTION_KEY],
+      ['CAMPAIGN_WEBHOOK_SECRET', cfg.CAMPAIGN_WEBHOOK_SECRET],
+      ['STRIPE_WEBHOOK_SECRET', cfg.STRIPE_WEBHOOK_SECRET],
+      ['RETELL_API_KEY', cfg.RETELL_API_KEY],
+      ['TWILIO_AUTH_TOKEN', cfg.TWILIO_AUTH_TOKEN],
+      ['META_APP_SECRET', cfg.META_APP_SECRET],
+    ] as const;
+    const collisions = cryptographicRoots
+      .filter(([, value]) => value !== undefined && value === cfg.RECEPTIONIST_BOOKING_TOKEN_SECRET)
+      .map(([name]) => name);
+    if (collisions.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['RECEPTIONIST_BOOKING_TOKEN_SECRET'],
+        message: `RECEPTIONIST_BOOKING_TOKEN_SECRET must use independent key material; it matches ${collisions.join(', ')}.`,
+      });
+    }
   }
 
   // ── Deployment-profile integration gate (docs/INTEGRATION_MODE_REGISTER.md) ─

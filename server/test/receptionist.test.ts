@@ -98,13 +98,17 @@ describe('AI receptionist — real-time tools', () => {
     const date = futureDate(3);
     const ctx = await bookingContext(t, `call-A-${randomUUID()}`, '+15551230000');
 
-    const avail = await trustedTool(ctx, 'check_availability', { appointment_date: date }) as { available: boolean; slots: { time: string }[]; message: string };
+    const avail = await trustedTool(ctx, 'check_availability', { appointment_date: date }) as { available: boolean; slots: { time: string; provider_id: string; availability_token: string }[]; message: string };
     expect(avail.available).toBe(true);
     expect(avail.slots.length).toBeGreaterThan(0);
     expect(avail.message).toMatch(/which works/i);
 
-    const slot = avail.slots[0].time;
-    const book = await trustedTool(ctx, 'book_appointment', bookingArgs(t, { first_name: 'Jane', last_name: 'Doe', appointment_date: date, appointment_time: slot })) as { booked: boolean; appointment_id: string; message: string };
+    const offered = avail.slots[0];
+    const slot = offered.time;
+    const book = await trustedTool(ctx, 'book_appointment', bookingArgs(t, {
+      first_name: 'Jane', last_name: 'Doe', appointment_date: date, appointment_time: slot,
+      provider_id: offered.provider_id, availability_token: offered.availability_token,
+    })) as { booked: boolean; appointment_id: string; message: string };
     expect(book.booked).toBe(true);
     expect(book.message).toMatch(/booked/i);
 
@@ -119,9 +123,13 @@ describe('AI receptionist — real-time tools', () => {
     const tenantId = t.tenantId;
     const date = futureDate(4);
     const ctx = await bookingContext(t, `call-B-${randomUUID()}`);
-    const avail = await trustedTool(ctx, 'check_availability', { appointment_date: date }) as { slots: { time: string }[] };
-    const slot = avail.slots[0].time;
-    const args = bookingArgs(t, { first_name: 'Sam', last_name: 'Lee', appointment_date: date, appointment_time: slot });
+    const avail = await trustedTool(ctx, 'check_availability', { appointment_date: date }) as { slots: { time: string; provider_id: string; availability_token: string }[] };
+    const offered = avail.slots[0];
+    const slot = offered.time;
+    const args = bookingArgs(t, {
+      first_name: 'Sam', last_name: 'Lee', appointment_date: date, appointment_time: slot,
+      provider_id: offered.provider_id, availability_token: offered.availability_token,
+    });
     await trustedTool(ctx, 'book_appointment', args);
     const dup = await trustedTool(ctx, 'book_appointment', args) as { booked: boolean; duplicate?: boolean };
     expect(dup.duplicate).toBe(true);
@@ -144,9 +152,17 @@ describe('AI receptionist — real-time tools', () => {
     const b = await makeTenant();
     const date = futureDate(5);
     const [ctxA, ctxB] = await Promise.all([bookingContext(a, `a-${randomUUID()}`), bookingContext(b, `b-${randomUUID()}`)]);
-    const slot = ((await trustedTool(ctxA, 'check_availability', { appointment_date: date })) as { slots: { time: string }[] }).slots[0].time;
-    const bookA = await trustedTool(ctxA, 'book_appointment', bookingArgs(a, { first_name: 'A', last_name: 'A', appointment_date: date, appointment_time: slot })) as { booked: boolean };
-    const bookB = await trustedTool(ctxB, 'book_appointment', bookingArgs(b, { first_name: 'B', last_name: 'B', appointment_date: date, appointment_time: slot })) as { booked: boolean };
+    type OfferedSlot = { time: string; provider_id: string; availability_token: string };
+    const offeredA = ((await trustedTool(ctxA, 'check_availability', { appointment_date: date })) as { slots: OfferedSlot[] }).slots[0];
+    const offeredB = ((await trustedTool(ctxB, 'check_availability', { appointment_date: date })) as { slots: OfferedSlot[] }).slots.find(slot => slot.time === offeredA.time)!;
+    const bookA = await trustedTool(ctxA, 'book_appointment', bookingArgs(a, {
+      first_name: 'A', last_name: 'A', appointment_date: date, appointment_time: offeredA.time,
+      provider_id: offeredA.provider_id, availability_token: offeredA.availability_token,
+    })) as { booked: boolean };
+    const bookB = await trustedTool(ctxB, 'book_appointment', bookingArgs(b, {
+      first_name: 'B', last_name: 'B', appointment_date: date, appointment_time: offeredB.time,
+      provider_id: offeredB.provider_id, availability_token: offeredB.availability_token,
+    })) as { booked: boolean };
     expect(bookA.booked).toBe(true);
     expect(bookB.booked).toBe(true);
     expect(await db.appointment.count({ where: { tenantId: a.tenantId } })).toBe(1);

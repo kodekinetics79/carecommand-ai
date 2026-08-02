@@ -274,10 +274,13 @@ async function finishCall(fixture: Fixture, call: ReturnType<typeof providerCall
   );
 }
 
-function bookingArgs(fixture: Fixture, date: string, time: string, suffix: string, note = 'Synthetic scheduling note') {
+type BookingOffer = { time: string; provider_id: string; availability_token: string };
+
+function bookingArgs(fixture: Fixture, date: string, offer: BookingOffer, suffix: string, note = 'Synthetic scheduling note') {
   return {
     first_name: 'Synthetic', last_name: suffix,
-    appointment_date: date, appointment_time: time, service: 'Consultation', location_id: fixture.location.id,
+    appointment_date: date, appointment_time: offer.time, provider_id: offer.provider_id,
+    availability_token: offer.availability_token, service: 'Consultation', location_id: fixture.location.id,
     intake_contract_fingerprint: fixture.contract.snapshot.semanticFingerprint, intake_schema_revision: 1,
     booking_confirmed: true, reason_for_visit: 'Routine consultation',
     [fixture.noteKey]: note, [`${fixture.noteKey}_confirmed`]: true,
@@ -434,13 +437,13 @@ describe('synthetic backend receptionist control rehearsal', () => {
     expect(json(verified)).toMatchObject({ verified: true });
     const bookingDate = futureDate(10);
     const availability = await tool(fixture, inboundCall, 'check_availability', { appointment_date: bookingDate, service: 'Consultation', location_id: fixture.location.id });
-    const slots = json(availability).slots as Array<{ time: string }>;
+    const slots = json(availability).slots as BookingOffer[];
     expect(json(availability).available).toBe(true);
     expect(slots.length).toBeGreaterThan(0);
-    const booked = await tool(fixture, inboundCall, 'book_appointment', bookingArgs(fixture, bookingDate, slots[0]!.time, 'Inbound', ADVERSARIAL_SYNTHETIC_NOTE));
+    const booked = await tool(fixture, inboundCall, 'book_appointment', bookingArgs(fixture, bookingDate, slots[0]!, 'Inbound', ADVERSARIAL_SYNTHETIC_NOTE));
     expect(json(booked).booked, booked.body).toBe(true);
     const inboundAppointmentId = String(json(booked).appointment_id);
-    const bookingReplay = await tool(fixture, inboundCall, 'book_appointment', bookingArgs(fixture, bookingDate, slots[0]!.time, 'Inbound', ADVERSARIAL_SYNTHETIC_NOTE));
+    const bookingReplay = await tool(fixture, inboundCall, 'book_appointment', bookingArgs(fixture, bookingDate, slots[0]!, 'Inbound', ADVERSARIAL_SYNTHETIC_NOTE));
     expect(json(bookingReplay)).toMatchObject({ booked: true, duplicate: true, appointment_id: inboundAppointmentId });
     expectStatus(await finishCall(fixture, inboundCall, 'BOOKED', 61_000), 200, 'inbound terminal callback');
     expectStatus(await finishCall(fixture, inboundCall, 'BOOKED', 61_000), 200, 'inbound terminal callback replay');
@@ -510,10 +513,19 @@ describe('synthetic backend receptionist control rehearsal', () => {
       expectStatus(await startCall(fixture, call), 200, 'collision start');
       expect(json(await tool(fixture, call, 'record_recording_preference', { recording_decision: 'GRANTED' }))).toMatchObject({ recorded: true });
     }
-    const collisionAvailability = json(await tool(fixture, collisionCalls[0]!, 'check_availability', { appointment_date: collisionDate, service: 'Consultation' }));
-    const collisionSlot = (collisionAvailability.slots as Array<{ time: string }>)[0]!.time;
+    const collisionOffers = await Promise.all(collisionCalls.map(async call => {
+      const collisionAvailability = json(await tool(fixture, call, 'check_availability', { appointment_date: collisionDate, service: 'Consultation' }));
+      return (collisionAvailability.slots as BookingOffer[])[0]!;
+    }));
+    const collisionSlot = collisionOffers[0]!.time;
+    expect(collisionOffers.every(offer => offer.time === collisionSlot)).toBe(true);
     const collisionResults = await Promise.all(collisionCalls.map((call, index) => tool(
-      fixture, call, 'book_appointment', bookingArgs(fixture, collisionDate, collisionSlot, index === 0 ? 'CollisionA' : 'CollisionB'),
+      fixture, call, 'book_appointment', bookingArgs(
+        fixture,
+        collisionDate,
+        collisionOffers[index]!,
+        index === 0 ? 'CollisionA' : 'CollisionB',
+      ),
     )));
     expect(collisionResults.filter(response => json(response).booked === true)).toHaveLength(1);
     expect(collisionResults.filter(response => json(response).booked === false)).toHaveLength(1);
@@ -571,7 +583,7 @@ describe('synthetic backend receptionist control rehearsal', () => {
     expect(json(await tool(fixture, outboundCall, 'verify_patient_identity', { date_of_birth: '1992-02-03' }))).toMatchObject({ verified: true });
     const outboundDate = futureDate(18);
     const outboundAvailability = json(await tool(fixture, outboundCall, 'check_availability', { appointment_date: outboundDate, service: 'Consultation' }));
-    const outboundSlot = (outboundAvailability.slots as Array<{ time: string }>)[0]!.time;
+    const outboundSlot = (outboundAvailability.slots as BookingOffer[])[0]!;
     const outboundBooking = await tool(fixture, outboundCall, 'book_appointment', bookingArgs(fixture, outboundDate, outboundSlot, 'Outbound'));
     expect(json(outboundBooking).booked, outboundBooking.body).toBe(true);
     const outboundAppointmentId = String(json(outboundBooking).appointment_id);

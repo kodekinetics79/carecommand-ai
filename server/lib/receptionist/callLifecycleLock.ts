@@ -6,6 +6,7 @@ const MAX_RECEPTIONIST_CALL_LIFECYCLE_LOCK_TIMEOUT_MS = 30_000;
 
 export type ReceptionistCallLifecycleLockParticipant =
   | 'autonomous_booking'
+  | 'availability_offer'
   | 'staff_booking_review'
   | 'webhook_persistence'
   | 'webhook_review'

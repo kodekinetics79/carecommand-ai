@@ -24,6 +24,7 @@ const productionProfile = {
   CORS_ORIGINS: 'https://pilot.carecommand.example.com',
   COOKIE_SAMESITE: 'none' as const,
   METRICS_TOKEN: 'metrics-test-token',
+  RECEPTIONIST_BOOKING_TOKEN_SECRET: 'booking-token-test-secret-00000001',
 };
 
 describe('env schema — copied local quickstart', () => {
@@ -120,7 +121,7 @@ describe('env schema — PORTAL_TOKEN_OUTBOX_PATH production guard', () => {
   });
 
   it('production without the outbox path parses fine (no flag needed)', () => {
-    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production' }).success).toBe(true);
+    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production', RECEPTIONIST_BOOKING_TOKEN_SECRET: 'booking-token-test-secret-00000001' }).success).toBe(true);
   });
 });
 
@@ -131,10 +132,71 @@ describe('env schema — PORTAL_TOKEN_OUTBOX_PATH production guard', () => {
 // runs NODE_ENV=production under the default 'demo' profile.
 
 describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
-  it('demo profile (default) boots with all providers mock — including under NODE_ENV=production (E2E harness)', () => {
+  it('demo profile boots with mock providers; real production requires its booking-token key while E2E retains its explicit exception', () => {
     expect(envSchema.safeParse({ ...base }).success).toBe(true);
-    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production' }).success).toBe(true);
-    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'demo' }).success).toBe(true);
+    const missing = envSchema.safeParse({ ...base, NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'demo' });
+    expect(missing.success).toBe(false);
+    if (!missing.success) expect(missing.error.issues.some(issue => issue.path.includes('RECEPTIONIST_BOOKING_TOKEN_SECRET'))).toBe(true);
+    expect(envSchema.safeParse({ ...base, NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'demo', E2E_TEST_MODE: 'true' }).success).toBe(true);
+    expect(envSchema.safeParse({
+      ...base, NODE_ENV: 'production', DEPLOYMENT_PROFILE: 'demo',
+      RECEPTIONIST_BOOKING_TOKEN_SECRET: 'booking-token-test-secret-00000001',
+    }).success).toBe(true);
+  });
+
+  it('requires independent receptionist booking HMAC material in production, pilot, and enterprise', () => {
+    const shared = 'shared-cryptographic-root-00000001';
+    const roots = [
+      'JWT_SECRET',
+      'JWT_REFRESH_SECRET',
+      'JOB_ENVELOPE_SECRET',
+      'AUTH_ENCRYPTION_KEY',
+      'CAMPAIGN_WEBHOOK_SECRET',
+      'STRIPE_WEBHOOK_SECRET',
+      'RETELL_API_KEY',
+      'TWILIO_AUTH_TOKEN',
+      'META_APP_SECRET',
+    ] as const;
+    for (const profile of ['pilot', 'enterprise'] as const) {
+      for (const root of roots) {
+        const result = envSchema.safeParse({
+          ...productionProfile,
+          DEPLOYMENT_PROFILE: profile,
+          ALLOWED_MOCK_INTEGRATIONS: 'payments,insurance,ai',
+          RECEPTIONIST_BOOKING_TOKEN_SECRET: shared,
+          [root]: shared,
+        });
+        expect(result.success, `${profile}:${root}`).toBe(false);
+        if (!result.success) {
+          const issue = result.error.issues.find(candidate => candidate.path.includes('RECEPTIONIST_BOOKING_TOKEN_SECRET'));
+          expect(issue?.message, `${profile}:${root}`).toContain(root);
+          expect(issue?.message, `${profile}:${root}`).not.toContain(shared);
+        }
+      }
+    }
+
+    const productionDemo = envSchema.safeParse({
+      ...base,
+      NODE_ENV: 'production',
+      DEPLOYMENT_PROFILE: 'demo',
+      E2E_TEST_MODE: 'true',
+      RECEPTIONIST_BOOKING_TOKEN_SECRET: base.JWT_SECRET,
+    });
+    expect(productionDemo.success).toBe(false);
+    if (!productionDemo.success) {
+      expect(productionDemo.error.issues.find(issue => issue.path.includes('RECEPTIONIST_BOOKING_TOKEN_SECRET'))?.message)
+        .toContain('JWT_SECRET');
+    }
+
+    // Development demo retains the domain-separated JWT refresh fallback only
+    // when no dedicated booking-token key is configured.
+    expect(envSchema.safeParse({ ...base, NODE_ENV: 'development', DEPLOYMENT_PROFILE: 'demo' }).success).toBe(true);
+    expect(envSchema.safeParse({
+      ...base,
+      NODE_ENV: 'development',
+      DEPLOYMENT_PROFILE: 'demo',
+      RECEPTIONIST_BOOKING_TOKEN_SECRET: 'independent-development-booking-key-01',
+    }).success).toBe(true);
   });
 
   it('pilot + mock payments without acknowledgement → boot fails naming integration, profile, and fix', () => {

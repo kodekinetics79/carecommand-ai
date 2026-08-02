@@ -51,6 +51,10 @@ describe('receptionist typed intake contract', () => {
     expect(parameters.properties).toHaveProperty('service', expect.objectContaining({ const: 'Consultation' }));
     expect(parameters.properties).toHaveProperty('intake_contract_fingerprint', expect.objectContaining({ const: first.snapshot.semanticFingerprint }));
     expect(parameters.properties).toHaveProperty('intake_schema_revision', expect.objectContaining({ const: 7 }));
+    expect(parameters.properties).toHaveProperty('provider_id', expect.objectContaining({ type: 'string' }));
+    expect(parameters.properties).toHaveProperty('provider_selection_confirmed', expect.objectContaining({ const: true }));
+    expect(parameters.properties).toHaveProperty('availability_token', expect.objectContaining({ type: 'string' }));
+    expect(parameters.required).toContain('availability_token');
     expect(parameters.properties).toHaveProperty(`custom_${customId.replaceAll('-', '')}_confirmed`, expect.objectContaining({ const: true }));
     expect(parameters.required).toContain(`custom_${customId.replaceAll('-', '')}_confirmed`);
     expect(bookAppointmentToolFingerprint(first.snapshot.bookAppointmentToolContract)).toBe(first.snapshot.bookAppointmentToolFingerprint);
@@ -141,5 +145,11 @@ describe('receptionist typed intake contract', () => {
     expect(exported.intakeToolFingerprint).toBe(bookAppointmentToolFingerprint(exported.bookingFunction));
     expect(exported.systemPrompt).not.toMatch(/\{\{|\$\{/);
     expect(JSON.stringify(exported)).not.toMatch(/\{\{|\$\{/);
+    expect(exported.tools.filter(tool => tool.name === 'list_booking_providers')).toHaveLength(1);
+    expect(exported.tools.find(tool => tool.name === 'check_availability')).toMatchObject({
+      parameters: { properties: { provider_id: expect.objectContaining({ type: 'string' }) } },
+    });
+    expect(exported.systemPrompt).toMatch(/never guess a provider ID/i);
+    expect(exported.systemPrompt).toMatch(/exact provider_id and availability_token/i);
   });
 });

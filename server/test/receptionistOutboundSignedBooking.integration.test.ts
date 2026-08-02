@@ -215,11 +215,21 @@ describe('outbound receptionist to signed canonical booking', () => {
     expect(identity.statusCode).toBe(200);
     expect(identity.json()).toMatchObject({ verified: true });
 
+    const appointmentDate = futureDate(5);
+    const availability = await invokeSignedTool('check_availability', {
+      appointment_date: appointmentDate,
+      service: appointmentType,
+      location_id: location.id,
+    });
+    const offered = (availability.json() as { slots: Array<{ time: string; provider_id: string; availability_token: string }> }).slots
+      .find(slot => slot.time === '10:00')!;
     const booked = await invokeSignedTool('book_appointment', {
       first_name: patient.firstName,
       last_name: patient.lastName,
-      appointment_date: futureDate(5),
-      appointment_time: '10:00',
+      appointment_date: appointmentDate,
+      appointment_time: offered.time,
+      provider_id: offered.provider_id,
+      availability_token: offered.availability_token,
       service: appointmentType,
       location_id: location.id,
       intake_contract_fingerprint: contract.snapshot.semanticFingerprint,
