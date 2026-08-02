@@ -56,7 +56,7 @@ describe('backend control rehearsal process and path isolation', () => {
       encoding: 'utf8',
     });
     expect(child.status, child.stderr).toBe(0);
-    expect(child.stdout).toContain('[receptionist-migration-network-guard] blocked=dns,http,https,net,tls');
+    expect(child.stderr).toContain('[receptionist-migration-network-guard] blocked=dns,http,https,net,tls');
     expect(child.stdout).toMatch(/dns,http,https,net,tls$/);
   });
 

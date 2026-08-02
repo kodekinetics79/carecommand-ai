@@ -398,5 +398,9 @@ export async function authorizeOutboundProviderIntentTx(
     preSubmissionCancellable: input.preSubmissionCancellable ?? true,
     purpose: input.purpose,
     policyVersion: input.policyVersion,
+    // Keep security-evidence timestamps on one authoritative database clock.
+    // Tests may freeze the application clock, while the database trigger uses
+    // clock_timestamp() when it independently attests this authorization.
+    createdAt: databaseNow,
   } });
 }

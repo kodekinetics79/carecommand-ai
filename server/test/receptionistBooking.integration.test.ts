@@ -26,7 +26,11 @@ const { compileIntakeContract, fingerprintJson } = await import('../modules/rece
 let app: FastifyInstance;
 const tenantIds: string[] = [];
 const RETELL_KEY = 'test-retell-booking-signature-key';
-const originalRetellKey = env.RETELL_API_KEY;
+const originalRetell = {
+  apiKey: env.RETELL_API_KEY,
+  fromNumber: env.RETELL_FROM_NUMBER,
+  baseUrl: env.RETELL_BASE_URL,
+};
 const databaseCleanup: Array<() => Promise<void>> = [];
 const phoneFor = (id: string) => `+1${(BigInt(`0x${id.replace(/-/g, '').slice(0, 14)}`) % 10_000_000_000n).toString().padStart(10, '0')}`;
 
@@ -169,7 +173,11 @@ async function configureIntake(t: T, fields: Parameters<typeof compileIntakeCont
   return contract;
 }
 
-async function createRunnableOutboundTarget(t: T, phone: string) {
+async function createRunnableOutboundTarget(
+  t: T,
+  phone: string,
+  authority: { purpose?: 'CARE_COORDINATION' | 'PATIENT_REACTIVATION'; legalBasis?: 'TREATMENT_OPERATIONS' | 'EXPLICIT_CONSENT' } = {},
+) {
   const nowParts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false,
   }).formatToParts(new Date());
@@ -182,7 +190,9 @@ async function createRunnableOutboundTarget(t: T, phone: string) {
     payload: {
       clinicId: t.clinicId, agentId: t.agentId, name: 'Compliance gate', script: 'Call the patient.',
       requiredFields: ['firstName', 'lastName', 'phone'], bookingMode: 'APPOINTMENT_REQUEST_ONLY',
-      purpose: 'CARE_COORDINATION', legalBasis: 'TREATMENT_OPERATIONS', policyVersion: 'OUTBOUND-TEST-1',
+      purpose: authority.purpose ?? 'CARE_COORDINATION',
+      legalBasis: authority.legalBasis ?? 'TREATMENT_OPERATIONS',
+      policyVersion: 'OUTBOUND-TEST-1',
       quietHoursStart: formatMinutes((nowMinutes + 60) % 1440),
       quietHoursEnd: formatMinutes((nowMinutes + 61) % 1440),
     },
@@ -205,10 +215,14 @@ async function createRunnableOutboundTarget(t: T, phone: string) {
 
 beforeAll(async () => {
   env.RETELL_API_KEY = RETELL_KEY;
+  env.RETELL_FROM_NUMBER = '+12125550001';
+  env.RETELL_BASE_URL = 'https://synthetic-provider.invalid';
   app = await buildApp();
 }, 60_000);
 afterAll(async () => {
-  env.RETELL_API_KEY = originalRetellKey;
+  env.RETELL_API_KEY = originalRetell.apiKey;
+  env.RETELL_FROM_NUMBER = originalRetell.fromNumber;
+  env.RETELL_BASE_URL = originalRetell.baseUrl;
   for (const cleanup of databaseCleanup.reverse()) await cleanup().catch(() => {});
   for (const id of tenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await app?.close();
@@ -253,11 +267,23 @@ describe('receptionist /fn booking — real availability + booking', () => {
 
     const wrongCallId = `wrong-deployment-${randomUUID()}`;
     const wrongCall = { ...signedCall, call_id: wrongCallId, agent_id: 'agent_wrong' };
-    expect((await inject(wrongCallId, 'record_recording_preference', { recording_decision: 'GRANTED' }, wrongCall)).statusCode).toBe(200);
-    const wrongDeployment = await inject(wrongCallId, 'book_appointment', {
-      service: t.appointmentType, intake_contract_fingerprint: t.intakeSemanticFingerprint, intake_schema_revision: 1,
-    }, wrongCall);
-    expect(wrongDeployment.json()).toMatchObject({ booked: false, needs_human: true });
+    const driftedToolFamilies = [
+      ['record_recording_preference', { recording_decision: 'GRANTED' }],
+      ['verify_patient_identity', { date_of_birth: '1990-01-02' }],
+      ['list_upcoming_appointments', {}],
+      ['prepare_appointment_change', { action: 'cancel', appointment_id: randomUUID() }],
+      ['cancel_appointment', { appointment_id: randomUUID(), confirmed: true, confirmation_token: randomUUID() }],
+      ['reschedule_appointment', { appointment_id: randomUUID(), confirmed: true, confirmation_token: randomUUID() }],
+      ['record_do_not_call', {}],
+      ['take_message', { message: 'Synthetic callback request' }],
+      ['request_human_handoff', { reason_category: 'human_requested' }],
+      ['report_emergency', { reason_category: 'possible_emergency' }],
+      ['check_availability', { appointment_date: futureDate(2) }],
+      ['book_appointment', { service: t.appointmentType, intake_contract_fingerprint: t.intakeSemanticFingerprint, intake_schema_revision: 1 }],
+    ] as const;
+    for (const [name, args] of driftedToolFamilies) {
+      expect((await inject(wrongCallId, name, args, wrongCall)).json(), name).toMatchObject({ allowed: false, needs_human: true });
+    }
     expect((await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: t.id, retellCallId: wrongCallId } })).campaignId).toBeNull();
   });
 
@@ -1123,13 +1149,16 @@ describe('receptionist outbound dial — opt-out gate (FIX 4)', () => {
     expect(await db.receptionistCallLog.count({ where: { tenantId: t.id, outcome: 'IN_PROGRESS' } })).toBe(0);
   });
 
-  it('a non-opted-out number is NOT skipped by the gate (contrast: falls through to provider setup)', async () => {
+  it('a non-opted-out number is NOT skipped and remains blocked without positive voice consent', async () => {
     const t = await makeTenant();
-    const campaign = await createRunnableOutboundTarget(t, '+15553330002');
-    const res = await app.inject({ method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaign.campaignId}/call`, headers: adminAuth(t), payload: { phone: '+15553330002', firstName: 'Pat', lastName: 'Roe', targetId: campaign.targetId, clientAttemptToken: randomUUID() } });
-    expect(res.statusCode).toBe(200);
-    // Retell is unconfigured in test → the gate passed and we reach setup_required
-    // (proving the opt-out gate is specific, not a blanket skip).
-    expect((res.json() as { status: string }).status).toBe('setup_required');
+    const campaign = await createRunnableOutboundTarget(t, '+15553330002', {
+      purpose: 'PATIENT_REACTIVATION',
+      legalBasis: 'EXPLICIT_CONSENT',
+    });
+    const clientAttemptToken = randomUUID();
+    expect((await app.inject({ method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaign.campaignId}/launch-attempts`, headers: adminAuth(t), payload: { token: clientAttemptToken } })).statusCode).toBe(200);
+    const res = await app.inject({ method: 'POST', url: `/v1/receptionist/outbound-campaigns/${campaign.campaignId}/call`, headers: adminAuth(t), payload: { phone: '+15553330002', firstName: 'Pat', lastName: 'Roe', targetId: campaign.targetId, clientAttemptToken } });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ status: 'blocked', reason: 'positive_voice_consent_missing' });
   });
 });
