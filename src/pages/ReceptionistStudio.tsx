@@ -1113,6 +1113,29 @@ function ActivityPanel({ clinicId, canReactivateDnc, canGovernLegalHolds }: { cl
     finally { setHoldPending(null); }
   }
 
+  async function reconcileHold(callId: string, hold: NonNullable<CallLog['legalHolds']>[number]) {
+    const authority = window.prompt('Verified legal-hold authority or matter ID:')?.trim();
+    if (!authority || authority.length < 3) return;
+    const reason = window.prompt('Verified preservation reason (minimum 10 characters):')?.trim();
+    if (!reason || reason.length < 10) return;
+    const policyVersion = window.prompt('Approved current legal-hold policy version:', 'LEGAL-HOLD-1')?.trim();
+    if (!policyVersion || policyVersion === 'legacy-v1') return;
+    const confirmRelease = window.confirm('Has authorized counsel confirmed that this hold should be released? Select Cancel to retain the active hold.');
+    const releaseReason = confirmRelease
+      ? window.prompt('Authorized release reason (minimum 10 characters):')?.trim()
+      : undefined;
+    if (confirmRelease && (!releaseReason || releaseReason.length < 10)) return;
+    setHoldPending(callId);
+    try {
+      await api.reconcileLegalHold(callId, hold.id, {
+        expectedVersion: hold.version, authority, reason, policyVersion,
+        disposition: confirmRelease ? 'CONFIRM_RELEASED' : 'RETAIN_ACTIVE',
+        ...(releaseReason ? { releaseReason } : {}),
+      });
+      await load();
+    } finally { setHoldPending(null); }
+  }
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -1158,7 +1181,9 @@ function ActivityPanel({ clinicId, canReactivateDnc, canGovernLegalHolds }: { cl
                 <p className="text-[11px] text-t3 truncate mt-0.5">{call.transcriptSummary ?? '—'}</p>
                 {(call.legalHolds ?? []).map(hold => <div key={hold.id} className="mt-1 text-[10px] text-amber-v">
                   Preservation hold · {hold.scope ?? 'all artifacts'} · {hold.authority} · policy {hold.policyVersion}
-                  {canGovernLegalHolds && <button type="button" disabled={holdPending === call.id} onClick={() => void releaseHold(call.id, hold)} className="ml-2 underline disabled:opacity-50">Release with authority</button>}
+                  {hold.reconciliationRequired && <span className="ml-2 font-semibold">Legacy authority review required</span>}
+                  {canGovernLegalHolds && hold.reconciliationRequired && <button type="button" disabled={holdPending === call.id} onClick={() => void reconcileHold(call.id, hold)} className="ml-2 underline disabled:opacity-50">Reconcile authority</button>}
+                  {canGovernLegalHolds && !hold.reconciliationRequired && <button type="button" disabled={holdPending === call.id} onClick={() => void releaseHold(call.id, hold)} className="ml-2 underline disabled:opacity-50">Release with authority</button>}
                 </div>)}
                 {canGovernLegalHolds && (call.legalHolds?.length ?? 0) === 0 && <button type="button" disabled={holdPending === call.id} onClick={() => void placeHold(call.id)} className="mt-1 text-[10px] font-semibold text-amber-v underline disabled:opacity-50">Place preservation hold</button>}
               </div>

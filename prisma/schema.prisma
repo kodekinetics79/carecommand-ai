@@ -1970,6 +1970,7 @@ model ReceptionistCallLegalHold {
   authority        String
   policyVersion    String
   version          Int                           @default(1)
+  reconciliationRequired Boolean                 @default(false)
   status           ReceptionistLegalHoldStatus   @default(ACTIVE)
   placedByUserId   String?                       @db.Uuid
   placedAt         DateTime                      @default(now())

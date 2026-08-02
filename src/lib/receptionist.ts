@@ -176,6 +176,7 @@ export interface LegalHold {
   policyVersion: string;
   status: 'ACTIVE' | 'RELEASED';
   version: number;
+  reconciliationRequired: boolean;
   placedAt: string;
   releasedAt: string | null;
 }
@@ -746,6 +747,8 @@ export const receptionistApi = {
     apiRequest<LegalHold>(`${base}/call-logs/${callId}/legal-holds`, { method: 'POST', body: JSON.stringify(body) }),
   releaseLegalHold: (callId: string, holdId: string, expectedVersion: number, reason: string) =>
     apiRequest<LegalHold>(`${base}/call-logs/${callId}/legal-holds/${holdId}/release`, { method: 'POST', body: JSON.stringify({ expectedVersion, reason }) }),
+  reconcileLegalHold: (callId: string, holdId: string, body: { expectedVersion: number; reason: string; authority: string; policyVersion: string; disposition: 'RETAIN_ACTIVE' | 'CONFIRM_RELEASED'; releaseReason?: string }) =>
+    apiRequest<LegalHold>(`${base}/call-logs/${callId}/legal-holds/${holdId}/reconcile`, { method: 'POST', body: JSON.stringify(body) }),
   listAppointmentRequests: (clinicId: string) => apiRequest<AppointmentRequest[]>(`${base}/appointment-requests?clinicId=${clinicId}`),
   listOptOuts: () => apiRequest<OptOut[]>(`${base}/opt-outs`),
   createOptOut: (body: Partial<OptOut> & { clinicId?: string }) => apiRequest<OptOut>(`${base}/opt-outs`, { method: 'POST', body: JSON.stringify(body) }),
