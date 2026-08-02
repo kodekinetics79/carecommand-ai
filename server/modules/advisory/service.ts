@@ -56,26 +56,25 @@ function dateWindow(range?: AdvisoryDateRange) {
   };
 }
 
-async function loadPatientLifecycles(tenantId: string, branchId?: string) {
+async function loadPatientLifecycleCounts(tenantId: string, branchId?: string) {
   // Prisma's model delegate selects the primary key internally even when its
-  // public `select` contains only lifecycleStage. Use a bounded, parameterized
-  // projection so this cross-domain summary never reads patient identifiers.
+  // public `select` contains only lifecycleStage. Aggregate in PostgreSQL so
+  // the advisor reads no patient identifier and returns an exact scoped count
+  // rather than a capped sample presented as a total.
   return runWithTenantContext(tenantId, tx => branchId
-    ? tx.$queryRaw<Array<{ lifecycleStage: string }>>`
-        SELECT "lifecycleStage"::text AS "lifecycleStage"
+    ? tx.$queryRaw<Array<{ lifecycleStage: string; count: number }>>`
+        SELECT "lifecycleStage"::text AS "lifecycleStage", count(*)::int AS count
         FROM "Patient"
         WHERE "tenantId" = ${tenantId}::uuid
           AND "branchId" = ${branchId}::uuid
           AND "deletedAt" IS NULL
-        ORDER BY "updatedAt" DESC
-        LIMIT 25`
-    : tx.$queryRaw<Array<{ lifecycleStage: string }>>`
-        SELECT "lifecycleStage"::text AS "lifecycleStage"
+        GROUP BY "lifecycleStage"`
+    : tx.$queryRaw<Array<{ lifecycleStage: string; count: number }>>`
+        SELECT "lifecycleStage"::text AS "lifecycleStage", count(*)::int AS count
         FROM "Patient"
         WHERE "tenantId" = ${tenantId}::uuid
           AND "deletedAt" IS NULL
-        ORDER BY "updatedAt" DESC
-        LIMIT 25`);
+        GROUP BY "lifecycleStage"`);
 }
 
 function clinicGuardrail(question?: string) {
@@ -99,42 +98,85 @@ function tenantGuardrailBlocks(
     && normalizedQuestion.includes(normalizedMatch(guardrail.matchValue)));
 }
 
-async function loadContext(request: FastifyRequest, clinicId?: string, range?: AdvisoryDateRange) {
+async function loadContext(
+  request: FastifyRequest,
+  clinicId?: string,
+  range?: AdvisoryDateRange,
+  requestedAdvisors: readonly AdvisorType[] = ['revenue', 'growth', 'front-desk', 'competitor', 'operations'],
+) {
   const branchId = branchFilter(request, clinicId);
   const rangeFilter = dateWindow(range);
   const branchWhere = branchId ? { branchId } : branchScope(request);
   const dateWhere = rangeFilter ? rangeFilter : undefined;
+  const now = new Date();
+  const requested = new Set(requestedAdvisors);
+  const needsRevenue = requested.has('revenue');
+  const needsGrowth = requested.has('growth');
+  const needsFrontDesk = requested.has('front-desk');
+  const needsCompetitor = requested.has('competitor');
+  const needsOperations = requested.has('operations');
+  const needsCampaign = needsRevenue || needsGrowth;
+  const needsAppointments = needsFrontDesk || needsOperations;
+  const needsTasks = needsFrontDesk || needsOperations;
 
-  const [branches, patients, campaigns, revenueLeaks, opportunities, staffProfiles, competitors, competitorInsights, reputationCases, reviewRequests, conversations, appointments, tasks, reviews, guardrails] = await Promise.all([
+  const [
+    branches,
+    patientLifecycleCounts,
+    activeCampaign,
+    activeCampaignAmount,
+    topRevenueLeak,
+    openRevenueLeakCount,
+    topOpportunity,
+    slowestStaff,
+    totalMissedCalls,
+    topCompetitor,
+    topCompetitorInsight,
+    highRiskReputationCaseCount,
+    openReviewRequestCount,
+    unresolvedConversationCount,
+    highNoShowAppointmentCount,
+    activeScheduleItemCount,
+    openTaskCount,
+    overdueTaskCount,
+    openTaskCountsByBranch,
+    lowRatedReviewCount,
+    guardrails,
+  ] = await Promise.all([
     db.branch.findMany({
       where: { tenantId: request.auth.tenantId, active: true, ...(branchId ? { id: branchId } : {}) },
       orderBy: { name: 'asc' },
       select: { id: true, name: true },
     }),
-    loadPatientLifecycles(request.auth.tenantId, branchId),
+    needsRevenue || needsGrowth
+      ? loadPatientLifecycleCounts(request.auth.tenantId, branchId)
+      : Promise.resolve([]),
     // Campaign has no branch attribution. A branch-scoped answer must not load
     // or relabel tenant-wide campaign evidence as belonging to that clinic.
-    branchId ? Promise.resolve([]) : db.campaign.findMany({
-      where: { tenantId: request.auth.tenantId, ...(dateWhere ? { createdAt: dateWhere } : {}) },
+    !needsCampaign || branchId ? Promise.resolve(null) : db.campaign.findFirst({
+      where: { tenantId: request.auth.tenantId, status: 'ACTIVE', ...(dateWhere ? { createdAt: dateWhere } : {}) },
       orderBy: { updatedAt: 'desc' },
-      take: 20,
-      select: { name: true, status: true, audienceSize: true, revenue: true },
+      select: { name: true, status: true, audienceSize: true },
     }),
-    // RLS (B-3): RevenueLeak is tenant-isolated — wrap only this read in tenant
-    // context; the other advisory reads (non-RLS tables) are left untouched.
-    runWithTenantContext(request.auth.tenantId, tx => tx.revenueLeak.findMany({
-      where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { createdAt: dateWhere } : {}) },
+    !needsGrowth || branchId ? Promise.resolve(null) : db.campaign.aggregate({
+      where: { tenantId: request.auth.tenantId, status: 'ACTIVE', ...(dateWhere ? { createdAt: dateWhere } : {}) },
+      _sum: { revenue: true },
+    }),
+    // RLS (B-3): RevenueLeak is tenant-isolated. Both the representative row
+    // and exact count execute inside the trusted tenant context.
+    needsRevenue ? runWithTenantContext(request.auth.tenantId, tx => tx.revenueLeak.findFirst({
+      where: { tenantId: request.auth.tenantId, ...branchWhere, status: { not: 'closed' }, ...(dateWhere ? { createdAt: dateWhere } : {}) },
       orderBy: [{ confidence: 'desc' }, { estimatedValue: 'desc' }],
-      take: 20,
       select: {
-        status: true,
         source: true,
         estimatedValue: true,
         confidence: true,
         branch: { select: { name: true } },
       },
-    })),
-    db.opportunity.findMany({
+    })) : Promise.resolve(null),
+    needsRevenue ? runWithTenantContext(request.auth.tenantId, tx => tx.revenueLeak.count({
+      where: { tenantId: request.auth.tenantId, ...branchWhere, status: { not: 'closed' }, ...(dateWhere ? { createdAt: dateWhere } : {}) },
+    })) : Promise.resolve(0),
+    needsRevenue ? db.opportunity.findFirst({
       where: {
         tenantId: request.auth.tenantId,
         ...branchWhere,
@@ -142,67 +184,60 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
         status: { notIn: ['dismissed', 'deferred', 'snoozed', 'completed', 'closed', 'converted', 'executed'] },
       },
       orderBy: [{ confidence: 'desc' }, { expectedRevenue: 'desc' }],
-      take: 20,
       select: {
         title: true,
         expectedRevenue: true,
         branch: { select: { name: true } },
       },
-    }),
-    db.staffProfile.findMany({
+    }) : Promise.resolve(null),
+    needsFrontDesk ? db.staffProfile.findFirst({
       where: { tenantId: request.auth.tenantId, ...branchWhere },
-      orderBy: [{ bookingConversionRate: 'desc' }, { responseTime: 'asc' }],
-      take: 20,
+      orderBy: [{ responseTime: 'desc' }, { updatedAt: 'desc' }],
       select: { responseTime: true, missedCalls: true, user: { select: { displayName: true } } },
-    }),
-    db.competitor.findMany({
+    }) : Promise.resolve(null),
+    needsFrontDesk ? db.staffProfile.aggregate({
+      where: { tenantId: request.auth.tenantId, ...branchWhere },
+      _sum: { missedCalls: true },
+    }) : Promise.resolve(null),
+    needsCompetitor ? db.competitor.findFirst({
       where: { tenantId: request.auth.tenantId, ...branchWhere },
       orderBy: [{ reviewVolume: 'desc' }, { googleRating: 'asc' }],
-      take: 10,
       select: { name: true, googleRating: true, reviewVolume: true },
-    }),
-    db.competitorReviewInsight.findMany({
+    }) : Promise.resolve(null),
+    needsCompetitor ? db.competitorReviewInsight.findFirst({
       where: { tenantId: request.auth.tenantId, ...(branchId ? { competitor: { branchId } } : {}) },
       orderBy: [{ complaintCount: 'desc' }, { createdAt: 'desc' }],
-      take: 10,
       select: { theme: true, complaintCount: true },
-    }),
-    db.reputationCase.findMany({
-      where: { tenantId: request.auth.tenantId, ...branchWhere },
-      orderBy: [{ badReviewRisk: 'desc' }, { createdAt: 'desc' }],
-      take: 20,
-      select: { badReviewRisk: true },
-    }),
-    db.reviewRequest.findMany({
-      where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { createdAt: dateWhere } : {}) },
-      orderBy: [{ createdAt: 'desc' }],
-      take: 20,
-      select: { status: true },
-    }),
-    db.conversation.findMany({
-      where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { createdAt: dateWhere } : {}) },
-      orderBy: [{ updatedAt: 'desc' }],
-      take: 20,
-      select: { status: true },
-    }),
-    db.appointment.findMany({
-      where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { startsAt: dateWhere } : {}) },
-      orderBy: [{ startsAt: 'desc' }],
-      take: 25,
-      select: { status: true, noShowRisk: true },
-    }),
-    db.staffTask.findMany({
-      where: { tenantId: request.auth.tenantId, ...branchWhere },
-      orderBy: [{ dueAt: 'asc' }, { updatedAt: 'desc' }],
-      take: 20,
-      select: { branchId: true, status: true, dueAt: true },
-    }),
-    db.review.findMany({
-      where: { tenantId: request.auth.tenantId, ...branchWhere, ...(dateWhere ? { createdAt: dateWhere } : {}) },
-      orderBy: [{ createdAt: 'desc' }],
-      take: 20,
-      select: { rating: true },
-    }),
+    }) : Promise.resolve(null),
+    needsCompetitor ? db.reputationCase.count({
+      where: { tenantId: request.auth.tenantId, ...branchWhere, badReviewRisk: { gte: 60 } },
+    }) : Promise.resolve(0),
+    needsGrowth ? db.reviewRequest.count({
+      where: { tenantId: request.auth.tenantId, ...branchWhere, status: { not: 'completed' }, ...(dateWhere ? { createdAt: dateWhere } : {}) },
+    }) : Promise.resolve(0),
+    needsFrontDesk ? db.conversation.count({
+      where: { tenantId: request.auth.tenantId, ...branchWhere, status: { notIn: ['replied', 'ai-recovered'] }, ...(dateWhere ? { createdAt: dateWhere } : {}) },
+    }) : Promise.resolve(0),
+    needsAppointments ? db.appointment.count({
+      where: { tenantId: request.auth.tenantId, ...branchWhere, noShowRisk: { gte: 60 }, ...(dateWhere ? { startsAt: dateWhere } : {}) },
+    }) : Promise.resolve(0),
+    needsOperations ? db.appointment.count({
+      where: { tenantId: request.auth.tenantId, ...branchWhere, status: { in: ['CONFIRMED', 'WAITLIST'] }, ...(dateWhere ? { startsAt: dateWhere } : {}) },
+    }) : Promise.resolve(0),
+    needsTasks ? db.staffTask.count({
+      where: { tenantId: request.auth.tenantId, ...branchWhere, status: { not: 'COMPLETED' } },
+    }) : Promise.resolve(0),
+    needsFrontDesk ? db.staffTask.count({
+      where: { tenantId: request.auth.tenantId, ...branchWhere, status: { not: 'COMPLETED' }, dueAt: { lt: now } },
+    }) : Promise.resolve(0),
+    needsOperations ? db.staffTask.groupBy({
+      by: ['branchId'],
+      where: { tenantId: request.auth.tenantId, ...branchWhere, status: { not: 'COMPLETED' } },
+      _count: { _all: true },
+    }) : Promise.resolve([]),
+    needsCompetitor ? db.review.count({
+      where: { tenantId: request.auth.tenantId, ...branchWhere, rating: { lte: 3 }, ...(dateWhere ? { createdAt: dateWhere } : {}) },
+    }) : Promise.resolve(0),
     runWithTenantContext(request.auth.tenantId, tx => tx.aiGuardrail.findMany({
       where: { tenantId: request.auth.tenantId, active: true },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
@@ -218,19 +253,25 @@ async function loadContext(request: FastifyRequest, clinicId?: string, range?: A
   return {
     branchId,
     branches,
-    patients,
-    campaigns,
-    revenueLeaks,
-    opportunities,
-    staffProfiles,
-    competitors,
-    competitorInsights,
-    reputationCases,
-    reviewRequests,
-    conversations,
-    appointments,
-    tasks,
-    reviews,
+    patientLifecycleCounts,
+    activeCampaign,
+    activeCampaignAmount: activeCampaignAmount?._sum.revenue ?? null,
+    topRevenueLeak,
+    openRevenueLeakCount,
+    topOpportunity,
+    slowestStaff,
+    totalMissedCalls: totalMissedCalls?._sum.missedCalls ?? 0,
+    topCompetitor,
+    topCompetitorInsight,
+    highRiskReputationCaseCount,
+    openReviewRequestCount,
+    unresolvedConversationCount,
+    highNoShowAppointmentCount,
+    activeScheduleItemCount,
+    openTaskCount,
+    overdueTaskCount,
+    openTaskCountsByBranch,
+    lowRatedReviewCount,
     guardrails,
   };
 }
@@ -239,18 +280,23 @@ function action(label: string, path: string, description: string, primary = fals
   return { label, path, description, primary, context };
 }
 
+function inactivePatientCount(context: Awaited<ReturnType<typeof loadContext>>) {
+  return context.patientLifecycleCounts
+    .filter(row => row.lifecycleStage === 'INACTIVE' || row.lifecycleStage === 'AT_RISK')
+    .reduce((sum, row) => sum + row.count, 0);
+}
+
 function buildRevenueAdvisor(context: Awaited<ReturnType<typeof loadContext>>, question?: string): AdvisorAnalysis {
-  const openLeaks = context.revenueLeaks.filter(leak => leak.status !== 'closed');
-  const topLeak = openLeaks[0];
-  const topOpportunity = context.opportunities[0];
-  const inactivePatients = context.patients.filter(patient => patient.lifecycleStage === 'INACTIVE' || patient.lifecycleStage === 'AT_RISK').length;
-  const activeCampaign = context.campaigns.find(campaign => String(campaign.status).toLowerCase() === 'active');
+  const topLeak = context.topRevenueLeak;
+  const topOpportunity = context.topOpportunity;
+  const inactivePatients = inactivePatientCount(context);
+  const activeCampaign = context.activeCampaign;
   const campaignEvidence = context.branchId
     ? 'Campaign evidence is omitted for clinic scope because campaign records do not carry branch attribution.'
     : activeCampaign
       ? `Active campaign record: ${activeCampaign.name} with ${activeCampaign.audienceSize} recorded audience.`
       : 'No active campaigns were found in the tenant scope.';
-  const summary = `Recoverable value is concentrated in ${openLeaks.length} open revenue leaks and ${inactivePatients} patients that need reactivation.`;
+  const summary = `The selected scope contains ${context.openRevenueLeakCount} open revenue-leak records and ${inactivePatients} inactive or at-risk patient records. These counts do not establish recoverability or expected outcomes.`;
   const diagnosis = topLeak
     ? `${topLeak.branch.name} contains the first revenue-leak record in the stored confidence/value ordering; that ordering is source metadata, not a validated recovery forecast.`
     : 'No open revenue-leak record was returned for the selected scope.';
@@ -284,14 +330,12 @@ function buildRevenueAdvisor(context: Awaited<ReturnType<typeof loadContext>>, q
 }
 
 function buildGrowthAdvisor(context: Awaited<ReturnType<typeof loadContext>>, question?: string): AdvisorAnalysis {
-  const activeCampaigns = context.campaigns.filter(campaign => String(campaign.status).toLowerCase() === 'active');
-  const inactivePatients = context.patients.filter(patient => patient.lifecycleStage === 'INACTIVE' || patient.lifecycleStage === 'AT_RISK');
-  const leadLikeMomentum = context.reviewRequests.filter(request => request.status !== 'completed').length + inactivePatients.length;
+  const inactivePatients = inactivePatientCount(context);
+  const leadLikeMomentum = context.openReviewRequestCount + inactivePatients;
   const summary = 'The review combines authoritative campaign lifecycle records with inactive-patient counts; it does not estimate growth performance.';
-  const diagnosis = `${inactivePatients.length} inactive or at-risk patient records are available for an authorized operator to review as a possible audience.`;
+  const diagnosis = `${inactivePatients} inactive or at-risk patient records are available for an authorized operator to review as a possible audience.`;
   const recommendedAction = 'Review the candidate records and prepare a reactivation draft; an authorized operator must validate audience eligibility and execution.';
-  const totalCampaignAmount = activeCampaigns.reduce((sum, campaign) => sum + Number(campaign.revenue), 0);
-  const topCampaign = context.branchId ? undefined : activeCampaigns[0] ?? context.campaigns[0];
+  const topCampaign = context.branchId ? undefined : context.activeCampaign;
   const campaignRecordEvidence = context.branchId
     ? 'Campaign evidence is omitted for clinic scope because campaign records do not carry branch attribution.'
     : topCampaign
@@ -299,7 +343,7 @@ function buildGrowthAdvisor(context: Awaited<ReturnType<typeof loadContext>>, qu
       : 'No campaigns were returned for the tenant scope.';
   const campaignAmountEvidence = context.branchId
     ? 'Active campaign amounts are omitted for clinic scope because campaign records do not carry branch attribution.'
-    : `Total amount recorded on active tenant campaigns: ${formatUnspecifiedAmount(totalCampaignAmount)}; collection and attribution are not established here.`;
+    : `Total amount recorded on active tenant campaigns: ${formatUnspecifiedAmount(Number(context.activeCampaignAmount ?? 0))}; collection and attribution are not established here.`;
   return {
     advisorType: 'growth',
     summary,
@@ -309,7 +353,7 @@ function buildGrowthAdvisor(context: Awaited<ReturnType<typeof loadContext>>, qu
     confidence: null,
     evidence: [
       campaignRecordEvidence,
-      `Inactive or at-risk customers available for growth: ${inactivePatients.length}.`,
+      `Inactive or at-risk customers available for growth: ${inactivePatients}.`,
       `Open review / conversion signals in play: ${leadLikeMomentum}.`,
       campaignAmountEvidence,
     ],
@@ -329,15 +373,10 @@ function buildGrowthAdvisor(context: Awaited<ReturnType<typeof loadContext>>, qu
 }
 
 function buildFrontDeskAdvisor(context: Awaited<ReturnType<typeof loadContext>>): AdvisorAnalysis {
-  const slowStaff = [...context.staffProfiles].sort((a, b) => Number(b.responseTime) - Number(a.responseTime));
-  const totalMissedCalls = context.staffProfiles.reduce((sum, staff) => sum + staff.missedCalls, 0);
-  const overdueTasks = context.tasks.filter(task => !task.dueAt || task.status !== 'COMPLETED').length;
-  const unresolvedConversations = context.conversations.filter(conversation => conversation.status !== 'replied' && conversation.status !== 'ai-recovered').length;
-  const noShowRiskAppointments = context.appointments.filter(appointment => appointment.noShowRisk >= 60).length;
   const summary = 'The front-desk review reports stored response-time, missed-call, task, conversation, and appointment flags; it does not estimate performance or recoverable value.';
   const diagnosis = 'The records can be triaged by response time and open-queue counts, but operational gain is unavailable without a validated outcome methodology.';
   const recommendedAction = 'Triage missed-call records and overdue tasks, then have an authorized manager review response-time records before taking staffing action.';
-  const topStaff = slowStaff[0];
+  const topStaff = context.slowestStaff;
   return {
     advisorType: 'front-desk',
     summary,
@@ -347,10 +386,10 @@ function buildFrontDeskAdvisor(context: Awaited<ReturnType<typeof loadContext>>)
     confidence: null,
     evidence: [
       topStaff ? `${topStaff.user.displayName}: ${Number(topStaff.responseTime).toFixed(1)} min response time, ${topStaff.missedCalls} missed calls.` : 'No staff profile data available.',
-      `Missed calls across staff: ${totalMissedCalls}.`,
-      `Overdue / open tasks: ${overdueTasks}.`,
-      `High no-show risk appointments: ${noShowRiskAppointments}.`,
-      `Unresolved conversations in queue: ${unresolvedConversations}.`,
+      `Missed calls across staff: ${context.totalMissedCalls}.`,
+      `Open tasks: ${context.openTaskCount}; overdue open tasks: ${context.overdueTaskCount}.`,
+      `High no-show risk appointments: ${context.highNoShowAppointmentCount}.`,
+      `Unresolved conversations in queue: ${context.unresolvedConversationCount}.`,
     ],
     recommendations: [
       'Push missed calls into the same-day callback queue.',
@@ -366,12 +405,10 @@ function buildFrontDeskAdvisor(context: Awaited<ReturnType<typeof loadContext>>)
 }
 
 function buildCompetitorAdvisor(context: Awaited<ReturnType<typeof loadContext>>, question?: string): AdvisorAnalysis {
-  const topCompetitor = context.competitors[0];
-  const topInsight = context.competitorInsights[0];
-  const reputationCases = context.reputationCases.filter(item => item.badReviewRisk >= 60).length;
-  const reviews = context.reviews.filter(review => review.rating <= 3).length;
-  const summary = `Competitor pressure is mostly about review velocity, response speed, and complaint themes.`;
-  const diagnosis = `Competitors are creating openings where they miss response-time expectations or repeat complaint themes, and your clinic can win with a faster recovery motion.`;
+  const topCompetitor = context.topCompetitor;
+  const topInsight = context.topCompetitorInsight;
+  const summary = 'The selected scope contains stored competitor ratings, review-volume records, and complaint-theme counts whose external source provenance is not recorded.';
+  const diagnosis = 'These stored records can be reviewed for possible follow-up, but they do not establish market pressure, causal openings, or a likely competitive outcome.';
   const recommendedAction = topCompetitor
     ? `Review ${topCompetitor.name}'s stored complaint themes and source limitations before selecting any response.`
     : 'Review stored competitor and complaint-theme records before selecting any response.';
@@ -387,8 +424,8 @@ function buildCompetitorAdvisor(context: Awaited<ReturnType<typeof loadContext>>
         ? `${topCompetitor.name}: ${topCompetitor.googleRating === null ? 'rating unavailable (source provenance not recorded)' : `${Number(topCompetitor.googleRating).toFixed(1)} stored rating (source provenance not recorded)`} across ${topCompetitor.reviewVolume} stored reviews.`
         : 'No competitor data available for the selected clinic.',
       topInsight ? `Top complaint theme: ${topInsight.theme} (${topInsight.complaintCount} mentions).` : 'No competitor complaint insight available.',
-      `High-risk reputation cases: ${reputationCases}.`,
-      `Recent low-rated reviews: ${reviews}.`,
+      `High-risk reputation cases: ${context.highRiskReputationCaseCount}.`,
+      `Recent low-rated reviews: ${context.lowRatedReviewCount}.`,
     ],
     recommendations: [
       'Validate competitor-source provenance before using a theme in campaign planning.',
@@ -404,18 +441,17 @@ function buildCompetitorAdvisor(context: Awaited<ReturnType<typeof loadContext>>
 }
 
 function buildOperationsAdvisor(context: Awaited<ReturnType<typeof loadContext>>): AdvisorAnalysis {
+  const taskCountByBranch = new Map(context.openTaskCountsByBranch.map(row => [row.branchId, row._count._all]));
   const branchWork = [...context.branches].map(branch => {
-    const branchTasks = context.tasks.filter(task => task.branchId === branch.id);
-    return { branch, branchTasks };
-  }).sort((left, right) => right.branchTasks.length - left.branchTasks.length)[0];
+    const taskCount = taskCountByBranch.get(branch.id) ?? 0;
+    return { branch, taskCount };
+  }).sort((left, right) => right.taskCount - left.taskCount)[0];
 
-  const activeScheduleItems = context.appointments.filter(appointment => appointment.status === 'CONFIRMED' || appointment.status === 'WAITLIST').length;
-  const tasksPending = context.tasks.filter(task => task.status !== 'COMPLETED').length;
   const summary = 'This review reports stored schedule and task records; current capacity and utilization are unavailable.';
   const diagnosis = branchWork
-    ? `${branchWork.branch.name} has the largest loaded task count. This is not a capacity, staffing, or performance assessment.`
+    ? `${branchWork.branch.name} has the largest open-task count among active branches in the selected scope. This is not a capacity, staffing, or performance assessment.`
     : 'No branch task records were returned for the selected scope.';
-  const recommendedAction = 'Review the loaded task and schedule records with an authorized operator before changing staffing or capacity.';
+  const recommendedAction = 'Review the scoped task and schedule records with an authorized operator before changing staffing or capacity.';
   return {
     advisorType: 'operations',
     summary,
@@ -424,10 +460,10 @@ function buildOperationsAdvisor(context: Awaited<ReturnType<typeof loadContext>>
     expectedImpact: null,
     confidence: null,
     evidence: [
-      branchWork ? `${branchWork.branch.name}: ${branchWork.branchTasks.length} loaded task records; utilization unavailable.` : 'No branch data available for operations review.',
-      `Confirmed or waitlist appointment records in the loaded page: ${activeScheduleItems}.`,
-      `Pending tasks across the network: ${tasksPending}.`,
-      `No-show risk appointments in scope: ${context.appointments.filter(appointment => appointment.noShowRisk >= 60).length}.`,
+      branchWork ? `${branchWork.branch.name}: ${branchWork.taskCount} open task records; utilization unavailable.` : 'No branch data available for operations review.',
+      `Confirmed or waitlist appointment records in scope: ${context.activeScheduleItemCount}.`,
+      `Open tasks across the selected scope: ${context.openTaskCount}.`,
+      `No-show risk appointments in scope: ${context.highNoShowAppointmentCount}.`,
     ],
     recommendations: [
       'Do not infer capacity or staffing need from these counts.',
@@ -603,7 +639,9 @@ export async function getAdvisoryBrief(request: FastifyRequest, clinicId?: strin
 }
 
 export async function askAdvisor(request: FastifyRequest, input: AdvisoryRequestInput): Promise<AdvisorResponse> {
-  const context = await loadContext(request, input.clinicId, input.dateRange);
+  // A single-advisor request reads only the source domains required to build
+  // that advisor. The all-advisor brief intentionally loads their union once.
+  const context = await loadContext(request, input.clinicId, input.dateRange, [input.advisorType]);
   const actor: Actor = { tenantId: request.auth.tenantId, userId: request.auth.userId };
   return materializeResponse(actor, input.advisorType, context, input.question);
 }
