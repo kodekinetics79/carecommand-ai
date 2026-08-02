@@ -468,11 +468,11 @@ export const platformRoutes: FastifyPluginAsync = async app => {
 
   // ===== Platform user management =========================================
   app.post('/users', { preHandler: userManage }, async (request, reply) => {
-    const body = z.object({ email: z.string().email(), name: z.string().trim().min(2).max(120), password: z.string().min(8).max(200), role: z.enum(PLATFORM_ROLES) }).parse(request.body);
+    const body = z.object({ email: z.string().trim().toLowerCase().pipe(z.string().email()), name: z.string().trim().min(2).max(120), password: z.string().min(8).max(200), role: z.enum(PLATFORM_ROLES) }).parse(request.body);
     if (body.role === 'PLATFORM_OWNER' && request.platformUser!.role !== 'PLATFORM_OWNER') throw app.httpErrors.forbidden('Only a PLATFORM_OWNER can create another PLATFORM_OWNER');
     const policy = validatePassword(body.password);
     if (!policy.ok) throw app.httpErrors.badRequest(policy.message ?? 'Weak password');
-    if (await db.platformUser.findUnique({ where: { email: body.email } })) throw app.httpErrors.conflict('Email already in use');
+    if (await db.platformUser.findFirst({ where: { email: { equals: body.email, mode: 'insensitive' } } })) throw app.httpErrors.conflict('Email already in use');
     const passwordHash = await generatePasswordHash(body.password);
     const user = await runPlatformAuditedMutation(request, (created: Awaited<ReturnType<typeof db.platformUser.create>>) => ({
       action: 'platform.user.created', target: { type: 'platformUser', id: created.id }, metadata: { role: body.role },

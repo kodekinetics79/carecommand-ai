@@ -20,6 +20,14 @@ fi
 
 cd "$checkout"
 npm ci
+
+# Generated Prisma output is intentionally not tracked and npm installation has
+# no side-effecting postinstall hook. Prove a repository entry point recovers
+# from its complete absence before any broader gate can mask the contract.
+rm -rf "$checkout/server/generated/prisma"
+npm run api:typecheck
+test -f "$checkout/server/generated/prisma/client.ts"
+
 npm run check
 npm test
 npm run verify:no-production-demo-artifacts

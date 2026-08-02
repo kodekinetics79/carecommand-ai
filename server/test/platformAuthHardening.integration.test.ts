@@ -77,7 +77,53 @@ async function platformUser(input: { email: string; password: string; status?: s
   return row;
 }
 
+function setCookieHeaders(response: { headers: Record<string, string | string[] | number | undefined> }): string[] {
+  const value = response.headers['set-cookie'];
+  return Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+}
+
+function cookieValue(cookies: string[], name: string): string | null {
+  const entry = cookies.find(cookie => cookie.startsWith(`${name}=`));
+  return entry?.split(';', 1)[0]?.slice(name.length + 1) ?? null;
+}
+
 describe('platform authentication enumeration resistance', () => {
+  it('normalizes email and uses a short HttpOnly cookie session with CSRF and audited revocation', async () => {
+    const suffix = randomUUID();
+    const user = await platformUser({ email: `cookie-${suffix}@platform.test`, password: 'Correct-Cookie-Password!' });
+    const login = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/auth/login',
+      payload: { email: `  COOKIE-${suffix.toUpperCase()}@PLATFORM.TEST  `, password: 'Correct-Cookie-Password!' },
+    });
+    expect(login.statusCode).toBe(200);
+    expect(login.json()).toMatchObject({ csrfToken: expect.any(String), user: { id: user.id, email: user.email } });
+    expect(login.json()).not.toHaveProperty('token');
+
+    const cookies = setCookieHeaders(login);
+    const session = cookieValue(cookies, 'cc_platform_session');
+    const csrf = cookieValue(cookies, 'cc_platform_csrf');
+    expect(session).toBeTruthy();
+    expect(csrf).toBe(login.json().csrfToken);
+    expect(cookies.find(value => value.startsWith('cc_platform_session='))).toContain('HttpOnly');
+    expect(cookies.find(value => value.startsWith('cc_platform_session='))).toContain('Max-Age=900');
+    expect(cookies.find(value => value.startsWith('cc_platform_session='))).toContain('SameSite=Lax');
+
+    const cookie = `cc_platform_session=${session}; cc_platform_csrf=${csrf}`;
+    expect((await app.inject({ method: 'GET', url: '/v1/platform/auth/me', headers: { cookie } })).statusCode).toBe(200);
+    const missingCsrf = await app.inject({ method: 'POST', url: '/v1/platform/auth/logout', headers: { cookie } });
+    expect(missingCsrf.statusCode).toBe(403);
+    expect(missingCsrf.json()).toMatchObject({ error: 'platform_csrf_invalid' });
+
+    const logout = await app.inject({
+      method: 'POST', url: '/v1/platform/auth/logout', headers: { cookie, 'x-csrf-token': csrf! },
+    });
+    expect(logout.statusCode).toBe(200);
+    const cleared = setCookieHeaders(logout);
+    expect(cleared.find(value => value.startsWith('cc_platform_session='))).toContain('Max-Age=0');
+    expect((await app.inject({ method: 'GET', url: '/v1/platform/auth/me', headers: { cookie } })).statusCode).toBe(401);
+  });
+
   it('revokes only the invoking high-privilege JWT even when two sessions are issued in the same millisecond', async () => {
     const suffix = randomUUID();
     const user = await platformUser({ email: `logout-${suffix}@platform.test`, password: 'Correct-Logout-Password!' });
@@ -100,6 +146,29 @@ describe('platform authentication enumeration resistance', () => {
     if (!payloadA) throw new Error('synthetic platform token did not decode');
     expect(receipt.metadata).toEqual({ sessionIdHash: platformSessionIdHash(payloadA.sessionId) });
     expect(JSON.stringify(receipt.metadata)).not.toContain(payloadA.sessionId);
+  });
+
+  it('canonicalizes newly created platform operator email addresses at the API boundary', async () => {
+    const suffix = randomUUID();
+    const actor = await platformUser({ email: `creator-${suffix}@platform.test`, password: 'Creator-Password-2026!' });
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/platform/users',
+      headers: { authorization: `Bearer ${signPlatformToken(app, actor)}` },
+      payload: {
+        email: `  NEW-OPERATOR-${suffix.toUpperCase()}@PLATFORM.TEST  `,
+        name: ' New Operator ',
+        password: 'New-Operator-Password-2026!',
+        role: 'PLATFORM_SUPPORT',
+      },
+    });
+    expect(response.statusCode).toBe(201);
+    const created = response.json();
+    userIds.push(created.id);
+    expect(created).toMatchObject({
+      email: `new-operator-${suffix.toLowerCase()}@platform.test`,
+      name: 'New Operator',
+    });
   });
 
   it('always invokes one verifier with valid scrypt work, including the unknown-account path', async () => {
@@ -234,7 +303,8 @@ describe('platform authentication enumeration resistance', () => {
       payload: { code: generateTotp(secret) },
     });
     expect(successResponse.statusCode).toBe(200);
-    expect(successResponse.json().token).toEqual(expect.any(String));
+    expect(successResponse.json()).not.toHaveProperty('token');
+    expect(successResponse.json().csrfToken).toEqual(expect.any(String));
     expect(successResponse.json().user.lastLoginAt).toEqual(expect.any(String));
     const afterSuccessfulMfa = await platformDb.platformUser.findUniqueOrThrow({ where: { id: user.id } });
     expect(afterSuccessfulMfa.failedLoginCount).toBe(0);

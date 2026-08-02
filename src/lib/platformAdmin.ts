@@ -1,24 +1,34 @@
-// Platform Admin Console client. Uses a PlatformUser JWT (NOT a tenant session,
-// NOT the legacy static token). Token is held in localStorage and sent as Bearer.
+// Platform Admin Console client. The privileged session is an HttpOnly cookie;
+// JavaScript retains only a short-lived CSRF value in module memory.
 const API = (import.meta.env.VITE_API_URL as string | undefined) ?? (import.meta.env.PROD ? '' : 'http://localhost:3001');
-const TOKEN_KEY = 'cc_platform_token';
+let platformCsrfMemory: string | null = null;
 
-export function getPlatformToken(): string | null { return localStorage.getItem(TOKEN_KEY); }
-export function setPlatformToken(t: string | null) { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); }
+async function bootstrapPlatformCsrf(): Promise<string> {
+  const response = await fetch(`${API}/v1/platform/auth/csrf`, { credentials: 'include' });
+  const payload = await response.json().catch(() => null) as { csrfToken?: string } | null;
+  if (!response.ok || !payload?.csrfToken) throw new Error('Unable to initialize secure platform session.');
+  platformCsrfMemory = payload.csrfToken;
+  return payload.csrfToken;
+}
 
 async function pf<T>(path: string, init?: RequestInit & { auth?: boolean }): Promise<T> {
-  const token = getPlatformToken();
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const csrfRequired = init?.auth !== false && !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const csrfToken = csrfRequired ? (platformCsrfMemory ?? await bootstrapPlatformCsrf()) : null;
   const res = await fetch(`${API}${path}`, {
     ...init,
+    credentials: 'include',
     headers: {
       ...(init?.body != null ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.auth !== false && token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
       ...init?.headers,
     },
   });
-  if (res.status === 401) { setPlatformToken(null); throw new Error('Platform session expired. Please sign in again.'); }
   const body = res.status === 204 ? null : await res.json().catch(() => null);
+  if (res.status === 401) { platformCsrfMemory = null; throw new Error('Platform session expired. Please sign in again.'); }
   if (!res.ok) { const e = body as { message?: string; error?: string } | null; throw new Error(e?.message ?? e?.error ?? `Request failed (${res.status})`); }
+  const session = body as { csrfToken?: string } | null;
+  if (session?.csrfToken) platformCsrfMemory = session.csrfToken;
   return body as T;
 }
 
@@ -142,10 +152,13 @@ export const TENANT_STATUS_BADGE: Record<string, string> = { active: 'badge-emer
 export const SUB_STATUS_BADGE: Record<string, string> = { ACTIVE: 'badge-emerald', TRIAL: 'badge-violet', PAST_DUE: 'badge-amber', SUSPENDED: 'badge-red', CANCELLED: 'badge-red' };
 
 export const platformAdmin = {
-  login: (email: string, password: string) => pf<{ token?: string; mfaRequired?: boolean; mfaToken?: string; user?: PlatformMe }>(`/v1/platform/auth/login`, { method: 'POST', auth: false, body: JSON.stringify({ email, password }) }),
-  mfaVerify: (code: string, mfaToken: string) => pf<{ token: string; user: PlatformMe }>(`/v1/platform/auth/mfa/verify`, { method: 'POST', auth: false, headers: { Authorization: `Bearer ${mfaToken}` }, body: JSON.stringify({ code }) }),
+  login: (email: string, password: string) => pf<{ csrfToken?: string; mfaRequired?: boolean; mfaToken?: string; user?: PlatformMe }>(`/v1/platform/auth/login`, { method: 'POST', auth: false, body: JSON.stringify({ email: email.trim().toLowerCase(), password }) }),
+  mfaVerify: (code: string, mfaToken: string) => pf<{ csrfToken: string; user: PlatformMe }>(`/v1/platform/auth/mfa/verify`, { method: 'POST', auth: false, headers: { Authorization: `Bearer ${mfaToken}` }, body: JSON.stringify({ code }) }),
   me: () => pf<PlatformMe>(`/v1/platform/auth/me`),
-  logout: () => pf<{ loggedOut: boolean }>(`/v1/platform/auth/logout`, { method: 'POST' }),
+  logout: async () => {
+    try { return await pf<{ loggedOut: boolean }>(`/v1/platform/auth/logout`, { method: 'POST' }); }
+    finally { platformCsrfMemory = null; }
+  },
 
   overview: () => pf<{ tenants: number; activeTenants: number; suspendedTenants: number; pendingRequests: number; platformUsers: number }>(`/v1/platform/overview`),
   health: () => pf<SystemHealth>(`/v1/platform/health`),
@@ -165,7 +178,7 @@ export const platformAdmin = {
   approveRequest: (id: string) => pf<{ status: string }>(`/v1/platform/subscription-requests/${id}/approve`, { method: 'POST' }),
   rejectRequest: (id: string) => pf<{ status: string }>(`/v1/platform/subscription-requests/${id}/reject`, { method: 'POST' }),
   users: () => pf<Array<{ id: string; email: string; name: string; role: string; status: string; mfaEnabled: boolean; lastLoginAt: string | null }>>(`/v1/platform/users`),
-  createUser: (body: { email: string; name: string; password: string; role: string }) => pf<unknown>(`/v1/platform/users`, { method: 'POST', body: JSON.stringify(body) }),
+  createUser: (body: { email: string; name: string; password: string; role: string }) => pf<unknown>(`/v1/platform/users`, { method: 'POST', body: JSON.stringify({ ...body, email: body.email.trim().toLowerCase(), name: body.name.trim() }) }),
   updateUser: (id: string, body: { status?: string; role?: string }) => pf<unknown>(`/v1/platform/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   audit: (limit = 100) => pf<Array<{ id: string; action: string; targetType: string; targetId: string | null; tenantId: string | null; metadata: unknown; createdAt: string }>>(`/v1/platform/audit?limit=${limit}`),
 
@@ -211,9 +224,8 @@ export const platformAdmin = {
   deletePilotImportPreset: (tenantId: string, presetId: string, operationKey = crypto.randomUUID()) =>
     pf<void>(`/v1/platform/tenants/${tenantId}/pilot-import/presets/${presetId}`, { method: 'DELETE', headers: { 'Idempotency-Key': operationKey } }),
   downloadPilotTemplate: async (tenantId: string, entityType: PilotEntityType) => {
-    const token = getPlatformToken();
     const res = await fetch(`${API}/v1/platform/tenants/${tenantId}/pilot-import/${entityType}/template.csv`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      credentials: 'include',
     });
     if (!res.ok) throw new Error(`Template download failed (${res.status})`);
     const blob = await res.blob();
@@ -261,11 +273,10 @@ export interface SecurityView { forceMfa: boolean; passwordExpiryDays: number | 
 
 // Authenticated CSV download (pf parses JSON, so audit export needs a raw fetch).
 export async function downloadAuditCsv(params: { tenantId?: string; action?: string } = {}) {
-  const token = getPlatformToken();
   const qs = new URLSearchParams();
   if (params.tenantId) qs.set('tenantId', params.tenantId);
   if (params.action) qs.set('action', params.action);
-  const res = await fetch(`${API}/v1/platform/audit/export.csv?${qs.toString()}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const res = await fetch(`${API}/v1/platform/audit/export.csv?${qs.toString()}`, { credentials: 'include' });
   if (!res.ok) throw new Error(`Export failed (${res.status})`);
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);

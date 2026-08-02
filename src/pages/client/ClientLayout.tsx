@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { HeartPulse, Home, CalendarDays, ClipboardList, FileText, ShieldCheck, CreditCard, User, Bell, LogOut, Loader2, FolderOpen, Settings2 } from 'lucide-react';
 import { portalClient, getPortalToken, setPortalToken } from '../../lib/portalClient';
 import BackButton from '../../components/layout/BackButton';
@@ -20,19 +20,21 @@ const NAV = [
 
 export default function ClientLayout() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [me, setMe] = useState<{ displayName: string; clinicName: string } | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!getPortalToken()) { navigate('/client/login', { replace: true }); return; }
+    const returnTo = `${location.pathname}${location.search}${location.hash}`;
+    if (!getPortalToken()) { navigate('/client/login', { replace: true, state: { from: returnTo } }); return; }
     let active = true;
     void (async () => {
       try { const m = await portalClient.me(); if (active) setMe(m); }
-      catch { navigate('/client/login', { replace: true }); }
+      catch { navigate('/client/login', { replace: true, state: { from: returnTo } }); }
       finally { if (active) setLoading(false); }
     })();
     return () => { active = false; };
-  }, [navigate]);
+  }, [location.hash, location.pathname, location.search, navigate]);
 
   async function logout() { try { await portalClient.logout(); } catch { /* ignore */ } setPortalToken(null); navigate('/client/login'); }
 

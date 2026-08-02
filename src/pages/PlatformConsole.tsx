@@ -7,7 +7,7 @@ import {
   HardDrive, Lock, Plug, Megaphone, Settings, Gauge, X, Crown, Receipt, Download, Plus, Upload,
 } from 'lucide-react';
 import {
-  platformAdmin, setPlatformToken, downloadAuditCsv, TENANT_STATUS_BADGE, SUB_STATUS_BADGE, FEATURE_LABELS,
+  platformAdmin, downloadAuditCsv, TENANT_STATUS_BADGE, SUB_STATUS_BADGE, FEATURE_LABELS,
   type PlatformMe, type TenantSummary, type SystemHealth, type TenantBilling, type AiUsageView, type SecurityView, type IntegrationView,
   type PlatformKillSwitchResult,
   type PlatformActiveCancellation,
@@ -66,7 +66,7 @@ export default function PlatformConsole() {
     return () => { active = false; };
   }, [navigate]);
 
-  async function logout() { try { await platformAdmin.logout(); } catch { /* ignore */ } setPlatformToken(null); navigate('/platform/login'); }
+  async function logout() { try { await platformAdmin.logout(); } catch { /* ignore */ } navigate('/platform/login'); }
 
   if (loading) return <div className="min-h-screen grid place-items-center bg-[var(--bg)]"><Loader2 className="w-6 h-6 animate-spin text-indigo" /></div>;
 

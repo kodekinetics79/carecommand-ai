@@ -2,9 +2,14 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { platformDb } from '../../lib/platformDb';
 import { env } from '../../config/env';
-import { verifyPassword, encryptSecret, decryptSecret } from '../../lib/security';
+import { verifyPassword, encryptSecret, decryptSecret, createCsrfToken } from '../../lib/security';
 import { generateTotpSecret, verifyTotp, totpAuthUri } from '../../lib/totp';
-import { signPlatformToken, signPlatformMfaToken, requirePlatformAccess, platformAuditEvent, runPlatformAuditedMutation, attachPlatformActorContext, platformSessionWasLoggedOut, platformSessionIdHash } from '../../lib/platformAuth';
+import {
+  signPlatformToken, signPlatformMfaToken, requirePlatformAccess, platformAuditEvent,
+  runPlatformAuditedMutation, attachPlatformActorContext, platformSessionWasLoggedOut,
+  platformSessionIdHash, platformRequestToken, setPlatformSessionCookies,
+  setPlatformCsrfCookie, clearPlatformSessionCookies, verifyPlatformCsrf,
+} from '../../lib/platformAuth';
 import { runWithPlatformDatabaseRequest } from '../../lib/platformContextStore';
 
 // ===========================================================================
@@ -38,9 +43,25 @@ export const platformAuthRoutes: FastifyPluginAsync = async app => {
   const rateLogin = { config: { rateLimit: PLATFORM_AUTH_RATE_LIMIT } };
   app.addHook('onRequest', (_request, _reply, done) => runWithPlatformDatabaseRequest(done));
 
+  app.get('/csrf', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (_request, reply) => {
+    const csrfToken = createCsrfToken();
+    setPlatformCsrfCookie(reply, csrfToken);
+    return { csrfToken };
+  });
+
   app.post('/login', rateLogin, async (request, reply) => {
-    const { email, password } = z.object({ email: z.string().email(), password: z.string().min(1).max(200) }).parse(request.body);
-    const user = await platformDb.platformUser.findUnique({ where: { email } });
+    const { email, password } = z.object({
+      email: z.string().trim().toLowerCase().pipe(z.string().email()),
+      password: z.string().min(1).max(200),
+    }).parse(request.body);
+    const matches = await platformDb.platformUser.findMany({
+      where: { email: { equals: email, mode: 'insensitive' } },
+      orderBy: { id: 'asc' },
+      take: 2,
+    });
+    // Historical mixed-case duplicates fail closed instead of selecting an
+    // arbitrary privileged identity. All new writes are canonicalized.
+    const user = matches.length === 1 ? matches[0] : null;
     // Always perform one valid scrypt verification before evaluating account
     // state. Unknown, inactive, locked, and bad-password attempts therefore
     // expose the same external response and comparable password-hash work.
@@ -79,13 +100,20 @@ export const platformAuthRoutes: FastifyPluginAsync = async app => {
       action: 'platform.login.success',
       target: { type: 'platformUser', id: user.id }, metadata: { mfa: false, mfaRequired: false },
     }, tx => tx.platformUser.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() } }));
-    return reply.send({ token: signPlatformToken(app, authenticated), user: publicUser(authenticated) });
+    const csrfToken = createCsrfToken();
+    setPlatformSessionCookies(reply, signPlatformToken(app, authenticated), csrfToken);
+    return reply.send({ csrfToken, user: publicUser(authenticated) });
   });
 
   // Resolves either a full platform session or a platform-mfa login token.
   async function resolvePlatformActor(request: FastifyRequest): Promise<{ platformUserId: string; type: string; sessionId?: string }> {
-    const payload = await request.jwtVerify<{ platformUserId: string; type: string; sessionId?: string }>();
+    const presented = platformRequestToken(request);
+    if (!presented) throw app.httpErrors.unauthorized('A valid platform token is required.');
+    const payload = request.server.jwt.verify<{ platformUserId: string; type: string; sessionId?: string }>(presented.token);
     if (!payload?.platformUserId || !['platform', 'platform-mfa'].includes(payload.type)) throw app.httpErrors.unauthorized('A valid platform token is required.');
+    if (payload.type === 'platform' && presented.source === 'cookie' && !verifyPlatformCsrf(request)) {
+      throw app.httpErrors.forbidden('Invalid request token.');
+    }
     return payload;
   }
 
@@ -107,7 +135,9 @@ export const platformAuthRoutes: FastifyPluginAsync = async app => {
       const authenticated = await runPlatformAuditedMutation(request, {
         action: 'platform.login.success', target: { type: 'platformUser', id: user.id }, metadata: { mfa: true },
       }, tx => tx.platformUser.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() } }));
-      return reply.send({ token: signPlatformToken(app, authenticated), user: publicUser(authenticated) });
+      const csrfToken = createCsrfToken();
+      setPlatformSessionCookies(reply, signPlatformToken(app, authenticated), csrfToken);
+      return reply.send({ csrfToken, user: publicUser(authenticated) });
     }
     // Enabling MFA from a full session.
     await runPlatformAuditedMutation(request, {
@@ -134,17 +164,16 @@ export const platformAuthRoutes: FastifyPluginAsync = async app => {
     return { ...publicUser(user), legacy: false };
   });
 
-  app.post('/logout', { preHandler: requirePlatformAccess() }, async request => {
+  app.post('/logout', { preHandler: requirePlatformAccess() }, async (request, reply) => {
     if (!request.platformUser!.legacy) {
-      const token = await request.jwtVerify<{ sessionId?: string }>();
-      if (!token.sessionId) throw app.httpErrors.unauthorized('Platform session expired. Please sign in again.');
+      const sessionId = request.platformUser!.sessionId;
+      if (!sessionId) throw app.httpErrors.unauthorized('Platform session expired. Please sign in again.');
       await runPlatformAuditedMutation(request, {
-        action: 'platform.logout', target: { type: 'platformUser', id: request.platformUser!.id }, metadata: { sessionIdHash: platformSessionIdHash(token.sessionId) },
+        action: 'platform.logout', target: { type: 'platformUser', id: request.platformUser!.id }, metadata: { sessionIdHash: platformSessionIdHash(sessionId) },
       }, tx => tx.platformUser.findUniqueOrThrow({ where: { id: request.platformUser!.id } }));
     }
-    // The client also discards its token; the server-side session epoch makes
-    // replay of that token fail immediately.
-    return { loggedOut: true };
+    clearPlatformSessionCookies(reply);
+    return reply.send({ loggedOut: true });
   });
 };
 

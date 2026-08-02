@@ -4,7 +4,7 @@ import { platformDb } from './platformDb';
 import { enterPlatformDatabaseContext } from './platformContextStore';
 import { env } from '../config/env';
 import { effectivePlatformToken } from './platform';
-import { safeEqual, generatePasswordHash } from './security';
+import { safeEqual, generatePasswordHash, validatePassword } from './security';
 import type { Prisma } from '../generated/prisma/client';
 
 // ===========================================================================
@@ -19,7 +19,14 @@ import type { Prisma } from '../generated/prisma/client';
 export const PLATFORM_ROLES = ['PLATFORM_OWNER', 'PLATFORM_ADMIN', 'PLATFORM_BILLING', 'PLATFORM_SUPPORT', 'PLATFORM_AUDITOR'] as const;
 export type PlatformRole = typeof PLATFORM_ROLES[number];
 
-export interface PlatformActor { id: string; role: PlatformRole; legacy: boolean; email?: string }
+export interface PlatformActor {
+  id: string;
+  role: PlatformRole;
+  legacy: boolean;
+  email?: string;
+  sessionId?: string;
+  sessionSource?: 'cookie' | 'bearer';
+}
 
 declare module 'fastify' {
   interface FastifyRequest { platformUser?: PlatformActor }
@@ -32,7 +39,11 @@ interface PlatformJwt {
   sessionId: string;
 }
 
-export function signPlatformToken(app: FastifyInstance, user: { id: string; role: string }, expiresIn = '8h'): string {
+export const PLATFORM_SESSION_COOKIE = 'cc_platform_session';
+export const PLATFORM_CSRF_COOKIE = 'cc_platform_csrf';
+export const PLATFORM_SESSION_TTL_SECONDS = 15 * 60;
+
+export function signPlatformToken(app: FastifyInstance, user: { id: string; role: string }, expiresIn = '15m'): string {
   return app.jwt.sign({ platformUserId: user.id, role: user.role, type: 'platform', sessionId: randomUUID() } as PlatformJwt, { expiresIn });
 }
 
@@ -56,6 +67,73 @@ export async function platformSessionWasLoggedOut(platformUserId: string, sessio
     select: { id: true },
   });
   return Boolean(receipt);
+}
+
+function readCookie(request: FastifyRequest, name: string): string | null {
+  const value = request.headers.cookie
+    ?.split(';')
+    .map(part => part.trim())
+    .find(part => part.startsWith(`${name}=`))
+    ?.slice(name.length + 1);
+  if (!value) return null;
+  try { return decodeURIComponent(value); } catch { return null; }
+}
+
+function platformCookieSecure() {
+  return env.NODE_ENV === 'production' || env.COOKIE_SAMESITE === 'none';
+}
+
+function platformSameSite() {
+  return `SameSite=${env.COOKIE_SAMESITE.charAt(0).toUpperCase()}${env.COOKIE_SAMESITE.slice(1)}`;
+}
+
+function platformCookie(name: string, value: string, httpOnly: boolean, maxAge: number) {
+  return [
+    `${name}=${encodeURIComponent(value)}`,
+    `Max-Age=${maxAge}`,
+    httpOnly ? 'HttpOnly' : undefined,
+    'Path=/',
+    platformSameSite(),
+    platformCookieSecure() ? 'Secure' : undefined,
+  ].filter(Boolean).join('; ');
+}
+
+export function setPlatformSessionCookies(reply: FastifyReply, sessionToken: string, csrfToken: string) {
+  reply.header('Cache-Control', 'no-store');
+  reply.raw.setHeader('Set-Cookie', [
+    platformCookie(PLATFORM_SESSION_COOKIE, sessionToken, true, PLATFORM_SESSION_TTL_SECONDS),
+    platformCookie(PLATFORM_CSRF_COOKIE, csrfToken, false, PLATFORM_SESSION_TTL_SECONDS),
+  ]);
+}
+
+export function setPlatformCsrfCookie(reply: FastifyReply, csrfToken: string) {
+  reply.header('Cache-Control', 'no-store');
+  reply.raw.setHeader('Set-Cookie', platformCookie(PLATFORM_CSRF_COOKIE, csrfToken, false, PLATFORM_SESSION_TTL_SECONDS));
+}
+
+export function clearPlatformSessionCookies(reply: FastifyReply) {
+  const expired = 'Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
+  reply.raw.setHeader('Set-Cookie', [
+    `${PLATFORM_SESSION_COOKIE}=; ${expired}; HttpOnly; Path=/; ${platformSameSite()}${platformCookieSecure() ? '; Secure' : ''}`,
+    `${PLATFORM_CSRF_COOKIE}=; ${expired}; Path=/; ${platformSameSite()}${platformCookieSecure() ? '; Secure' : ''}`,
+  ]);
+}
+
+export function verifyPlatformCsrf(request: FastifyRequest): boolean {
+  const cookie = readCookie(request, PLATFORM_CSRF_COOKIE);
+  const rawHeader = request.headers['x-csrf-token'];
+  const header = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  return Boolean(cookie && header && safeEqual(cookie, header));
+}
+
+export function platformRequestToken(request: FastifyRequest): { token: string; source: 'cookie' | 'bearer' } | null {
+  const cookie = readCookie(request, PLATFORM_SESSION_COOKIE);
+  if (cookie) return { token: cookie, source: 'cookie' };
+  const authorization = request.headers.authorization;
+  const bearer = typeof authorization === 'string' && authorization.startsWith('Bearer ')
+    ? authorization.slice(7)
+    : null;
+  return bearer ? { token: bearer, source: 'bearer' } : null;
 }
 
 // PLATFORM_OWNER always passes; otherwise the role must be in the allowed list.
@@ -106,9 +184,12 @@ export function requirePlatformAccess(...allowedRoles: PlatformRole[]) {
   return async (request: FastifyRequest, reply: FastifyReply) => {
     let actor: PlatformActor | null = null;
 
-    // 1) Platform JWT (Authorization: Bearer <platform jwt>).
+    // Browser sessions are carried only in the HttpOnly cookie. Bearer JWTs
+    // remain accepted for non-browser verification/automation, but login never
+    // exposes one to JavaScript.
     try {
-      const payload = await request.jwtVerify<PlatformJwt>();
+      const presented = platformRequestToken(request);
+      const payload = presented ? request.server.jwt.verify<PlatformJwt>(presented.token) : null;
       if (payload?.type === 'platform' && payload.platformUserId) {
         const [pu, loggedOut] = await Promise.all([
           platformDb.platformUser.findFirst({
@@ -120,7 +201,14 @@ export function requirePlatformAccess(...allowedRoles: PlatformRole[]) {
             : Promise.resolve(true),
         ]);
         if (pu && !loggedOut) {
-          actor = { id: pu.id, role: pu.role as PlatformRole, legacy: false, email: pu.email };
+          actor = {
+            id: pu.id,
+            role: pu.role as PlatformRole,
+            legacy: false,
+            email: pu.email,
+            sessionId: payload.sessionId,
+            sessionSource: presented?.source,
+          };
         }
       }
     } catch { /* not a platform JWT — try legacy token */ }
@@ -137,11 +225,18 @@ export function requirePlatformAccess(...allowedRoles: PlatformRole[]) {
     }
 
     if (!actor) return reply.code(401).send({ error: 'platform_unauthorized', message: 'Platform authentication required.' });
+    if (actor.sessionSource === 'cookie' && !['GET', 'HEAD', 'OPTIONS'].includes(request.method) && !verifyPlatformCsrf(request)) {
+      return reply.code(403).send({ error: 'platform_csrf_invalid', message: 'Invalid request token.' });
+    }
     if (allowedRoles.length && !platformRoleAllowed(actor.role, allowedRoles)) {
       return reply.code(403).send({ error: 'platform_forbidden', message: 'Your platform role cannot perform this action.' });
     }
     if (actor.legacy) request.platformUser = actor;
-    else attachPlatformActorContext(request, actor);
+    else {
+      attachPlatformActorContext(request, actor);
+      request.platformUser!.sessionId = actor.sessionId;
+      request.platformUser!.sessionSource = actor.sessionSource;
+    }
   };
 }
 
@@ -191,14 +286,19 @@ export async function runPlatformAuditedMutation<T>(
 
 // --- First PLATFORM_OWNER seed (env-only; no weak default in production) ----
 export async function ensurePlatformOwnerSeed(): Promise<{ seeded: boolean; reason: string }> {
-  const email = env.PLATFORM_OWNER_EMAIL;
+  const email = env.PLATFORM_OWNER_EMAIL?.trim().toLowerCase();
   const password = env.PLATFORM_OWNER_PASSWORD;
-  const name = env.PLATFORM_OWNER_NAME ?? 'Platform Owner';
+  const name = env.PLATFORM_OWNER_NAME?.trim() || 'Platform Owner';
   if (!email || !password) return { seeded: false, reason: 'env_not_set' };
-  const passwordHash = await generatePasswordHash(password);
+  const passwordPolicy = validatePassword(password);
+  if (!passwordPolicy.ok) throw new Error(passwordPolicy.message ?? 'Platform owner password does not meet policy.');
   return platformDb.$transaction(async tx => {
-    const existing = await tx.platformUser.findUnique({ where: { email } });
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('platform-owner-provisioning', 0))`;
+    const existing = await tx.platformUser.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } });
     if (existing) return { seeded: false, reason: 'already_exists' };
+    const existingOwner = await tx.platformUser.findFirst({ where: { role: 'PLATFORM_OWNER' }, select: { id: true } });
+    if (existingOwner) return { seeded: false, reason: 'owner_exists' };
+    const passwordHash = await generatePasswordHash(password);
     const owner = await tx.platformUser.create({
       data: { email, name, passwordHash, role: 'PLATFORM_OWNER', status: 'active' },
     });
