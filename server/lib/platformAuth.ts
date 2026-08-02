@@ -4,7 +4,8 @@ import { platformDb } from './platformDb';
 import { enterPlatformDatabaseContext } from './platformContextStore';
 import { env } from '../config/env';
 import { effectivePlatformToken } from './platform';
-import { safeEqual, generatePasswordHash, validatePassword } from './security';
+import { safeEqual, generatePasswordHash, validatePassword, verifyPassword } from './security';
+import { canonicalPlatformOwnerEmail } from './platformOwnerProvisioning';
 import type { Prisma } from '../generated/prisma/client';
 
 // ===========================================================================
@@ -286,19 +287,54 @@ export async function runPlatformAuditedMutation<T>(
 
 // --- First PLATFORM_OWNER seed (env-only; no weak default in production) ----
 export async function ensurePlatformOwnerSeed(): Promise<{ seeded: boolean; reason: string }> {
-  const email = env.PLATFORM_OWNER_EMAIL?.trim().toLowerCase();
+  if (!env.PLATFORM_OWNER_EMAIL || !env.PLATFORM_OWNER_PASSWORD) return { seeded: false, reason: 'env_not_set' };
+  // Canonicalization and syntax validation intentionally happen before the
+  // transaction call so invalid bootstrap input cannot touch the database.
+  const email = canonicalPlatformOwnerEmail(env.PLATFORM_OWNER_EMAIL);
   const password = env.PLATFORM_OWNER_PASSWORD;
   const name = env.PLATFORM_OWNER_NAME?.trim() || 'Platform Owner';
-  if (!email || !password) return { seeded: false, reason: 'env_not_set' };
   const passwordPolicy = validatePassword(password);
   if (!passwordPolicy.ok) throw new Error(passwordPolicy.message ?? 'Platform owner password does not meet policy.');
   return platformDb.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('platform-owner-provisioning', 0))`;
-    const existing = await tx.platformUser.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } });
-    if (existing) return { seeded: false, reason: 'already_exists' };
+    const matches = await tx.platformUser.findMany({
+      where: { email: { equals: email, mode: 'insensitive' } },
+      orderBy: { id: 'asc' },
+      take: 2,
+    });
+    if (matches.length > 1) return { seeded: false, reason: 'ambiguous_existing_identity' };
+    const existing = matches[0];
+    if (existing) {
+      if (existing.email !== email || existing.status !== 'active' || existing.role !== 'PLATFORM_OWNER') {
+        return { seeded: false, reason: 'existing_identity_not_active_owner' };
+      }
+      if (!await verifyPassword(password, existing.passwordHash)) {
+        return { seeded: false, reason: 'existing_owner_password_mismatch' };
+      }
+      const evidence = await tx.platformAuditEvent.findMany({
+        where: {
+          platformUserId: existing.id,
+          action: 'platform.owner.seeded',
+          targetType: 'platformUser',
+          targetId: existing.id,
+        },
+        orderBy: { createdAt: 'asc' },
+        take: 2,
+      });
+      const metadata = evidence[0]?.metadata;
+      const validMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+        && metadata.source === 'environment'
+        && metadata.evidenceVersion === 1
+        && metadata.canonicalEmailHash === hashV(email);
+      if (evidence.length !== 1 || !validMetadata) {
+        return { seeded: false, reason: 'existing_owner_evidence_invalid' };
+      }
+      return { seeded: false, reason: 'already_exists' };
+    }
     const existingOwner = await tx.platformUser.findFirst({ where: { role: 'PLATFORM_OWNER' }, select: { id: true } });
     if (existingOwner) return { seeded: false, reason: 'owner_exists' };
     const passwordHash = await generatePasswordHash(password);
+    if (!await verifyPassword(password, passwordHash)) throw new Error('Generated platform owner credential failed verification.');
     const owner = await tx.platformUser.create({
       data: { email, name, passwordHash, role: 'PLATFORM_OWNER', status: 'active' },
     });
@@ -308,7 +344,7 @@ export async function ensurePlatformOwnerSeed(): Promise<{ seeded: boolean; reas
         action: 'platform.owner.seeded',
         targetType: 'platformUser',
         targetId: owner.id,
-        metadata: { source: 'environment' },
+        metadata: { source: 'environment', evidenceVersion: 1, canonicalEmailHash: hashV(email) },
       },
     });
     return { seeded: true, reason: 'created' };

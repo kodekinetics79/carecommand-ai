@@ -8,9 +8,10 @@ import {
   signPlatformToken, signPlatformMfaToken, requirePlatformAccess, platformAuditEvent,
   runPlatformAuditedMutation, attachPlatformActorContext, platformSessionWasLoggedOut,
   platformSessionIdHash, platformRequestToken, setPlatformSessionCookies,
-  setPlatformCsrfCookie, clearPlatformSessionCookies, verifyPlatformCsrf,
+  setPlatformCsrfCookie, clearPlatformSessionCookies, verifyPlatformCsrf, createPlatformAuditEvent,
 } from '../../lib/platformAuth';
 import { runWithPlatformDatabaseRequest } from '../../lib/platformContextStore';
+import type { Prisma } from '../../generated/prisma/client';
 
 // ===========================================================================
 // Platform Admin authentication. Separate identity from tenant auth; reuses the
@@ -62,44 +63,76 @@ export const platformAuthRoutes: FastifyPluginAsync = async app => {
     // Historical mixed-case duplicates fail closed instead of selecting an
     // arbitrary privileged identity. All new writes are canonicalized.
     const user = matches.length === 1 ? matches[0] : null;
-    // Always perform one valid scrypt verification before evaluating account
-    // state. Unknown, inactive, locked, and bad-password attempts therefore
-    // expose the same external response and comparable password-hash work.
-    const passwordOk = await verifyPlatformLoginPassword(password, user?.passwordHash);
-    if (user) attachPlatformActorContext(request, user);
-    const accountActive = user?.status === 'active';
-    const accountLocked = Boolean(accountActive && user.lockedUntil && user.lockedUntil.getTime() > Date.now());
-    if (!user || !accountActive || accountLocked || !passwordOk) {
-      let reason: 'unknown_account' | 'inactive' | 'locked' | 'bad_password';
-      if (!user) reason = 'unknown_account';
-      else if (!accountActive) reason = 'inactive';
-      else if (accountLocked) reason = 'locked';
-      else reason = 'bad_password';
-
-      // Only an active, unlocked account with a bad password advances lockout.
-      // Locked/inactive identities remain externally indistinguishable and are
-      // not mutated by probes against their known email address.
-      if (user && accountActive && !accountLocked && !passwordOk) {
-        const failed = user.failedLoginCount + 1;
-        const lock = failed >= env.AUTH_LOCKOUT_THRESHOLD ? new Date(Date.now() + env.AUTH_LOCKOUT_DURATION_MINUTES * 60000) : null;
-        await runPlatformAuditedMutation(request, {
-          action: 'platform.login.failed', target: { type: 'platformUser', id: user.id }, metadata: { reason, locked: Boolean(lock) },
-        }, tx => tx.platformUser.update({ where: { id: user.id }, data: { failedLoginCount: lock ? 0 : failed, lockedUntil: lock } }));
-      } else {
-        await platformAuditEvent(request, 'platform.login.failed', { type: 'platformUser', id: user?.id ?? null }, { reason });
-      }
+    if (!user) {
+      // Ambiguous historical identities deliberately follow the same fixed-cost
+      // path as an unknown account and never select an arbitrary operator.
+      await verifyPlatformLoginPassword(password, undefined);
+      await platformAuditEvent(request, 'platform.login.failed', { type: 'platformUser', id: null }, { reason: 'unknown_account' });
       return reply.code(401).send(INVALID_RESPONSE);
     }
-    if (user.mfaEnabled) {
-      // Password verification is not a successful login. Preserve lockout
-      // state and lastLoginAt until MFA completion and its audit both commit.
-      await platformAuditEvent(request, 'platform.login.password_verified', { type: 'platformUser', id: user.id }, { mfa: false, mfaRequired: true });
-      return reply.send({ mfaRequired: true, mfaToken: signPlatformMfaToken(app, user.id) });
-    }
-    const authenticated = await runPlatformAuditedMutation(request, {
-      action: 'platform.login.success',
-      target: { type: 'platformUser', id: user.id }, metadata: { mfa: false, mfaRequired: false },
-    }, tx => tx.platformUser.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() } }));
+
+    const outcome = await platformDb.$transaction(async (tx: Prisma.TransactionClient) => {
+      // Serialize every password result for one identity. The row is re-read
+      // only after the advisory lock, so increments and successful resets are
+      // based on one authoritative state even across API instances.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`platform-login:${user.id}`}, 0))`;
+      const current = await tx.platformUser.findUnique({ where: { id: user.id } });
+      if (!current) {
+        await verifyPlatformLoginPassword(password, undefined);
+        await createPlatformAuditEvent(tx, request, 'platform.login.failed', { type: 'platformUser', id: null }, { reason: 'unknown_account' });
+        return { kind: 'failure' as const };
+      }
+
+      attachPlatformActorContext(request, current);
+      // Always do one valid scrypt verification, including inactive and locked
+      // accounts, before choosing the externally generic response.
+      const passwordOk = await verifyPlatformLoginPassword(password, current.passwordHash);
+      const accountActive = current.status === 'active';
+      const accountLocked = Boolean(accountActive && current.lockedUntil && current.lockedUntil.getTime() > Date.now());
+      if (!accountActive || accountLocked || !passwordOk) {
+        const reason: 'inactive' | 'locked' | 'bad_password' = !accountActive
+          ? 'inactive'
+          : accountLocked
+            ? 'locked'
+            : 'bad_password';
+        if (reason === 'bad_password') {
+          const authoritativeCount = current.failedLoginCount + 1;
+          const lockedUntil = authoritativeCount >= env.AUTH_LOCKOUT_THRESHOLD
+            ? new Date(Date.now() + env.AUTH_LOCKOUT_DURATION_MINUTES * 60_000)
+            : null;
+          await tx.platformUser.update({
+            where: { id: current.id },
+            data: { failedLoginCount: lockedUntil ? 0 : authoritativeCount, lockedUntil },
+          });
+          await createPlatformAuditEvent(tx, request, 'platform.login.failed', { type: 'platformUser', id: current.id }, {
+            reason,
+            locked: Boolean(lockedUntil),
+            authoritativeCount,
+          });
+        } else {
+          await createPlatformAuditEvent(tx, request, 'platform.login.failed', { type: 'platformUser', id: current.id }, { reason });
+        }
+        return { kind: 'failure' as const };
+      }
+
+      if (current.mfaEnabled) {
+        // Password verification is not a successful login. Preserve lockout
+        // state and lastLoginAt until MFA completion and its audit both commit.
+        await createPlatformAuditEvent(tx, request, 'platform.login.password_verified', { type: 'platformUser', id: current.id }, { mfa: false, mfaRequired: true });
+        return { kind: 'mfa' as const, userId: current.id };
+      }
+
+      const authenticated = await tx.platformUser.update({
+        where: { id: current.id },
+        data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() },
+      });
+      await createPlatformAuditEvent(tx, request, 'platform.login.success', { type: 'platformUser', id: current.id }, { mfa: false, mfaRequired: false });
+      return { kind: 'session' as const, user: authenticated };
+    });
+
+    if (outcome.kind === 'failure') return reply.code(401).send(INVALID_RESPONSE);
+    if (outcome.kind === 'mfa') return reply.send({ mfaRequired: true, mfaToken: signPlatformMfaToken(app, outcome.userId) });
+    const authenticated = outcome.user;
     const csrfToken = createCsrfToken();
     setPlatformSessionCookies(reply, signPlatformToken(app, authenticated), csrfToken);
     return reply.send({ csrfToken, user: publicUser(authenticated) });
@@ -132,9 +165,21 @@ export const platformAuthRoutes: FastifyPluginAsync = async app => {
       return reply.code(401).send({ error: 'invalid_code', message: 'Invalid authentication code.' });
     }
     if (actor.type === 'platform-mfa') {
-      const authenticated = await runPlatformAuditedMutation(request, {
-        action: 'platform.login.success', target: { type: 'platformUser', id: user.id }, metadata: { mfa: true },
-      }, tx => tx.platformUser.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() } }));
+      const authenticated = await platformDb.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`platform-login:${user.id}`}, 0))`;
+        const current = await tx.platformUser.findFirst({ where: { id: user.id, status: 'active' } });
+        if (!current || (current.lockedUntil && current.lockedUntil.getTime() > Date.now())) {
+          throw app.httpErrors.unauthorized('Platform session expired. Please sign in again.');
+        }
+        const currentSecret = current.mfaSecretEnc ? decryptSecret(current.mfaSecretEnc) : null;
+        if (!currentSecret || !verifyTotp(currentSecret, code)) {
+          throw app.httpErrors.unauthorized('Platform session expired. Please sign in again.');
+        }
+        attachPlatformActorContext(request, current);
+        const updated = await tx.platformUser.update({ where: { id: current.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() } });
+        await createPlatformAuditEvent(tx, request, 'platform.login.success', { type: 'platformUser', id: current.id }, { mfa: true });
+        return updated;
+      });
       const csrfToken = createCsrfToken();
       setPlatformSessionCookies(reply, signPlatformToken(app, authenticated), csrfToken);
       return reply.send({ csrfToken, user: publicUser(authenticated) });

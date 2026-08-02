@@ -473,6 +473,16 @@ describe('platform privileged audit durability', () => {
         userAgentHash: null,
         metadata: { source: 'environment' },
       });
+      const login = await app.inject({
+        method: 'POST',
+        url: '/v1/platform/auth/login',
+        payload: { email: `  ${email.toUpperCase()}  `, password: env.PLATFORM_OWNER_PASSWORD },
+      });
+      expect(login.statusCode).toBe(200);
+      expect(login.json()).toMatchObject({ user: { id: owner.id, email, role: 'PLATFORM_OWNER' } });
+      expect(login.headers['set-cookie']).toEqual(expect.arrayContaining([
+        expect.stringContaining('cc_platform_session='),
+      ]));
     } finally {
       await db.platformUser.updateMany({ where: { id: { in: existingOwners.map(owner => owner.id) } }, data: { role: 'PLATFORM_OWNER' } });
       env.PLATFORM_OWNER_EMAIL = originalEnv.email;
