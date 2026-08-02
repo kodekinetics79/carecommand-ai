@@ -1,7 +1,8 @@
 import 'dotenv/config';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import type { Prisma } from '../generated/prisma/client';
 
 vi.mock('../workers/queues', () => ({
   redisConnection: {},
@@ -62,6 +63,38 @@ async function makeTenant() {
 }
 
 const headers = (token: string) => ({ authorization: `Bearer ${token}` });
+
+async function withAppRls<T>(
+  tenantId: string,
+  actorUserId: string,
+  operation: (tx: Prisma.TransactionClient) => Promise<T>,
+) {
+  return db.$transaction(async tx => {
+    await tx.$executeRaw`
+      SELECT
+        set_config('app.current_tenant_id', ${tenantId}, true),
+        set_config('app.current_actor_id', ${actorUserId}, true),
+        set_config('app.current_actor_role', 'OWNER', true),
+        set_config('app.current_context_source', 'request', true)
+    `;
+    await tx.$executeRawUnsafe('SET LOCAL ROLE app_rls');
+    return operation(tx);
+  });
+}
+
+function evidenceRowHash(input: {
+  tenantId: string;
+  evidenceId: string;
+  version: number;
+  changeType: string;
+  contentHash: string;
+  prevHash: string | null;
+  actorUserId: string;
+}) {
+  return createHash('sha256').update(
+    `${input.tenantId}|${input.evidenceId}|${input.version}|${input.changeType}|${input.contentHash}|${input.prevHash ?? ''}|${input.actorUserId}`,
+  ).digest('hex');
+}
 
 async function failAudit(tenantId: string, action: string) {
   const suffix = randomUUID().replaceAll('-', '');
@@ -171,6 +204,148 @@ describe('compliance evidence and readiness integrity', () => {
     `;
     expect(privileges[0]).toEqual({ canUpdate: false, canDelete: false });
   });
+
+  it('rejects forged evidence chains through direct app_rls writes and accepts only a legitimate append', async () => {
+    const tenant = await makeTenant();
+    const foreign = await makeTenant();
+    const evidence = await db.complianceEvidence.create({
+      data: { tenantId: tenant.tenantId, title: 'Direct runtime chain boundary' },
+    });
+    const foreignEvidence = await db.complianceEvidence.create({
+      data: { tenantId: foreign.tenantId, title: 'Foreign runtime chain boundary' },
+    });
+    const zeroHash = '0'.repeat(64);
+
+    const insert = (
+      tx: Prisma.TransactionClient,
+      input: {
+        tenantId?: string;
+        evidenceId?: string;
+        version?: number;
+        changeType?: string;
+        contentHash: string;
+        prevHash?: string | null;
+        rowHash: string;
+        actorUserId?: string | null;
+      },
+    ) => tx.$executeRaw`
+      INSERT INTO "ComplianceEvidenceVersion" (
+        id, "tenantId", "evidenceId", version, "changeType", "contentHash", "prevHash", "rowHash", "actorUserId"
+      ) VALUES (
+        ${randomUUID()}::uuid,
+        ${input.tenantId ?? tenant.tenantId}::uuid,
+        ${input.evidenceId ?? evidence.id}::uuid,
+        ${input.version ?? 1},
+        ${input.changeType ?? 'created'},
+        ${input.contentHash},
+        ${input.prevHash ?? null},
+        ${input.rowHash},
+        ${input.actorUserId === undefined ? tenant.owner.id : input.actorUserId}::uuid
+      )
+    `;
+
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => insert(tx, {
+      contentHash: zeroHash,
+      rowHash: zeroHash,
+      actorUserId: null,
+    }))).rejects.toThrow(/actor|required|null/i);
+
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => insert(tx, {
+      contentHash: 'not-a-sha256',
+      rowHash: zeroHash,
+    }))).rejects.toThrow(/hash input malformed/i);
+
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => insert(tx, {
+      contentHash: zeroHash,
+      rowHash: 'not-a-sha256',
+    }))).rejects.toThrow(/hash input malformed/i);
+
+    const falseSnapshotRowHash = evidenceRowHash({
+      tenantId: tenant.tenantId,
+      evidenceId: evidence.id,
+      version: 1,
+      changeType: 'created',
+      contentHash: zeroHash,
+      prevHash: null,
+      actorUserId: tenant.owner.id,
+    });
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => insert(tx, {
+      contentHash: zeroHash,
+      rowHash: falseSnapshotRowHash,
+    }))).rejects.toThrow(/snapshot hash mismatch/i);
+
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => insert(tx, {
+      contentHash: zeroHash,
+      rowHash: zeroHash,
+      actorUserId: tenant.auditor.id,
+    }))).rejects.toThrow(/actor context mismatch/i);
+
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => insert(tx, {
+      tenantId: foreign.tenantId,
+      evidenceId: foreignEvidence.id,
+      contentHash: zeroHash,
+      rowHash: zeroHash,
+      actorUserId: foreign.owner.id,
+    }))).rejects.toThrow(/tenant context denied|row-level security/i);
+
+    await expect(db.$transaction(async tx => {
+      await tx.$executeRawUnsafe('SET LOCAL ROLE app_rls');
+      await insert(tx, { contentHash: zeroHash, rowHash: zeroHash });
+    })).rejects.toThrow(/tenant context denied|row-level security/i);
+
+    const legitimate = await withAppRls(tenant.tenantId, tenant.owner.id, async tx => {
+      const snapshots = await tx.$queryRaw<Array<{ contentHash: string }>>`
+        SELECT public.compliance_evidence_snapshot_hash(${tenant.tenantId}::uuid, ${evidence.id}::uuid) AS "contentHash"
+      `;
+      const contentHash = snapshots[0]!.contentHash;
+      const rowHash = evidenceRowHash({
+        tenantId: tenant.tenantId,
+        evidenceId: evidence.id,
+        version: 1,
+        changeType: 'created',
+        contentHash,
+        prevHash: null,
+        actorUserId: tenant.owner.id,
+      });
+      await insert(tx, { contentHash, rowHash });
+      return { contentHash, rowHash };
+    });
+    expect(await db.complianceEvidenceVersion.count({ where: { evidenceId: evidence.id } })).toBe(1);
+
+    const wrongSequenceHash = evidenceRowHash({
+      tenantId: tenant.tenantId,
+      evidenceId: evidence.id,
+      version: 3,
+      changeType: 'updated',
+      contentHash: legitimate.contentHash,
+      prevHash: legitimate.rowHash,
+      actorUserId: tenant.owner.id,
+    });
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => insert(tx, {
+      version: 3,
+      changeType: 'updated',
+      contentHash: legitimate.contentHash,
+      prevHash: legitimate.rowHash,
+      rowHash: wrongSequenceHash,
+    }))).rejects.toThrow(/chain conflict/i);
+
+    const wrongPriorHash = evidenceRowHash({
+      tenantId: tenant.tenantId,
+      evidenceId: evidence.id,
+      version: 2,
+      changeType: 'updated',
+      contentHash: legitimate.contentHash,
+      prevHash: zeroHash,
+      actorUserId: tenant.owner.id,
+    });
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => insert(tx, {
+      version: 2,
+      changeType: 'updated',
+      contentHash: legitimate.contentHash,
+      prevHash: zeroHash,
+      rowHash: wrongPriorHash,
+    }))).rejects.toThrow(/chain conflict/i);
+  });
 });
 
 describe('compliance mutation and lifecycle safety', () => {
@@ -209,6 +384,20 @@ describe('compliance mutation and lifecycle safety', () => {
       payload: { expectedUpdatedAt: resolved.json().updatedAt, status: 'open' },
     });
     expect(reopen.statusCode).toBe(409);
+    const rewriteWithoutStatus = await app.inject({
+      method: 'PATCH', url: `/v1/compliance/incidents/${incident.id}`, headers: headers(tenant.ownerToken),
+      payload: { expectedUpdatedAt: resolved.json().updatedAt, severity: 'critical' },
+    });
+    expect(rewriteWithoutStatus.statusCode).toBe(409);
+    const rewriteWithSameStatus = await app.inject({
+      method: 'PATCH', url: `/v1/compliance/incidents/${incident.id}`, headers: headers(tenant.ownerToken),
+      payload: { expectedUpdatedAt: resolved.json().updatedAt, status: 'resolved', summary: 'Attempted rewrite' },
+    });
+    expect(rewriteWithSameStatus.statusCode).toBe(409);
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => tx.$executeRaw`
+      UPDATE "SecurityIncident" SET severity = 'critical' WHERE id = ${incident.id}::uuid
+    `)).rejects.toThrow(/terminal row is immutable/i);
+    await expect(db.securityIncident.delete({ where: { id: incident.id } })).rejects.toThrow(/terminal row is immutable/i);
   });
 
   it('creates one access review per tenant-period under concurrent requests', async () => {
@@ -245,6 +434,54 @@ describe('compliance mutation and lifecycle safety', () => {
       payload: { expectedUpdatedAt: completed.json().updatedAt, status: 'OPEN' },
     });
     expect(reopened.statusCode).toBe(409);
+    const rewriteWithoutStatus = await app.inject({
+      method: 'PATCH', url: `/v1/compliance/tasks/${created.json().id}`, headers: headers(tenant.ownerToken),
+      payload: { expectedUpdatedAt: completed.json().updatedAt, title: 'Rewrite completed task' },
+    });
+    expect(rewriteWithoutStatus.statusCode).toBe(409);
+    const rewriteWithSameStatus = await app.inject({
+      method: 'PATCH', url: `/v1/compliance/tasks/${created.json().id}`, headers: headers(tenant.ownerToken),
+      payload: { expectedUpdatedAt: completed.json().updatedAt, status: 'COMPLETED', description: 'Attempted rewrite' },
+    });
+    expect(rewriteWithSameStatus.statusCode).toBe(409);
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => tx.$executeRaw`
+      UPDATE "ComplianceTask" SET title = 'Runtime rewrite' WHERE id = ${created.json().id}::uuid
+    `)).rejects.toThrow(/terminal row is immutable/i);
+    await expect(db.complianceTask.delete({ where: { id: created.json().id } })).rejects.toThrow(/terminal row is immutable/i);
+  });
+
+  it('makes completed access reviews immutable when status is omitted or unchanged', async () => {
+    const tenant = await makeTenant();
+    const created = await app.inject({
+      method: 'POST', url: '/v1/compliance/access-reviews', headers: headers(tenant.ownerToken),
+      payload: { period: '2026-Q4', reviewerUserId: tenant.owner.id },
+    });
+    expect(created.statusCode).toBe(201);
+    const started = await app.inject({
+      method: 'PATCH', url: `/v1/compliance/access-reviews/${created.json().id}`, headers: headers(tenant.ownerToken),
+      payload: { expectedUpdatedAt: created.json().updatedAt, status: 'in_progress', startedAt: new Date().toISOString() },
+    });
+    expect(started.statusCode).toBe(200);
+    const completed = await app.inject({
+      method: 'PATCH', url: `/v1/compliance/access-reviews/${created.json().id}`, headers: headers(tenant.ownerToken),
+      payload: { expectedUpdatedAt: started.json().updatedAt, status: 'completed', findings: { attestation: 'No exceptions in the synthetic review.' } },
+    });
+    expect(completed.statusCode).toBe(200);
+
+    const omitted = await app.inject({
+      method: 'PATCH', url: `/v1/compliance/access-reviews/${created.json().id}`, headers: headers(tenant.ownerToken),
+      payload: { expectedUpdatedAt: completed.json().updatedAt, period: '2026-Q4-rewritten' },
+    });
+    expect(omitted.statusCode).toBe(409);
+    const unchanged = await app.inject({
+      method: 'PATCH', url: `/v1/compliance/access-reviews/${created.json().id}`, headers: headers(tenant.ownerToken),
+      payload: { expectedUpdatedAt: completed.json().updatedAt, status: 'completed', findings: { attestation: 'Rewritten finding.' } },
+    });
+    expect(unchanged.statusCode).toBe(409);
+    await expect(withAppRls(tenant.tenantId, tenant.owner.id, tx => tx.$executeRaw`
+      UPDATE "AccessReview" SET period = 'runtime-rewrite' WHERE id = ${created.json().id}::uuid
+    `)).rejects.toThrow(/terminal row is immutable/i);
+    await expect(db.accessReview.delete({ where: { id: created.json().id } })).rejects.toThrow(/terminal row is immutable/i);
   });
 
   it('records bounded exceptions, immutable approved policies, and attributed retention approval', async () => {

@@ -898,6 +898,37 @@ export class RlsBehaviorHarness {
       values.set('status', 'active');
       values.set('expiresAt', new Date(Date.now() + 24 * 60 * 60 * 1_000));
     }
+    // Compliance evidence versions are bound to the authenticated request
+    // actor and the database-current parent snapshot. Generic scalar synthesis
+    // would correctly be rejected by the chain trigger, so derive the one
+    // legitimate append used by the table-driven RLS probe.
+    if (table === 'ComplianceEvidenceVersion') {
+      const evidenceId = values.get('evidenceId');
+      if (typeof evidenceId !== 'string') return null;
+      const actorUserId = tenantId === this.tenantA ? this.actorA : this.actorB;
+      const snapshot = await this.runtimeTransaction(
+        tenantId === this.tenantA ? 'A' : 'B',
+        client => client.query<{ contentHash: string }>(
+          'SELECT compliance_evidence_snapshot_hash($1::uuid,$2::uuid) AS "contentHash"',
+          [tenantId, evidenceId],
+        ),
+        true,
+      );
+      const contentHash = snapshot.rows[0]?.contentHash;
+      if (!contentHash) throw new Error('Compliance evidence RLS fixture could not derive its database snapshot hash');
+      const version = 1;
+      const changeType = 'created';
+      const prevHash = null;
+      const rowHash = createHash('sha256')
+        .update(`${tenantId}|${evidenceId}|${version}|${changeType}|${contentHash}||${actorUserId}`)
+        .digest('hex');
+      values.set('version', version);
+      values.set('changeType', changeType);
+      values.set('contentHash', contentHash);
+      values.set('prevHash', prevHash);
+      values.set('rowHash', rowHash);
+      values.set('actorUserId', actorUserId);
+    }
     // Outbound targets require exactly one durable identity. The patient/lead
     // FKs are nullable individually, so the generic required-FK resolver
     // cannot infer this table-level XOR contract.

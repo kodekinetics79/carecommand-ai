@@ -2071,7 +2071,7 @@ model ComplianceEvidenceVersion {
   contentHash String
   prevHash    String?
   rowHash     String
-  actorUserId String?            @db.Uuid
+  actorUserId String             @db.Uuid
   metadata    Json?
   createdAt   DateTime           @default(now())
   tenant      Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)

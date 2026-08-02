@@ -83,36 +83,6 @@ async function writeAudit(
   await tx.auditEvent.create({ data: auditData(request, action, resource, resourceId, metadata) });
 }
 
-function canonicalEvidenceSnapshot(
-  evidence: {
-    tenantId: string; id: string; title: string; description: string | null; ownerUserId: string | null;
-    reviewStatus: string; sourceType: string; externalUrl: string | null; contentHash: string | null;
-    auditorNotes: string | null; expiresAt: Date | null; reviewedAt: Date | null; deletedAt: Date | null;
-  },
-  controlIds: string[],
-) {
-  return JSON.stringify({
-    tenantId: evidence.tenantId,
-    evidenceId: evidence.id,
-    title: evidence.title,
-    description: evidence.description,
-    ownerUserId: evidence.ownerUserId,
-    reviewStatus: evidence.reviewStatus,
-    sourceType: evidence.sourceType,
-    externalUrl: evidence.externalUrl,
-    artifactContentHash: evidence.contentHash,
-    auditorNotes: evidence.auditorNotes,
-    expiresAt: evidence.expiresAt?.toISOString() ?? null,
-    reviewedAt: evidence.reviewedAt?.toISOString() ?? null,
-    deletedAt: evidence.deletedAt?.toISOString() ?? null,
-    controlIds: [...new Set(controlIds)].sort(),
-  });
-}
-
-function evidenceSnapshotHash(evidence: Parameters<typeof canonicalEvidenceSnapshot>[0], controlIds: string[]) {
-  return createHash('sha256').update(canonicalEvidenceSnapshot(evidence, controlIds)).digest('hex');
-}
-
 async function lockEvidence(tx: ComplianceTx, evidenceId: string) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`compliance-evidence:${evidenceId}`}, 0))`;
 }
@@ -124,10 +94,14 @@ async function appendEvidenceVersion(
   tenantId: string,
   evidenceId: string,
   changeType: string,
-  snapshotHash: string,
   actorUserId: string,
   metadata?: Prisma.InputJsonObject,
 ) {
+  const snapshots = await tx.$queryRaw<Array<{ contentHash: string }>>`
+    SELECT public.compliance_evidence_snapshot_hash(${tenantId}::uuid, ${evidenceId}::uuid) AS "contentHash"
+  `;
+  const snapshotHash = snapshots[0]?.contentHash;
+  if (!snapshotHash || !/^[a-f0-9]{64}$/.test(snapshotHash)) throw new Error('Database did not produce a valid compliance evidence snapshot hash');
   const last = await tx.complianceEvidenceVersion.findFirst({ where: { evidenceId }, orderBy: { version: 'desc' } });
   const version = (last?.version ?? 0) + 1;
   const prevHash = last?.rowHash ?? null;
@@ -333,7 +307,7 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
         await tx.complianceControlEvidence.create({ data: { tenantId, controlId, evidenceId: evidence.id } });
       }
       await appendEvidenceVersion(
-        tx, tenantId, evidence.id, 'created', evidenceSnapshotHash(evidence, input.controlIds), request.auth.userId,
+        tx, tenantId, evidence.id, 'created', request.auth.userId,
         { artifactContentHash: input.contentHash ?? null },
       );
       await writeAudit(tx, request, 'compliance.evidence.created', 'complianceEvidence', evidence.id);
@@ -400,10 +374,9 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
         }
       }
       const updated = await tx.complianceEvidence.findFirstOrThrow({ where: { id, tenantId } });
-      const linkedControlIds = controlIds ?? (await tx.complianceControlEvidence.findMany({ where: { tenantId, evidenceId: id }, select: { controlId: true } })).map(link => link.controlId);
       const action = reviewed ? 'compliance.evidence.reviewed' : 'compliance.evidence.updated';
       await appendEvidenceVersion(
-        tx, tenantId, id, reviewed ? 'reviewed' : 'updated', evidenceSnapshotHash(updated, linkedControlIds), request.auth.userId,
+        tx, tenantId, id, reviewed ? 'reviewed' : 'updated', request.auth.userId,
         { artifactContentHash: updated.contentHash ?? null, reviewStatus: updated.reviewStatus },
       );
       await writeAudit(tx, request, action, 'complianceEvidence', id, reviewed ? { reviewStatus: updated.reviewStatus } : undefined);
@@ -420,10 +393,8 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
       if (!existing) throw app.httpErrors.notFound('Evidence not found');
       const deletedAt = new Date();
       await tx.complianceEvidence.updateMany({ where: { id, tenantId, deletedAt: null }, data: { deletedAt } });
-      const deleted = { ...existing, deletedAt };
-      const controlIds = (await tx.complianceControlEvidence.findMany({ where: { tenantId, evidenceId: id }, select: { controlId: true } })).map(link => link.controlId);
       await appendEvidenceVersion(
-        tx, tenantId, id, 'deleted', evidenceSnapshotHash(deleted, controlIds), request.auth.userId,
+        tx, tenantId, id, 'deleted', request.auth.userId,
         { artifactContentHash: existing.contentHash ?? null, softDelete: true },
       );
       await writeAudit(tx, request, 'compliance.evidence.deleted', 'complianceEvidence', id, { softDelete: true });
@@ -556,7 +527,7 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
       const existing = await tx.complianceTask.findFirst({ where: { id, tenantId } });
       if (!existing) throw app.httpErrors.notFound('Compliance task not found');
       assertExpectedVersion(app, existing.updatedAt, input.expectedUpdatedAt);
-      if (['COMPLETED', 'CANCELED'].includes(existing.status) && input.status && input.status !== existing.status) {
+      if (['COMPLETED', 'CANCELED'].includes(existing.status)) {
         throw app.httpErrors.conflict('Completed or canceled tasks are terminal; create a follow-up task instead.');
       }
       await assertTenantUser(app, tx, tenantId, input.assigneeUserId ?? undefined);
@@ -952,7 +923,8 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
       }
       const enablingMfa = input.requireMfa === true && existing?.requireMfa !== true;
       const revokedAt = enablingMfa ? new Date() : existing?.sessionsRevokedAt;
-      const { expectedUpdatedAt: _expected, ...policyData } = input;
+      const { expectedUpdatedAt: discardedExpectedUpdatedAt, ...policyData } = input;
+      void discardedExpectedUpdatedAt;
       const updated = await tx.tenantSecurityPolicy.upsert({
         where: { tenantId },
         update: { ...policyData, ...(enablingMfa ? { sessionsRevokedAt: revokedAt } : {}) },
@@ -1084,7 +1056,7 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
       const existing = await tx.securityIncident.findFirst({ where: { id, tenantId } });
       if (!existing) throw app.httpErrors.notFound('Incident not found');
       assertExpectedVersion(app, existing.updatedAt, input.expectedUpdatedAt);
-      if (existing.status === 'resolved' && input.status && input.status !== 'resolved') {
+      if (existing.status === 'resolved') {
         throw app.httpErrors.conflict('Resolved incidents are terminal; create a follow-up incident instead of rewriting history.');
       }
       const status = input.status ?? existing.status;
@@ -1138,8 +1110,8 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
       const existing = await tx.accessReview.findFirst({ where: { id, tenantId } });
       if (!existing) throw app.httpErrors.notFound('Access review not found');
       assertExpectedVersion(app, existing.updatedAt, input.expectedUpdatedAt);
-      if (existing.status === 'completed' && input.status && input.status !== 'completed') {
-        throw app.httpErrors.conflict('Completed access reviews are immutable; start a new review period.');
+      if (['completed', 'canceled'].includes(existing.status)) {
+        throw app.httpErrors.conflict('Completed or canceled access reviews are immutable; start a new review period.');
       }
       await assertTenantUser(app, tx, tenantId, input.reviewerUserId ?? undefined);
       const status = input.status ?? existing.status;

@@ -299,7 +299,9 @@ export const complianceApi = {
 
   getSecurityPolicy: () => apiRequest<SecurityPolicy>(`${base}/security-policy`),
   updateSecurityPolicy: (body: Partial<SecurityPolicy> & Pick<SecurityPolicy, 'updatedAt'>) => {
-    const { id: _id, updatedAt, allowedIpRangesEnforced: _enforced, ...policy } = body;
+    const { id, updatedAt, allowedIpRangesEnforced, ...policy } = body;
+    void id;
+    void allowedIpRangesEnforced;
     return apiRequest<SecurityPolicy>(`${base}/security-policy`, {
       method: 'PUT',
       body: JSON.stringify({ ...policy, expectedUpdatedAt: updatedAt }),

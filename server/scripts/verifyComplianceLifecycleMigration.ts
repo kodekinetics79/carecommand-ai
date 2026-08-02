@@ -1,6 +1,6 @@
 import 'dotenv/config';
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Pool } from 'pg';
@@ -12,6 +12,7 @@ import {
 } from './withDisposableRlsDatabase';
 
 const TARGET = '20260801180000_compliance_evidence_lifecycle_integrity';
+const HARDENING_TARGET = '20260801210000_compliance_terminal_and_evidence_guard';
 const MIGRATIONS = join(process.cwd(), 'prisma', 'migrations');
 
 function invariant(value: unknown, message: string): asserts value {
@@ -33,7 +34,8 @@ const admin = new Pool({ connectionString: plan.adminUrl, max: 1 });
 const address = await admin.query<{ server: string | null }>('SELECT inet_server_addr()::text AS server');
 assertLocalServerAddress(address.rows[0]?.server ?? null);
 await admin.query(`CREATE DATABASE "${plan.databaseName}"`);
-const owner = new Pool({ connectionString: plan.ownerUrl, max: 1 });
+const ownerPool = new Pool({ connectionString: plan.ownerUrl, max: 1 });
+const owner = await ownerPool.connect();
 
 try {
   // Several security and provenance migrations interact with Prisma's ledger.
@@ -95,6 +97,30 @@ try {
 
   await owner.query(await readFile(join(MIGRATIONS, TARGET, 'migration.sql'), 'utf8'));
 
+  // Reproduce the rejected-candidate three-valued-logic bypass exactly. The
+  // original trigger accepts an arbitrary rowHash when actorUserId is NULL,
+  // because the expected digest and the `<>` comparison both become NULL.
+  await owner.query('BEGIN');
+  try {
+    await owner.query(`SELECT
+      set_config('app.current_tenant_id',$1,true),
+      set_config('app.current_actor_id',$2,true),
+      set_config('app.current_actor_role','OWNER',true),
+      set_config('app.current_context_source','request',true)`, [tenantA, userA]);
+    await owner.query(`INSERT INTO "ComplianceEvidenceVersion" (
+      id,"tenantId","evidenceId",version,"changeType","contentHash","rowHash","actorUserId"
+    ) VALUES (gen_random_uuid(),$1,$2,1,'created',$3,$3,NULL)`, [tenantA, evidenceA, '0'.repeat(64)]);
+    await owner.query('COMMIT');
+  } catch (error) {
+    await owner.query('ROLLBACK');
+    throw error;
+  }
+  invariant(Number((await owner.query<{ count: string }>(
+    `SELECT count(*)::text count FROM "ComplianceEvidenceVersion" WHERE "evidenceId"=$1`, [evidenceA],
+  )).rows[0]?.count) === 1, 'Rejected-candidate NULL-actor bypass was not reproduced');
+
+  await owner.query(await readFile(join(MIGRATIONS, HARDENING_TARGET, 'migration.sql'), 'utf8'));
+
   const reviews = await owner.query<{ id: string; period: string; status: string }>(`SELECT id,period,status FROM "AccessReview" WHERE "tenantId"=$1 ORDER BY id`, [tenantA]);
   invariant(reviews.rows.length === 2 && new Set(reviews.rows.map(row => row.period)).size === 2, 'Duplicate access-review rows were not preserved uniquely');
   invariant(reviews.rows.every(row => ['pending', 'in_progress', 'completed', 'canceled'].includes(row.status)), 'Access-review status was not normalized');
@@ -130,19 +156,71 @@ try {
   } catch { crossTenantLinkRejected = true; }
   invariant(crossTenantLinkRejected, 'Database accepted a cross-tenant compliance evidence link');
 
-  let forgedVersionRejected = false;
+  const repaired = await owner.query<{
+    versionCount: string; reviewStatus: string; repairAuditCount: string; actorNullable: string;
+  }>(`SELECT
+    (SELECT count(*)::text FROM "ComplianceEvidenceVersion" WHERE "evidenceId"=$1) "versionCount",
+    (SELECT "reviewStatus"::text FROM "ComplianceEvidence" WHERE id=$1) "reviewStatus",
+    (SELECT count(*)::text FROM "AuditEvent" WHERE "tenantId"=$2
+      AND action='compliance.evidenceVersion.invalid_chain_reset' AND "resourceId"=$1::text) "repairAuditCount",
+    (SELECT is_nullable FROM information_schema.columns
+      WHERE table_schema='public' AND table_name='ComplianceEvidenceVersion' AND column_name='actorUserId') "actorNullable"`,
+  [evidenceA, tenantA]);
+  invariant(repaired.rows[0]?.versionCount === '0', 'Invalid pre-guard evidence chain was not removed');
+  invariant(repaired.rows[0]?.reviewStatus === 'PENDING', 'Evidence with an invalid chain was not reset to pending');
+  invariant(repaired.rows[0]?.repairAuditCount === '1', 'Invalid-chain repair audit receipt was not recorded');
+  invariant(repaired.rows[0]?.actorNullable === 'NO', 'Evidence-version actorUserId remains nullable');
+
+  let nullActorRejected = false;
+  await owner.query('BEGIN');
   try {
-    await owner.query(`INSERT INTO "ComplianceEvidenceVersion" (id,"tenantId","evidenceId",version,"changeType","contentHash","rowHash","actorUserId")
-      VALUES (gen_random_uuid(),$1,$2,1,'created',$3,$3,$4)`, [tenantA, evidenceA, '0'.repeat(64), userA]);
-  } catch { forgedVersionRejected = true; }
-  invariant(forgedVersionRejected, 'Database accepted a forged evidence-version row hash');
+    await owner.query(`SELECT
+      set_config('app.current_tenant_id',$1,true),
+      set_config('app.current_actor_id',$2,true),
+      set_config('app.current_actor_role','OWNER',true),
+      set_config('app.current_context_source','request',true)`, [tenantA, userA]);
+    await owner.query(`INSERT INTO "ComplianceEvidenceVersion" (
+      id,"tenantId","evidenceId",version,"changeType","contentHash","rowHash","actorUserId"
+    ) VALUES (gen_random_uuid(),$1,$2,1,'created',$3,$3,NULL)`, [tenantA, evidenceA, '0'.repeat(64)]);
+    await owner.query('COMMIT');
+  } catch {
+    nullActorRejected = true;
+    await owner.query('ROLLBACK');
+  }
+  invariant(nullActorRejected, 'Database still accepts a NULL evidence-version actor');
+
+  await owner.query('BEGIN');
+  try {
+    await owner.query(`SELECT
+      set_config('app.current_tenant_id',$1,true),
+      set_config('app.current_actor_id',$2,true),
+      set_config('app.current_actor_role','OWNER',true),
+      set_config('app.current_context_source','request',true)`, [tenantA, userA]);
+    const snapshot = (await owner.query<{ hash: string }>(
+      `SELECT compliance_evidence_snapshot_hash($1::uuid,$2::uuid) hash`, [tenantA, evidenceA],
+    )).rows[0]!.hash;
+    const rowHash = createHash('sha256')
+      .update(`${tenantA}|${evidenceA}|1|created|${snapshot}||${userA}`)
+      .digest('hex');
+    await owner.query(`INSERT INTO "ComplianceEvidenceVersion" (
+      id,"tenantId","evidenceId",version,"changeType","contentHash","rowHash","actorUserId"
+    ) VALUES (gen_random_uuid(),$1,$2,1,'created',$3,$4,$5)`, [tenantA, evidenceA, snapshot, rowHash, userA]);
+    await owner.query('COMMIT');
+  } catch (error) {
+    await owner.query('ROLLBACK');
+    throw error;
+  }
+  invariant(Number((await owner.query<{ count: string }>(
+    `SELECT count(*)::text count FROM "ComplianceEvidenceVersion" WHERE "evidenceId"=$1`, [evidenceA],
+  )).rows[0]?.count) === 1, 'Legitimate post-hardening evidence append failed');
 
   const privileges = await owner.query<{ canUpdate: boolean; canDelete: boolean }>(`
     SELECT has_table_privilege('app_rls', 'public."ComplianceEvidenceVersion"', 'UPDATE') "canUpdate",
            has_table_privilege('app_rls', 'public."ComplianceEvidenceVersion"', 'DELETE') "canDelete"`);
   invariant(privileges.rows[0]?.canUpdate === false && privileges.rows[0]?.canDelete === false, 'Runtime can mutate evidence versions');
 } finally {
-  await owner.end();
+  owner.release();
+  await ownerPool.end();
   assertGeneratedDisposableName(plan.databaseName);
   await admin.query(`DROP DATABASE "${plan.databaseName}" WITH (FORCE)`);
   await admin.end();
