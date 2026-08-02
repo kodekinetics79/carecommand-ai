@@ -1535,7 +1535,7 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       },
       orderBy: { createdAt: 'desc' },
       take: query.limit,
-      include: { campaign: { select: { id: true, name: true } } },
+      include: { campaign: { select: { id: true, name: true } }, legalHolds: { where: { status: 'ACTIVE' }, orderBy: { placedAt: 'desc' } } },
     });
     const canReadRecordings = await hasReceptionistPermission(request, RECEPTIONIST_PERMISSIONS.RECORDINGS_READ);
     await audit(request, {
@@ -1569,6 +1569,78 @@ export const receptionistRoutes: FastifyPluginAsync = async app => {
       recordingAvailable: Boolean(row.recordingUrl),
       recordingUrl: canReadRecording ? row.recordingUrl : null,
     };
+  });
+
+  // ===== Governed recording/transcript legal holds ========================
+  const legalHoldCreate = z.object({
+    scope: z.enum(['RECORDING', 'TRANSCRIPT']).nullable().default(null),
+    reason: z.string().trim().min(10).max(1000),
+    authority: z.string().trim().min(3).max(200),
+    policyVersion: z.string().trim().min(1).max(100).refine(
+      (value) => value !== 'legacy-v1',
+      'legacy-v1 is reserved for migrated legal holds',
+    ),
+  }).strict();
+  const legalHoldRelease = z.object({
+    reason: z.string().trim().min(10).max(1000),
+    expectedVersion: z.number().int().positive(),
+  }).strict();
+
+  app.get('/call-logs/:id/legal-holds', { preHandler: callArtifactRead }, async request => {
+    const { id } = idParam.parse(request.params);
+    const call = await db.receptionistCallLog.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true } });
+    if (!call) throw app.httpErrors.notFound('Call log not found');
+    const rows = await db.receptionistCallLegalHold.findMany({
+      where: { tenantId: request.auth.tenantId, callLogId: id }, orderBy: [{ status: 'asc' }, { placedAt: 'desc' }],
+    });
+    await audit(request, { action: 'receptionist.legalHold.listRead', resource: 'receptionistCallLog', resourceId: id, metadata: { count: rows.length } });
+    return rows;
+  });
+
+  app.post('/call-logs/:id/legal-holds', { preHandler: ownerAdminRoles }, async (request, reply) => {
+    const { id } = idParam.parse(request.params);
+    const input = legalHoldCreate.parse(request.body);
+    const hold = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const call = await tx.receptionistCallLog.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true, retellCallId: true, recordingPurgedAt: true, transcriptPurgedAt: true } });
+      if (!call) throw app.httpErrors.notFound('Call log not found');
+      await acquireReceptionistCallLifecycleLock(tx, { tenantId: request.auth.tenantId, providerCallId: call.retellCallId ?? call.id, participant: 'legal_hold' });
+      await tx.$queryRaw`SELECT id FROM "ReceptionistCallLog" WHERE id = ${id}::uuid AND "tenantId" = ${request.auth.tenantId}::uuid FOR UPDATE`;
+      const locked = await tx.receptionistCallLog.findFirstOrThrow({ where: { id, tenantId: request.auth.tenantId }, select: { recordingPurgedAt: true, transcriptPurgedAt: true } });
+      if ((input.scope === null && (locked.recordingPurgedAt || locked.transcriptPurgedAt))
+        || (input.scope === 'RECORDING' && locked.recordingPurgedAt)
+        || (input.scope === 'TRANSCRIPT' && locked.transcriptPurgedAt)) {
+        throw app.httpErrors.conflict('The requested artifact was already purged; a legal hold cannot recreate deleted data.');
+      }
+      const existing = await tx.receptionistCallLegalHold.findFirst({ where: { tenantId: request.auth.tenantId, callLogId: id, scope: input.scope, status: 'ACTIVE' } });
+      if (existing) return existing;
+      const created = await tx.receptionistCallLegalHold.create({ data: {
+        tenantId: request.auth.tenantId, callLogId: id, scope: input.scope, reason: input.reason,
+        authority: input.authority, policyVersion: input.policyVersion, placedByUserId: request.auth.userId,
+      } });
+      await auditReceptionistMutation(tx, request, { action: 'receptionist.legalHold.placed', resource: 'receptionistCallLegalHold', resourceId: created.id, metadata: { callLogId: id, scope: input.scope, authority: input.authority, policyVersion: input.policyVersion, version: created.version } });
+      return created;
+    });
+    return reply.code(201).send(hold);
+  });
+
+  app.post('/call-logs/:callId/legal-holds/:holdId/release', { preHandler: ownerAdminRoles }, async (request, reply) => {
+    const params = z.object({ callId: uuid, holdId: uuid }).parse(request.params);
+    const input = legalHoldRelease.parse(request.body);
+    const released = await runWithTenantContext(request.auth.tenantId, async tx => {
+      const call = await tx.receptionistCallLog.findFirst({ where: { id: params.callId, tenantId: request.auth.tenantId }, select: { id: true, retellCallId: true } });
+      if (!call) throw app.httpErrors.notFound('Call log not found');
+      await acquireReceptionistCallLifecycleLock(tx, { tenantId: request.auth.tenantId, providerCallId: call.retellCallId ?? call.id, participant: 'legal_hold' });
+      await tx.$queryRaw`SELECT id FROM "ReceptionistCallLog" WHERE id = ${params.callId}::uuid AND "tenantId" = ${request.auth.tenantId}::uuid FOR UPDATE`;
+      const changed = await tx.receptionistCallLegalHold.updateMany({
+        where: { id: params.holdId, tenantId: request.auth.tenantId, callLogId: params.callId, status: 'ACTIVE', version: input.expectedVersion },
+        data: { status: 'RELEASED', releasedAt: new Date(), releasedByUserId: request.auth.userId, releaseReason: input.reason, version: { increment: 1 } },
+      });
+      if (changed.count !== 1) throw app.httpErrors.conflict('Legal hold changed, was already released, or does not belong to this call. Refresh before retrying.');
+      const row = await tx.receptionistCallLegalHold.findUniqueOrThrow({ where: { id: params.holdId } });
+      await auditReceptionistMutation(tx, request, { action: 'receptionist.legalHold.released', resource: 'receptionistCallLegalHold', resourceId: row.id, metadata: { callLogId: params.callId, priorVersion: input.expectedVersion, version: row.version } });
+      return row;
+    });
+    return reply.code(200).send(released);
   });
 
   // ===== Opt-outs =========================================================
@@ -2555,6 +2627,7 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
 
     // The tool webhook may arrive before the lifecycle event. Serialize the
     // bootstrap so event/tool races create one persisted opaque call mapping.
+    let deploymentAuthorized = false;
     const activeCall = await db.$transaction(async tx => {
       await acquireReceptionistCallLifecycleLock(tx, {
         tenantId,
@@ -2563,6 +2636,30 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
       });
       let existing = await tx.receptionistCallLog.findFirst({ where: { tenantId, retellCallId: providerCallId } });
       trustedClinicId ??= existing?.clinicId ?? undefined;
+      const envelopeAgentId = body.call?.agent_id;
+      const envelopeAgentVersion = body.call?.agent_version;
+      if (envelopeAgentId && envelopeAgentVersion !== undefined) {
+        const agents = await tx.receptionistAgent.findMany({
+          where: {
+            tenantId, active: true, providerStatus: 'VERIFIED', providerAgentId: envelopeAgentId,
+            providerVersion: envelopeAgentVersion, providerVerifiedRevision: { not: null },
+            providerVerificationExpiresAt: { gt: new Date() },
+            ...(trustedClinicId || existing?.clinicId ? { clinicId: trustedClinicId ?? existing!.clinicId! } : {}),
+          },
+          select: { id: true, clinicId: true, providerConfigRevision: true, providerVerifiedRevision: true }, take: 2,
+        });
+        const agent = agents.length === 1 && agents[0]!.providerConfigRevision === agents[0]!.providerVerifiedRevision ? agents[0]! : null;
+        const persistedMatches = !existing?.providerAgentId
+          || (existing.providerAgentId === envelopeAgentId && existing.providerAgentVersion === envelopeAgentVersion);
+        if (agent && persistedMatches) {
+          deploymentAuthorized = true;
+          trustedClinicId ??= agent.clinicId;
+          if (existing && !existing.providerAgentId) existing = await tx.receptionistCallLog.update({
+            where: { id: existing.id },
+            data: { providerAgentId: envelopeAgentId, providerAgentVersion: envelopeAgentVersion, clinicId: existing.clinicId ?? agent.clinicId },
+          });
+        }
+      }
       let trustedCampaignId = existing?.campaignId ?? undefined;
       if (['book_appointment', 'check_availability'].includes(body.name) && body.call?.agent_id && body.call.agent_version !== undefined) {
         const candidates = await tx.receptionistCampaign.findMany({
@@ -2596,6 +2693,8 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
             clinicId: trustedClinicId,
             campaignId: trustedCampaignId,
             retellCallId: providerCallId,
+            providerAgentId: deploymentAuthorized ? body.call!.agent_id : null,
+            providerAgentVersion: deploymentAuthorized ? body.call!.agent_version : null,
             callerPhone: body.call?.direction === 'outbound' ? body.call.to_number : body.call?.from_number,
             direction: body.call?.direction ?? 'inbound',
             startedAt: new Date(),
@@ -2604,6 +2703,11 @@ export const receptionistWebhookRoutes: FastifyPluginAsync = async app => {
       }
       return existing;
     });
+
+    if (!deploymentAuthorized) {
+      await flagRetellIngressReview(tenantId, providerCallId, 'Live tool provider agent/version did not match one current verified receptionist deployment');
+      return reply.code(200).send({ allowed: false, needs_human: true, message: 'The active receptionist deployment could not be verified. I cannot access or change patient information.' });
+    }
 
     if (['book_appointment', 'check_availability'].includes(body.name)) {
       const selectorMismatch = (query.campaignId !== undefined && query.campaignId !== activeCall.campaignId)

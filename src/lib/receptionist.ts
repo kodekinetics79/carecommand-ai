@@ -164,6 +164,20 @@ export interface CallLog {
   endedAt: string | null;
   createdAt: string;
   campaign?: { id: string; name: string } | null;
+  legalHolds?: LegalHold[];
+}
+
+export interface LegalHold {
+  id: string;
+  callLogId: string;
+  scope: 'RECORDING' | 'TRANSCRIPT' | null;
+  reason: string;
+  authority: string;
+  policyVersion: string;
+  status: 'ACTIVE' | 'RELEASED';
+  version: number;
+  placedAt: string;
+  releasedAt: string | null;
 }
 
 export interface AppointmentRequest {
@@ -728,6 +742,10 @@ export const receptionistApi = {
   getRetellConfig: (campaignId: string) => apiRequest<RetellConfig>(`${base}/campaigns/${campaignId}/retell-config`),
 
   listCallLogs: (clinicId: string) => apiRequest<CallLog[]>(`${base}/call-logs?clinicId=${clinicId}`),
+  placeLegalHold: (callId: string, body: { scope: 'RECORDING' | 'TRANSCRIPT' | null; reason: string; authority: string; policyVersion: string }) =>
+    apiRequest<LegalHold>(`${base}/call-logs/${callId}/legal-holds`, { method: 'POST', body: JSON.stringify(body) }),
+  releaseLegalHold: (callId: string, holdId: string, expectedVersion: number, reason: string) =>
+    apiRequest<LegalHold>(`${base}/call-logs/${callId}/legal-holds/${holdId}/release`, { method: 'POST', body: JSON.stringify({ expectedVersion, reason }) }),
   listAppointmentRequests: (clinicId: string) => apiRequest<AppointmentRequest[]>(`${base}/appointment-requests?clinicId=${clinicId}`),
   listOptOuts: () => apiRequest<OptOut[]>(`${base}/opt-outs`),
   createOptOut: (body: Partial<OptOut> & { clinicId?: string }) => apiRequest<OptOut>(`${base}/opt-outs`, { method: 'POST', body: JSON.stringify(body) }),

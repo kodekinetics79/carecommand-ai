@@ -92,8 +92,22 @@ async function makeTenant() {
   await db.tenant.create({ data: { id, name: `sec-${id.slice(0, 6)}`, slug: `sec-${id.slice(0, 8)}` } });
   const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'X' } });
   const clinic = await db.receptionistClinic.create({ data: { tenantId: id, name: 'Clinic', phone: phoneFor(id) }, select: { id: true } });
+  const providerAgentId = `agent_${id.replaceAll('-', '')}`;
+  const providerVersion = 1;
+  const verifiedAt = new Date();
+  await db.receptionistAgent.create({ data: {
+    tenantId: id, clinicId: clinic.id, name: 'Verified security fixture', active: true,
+    providerAgentId, providerVersionTag: 'prod', providerVersion, providerStatus: 'VERIFIED',
+    providerPublished: true, providerAssignedTags: ['prod'], providerFingerprint: 'a'.repeat(64),
+    providerWebhookUrl: `${env.PUBLIC_API_URL.replace(/\/$/, '')}/v1/receptionist/webhooks/retell`,
+    providerWebhookEvents: ['call_started', 'call_ended', 'call_analyzed'],
+    providerDataStorageSetting: 'basic_attributes_only', providerSignedUrl: true,
+    providerResponseEngineType: 'retell-llm', providerResponseEngineId: `llm_${id.replaceAll('-', '')}`,
+    providerConfigRevision: 1, providerVerifiedRevision: 1, providerVerifiedAt: verifiedAt,
+    providerVerificationExpiresAt: new Date(verifiedAt.getTime() + 60 * 60 * 1_000),
+  } });
   await db.tenantFeatureEntitlement.create({ data: { tenantId: id, featureKey: 'ai_receptionist', enabled: true, source: 'test' } });
-  return { id, branchId: branch.id, clinicId: clinic.id };
+  return { id, branchId: branch.id, clinicId: clinic.id, providerAgentId, providerVersion };
 }
 
 async function makeMappedCall(tenant: { id: string; clinicId: string }, callId = `mapped-${randomUUID()}`) {
@@ -120,10 +134,17 @@ function setEnv(patch: Partial<typeof original>) {
 
 const eventUrl = (clinicId?: string) => `/v1/receptionist/webhooks/retell${clinicId ? `?clinicId=${clinicId}` : ''}`;
 const fnUrl = (clinicId?: string) => `/v1/receptionist/webhooks/retell/fn${clinicId ? `?clinicId=${clinicId}` : ''}`;
-const toolBody = (callId: string, name = 'check_availability') => JSON.stringify({
+const toolBody = (
+  callId: string,
+  name = 'check_availability',
+  deployment?: { providerAgentId: string; providerVersion: number },
+) => JSON.stringify({
   name,
   args: { appointment_date: '2030-01-01' },
-  call: { call_id: callId, direction: 'outbound', to_number: '+14155550100' },
+  call: {
+    call_id: callId, direction: 'outbound', to_number: '+14155550100',
+    ...(deployment ? { agent_id: deployment.providerAgentId, agent_version: deployment.providerVersion } : {}),
+  },
 });
 const eventBody = (callId: string, event = 'call_started') => JSON.stringify({ event, call: { call_id: callId, direction: 'outbound' } });
 
@@ -230,7 +251,7 @@ describe('Retell verified provider capacity with real mapped side effects', () =
       const tenant = index % 2 ? a : b;
       return { tenant, callId: await makeMappedCall(tenant, `shared-${index}-${randomUUID()}`) };
     }));
-    const responses = await Promise.all(calls.map(({ callId }) => signedPost(fnUrl(), toolBody(callId), key)));
+    const responses = await Promise.all(calls.map(({ callId, tenant }) => signedPost(fnUrl(), toolBody(callId, 'check_availability', tenant), key)));
     expect(responses).toHaveLength(40);
     expect(responses.every(response => response.statusCode === 200)).toBe(true);
     expect(responses.some(response => response.statusCode === 429)).toBe(false);
@@ -311,11 +332,11 @@ describe('Retell authorization ordering and fail-closed store', () => {
     setEnv({ NODE_ENV: 'production', RETELL_API_KEY: key });
     const redis = rateStoreState.client as FakeRateRedis;
     redis.nextVerifiedCounts = [1, 121];
-    const first = await signedPost(fnUrl(tenant.clinicId), toolBody(callId), key);
+    const first = await signedPost(fnUrl(tenant.clinicId), toolBody(callId, 'check_availability', tenant), key);
     expect(first.statusCode).toBe(200);
     expect(first.json()).toMatchObject({ allowed: false, needs_human: true, handoff_recorded: true, transfer_completed: false });
     redis.nextVerifiedCounts = [2, 122];
-    const retry = await signedPost(fnUrl(tenant.clinicId), toolBody(callId), key);
+    const retry = await signedPost(fnUrl(tenant.clinicId), toolBody(callId, 'check_availability', tenant), key);
     expect(retry.statusCode).toBe(200);
     expect(retry.json().task_id).toBe(first.json().task_id);
     expect(retry.json().duplicate).toBe(true);
@@ -329,7 +350,7 @@ describe('Retell authorization ordering and fail-closed store', () => {
     setEnv({ NODE_ENV: 'production', RETELL_API_KEY: key });
     const redis = rateStoreState.client as FakeRateRedis;
     redis.nextVerifiedCounts = [1, 121];
-    const response = await signedPost(fnUrl(tenant.clinicId), toolBody(callId, 'verify_patient_identity'), key);
+    const response = await signedPost(fnUrl(tenant.clinicId), toolBody(callId, 'verify_patient_identity', tenant), key);
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ allowed: false, needs_human: true, reason: 'call_limit', handoff_recorded: true });
     expect(await db.staffTask.count({ where: { tenantId: tenant.id } })).toBe(1);
@@ -342,11 +363,11 @@ describe('Retell authorization ordering and fail-closed store', () => {
     const activeId = await makeMappedCall(trusted);
     const redis = rateStoreState.client as FakeRateRedis;
     redis.nextVerifiedCounts = [1, 121];
-    expect((await signedPost(fnUrl(other.clinicId), toolBody(activeId), key)).statusCode).toBe(202);
+    expect((await signedPost(fnUrl(other.clinicId), toolBody(activeId, 'check_availability', trusted), key)).statusCode).toBe(202);
     expect(redis.evalCalls).toBe(0);
     const endedId = await makeMappedCall(trusted);
     await db.receptionistCallLog.updateMany({ where: { tenantId: trusted.id, retellCallId: endedId }, data: { endedAt: new Date(), outcome: 'NO_ANSWER' } });
-    expect((await signedPost(fnUrl(trusted.clinicId), toolBody(endedId), key)).statusCode).toBe(200);
+    expect((await signedPost(fnUrl(trusted.clinicId), toolBody(endedId, 'check_availability', trusted), key)).statusCode).toBe(200);
     expect(redis.evalCalls).toBe(0);
     expect(await db.staffTask.count({ where: { tenantId: trusted.id } })).toBe(0);
   });
@@ -357,7 +378,7 @@ describe('Retell authorization ordering and fail-closed store', () => {
     const key = 'retell-store-failure-key';
     setEnv({ NODE_ENV: 'production', RETELL_API_KEY: key });
     (rateStoreState.client as FakeRateRedis).fail = true;
-    const response = await signedPost(fnUrl(tenant.clinicId), toolBody(callId), key);
+    const response = await signedPost(fnUrl(tenant.clinicId), toolBody(callId, 'check_availability', tenant), key);
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ allowed: false, needs_human: true, reason: 'store_unavailable', handoff_recorded: true });
     expect(response.json().message).toContain('staff have not acknowledged');
@@ -371,7 +392,7 @@ describe('Retell authorization ordering and fail-closed store', () => {
     setEnv({ NODE_ENV: 'production', RETELL_API_KEY: key });
     rateStoreState.client = new Promise<never>(() => {});
     const startedAt = Date.now();
-    const toolResponse = await signedPost(fnUrl(tenant.clinicId), toolBody(callId), key);
+    const toolResponse = await signedPost(fnUrl(tenant.clinicId), toolBody(callId, 'check_availability', tenant), key);
     expect(toolResponse.statusCode).toBe(200);
     expect(toolResponse.json()).toMatchObject({ reason: 'store_unavailable', handoff_recorded: true });
     const eventResponse = await signedPost(eventUrl(tenant.clinicId), eventBody(callId), key);

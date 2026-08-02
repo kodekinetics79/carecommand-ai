@@ -291,7 +291,7 @@ export default function ReceptionistStudio() {
                 : <EmptyState text="Create a clinic profile first to configure outbound calling." />
             )}
             {effectiveTab === 'activity' && activeClinic && (
-              <ActivityPanel clinicId={activeClinic.id} canReactivateDnc={canReactivateDnc} />
+              <ActivityPanel clinicId={activeClinic.id} canReactivateDnc={canReactivateDnc} canGovernLegalHolds={user ? ['OWNER', 'ADMIN'].includes(user.role) : false} />
             )}
           </div>
         </div>
@@ -1075,7 +1075,7 @@ function KV({ label, value, mono = true }: { label: string; value: string; mono?
 
 // ===== Activity Panel ======================================================
 
-function ActivityPanel({ clinicId, canReactivateDnc }: { clinicId: string; canReactivateDnc: boolean }) {
+function ActivityPanel({ clinicId, canReactivateDnc, canGovernLegalHolds }: { clinicId: string; canReactivateDnc: boolean; canGovernLegalHolds: boolean }) {
   const [calls, setCalls] = useState<CallLog[]>([]);
   const [requests, setRequests] = useState<AppointmentRequest[]>([]);
   const [optOuts, setOptOuts] = useState<OptOut[]>([]);
@@ -1085,11 +1085,33 @@ function ActivityPanel({ clinicId, canReactivateDnc }: { clinicId: string; canRe
   const [revocationAcknowledged, setRevocationAcknowledged] = useState(false);
   const [revocationPending, setRevocationPending] = useState(false);
   const [revocationError, setRevocationError] = useState<string | null>(null);
+  const [holdPending, setHoldPending] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const [c, r, o] = await Promise.all([api.listCallLogs(clinicId), api.listAppointmentRequests(clinicId), api.listOptOuts()]);
     setCalls(c); setRequests(r); setOptOuts(o);
   }, [clinicId]);
+
+  async function placeHold(callId: string) {
+    const authority = window.prompt('Legal-hold authority (for example, Privacy Officer or matter ID):')?.trim();
+    if (!authority || authority.length < 3) return;
+    const reason = window.prompt('Preservation reason (minimum 10 characters):')?.trim();
+    if (!reason || reason.length < 10) return;
+    const policyVersion = window.prompt('Approved legal-hold policy version:', 'LEGAL-HOLD-1')?.trim();
+    if (!policyVersion) return;
+    setHoldPending(callId);
+    try { await api.placeLegalHold(callId, { scope: null, authority, reason, policyVersion }); await load(); }
+    finally { setHoldPending(null); }
+  }
+
+  async function releaseHold(callId: string, hold: NonNullable<CallLog['legalHolds']>[number]) {
+    const reason = window.prompt('Authorized release reason (minimum 10 characters):')?.trim();
+    if (!reason || reason.length < 10) return;
+    if (!window.confirm('Release this preservation hold? Retention purge may resume immediately.')) return;
+    setHoldPending(callId);
+    try { await api.releaseLegalHold(callId, hold.id, hold.version, reason); await load(); }
+    finally { setHoldPending(null); }
+  }
 
   useEffect(() => {
     let active = true;
@@ -1134,6 +1156,11 @@ function ActivityPanel({ clinicId, canReactivateDnc }: { clinicId: string; canRe
                   <span className={outcomeBadge[call.outcome] ?? 'badge badge-blue'}>{call.outcome.replace(/_/g, ' ')}</span>
                 </div>
                 <p className="text-[11px] text-t3 truncate mt-0.5">{call.transcriptSummary ?? '—'}</p>
+                {(call.legalHolds ?? []).map(hold => <div key={hold.id} className="mt-1 text-[10px] text-amber-v">
+                  Preservation hold · {hold.scope ?? 'all artifacts'} · {hold.authority} · policy {hold.policyVersion}
+                  {canGovernLegalHolds && <button type="button" disabled={holdPending === call.id} onClick={() => void releaseHold(call.id, hold)} className="ml-2 underline disabled:opacity-50">Release with authority</button>}
+                </div>)}
+                {canGovernLegalHolds && (call.legalHolds?.length ?? 0) === 0 && <button type="button" disabled={holdPending === call.id} onClick={() => void placeHold(call.id)} className="mt-1 text-[10px] font-semibold text-amber-v underline disabled:opacity-50">Place preservation hold</button>}
               </div>
               <div className="text-right shrink-0">
                 <p className="text-[11px] font-semibold text-t2">{Math.floor(call.durationSeconds / 60)}m {call.durationSeconds % 60}s</p>

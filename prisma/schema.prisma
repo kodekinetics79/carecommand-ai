@@ -1867,6 +1867,10 @@ model ReceptionistCallLog {
   clinicId                     String?                              @db.Uuid
   campaignId                   String?                              @db.Uuid
   retellCallId                 String?                              @unique
+  // Immutable provider deployment observed on the first authenticated call
+  // callback. Every live tool must match this binding exactly.
+  providerAgentId              String?
+  providerAgentVersion         Int?
   callerName                   String?
   callerPhone                  String?
   direction                    String                               @default("outbound")
@@ -1913,6 +1917,7 @@ model ReceptionistCallLog {
   @@index([outboundCampaignId])
   @@index([tenantId, recordingRetentionExpiresAt])
   @@index([tenantId, transcriptRetentionExpiresAt])
+  @@index([tenantId, providerAgentId, providerAgentVersion], map: "ReceptionistCallLog_provider_deployment_idx")
 }
 
 // Append-only recording decisions. Database triggers reject UPDATE and DELETE.
@@ -1963,6 +1968,8 @@ model ReceptionistCallLegalHold {
   scope            ReceptionistCallArtifactType?
   reason           String
   authority        String
+  policyVersion    String
+  version          Int                           @default(1)
   status           ReceptionistLegalHoldStatus   @default(ACTIVE)
   placedByUserId   String?                       @db.Uuid
   placedAt         DateTime                      @default(now())

@@ -82,5 +82,6 @@ if (process.env.RECEPTIONIST_MIGRATION_NETWORK_GUARD_SELF_TEST === 'true') {
   const proof = [...blocked].sort().join(',');
   if (proof !== 'dns,http,https,net,tls') throw new Error(`Incomplete receptionist migration network guard proof: ${proof}`);
   process.env.RECEPTIONIST_MIGRATION_NETWORK_GUARD_PROVEN = proof;
-  process.stdout.write(`[receptionist-migration-network-guard] blocked=${proof}\n`);
+  // Keep stdout machine-readable for Prisma migrate-diff and receipt parsers.
+  process.stderr.write(`[receptionist-migration-network-guard] blocked=${proof}\n`);
 }

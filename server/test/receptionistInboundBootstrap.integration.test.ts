@@ -36,8 +36,21 @@ async function tenant(phone = randomE164(), entitled = true) {
   await db.tenant.create({ data: { id, name: `Inbound ${id.slice(0, 8)}`, slug: `inbound-${id.slice(0, 8)}` } });
   await db.tenantFeatureEntitlement.create({ data: { tenantId: id, featureKey: 'ai_receptionist', enabled: entitled, source: 'test' } });
   const clinic = await db.receptionistClinic.create({ data: { tenantId: id, name: 'Trusted destination', phone, active: true } });
-  await db.receptionistAgent.create({ data: { tenantId: id, clinicId: clinic.id, name: 'Avery', active: true } });
-  return { id, clinicId: clinic.id, phone };
+  const providerAgentId = `agent_${id.replaceAll('-', '')}`;
+  const providerVersion = 1;
+  const verifiedAt = new Date();
+  await db.receptionistAgent.create({ data: {
+    tenantId: id, clinicId: clinic.id, name: 'Avery', active: true,
+    providerAgentId, providerVersionTag: 'prod', providerVersion, providerStatus: 'VERIFIED',
+    providerPublished: true, providerAssignedTags: ['prod'], providerFingerprint: 'a'.repeat(64),
+    providerWebhookUrl: `${env.PUBLIC_API_URL.replace(/\/$/, '')}/v1/receptionist/webhooks/retell`,
+    providerWebhookEvents: ['call_started', 'call_ended', 'call_analyzed'],
+    providerDataStorageSetting: 'basic_attributes_only', providerSignedUrl: true,
+    providerResponseEngineType: 'retell-llm', providerResponseEngineId: `llm_${id.replaceAll('-', '')}`,
+    providerConfigRevision: 1, providerVerifiedRevision: 1, providerVerifiedAt: verifiedAt,
+    providerVerificationExpiresAt: new Date(verifiedAt.getTime() + 60 * 60 * 1_000),
+  } });
+  return { id, clinicId: clinic.id, phone, providerAgentId, providerVersion };
 }
 
 function signedInject(url: string, payload: unknown, key = KEY) {
@@ -119,7 +132,7 @@ describe('Retell first-ever inbound trusted destination bootstrap', () => {
     const payload = {
       name: 'check_availability',
       args: { appointment_date: '2030-01-02' },
-      call: { call_id: callId, direction: 'inbound', to_number: t.phone, from_number: '+12125556666' },
+      call: { call_id: callId, agent_id: t.providerAgentId, agent_version: t.providerVersion, direction: 'inbound', to_number: t.phone, from_number: '+12125556666' },
     };
     const response = await signedInject('/v1/receptionist/webhooks/retell/fn', payload);
     expect(response.statusCode).toBe(200);
@@ -160,7 +173,7 @@ describe('Retell first-ever inbound trusted destination bootstrap', () => {
       const response = await signedInject('/v1/receptionist/webhooks/retell/fn', {
         name: 'record_recording_preference',
         args: { recording_decision: 'REFUSED', jurisdiction: 'US-NY' },
-        call: { call_id: callId, direction: 'inbound', to_number: t.phone, from_number: '+12125552222' },
+        call: { call_id: callId, agent_id: t.providerAgentId, agent_version: t.providerVersion, direction: 'inbound', to_number: t.phone, from_number: '+12125552222' },
       }, mockKey);
       expect(response.statusCode).toBe(200);
       const call = await db.receptionistCallLog.findFirstOrThrow({ where: { tenantId: t.id, retellCallId: callId } });
@@ -172,14 +185,14 @@ describe('Retell first-ever inbound trusted destination bootstrap', () => {
 
       const protectedTool = await signedInject('/v1/receptionist/webhooks/retell/fn', {
         name: 'verify_patient_identity', args: { date_of_birth: '1990-01-01' },
-        call: { call_id: callId, direction: 'inbound', to_number: t.phone, from_number: '+12125552222' },
+        call: { call_id: callId, agent_id: t.providerAgentId, agent_version: t.providerVersion, direction: 'inbound', to_number: t.phone, from_number: '+12125552222' },
       }, mockKey);
       expect(protectedTool.statusCode).toBe(200);
       expect(protectedTool.json()).toMatchObject({ allowed: false, needs_human: true });
 
       const regrant = await signedInject('/v1/receptionist/webhooks/retell/fn', {
         name: 'record_recording_preference', args: { recording_decision: 'GRANTED', jurisdiction: 'US-NY' },
-        call: { call_id: callId, direction: 'inbound', to_number: t.phone, from_number: '+12125552222' },
+        call: { call_id: callId, agent_id: t.providerAgentId, agent_version: t.providerVersion, direction: 'inbound', to_number: t.phone, from_number: '+12125552222' },
       }, mockKey);
       expect(regrant.statusCode).toBe(200);
       expect(regrant.json()).toMatchObject({ recorded: false, decision: 'REFUSED', metadata_only: true });
