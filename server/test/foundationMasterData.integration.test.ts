@@ -396,26 +396,40 @@ describe('tenant provisioning atomicity', () => {
     let committedTenants = 0;
     let failBaseline = true;
     const lockKeys: string[] = [];
+    const provisionQueries: string[] = [];
+    const transactionBoundaryQueries: string[] = [];
     const fakeRoot = {
       $transaction: async (operation: (tx: unknown) => Promise<unknown>) => {
         let draftTenants = committedTenants;
         const tx = {
-          $queryRaw: async (_strings: TemplateStringsArray, ...values: unknown[]) => {
+          $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
             if (typeof values[0] === 'string' && values[0].startsWith('tenant-')) {
               lockKeys.push(values[0]);
               return [];
             }
-            draftTenants += 1;
-            return [{
-              tenant_id: '10000000-0000-4000-8000-000000000001', tenant_name: 'Platform Atomic', tenant_slug: 'platform-atomic',
-              owner_id: '10000000-0000-4000-8000-000000000002', owner_email: 'atomic@example.invalid',
-              branch_id: '10000000-0000-4000-8000-000000000003', branch_name: 'Main', subscription_status: 'TRIAL', trial_ends_at: new Date('2026-08-30T00:00:00Z'),
-            }];
+            const query = strings.join('?').replace(/\s+/g, ' ').trim();
+            if (query.includes('app_platform_provision_tenant')) {
+              provisionQueries.push(query);
+              draftTenants += 1;
+              return [{
+                tenant_id: '10000000-0000-4000-8000-000000000001', tenant_name: 'Platform Atomic', tenant_slug: 'platform-atomic',
+                owner_id: '10000000-0000-4000-8000-000000000002', owner_email: 'atomic@example.invalid',
+                branch_id: '10000000-0000-4000-8000-000000000003', branch_name: 'Main', subscription_status: 'TRIAL', trial_ends_at: new Date('2026-08-30T00:00:00Z'),
+              }];
+            }
+            if (query.includes('txid_current()')) {
+              transactionBoundaryQueries.push(query);
+              return [{ transactionId: 'platform-provision-transaction' }];
+            }
+            throw new Error(`unexpected fake platform provisioning query: ${query}`);
           },
           complianceFramework: { upsert: async () => ({ id: 'framework' }) },
           complianceControl: { upsert: async () => { if (failBaseline) throw new Error('injected_platform_baseline_failure'); return {}; } },
           tenantSecurityPolicy: { upsert: async () => ({}) },
-          dataRetentionPolicy: { upsert: async () => ({}) },
+          dataRetentionPolicy: {
+            updateMany: async () => ({ count: 0 }),
+            upsert: async () => ({}),
+          },
           tenantSubscription: { findUnique: async () => ({ status: 'TRIAL', plan: { features: [] }, addons: [] }) },
           tenantFeatureEntitlement: { upsert: async () => ({}) },
         };
@@ -438,5 +452,7 @@ describe('tenant provisioning atomicity', () => {
       'tenant-owner-email:atomic@example.invalid', 'tenant-slug:platform-atomic',
       'tenant-owner-email:atomic@example.invalid', 'tenant-slug:platform-atomic',
     ]);
+    expect(provisionQueries).toHaveLength(2);
+    expect(transactionBoundaryQueries).toHaveLength(4);
   });
 });

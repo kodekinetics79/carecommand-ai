@@ -22,6 +22,7 @@ const APPEND_ONLY_TABLES = new Set([
   'AuditEvent', 'NotificationDeliveryAttempt',
   'ReceptionistVoiceConsentEvent', 'ReceptionistOutboundProviderIntent',
   'CampaignConsentEvidenceEvent', 'CampaignInboundEvent',
+  'PaymentProviderReference',
 ]);
 const READ_ONLY_EVIDENCE_TABLES = new Set([
   'CampaignLegacyIntegrityEvent',
