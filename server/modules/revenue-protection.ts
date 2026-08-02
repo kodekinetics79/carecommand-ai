@@ -2919,14 +2919,6 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     if (paymentStatus.setupRequired) {
       return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: paymentStatus.provider, message: `Connect ${paymentStatus.provider} to issue real payment requests.` });
     }
-    if (!paymentStatus.mock) {
-      return reply.code(409).send({
-        status: 'appointment_checkout_required',
-        retryable: false,
-        message: 'Live processor requests must use the appointment checkout workflow so a local request is reserved before the provider call.',
-      });
-    }
-
     // Optional client idempotency: replays with the same Idempotency-Key return
     // the original payment request instead of creating a duplicate (and a
     // duplicate provider charge).
@@ -3162,14 +3154,6 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     if (linkProviderStatus.setupRequired) {
       return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: linkProviderStatus.provider, message: `Connect ${linkProviderStatus.provider} to generate real payment links.` });
     }
-    if (!linkProviderStatus.mock) {
-      return reply.code(409).send({
-        status: 'appointment_checkout_required',
-        retryable: false,
-        message: 'Live processor links must use the appointment checkout workflow so a local request is reserved before the provider call.',
-      });
-    }
-
     const entities = await resolveBranchIdAndEntities(request, { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined }, body);
     if (body.patientId && !entities.patient) throw app.httpErrors.notFound('Patient not found');
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');

@@ -155,22 +155,6 @@ const GLOBAL_CLASSIFICATIONS: Record<string, Classification> = {
   },
 };
 
-function migrationEvidence(purpose: string): Classification {
-  return {
-    category: 'F',
-    purpose,
-    tenantOwned: false,
-    phi: true,
-    ownership: 'Migration-owned recovery evidence spanning a bounded deployment batch; not an application query surface.',
-    directlyQueryable: false,
-    accessPath: 'Schema owner during migration/preflight only; app_rls has no privileges.',
-    supportBehavior: 'No runtime or support access; preserved solely for recovery/provenance review.',
-    requiredTest: 'Runtime role has no privileges; lifecycle upgrade verifier validates bounded hashes and immutable provenance.',
-    exemption: 'RLS exemption: deployment-only immutable evidence is fully revoked from the runtime role.',
-    expectedPrivileges: NO_PRIVILEGES,
-  };
-}
-
 function globalReference(category: string, purpose: string, expectedPrivileges: ReadonlySet<string>): Classification {
   return {
     category,

@@ -505,7 +505,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
   });
 
   it.each([
-    { url: '/v1/revenue-protection/payment-link', referencePrefix: 'plink_', createPath: '/v1/payment_links', reason: 'concurrent legacy link' },
+    { url: '/v1/revenue-protection/payment-link', referencePrefix: 'cs_', createPath: '/v1/checkout/sessions', reason: 'concurrent legacy link' },
     { url: '/v1/revenue-protection/payment/request', referencePrefix: 'cs_', createPath: '/v1/checkout/sessions', reason: 'concurrent legacy request' },
   ])('revokes the exact provider authority when cancellation wins during $url', async ({ url, referencePrefix, createPath, reason }) => {
     const t = await makeTenant();
@@ -612,7 +612,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
       operation: 'deactivate', provider: 'stripe', providerReference: pr.providerReference, status: 'completed', completedAt: new Date(),
     } });
     const eventId = `evt_${randomUUID()}`;
-    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000 } } });
+    const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000, currency: pr.currency.toLowerCase() } } });
 
     const response = await webhook(body, { 'stripe-signature': stripeSignature(body) });
     expect(response.statusCode).toBe(200);
