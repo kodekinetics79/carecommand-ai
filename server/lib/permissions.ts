@@ -264,3 +264,33 @@ export function requireAnyPermission(...accepted: [Permission, ...Permission[]])
     return denyPermission(reply, accepted[0]);
   };
 }
+
+/**
+ * Permissions in `requested` that the caller does not itself hold.
+ *
+ * A caller must never assign a grant it does not hold. Without this ceiling,
+ * any principal able to write a RoleDefinition can escalate itself to the whole
+ * vocabulary, because a stored override REPLACES the code defaults for that
+ * role in that tenant (see resolvePermissions) — so writing the row that names
+ * your own role rewrites your own authority on the next request.
+ *
+ * Narrowing stays allowed: you may always grant a subset of what you hold.
+ */
+export async function ungrantablePermissions(
+  request: FastifyRequest,
+  requested: readonly Permission[],
+): Promise<Permission[]> {
+  const granted = await getRequestPermissions(request);
+  return requested.filter(permission => !granted.has(permission));
+}
+
+/** The single 403 shape for a refused privilege escalation. */
+export function denyPrivilegeEscalation(reply: FastifyReply, permissions: readonly Permission[]) {
+  return reply.code(403).send({
+    error: 'privilege_escalation_blocked',
+    permissions: [...permissions],
+    message:
+      'You cannot grant permissions that you do not hold yourself: ' +
+      `${permissions.join(', ')}.`,
+  });
+}
