@@ -120,3 +120,13 @@ envVarGroups:
         generateValue: true
       - key: AUTH_ENCRYPTION_KEY
         generateValue: true
+      # Signs eligibility payloads. Required at boot whenever NODE_ENV is
+      # production or DEPLOYMENT_PROFILE is not 'demo' (server/config/env.ts).
+      # Deliberately its OWN secret, not derived from JWT_SECRET: it must stay
+      # stable across JWT rotation or previously signed eligibility records stop
+      # verifying. Render generates this once and keeps it, which is the
+      # stability the schema requires — never rotate it without configuring
+      # ELIGIBILITY_HMAC_PREVIOUS_SECRET + ELIGIBILITY_HMAC_PREVIOUS_KEY_VERSION
+      # for dual-read.
+      - key: ELIGIBILITY_HMAC_SECRET
+        generateValue: true

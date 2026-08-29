@@ -63,6 +63,9 @@ const OWNER_ADMIN = ['OWNER', 'ADMIN'] as const;
 const CAMPAIGN_WORKSPACE_GRANTS = ['campaign:read', 'crm:read'] as const;
 // Module-level preHandler on monitoring + connected-care routes.
 const CLINICAL_LEADERSHIP = ['OWNER', 'ADMIN', 'MANAGER', 'PROVIDER'] as const;
+// The advisory brief reads patient records and revenue together and must not be
+// offered to a role holding only one of them.
+const ADVISORY_GRANTS = ['patient:read', 'revenue:read'] as const;
 
 /**
  * Every in-app destination, with the access its primary endpoints enforce.
@@ -73,8 +76,11 @@ export const ROUTES = {
   // GET /v1/dashboard/summary — authenticated only. Also the fallback landing
   // page, so it must stay reachable for every role.
   '/': { label: 'Command Center' },
-  // GET /v1/advisory/brief — authenticated only.
-  '/advisory': { label: 'Advisory Room' },
+  // GET /v1/advisory/brief, POST /v1/advisory/ask —
+  // requirePermission('patient:read', 'revenue:read'). The advisory synthesis
+  // joins named patients (churn risk, lifetime value, outstanding balance) with
+  // revenue data, so it needs authority over both classes.
+  '/advisory': { label: 'Advisory Room', permission: ADVISORY_GRANTS },
   // GET /v1/opportunities, /v1/revenue-leaks — requirePermission('revenue:read')
   '/opportunities': { label: 'Opportunity Center', permission: 'revenue:read' },
 

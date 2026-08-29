@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { env } from '../../config/env';
+import { getPostureReport } from '../../lib/posture';
 import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
 import { generatePasswordHash, validatePassword } from '../../lib/security';
@@ -461,30 +462,8 @@ async function buildSystemHealth(tenantId: string) {
   };
 }
 
-function productionReadinessScore(overview: {
-  auth: boolean;
-  https: boolean;
-  secrets: boolean;
-  integrations: number;
-  insurance: number;
-  payments: number;
-  rbac: boolean;
-  audit: boolean;
-}) {
-  const checks = [
-    overview.auth,
-    overview.https,
-    overview.secrets,
-    overview.integrations > 0,
-    overview.insurance > 0,
-    overview.payments > 0,
-    overview.rbac,
-    overview.audit,
-  ];
-  return Math.round((checks.filter(Boolean).length / checks.length) * 100);
-}
 
-function buildSecurityPosture(_tenantId: string, integrationRows: Array<{ health: string; configured: boolean; category: string; mode: string; modeLabel: string; name: string; key: string }>, paymentRows: Array<{ configured: boolean; mode: string; modeLabel: string; name: string; provider: string }>, auditCount: number) {
+async function buildSecurityPosture(tenantId: string, integrationRows: Array<{ health: string; configured: boolean; category: string; mode: string; modeLabel: string; name: string; key: string }>, paymentRows: Array<{ configured: boolean; mode: string; modeLabel: string; name: string; provider: string }>, auditCount: number) {
   const mockIntegrations = integrationRows.filter(row => row.mode === 'mock').length;
   const sandboxIntegrations = integrationRows.filter(row => row.mode === 'sandbox').length;
   const liveIntegrations = integrationRows.filter(row => row.mode === 'live').length;
@@ -533,16 +512,24 @@ function buildSecurityPosture(_tenantId: string, integrationRows: Array<{ health
   ].filter(Boolean);
 
   const riskLabel = securityAlerts.some(alert => alert && (alert as { severity: string }).severity === 'high') ? 'High' : securityAlerts.length > 0 ? 'Medium' : 'Low';
-  const readinessScore = productionReadinessScore({
-    auth: Boolean(env.JWT_SECRET && env.JWT_REFRESH_SECRET),
-    https: env.NODE_ENV === 'production',
-    secrets: Boolean(env.JWT_SECRET && env.JWT_REFRESH_SECRET),
-    integrations: liveIntegrations + sandboxIntegrations + mockIntegrations,
-    insurance: integrationRows.some(row => row.category === 'Insurance') ? 1 : 0,
-    payments: paymentRows.length,
-    rbac: true,
-    audit: auditCount > 0,
-  });
+
+  // Posture comes from the shared signal engine (server/lib/posture.ts), not
+  // from a local check list. The previous local scorer counted `rbac: true`, a
+  // literal; counted the same secrets expression twice; treated the mere
+  // EXISTENCE of a mock catalogue row as a configured integration; and tested
+  // NODE_ENV while calling it "https". It could not return anything but 100%
+  // in production, which is why this page disagreed with the Compliance Center
+  // about the same tenant.
+  const posture = await getPostureReport(tenantId);
+  const readinessScore = posture.completeness;
+  const signalPasses = (key: string) => posture.signals.find(item => item.key === key)?.status === 'pass';
+
+  // The enforced access-token lifetime, clamped exactly as the auth module does
+  // (server/modules/auth/routes.ts) so the console reports what actually applies.
+  const policy = await db.tenantSecurityPolicy.findUnique({
+    where: { tenantId }, select: { sessionTimeoutMinutes: true },
+  }).catch(() => null);
+  const sessionTimeoutMinutes = Math.min(Math.max(policy?.sessionTimeoutMinutes ?? 15, 5), 1440);
 
   return {
     authMode: env.NODE_ENV === 'production' ? 'password+refresh-cookie' : 'password+refresh-cookie with explicit dev-token fallback',
@@ -550,11 +537,15 @@ function buildSecurityPosture(_tenantId: string, integrationRows: Array<{ health
     devTokenEnabled: env.NODE_ENV !== 'production',
     refreshCookieHttpOnly: true,
     csrfEnabled: true,
-    accessTokenTtlMinutes: 15,
+    // Session lifetime is tenant policy (TenantSecurityPolicy.sessionTimeoutMinutes),
+    // not a module constant. The old hardcoded 15 contradicted the tenant's own
+    // setting and the value /v1/auth/session-info already returned.
+    accessTokenTtlMinutes: sessionTimeoutMinutes,
     refreshRotationEnabled: true,
     rbacEnabled: true,
     adminRouteProtected: true,
-    tenantIsolationEnabled: true,
+    // Probed, not asserted. See posture signal `tenant_isolation_rls`.
+    tenantIsolationEnabled: signalPasses('tenant_isolation_rls'),
     clinicScopingEnabled: true,
     httpsRequired: env.NODE_ENV === 'production',
     jwtSecretsConfigured: Boolean(env.JWT_SECRET),
@@ -565,6 +556,13 @@ function buildSecurityPosture(_tenantId: string, integrationRows: Array<{ health
     alerts: securityAlerts,
     riskLabel,
     readinessScore,
+    // The evidence behind the score: each signal names how and when it was
+    // observed, so the surface can show provenance rather than a bare tick.
+    postureSignals: posture.signals,
+    postureMeasured: posture.measured,
+    postureUnknown: posture.unknown,
+    auditReady: posture.auditReady,
+    postureBlockers: posture.blockers,
     integrationSummary: {
       active: liveIntegrations,
       sandbox: sandboxIntegrations,
@@ -616,7 +614,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       buildFinanceRails(request.auth.tenantId),
       db.auditEvent.count({ where: { tenantId: request.auth.tenantId } }),
     ]);
-    const securityPosture = buildSecurityPosture(request.auth.tenantId, integrations, financeRails, auditCount);
+    const securityPosture = await buildSecurityPosture(request.auth.tenantId, integrations, financeRails, auditCount);
 
     const activeUsers = users.filter(user => user.active).length;
     const adminUsers = users.filter(user => ['OWNER', 'ADMIN'].includes(user.role)).length;
@@ -1040,7 +1038,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
     const integrationRows = await buildIntegrationRows(request.auth.tenantId);
     const paymentRows = await buildFinanceRails(request.auth.tenantId);
     const auditCount = await db.auditEvent.count({ where: { tenantId: request.auth.tenantId } });
-    return buildSecurityPosture(request.auth.tenantId, integrationRows, paymentRows, auditCount);
+    return await buildSecurityPosture(request.auth.tenantId, integrationRows, paymentRows, auditCount);
   });
 
   app.get('/security-events', { preHandler: ownerAdminRoles }, async request => {

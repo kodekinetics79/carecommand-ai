@@ -104,6 +104,26 @@ model Tenant {
   slug                                String                               @unique
   // Platform-controlled lifecycle status: active | suspended | cancelled.
   status                              String                               @default("active")
+  // Company record, maintained by platform operators (see
+  // 20260829040000_tenant_company_record). All nullable: an existing tenant has
+  // no company record yet, and a blank field must read as "not recorded"
+  // rather than as a fabricated value.
+  legalName                           String?
+  companyNumber                       String?
+  addressLine1                        String?
+  addressLine2                        String?
+  city                                String?
+  region                              String?
+  postalCode                          String?
+  country                             String?
+  mainPhone                           String?
+  website                             String?
+  primaryContactName                  String?
+  primaryContactEmail                 String?
+  primaryContactPhone                 String?
+  billingContactName                  String?
+  billingContactEmail                 String?
+  accountNotes                        String?
   createdAt                           DateTime                             @default(now())
   updatedAt                           DateTime                             @updatedAt
   branches                            Branch[]

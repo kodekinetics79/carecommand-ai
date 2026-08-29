@@ -20,7 +20,7 @@ import {
   RPM_SIGNOFF_ATTESTATION_REVISION,
   rpmPeriodBounds,
 } from '../../lib/connectedCare/rpmEvidence';
-import { computeAndStoreRpmReadiness } from '../../lib/connectedCare/rpmReadinessService';
+import { computeAndStoreRpmReadiness, mapWithConcurrency, RPM_READINESS_CONCURRENCY } from '../../lib/connectedCare/rpmReadinessService';
 
 const uuid = z.string().uuid();
 const manageRoles = requireRoles('OWNER', 'ADMIN', 'MANAGER');
@@ -214,10 +214,23 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
   // RPM billing readiness
   app.get('/rpm-readiness', async request => {
     const tenantId = request.auth.tenantId;
-    const enrollments = await db.patientDeviceEnrollment.findMany({ where: { tenantId, ...branchScope(request), status: 'active', programType: 'rpm' }, select: { patientId: true } });
-    const patientIds = [...new Set(enrollments.map(e => e.patientId))];
+    const q = z.object({
+      limit: z.coerce.number().min(1).max(100).default(50),
+      offset: z.coerce.number().min(0).default(0),
+    }).parse(request.query);
+    const enrollments = await db.patientDeviceEnrollment.findMany({
+      where: { tenantId, ...branchScope(request), status: 'active', programType: 'rpm' },
+      select: { patientId: true },
+      orderBy: { patientId: 'asc' },
+    });
+    const allPatientIds = [...new Set(enrollments.map(e => e.patientId))];
+    // Bounded page + bounded concurrency. Each patient costs one advisory-locked
+    // transaction that rebuilds and hashes a full evidence snapshot, so an
+    // unbounded fan-out over a large panel exhausts the connection pool and
+    // takes every other route down with it.
+    const patientIds = allPatientIds.slice(q.offset, q.offset + q.limit);
     const names = await patientNames(tenantId, patientIds);
-    const rows = await Promise.all(patientIds.map(async pid => {
+    const rows = await mapWithConcurrency(patientIds, RPM_READINESS_CONCURRENCY, async pid => {
       const { row, result, readingDays, evidence } = await computeAndStoreRpmReadiness(tenantId, pid);
       return {
         patientId: pid, patientName: names.get(pid) ?? 'Unknown', status: result.status,
@@ -230,9 +243,21 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
         excludedReadingCount: evidence.excludedReadingCount,
         deviceExceptions: evidence.deviceExceptions,
       };
-    }));
-    await audit(request, { action: 'connectedcare.rpm_readiness.read', resource: 'rpmBillingReadiness', metadata: { patientCount: rows.length } });
-    return rows.sort((a, b) => (a.status === 'READY' ? 1 : 0) - (b.status === 'READY' ? 1 : 0));
+    });
+    await audit(request, { action: 'connectedcare.rpm_readiness.read', resource: 'rpmBillingReadiness', metadata: { patientCount: rows.length, total: allPatientIds.length } });
+    // Surface the rows a human must act on first: MISSING_REQUIREMENTS and
+    // NEEDS_REVIEW ahead of READY, and stable within each group.
+    const STATUS_ORDER: Record<string, number> = { NEEDS_REVIEW: 0, MISSING_REQUIREMENTS: 1, READY: 2 };
+    const items = rows.sort((a, b) =>
+      (STATUS_ORDER[a.status] ?? 3) - (STATUS_ORDER[b.status] ?? 3)
+      || a.patientName.localeCompare(b.patientName));
+    return {
+      items,
+      total: allPatientIds.length,
+      limit: q.limit,
+      offset: q.offset,
+      hasMore: q.offset + patientIds.length < allPatientIds.length,
+    };
   });
 
   // Record clinical review minutes / patient communication for the period.
@@ -257,17 +282,42 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
       await lockRpmEvidence(tx, tenantId, patientId, period.start);
       const replay = await tx.auditEvent.findFirst({ where: { tenantId, action: 'connectedcare.rpm.review_evidence_recorded', resourceId: input.reviewEventId }, select: { id: true } });
       if (replay) return false;
+      // Overlap detection is scoped to the ACTOR across the whole period, not to
+      // one patient. Scoping it per-patient let a single wall-clock block be
+      // attested against an unlimited number of patients at once: 30 patients ×
+      // the same 14:00–14:20 window is 10 hours of billable clinical time that
+      // nobody worked, and a provider's hash-bound signoff then locks it in.
+      // A clinician occupies exactly one 20-minute block at a time.
       const prior = await tx.auditEvent.findMany({
-        where: { tenantId, action: 'connectedcare.rpm.review_evidence_recorded', resource: 'rpmReviewSession', occurredAt: { gte: period.start }, metadata: { path: ['patientId'], equals: patientId } },
-        select: { metadata: true },
+        where: {
+          tenantId,
+          action: 'connectedcare.rpm.review_evidence_recorded',
+          resource: 'rpmReviewSession',
+          occurredAt: { gte: period.start },
+          OR: [
+            { metadata: { path: ['patientId'], equals: patientId } },
+            ...(request.auth.userId ? [{ actorUserId: request.auth.userId }] : []),
+          ],
+        },
+        select: { metadata: true, actorUserId: true },
       });
       for (const event of prior) {
         const metadata = event.metadata && typeof event.metadata === 'object' && !Array.isArray(event.metadata) ? event.metadata as Record<string, unknown> : null;
-        if (metadata?.patientId !== patientId) continue;
+        if (!metadata) continue;
+        const samePatient = metadata.patientId === patientId;
+        const sameActor = Boolean(request.auth.userId) && event.actorUserId === request.auth.userId;
+        if (!samePatient && !sameActor) continue;
+        // A source reference identifies one real-world encounter. Reusing it —
+        // for this patient OR by this clinician for a different one — is a
+        // duplicate claim on the same block of work.
         if (metadata.sourceRef === input.sourceRef) throw app.httpErrors.conflict('Review source reference has already been recorded');
         const priorStart = typeof metadata.startedAt === 'string' ? new Date(metadata.startedAt) : null;
         const priorEnd = typeof metadata.endedAt === 'string' ? new Date(metadata.endedAt) : null;
-        if (priorStart && priorEnd && input.startedAt < priorEnd && input.endedAt > priorStart) throw app.httpErrors.conflict('Review session overlaps evidence already recorded for this patient');
+        if (priorStart && priorEnd && input.startedAt < priorEnd && input.endedAt > priorStart) {
+          throw app.httpErrors.conflict(samePatient
+            ? 'Review session overlaps evidence already recorded for this patient'
+            : 'Review session overlaps another patient\'s session already recorded by you for the same time');
+        }
       }
       await tx.auditEvent.create({ data: { tenantId, actorUserId: request.auth.userId, action: 'connectedcare.rpm.review_evidence_recorded', resource: 'rpmReviewSession', resourceId: input.reviewEventId, requestId: request.id, ipAddress: request.ip, userAgent: request.headers['user-agent'], metadata: { patientId, sourceRef: input.sourceRef, provenance: input.provenance, startedAt: input.startedAt.toISOString(), endedAt: input.endedAt.toISOString(), reviewMinutes, communicationFlag: input.communicationFlag } } });
       await invalidateRpmProviderSignoff(tx, {
