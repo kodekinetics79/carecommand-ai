@@ -68,6 +68,19 @@ server/modules/revenue-protection.ts.
 | 4 | `feat(revenue): capture the charge when the appointment is booked` | `defaultAppointmentValue` reaches `Appointment.value` on all four booking paths |
 | 5 | `test(revenue): prove a clinic's work reaches its revenue figures` | End-to-end journey: book → complete → pay → refund → no-show, plus tenant isolation |
 | 6 | `fix(revenue): make the eligibility queue today's work again` | Clinic-timezone day window + actionable statuses; the queue refetches after every action |
+| 7 | `fix(revenue): close the regressions the verification audit found` | `revenue:read` gate on per-clinician money; Dashboard migrated off the removed columns; a fourth fabricated figure (`?? 180`) removed; lint restored |
+| 8 | `feat(revenue): give the clinic a way to price its work…` | Service Pricing page; leave removed from the utilisation denominator; currency reported and honoured instead of hardcoded USD |
+
+### The verification round
+An independent four-lens SDET audit plus a consultant re-judgement ran against
+the branch and found 26 findings, several of them real regressions this work had
+introduced: per-clinician revenue readable with `staff:read`, the Dashboard left
+reading columns removed from the wire, a surviving `?? 180` visit price feeding a
+live payment link, and a failing `npm run lint`. Commits 7 and 8 close them.
+The consultant's judgement of the first six commits — *"the module has moved from
+'the screens show figures no code can produce' to 'the figures are real, and the
+last mile hasn't caught up'"* — is the fair summary, and the last mile is what
+commit 8 is.
 
 ### Verified against a live API, not only by reading code
 An isolated harness tenant (`scripts/revenueHarness.ts`) seeded with known-true
@@ -85,12 +98,25 @@ f4ebfbc in a separate worktree, so they are pre-existing and unrelated.
 ## What remains
 
 Wave B of the audit backlog is not done and should not be assumed:
-authorization coherence (BILLING still loads `/revenue` against four grants),
-one branch semantic for nullable-branch rows, cents precision and multi-currency
-display, alert lifecycle closure and de-duplication, PHI minimisation on
-`/overview`, cursor pagination on the work queues, and the `/insurance` and
-`/insurance-eligibility` surfaces' own screen-state migration. `/clinic-radar`
-is still backed by tables with no ingestion path.
+one branch semantic for nullable-branch rows, cents precision, alert lifecycle
+closure and de-duplication, PHI minimisation on `/overview`, cursor pagination
+on the work queues, and the `/insurance` and `/insurance-eligibility` surfaces'
+own screen-state migration. `/clinic-radar` is still backed by tables with no
+ingestion path.
+
+Two known gaps the audit named that are deliberately still open:
+
+- **The Dashboard's headline money still reads `RevenueSnapshot`**
+  (`server/modules/dashboard/routes.ts:25`), a table with no writer. It is
+  pre-existing rather than a regression, and out of the Revenue module's scope,
+  but it is the same defect on the first screen a clinic sees. Pointing
+  `/v1/dashboard/summary` at `revenueSummary()` is a small change and should be
+  the next one.
+- **`recommendedCollectAmount` is assembled from undocumented coefficients**
+  (deductible x 0.25, visit x 0.5, balance x 0.25, visit x 0.4). It is now gated
+  on a recorded visit price, so it is no longer fabricated from a constant — but
+  a billing manager will still ask where those factors come from, and there is
+  no payer-derived answer. It needs a fee schedule, not a formula.
 
 Post-visit RCM — claims, ERA/835, denial management, AR aging — remains
 deliberately out of scope per D5.
