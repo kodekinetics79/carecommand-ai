@@ -306,6 +306,13 @@ function ControlRow({ control, canWrite, onSaved }: { control: Control; canWrite
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
+            {/* The requirement reference an assessor actually works from —
+                a Trust Services Criterion or a 45 CFR §164 citation. Controls
+                used to be twelve generic categories cloned across frameworks,
+                so no row could be mapped to a requirement at all. */}
+            <span className="rounded border border-[var(--b1)] bg-[var(--s3)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-t2">
+              {control.controlKey}
+            </span>
             <p className="text-sm font-semibold text-t1">{control.title}</p>
             <span className={CONTROL_STATUS_BADGE[control.status]}>{CONTROL_STATUS_LABEL[control.status]}</span>
             <span className="badge badge-blue">{control.categoryKey.replace(/_/g, ' ')}</span>
@@ -473,6 +480,7 @@ function EvidenceForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
                   onChange={() => setControlIds(prev =>
                     checked ? prev.filter(id => id !== control.id) : [...prev, control.id])}
                 />
+                <span className="shrink-0 font-mono text-[10px] text-t3">{control.controlKey}</span>
                 <span className="truncate">{control.title}</span>
                 <span className={`badge ${CONTROL_STATUS_BADGE[control.status]} ml-auto shrink-0`}>
                   {CONTROL_STATUS_LABEL[control.status]}

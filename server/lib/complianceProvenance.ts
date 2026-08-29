@@ -1,4 +1,5 @@
 import type { PostureSignal } from './posture';
+import { CONTROL_SIGNAL_BINDINGS } from './complianceCatalog';
 
 // ===========================================================================
 // Control provenance — how a compliance control's status is JUSTIFIED.
@@ -29,19 +30,11 @@ import type { PostureSignal } from './posture';
 
 export type Provenance = 'machine_verified' | 'attested' | 'unsubstantiated';
 
-/**
- * Controls the running system can observe about itself, mapped to the posture
- * signal that observes them. Anything absent from this map cannot currently be
- * machine-verified and must be substantiated by evidence instead.
- *
- * Keys are `ComplianceControl.controlKey` (see compliance/baseline.ts).
- */
-export const CONTROL_SIGNAL_BINDINGS: Record<string, string> = {
-  mfa_password_policy: 'mfa_enforced',
-  audit_logging: 'audit_append_only',
-  tenant_isolation: 'tenant_isolation_rls',
-  backup_recovery: 'backup_verified',
-};
+// The requirement→signal bindings are DERIVED from the control catalogue
+// (server/lib/complianceCatalog.ts) so a control and its binding cannot drift
+// apart, and so the crosswalk — several requirements answered by one
+// observation — is expressed once, where the requirements are defined.
+export { CONTROL_SIGNAL_BINDINGS } from './complianceCatalog';
 
 export interface EvaluatedControl {
   id: string;

@@ -802,3 +802,73 @@ this branch when the tree is quiet.
 Three suite failures are pre-existing and reproduce on `main` without these
 changes: two `pilotImport` assertions and one Redis namespace test, all
 shared-environment contention.
+
+---
+
+## Cycle 8 — Feature 4: The framework crosswalk (G-006)
+
+The highest-ranked remaining defect, and the one an auditor spots in about ten
+seconds: SOC 2 and HIPAA reported identical scores because they were **the same
+twelve generic categories cloned into both frameworks**. Their scores were
+arithmetically incapable of differing. There was also no Trust Services Criterion
+reference and no 45 CFR §164 citation anywhere in the repository, so no row could
+be mapped to a requirement by an assessor.
+
+### The model
+
+`server/lib/complianceCatalog.ts` is now the single source of truth. Controls are
+keyed by **their requirement reference** — `CC6.6`, `164.312(d)`,
+`int.isolation.rls` — which is possible with no migration because
+`ComplianceControl.controlKey` is already unique per framework.
+
+The frameworks now genuinely differ: SOC 2 carries 13 Trust Services Criteria
+(change management, vendor assessment, anomaly monitoring); HIPAA carries 14
+Security Rule safeguards (risk analysis, workforce training, business associate
+contracts); the internal baseline carries 12 controls the platform can observe
+about itself. **The requirement sets are disjoint** — pinned by test.
+
+### The crosswalk is expressed by the signal, not a mapping table
+
+Where several requirements name the same posture signal, one observation
+satisfies all of them. Enforcing MFA answers SOC 2 **CC6.6**, HIPAA
+**§164.312(d)**, and internal **int.auth.mfa** simultaneously, and is observed
+once. That relationship *is* a crosswalk, and it lives where the requirements are
+defined rather than in a second table that can drift.
+
+`CONTROL_SIGNAL_BINDINGS` is now **derived** from the catalogue, so a control and
+its binding cannot fall out of step.
+
+### Seeded statuses are NOT_IMPLEMENTED throughout
+
+Deliberately. The previous seed shipped six controls as `IMPLEMENTED` with
+nothing behind them. A control is now satisfied when it is observed or
+evidenced — never because a seed file said so.
+
+### Safe reconciliation
+
+The seed removes controls a framework no longer defines — the old cloned
+categories — but **only when nothing references them**: no evidence link, no
+task, no exception. No customer work is ever destroyed by the migration.
+
+### Harness · `complianceProvenance` grows to 13 tests
+
+New: SOC 2 and HIPAA define disjoint requirement sets; every SOC 2 key matches a
+Trust Services Criterion pattern and every HIPAA key a `164.xxx` citation; the
+two frameworks produce **different** measured counts from one system state; one
+signal answers requirements across at least three frameworks and includes both
+`CC6.6` and `164.312(d)`; and a freshly seeded framework starts at **0%**, not at
+a comfortable middle.
+
+### A real behaviour discovered while testing
+
+Creating an evidence record writes an audit event, which on a workspace with an
+empty trail legitimately flips `audit_activity` from fail to pass — satisfying
+the three requirements crosswalked to it. The score moving because the system
+observed something real is correct; the test now asserts only that the
+**evidence** substantiates nothing, and documents why the score may move.
+
+### Verification
+
+Full suite: **1516 passing**. The 2 remaining failures are the pre-existing
+`pilotImport` assertions, confirmed failing on current `main` without these
+changes.

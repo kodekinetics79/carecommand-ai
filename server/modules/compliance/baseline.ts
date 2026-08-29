@@ -1,38 +1,11 @@
 import type { Prisma, PrismaClient } from '../../generated/prisma/client';
+import { COMPLIANCE_FRAMEWORKS, expectedControlKeys } from '../../lib/complianceCatalog';
 
 // ===========================================================================
 // Compliance Readiness Center baseline seeding — reusable by the seed script
 // and tenant onboarding. Idempotent per tenant; statuses are TRUTHFUL (no
 // fabricated passing controls, no certification claims).
 // ===========================================================================
-
-const COMPLIANCE_FRAMEWORKS = [
-  { key: 'soc2_readiness', name: 'SOC 2 Readiness', description: 'Readiness alignment to SOC 2 Trust Services Criteria. This is a readiness posture, not a certification.', weight: 1 },
-  { key: 'hipaa_alignment', name: 'HIPAA Security Rule Alignment', description: 'Alignment to HIPAA Security Rule administrative, physical, and technical safeguards. Not a certification.', weight: 1 },
-  { key: 'internal_baseline', name: 'Internal Security Baseline', description: 'CareCommand internal security baseline controls.', weight: 1 },
-] as const;
-
-const COMPLIANCE_CATEGORIES = [
-  { key: 'access_control', title: 'Access control', status: 'IMPLEMENTED', notes: 'RBAC enforced via requireRoles with per-tenant scoping.' },
-  { key: 'mfa_password_policy', title: 'MFA & password policy', status: 'IN_PROGRESS', notes: 'TOTP MFA, account lockout, and password reset are available; enforce per tenant policy.' },
-  { key: 'audit_logging', title: 'Audit logging', status: 'IMPLEMENTED', notes: 'AuditEvent records actor, resource, IP, and user-agent on writes (append-only).' },
-  { key: 'tenant_isolation', title: 'Tenant isolation', status: 'IN_PROGRESS', notes: 'Restricted app_rls runtime role active; RLS enabled on selected tables, expansion in progress.' },
-  { key: 'encryption', title: 'Encryption', status: 'IN_PROGRESS', notes: 'TLS in transit; encryption at rest is infrastructure-dependent and not yet verified here.' },
-  { key: 'backup_recovery', title: 'Backup and recovery', status: 'NOT_IMPLEMENTED', notes: 'No automated backup verification recorded yet.' },
-  { key: 'incident_response', title: 'Incident response', status: 'NOT_IMPLEMENTED', notes: 'No formal incident response process recorded yet.' },
-  { key: 'vendor_management', title: 'Vendor management', status: 'NOT_IMPLEMENTED', notes: 'No vendor risk register or BAA tracking yet.' },
-  { key: 'change_management', title: 'Change management', status: 'IN_PROGRESS', notes: 'CI pipeline and versioned migrations exist; no formal change-approval workflow.' },
-  { key: 'risk_management', title: 'Risk management', status: 'NOT_IMPLEMENTED', notes: 'Risk register not yet populated.' },
-  { key: 'data_retention', title: 'Data retention', status: 'IN_PROGRESS', notes: 'Retention policy settings introduced; automated enforcement pending.' },
-  { key: 'monitoring_alerting', title: 'Monitoring and alerting', status: 'IN_PROGRESS', notes: 'Health/readiness checks and security posture available; alerting pipeline pending.' },
-] as const;
-
-const COMPLIANCE_BASELINE_EXTRA = [
-  { controlKey: 'signed_webhooks', categoryKey: 'monitoring_alerting', title: 'Signed webhook verification', status: 'IMPLEMENTED', notes: 'Retell and Stripe webhooks verified by signature; unsigned rejected in production.' },
-  { controlKey: 'rate_limiting', categoryKey: 'monitoring_alerting', title: 'Redis-backed rate limiting', status: 'IMPLEMENTED', notes: 'Distributed rate limiting via Redis for multi-instance correctness.' },
-  { controlKey: 'idempotency', categoryKey: 'change_management', title: 'Idempotent writes', status: 'IMPLEMENTED', notes: 'DB-backed idempotency keys protect payment and webhook writes.' },
-  { controlKey: 'secrets_env', categoryKey: 'encryption', title: 'Secrets via environment', status: 'IMPLEMENTED', notes: 'No secrets committed to the repository; injected via environment.' },
-] as const;
 
 const COMPLIANCE_RETENTION = [
   { dataClass: 'patient', retentionDays: 2555, legalBasis: 'HIPAA-aligned minimum retention (configurable per jurisdiction).' },
@@ -52,21 +25,36 @@ export async function seedComplianceBaseline(db: PrismaClient | Prisma.Transacti
       update: { name: framework.name, description: framework.description, weight: framework.weight },
       create: { tenantId, key: framework.key, name: framework.name, description: framework.description, weight: framework.weight },
     });
-    for (const category of COMPLIANCE_CATEGORIES) {
+
+    for (const control of framework.controls) {
       await db.complianceControl.upsert({
-        where: { tenantId_frameworkId_controlKey: { tenantId, frameworkId: fw.id, controlKey: category.key } },
-        update: { title: category.title, categoryKey: category.key, description: category.notes },
-        create: { tenantId, frameworkId: fw.id, categoryKey: category.key, controlKey: category.key, title: category.title, description: category.notes, status: category.status, notes: category.notes },
+        where: { tenantId_frameworkId_controlKey: { tenantId, frameworkId: fw.id, controlKey: control.key } },
+        update: { title: control.title, categoryKey: control.category, description: control.description },
+        // Seeded as NOT_IMPLEMENTED on purpose. A control becomes satisfied when
+        // it is observed by a posture signal or substantiated by evidence, never
+        // because a seed file asserted it. The previous seed shipped six controls
+        // as IMPLEMENTED with nothing behind them.
+        create: {
+          tenantId, frameworkId: fw.id, categoryKey: control.category, controlKey: control.key,
+          title: control.title, description: control.description, status: 'NOT_IMPLEMENTED',
+        },
       });
     }
-    if (framework.key === 'internal_baseline') {
-      for (const extra of COMPLIANCE_BASELINE_EXTRA) {
-        await db.complianceControl.upsert({
-          where: { tenantId_frameworkId_controlKey: { tenantId, frameworkId: fw.id, controlKey: extra.controlKey } },
-          update: { title: extra.title, categoryKey: extra.categoryKey, description: extra.notes },
-          create: { tenantId, frameworkId: fw.id, categoryKey: extra.categoryKey, controlKey: extra.controlKey, title: extra.title, description: extra.notes, status: extra.status, notes: extra.notes },
-        });
-      }
+
+    // Reconcile away controls this framework no longer defines — the twelve
+    // generic categories that used to be cloned into all three frameworks.
+    // Conservative by design: a control is only removed when nothing references
+    // it, so no customer evidence, task, or exception is ever destroyed here.
+    const expected = expectedControlKeys(framework.key);
+    const stale = await db.complianceControl.findMany({
+      where: { tenantId, frameworkId: fw.id, controlKey: { notIn: [...expected] } },
+      select: { id: true, _count: { select: { controlEvidence: true, tasks: true, exceptions: true } } },
+    });
+    const removable = stale
+      .filter(row => row._count.controlEvidence === 0 && row._count.tasks === 0 && row._count.exceptions === 0)
+      .map(row => row.id);
+    if (removable.length) {
+      await db.complianceControl.deleteMany({ where: { tenantId, id: { in: removable } } });
     }
   }
 

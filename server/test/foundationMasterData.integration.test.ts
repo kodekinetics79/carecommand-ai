@@ -414,7 +414,13 @@ describe('tenant provisioning atomicity', () => {
             }];
           },
           complianceFramework: { upsert: async () => ({ id: 'framework' }) },
-          complianceControl: { upsert: async () => { if (failBaseline) throw new Error('injected_platform_baseline_failure'); return {}; } },
+          complianceControl: {
+            upsert: async () => { if (failBaseline) throw new Error('injected_platform_baseline_failure'); return {}; },
+            // The baseline seed reconciles away controls a framework no longer
+            // defines. A fresh tenant has none, so the stub returns an empty set.
+            findMany: async () => [],
+            deleteMany: async () => ({ count: 0 }),
+          },
           tenantSecurityPolicy: { upsert: async () => ({}) },
           dataRetentionPolicy: { upsert: async () => ({}) },
           tenantSubscription: { findUnique: async () => ({ status: 'TRIAL', plan: { features: [] }, addons: [] }) },

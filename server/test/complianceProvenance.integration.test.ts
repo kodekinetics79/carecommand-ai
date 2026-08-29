@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { describe, it, expect } from 'vitest';
-import { evaluateControls, summariseCoverage, CONTROL_SIGNAL_BINDINGS } from '../lib/complianceProvenance';
+import { evaluateControls, summariseCoverage } from '../lib/complianceProvenance';
+import { COMPLIANCE_FRAMEWORKS, CONTROL_SIGNAL_BINDINGS, expectedControlKeys, requirementsForSignal } from '../lib/complianceCatalog';
 import type { PostureSignal } from '../lib/posture';
 
 // Harness for the compliance scoring doctrine (server/lib/complianceProvenance.ts).
@@ -23,7 +24,7 @@ const control = (controlKey: string, status: string, hasEvidence: boolean, frame
 
 describe('control provenance', () => {
   it('an IMPLEMENTED control with no evidence is UNSUBSTANTIATED and scores zero', () => {
-    const evaluated = evaluateControls([control('encryption', 'IMPLEMENTED', false)], []);
+    const evaluated = evaluateControls([control('CC6.7', 'IMPLEMENTED', false)], []);
     expect(evaluated[0].provenance).toBe('unsubstantiated');
     expect(evaluated[0].satisfied).toBe(false);
     expect(evaluated[0].measured).toBe(true);
@@ -31,7 +32,7 @@ describe('control provenance', () => {
   });
 
   it('the same control WITH evidence attached becomes attested and counts', () => {
-    const evaluated = evaluateControls([control('encryption', 'IMPLEMENTED', true)], []);
+    const evaluated = evaluateControls([control('CC6.7', 'IMPLEMENTED', true)], []);
     expect(evaluated[0].provenance).toBe('attested');
     expect(evaluated[0].satisfied).toBe(true);
     expect(summariseCoverage(evaluated).score).toBe(100);
@@ -40,7 +41,7 @@ describe('control provenance', () => {
   it('a bound control is MACHINE_VERIFIED and follows the live signal, not the stored status', () => {
     // Stored status claims IMPLEMENTED; the system observes MFA is not enforced.
     const evaluated = evaluateControls(
-      [control('mfa_password_policy', 'IMPLEMENTED', true)],
+      [control('CC6.6', 'IMPLEMENTED', true)],
       [signal('mfa_enforced', 'fail')],
     );
     expect(evaluated[0].provenance).toBe('machine_verified');
@@ -49,7 +50,7 @@ describe('control provenance', () => {
 
   it('the same control passes once the system actually observes the control in place', () => {
     const evaluated = evaluateControls(
-      [control('mfa_password_policy', 'NOT_IMPLEMENTED', false)],
+      [control('CC6.6', 'NOT_IMPLEMENTED', false)],
       [signal('mfa_enforced', 'pass')],
     );
     expect(evaluated[0].satisfied).toBe(true); // observation beats a stale stored status too
@@ -57,7 +58,7 @@ describe('control provenance', () => {
 
   it('an unrunnable probe is UNMEASURED — never a pass, never a fail', () => {
     const evaluated = evaluateControls(
-      [control('tenant_isolation', 'IMPLEMENTED', true)],
+      [control('CC6.1', 'IMPLEMENTED', true)],
       [signal('tenant_isolation_rls', 'unknown')],
     );
     expect(evaluated[0].measured).toBe(false);
@@ -68,7 +69,7 @@ describe('control provenance', () => {
 
   it('NOT_APPLICABLE is excluded from scoring and is not treated as compliance', () => {
     const evaluated = evaluateControls(
-      [control('vendor_management', 'NOT_APPLICABLE', false), control('encryption', 'IMPLEMENTED', true)],
+      [control('CC9.2', 'NOT_APPLICABLE', false), control('CC6.7', 'IMPLEMENTED', true)],
       [],
     );
     const coverage = summariseCoverage(evaluated);
@@ -79,7 +80,7 @@ describe('control provenance', () => {
 
   it('there is no partial credit: IN_PROGRESS is reported separately, not as half a control', () => {
     const evaluated = evaluateControls(
-      [control('change_management', 'IN_PROGRESS', true), control('encryption', 'IMPLEMENTED', true)],
+      [control('CC8.1', 'IN_PROGRESS', true), control('CC6.7', 'IMPLEMENTED', true)],
       [],
     );
     const coverage = summariseCoverage(evaluated);
@@ -87,69 +88,72 @@ describe('control provenance', () => {
     expect(coverage.inProgress).toBe(1);  // surfaced as remaining work instead
   });
 
-  it('every binding names a control key the seed actually creates', async () => {
-    const baseline = await import('../modules/compliance/baseline');
-    const source = (await import('node:fs')).readFileSync('server/modules/compliance/baseline.ts', 'utf8');
-    expect(typeof baseline.seedComplianceBaseline).toBe('function');
+  it('every binding names a requirement the catalogue actually defines', () => {
+    const allKeys = new Set(COMPLIANCE_FRAMEWORKS.flatMap(f => f.controls.map(c => c.key)));
     for (const controlKey of Object.keys(CONTROL_SIGNAL_BINDINGS)) {
-      // A binding pointing at a control that no longer exists would silently
-      // demote that control to "unsubstantiated" forever.
-      expect(source).toContain(`'${controlKey}'`);
+      // A binding pointing at a requirement that no longer exists would silently
+      // demote that requirement to "unsubstantiated" forever.
+      expect(allKeys.has(controlKey)).toBe(true);
     }
   });
 });
 
-describe('the seeded baseline no longer produces a fixed 47%', () => {
-  // The exact 12 categories the seed writes, with their seeded statuses.
-  const SEEDED: Array<[string, string]> = [
-    ['access_control', 'IMPLEMENTED'],
-    ['mfa_password_policy', 'IN_PROGRESS'],
-    ['audit_logging', 'IMPLEMENTED'],
-    ['tenant_isolation', 'IN_PROGRESS'],
-    ['encryption', 'IN_PROGRESS'],
-    ['backup_recovery', 'NOT_IMPLEMENTED'],
-    ['incident_response', 'NOT_IMPLEMENTED'],
-    ['vendor_management', 'NOT_IMPLEMENTED'],
-    ['change_management', 'IN_PROGRESS'],
-    ['risk_management', 'NOT_IMPLEMENTED'],
-    ['data_retention', 'IN_PROGRESS'],
-    ['monitoring_alerting', 'IN_PROGRESS'],
-  ];
-
-  it('an untouched tenant with no evidence scores far below the old constant', () => {
-    const controls = SEEDED.map(([key, status]) => control(key, status, false));
-    // A realistic day-one posture: nothing configured yet.
-    const signals = [
-      signal('mfa_enforced', 'fail'),
-      signal('audit_append_only', 'pass'),
-      signal('tenant_isolation_rls', 'pass'),
-      signal('backup_verified', 'fail'),
-    ];
-    const coverage = summariseCoverage(evaluateControls(controls, signals));
-    expect(coverage.score).not.toBe(42);
-    expect(coverage.score).not.toBe(47);
-    // 2 of 12 satisfied (the two genuinely-observed passing controls).
-    expect(coverage.satisfied).toBe(2);
-    expect(coverage.measured).toBe(12);
-    expect(coverage.score).toBe(17);
-    // 8 controls rest on nothing at all.
-    expect(coverage.unsubstantiated).toBe(8);
-    expect(coverage.machineVerified).toBe(4);
+describe('the frameworks are no longer copies of each other', () => {
+  it('SOC 2 and HIPAA define different requirement sets', () => {
+    const soc2 = expectedControlKeys('soc2_readiness');
+    const hipaa = expectedControlKeys('hipaa_alignment');
+    expect(soc2.size).toBeGreaterThan(0);
+    expect(hipaa.size).toBeGreaterThan(0);
+    // The defect: the same twelve rows were cloned into both, so their scores
+    // were arithmetically incapable of differing.
+    expect([...soc2].some(key => hipaa.has(key))).toBe(false);
   });
 
-  it('the score RISES when the clinic actually does the work', () => {
-    const controls = SEEDED.map(([key, status]) => control(key, status, false));
-    const before = summariseCoverage(evaluateControls(controls, [
-      signal('mfa_enforced', 'fail'), signal('audit_append_only', 'pass'),
-      signal('tenant_isolation_rls', 'pass'), signal('backup_verified', 'fail'),
+  it('every requirement carries a citable reference, not a generic category name', () => {
+    for (const key of expectedControlKeys('soc2_readiness')) {
+      expect(key).toMatch(/^(CC|A)\d/);          // Trust Services Criteria
+    }
+    for (const key of expectedControlKeys('hipaa_alignment')) {
+      expect(key).toMatch(/^164\.\d{3}/);        // 45 CFR §164
+    }
+  });
+
+  it('the two frameworks can produce DIFFERENT scores from the same system state', () => {
+    const build = (frameworkKey: string, frameworkId: string) =>
+      [...expectedControlKeys(frameworkKey)].map(key => control(key, 'NOT_IMPLEMENTED', false, frameworkId));
+    // One observed system: MFA on, backups unverified.
+    const signals = [
+      signal('mfa_enforced', 'pass'),
+      signal('backup_verified', 'fail'),
+      signal('audit_append_only', 'pass'),
+      signal('tenant_isolation_rls', 'pass'),
+      signal('audit_activity', 'pass'),
+    ];
+    const soc2 = summariseCoverage(evaluateControls(build('soc2_readiness', 'soc2'), signals));
+    const hipaa = summariseCoverage(evaluateControls(build('hipaa_alignment', 'hipaa'), signals));
+    expect(soc2.measured).not.toBe(hipaa.measured);
+    expect(soc2.score).not.toBe(47);
+    expect(hipaa.score).not.toBe(47);
+  });
+
+  it('one observation answers the same requirement across frameworks — the crosswalk', () => {
+    const answered = requirementsForSignal('mfa_enforced');
+    // Enforcing MFA satisfies a SOC 2 criterion, a HIPAA safeguard, and our own
+    // baseline at once. That relationship IS the crosswalk.
+    const frameworks = new Set(answered.map(item => item.framework));
+    expect(frameworks.size).toBeGreaterThanOrEqual(3);
+    expect(answered.map(item => item.key)).toContain('CC6.6');
+    expect(answered.map(item => item.key)).toContain('164.312(d)');
+  });
+
+  it('a freshly seeded framework starts near zero, not at a comfortable middle', () => {
+    const controls = [...expectedControlKeys('hipaa_alignment')].map(key => control(key, 'NOT_IMPLEMENTED', false, 'hipaa'));
+    const coverage = summariseCoverage(evaluateControls(controls, [
+      signal('mfa_enforced', 'fail'), signal('backup_verified', 'fail'),
+      signal('audit_append_only', 'fail'), signal('tenant_isolation_rls', 'fail'),
+      signal('audit_activity', 'fail'),
     ]));
-    // The clinic enforces MFA and verifies a backup, and attaches evidence.
-    const after = summariseCoverage(evaluateControls(
-      SEEDED.map(([key, status]) => control(key, status === 'IN_PROGRESS' ? 'IMPLEMENTED' : status, true)),
-      [signal('mfa_enforced', 'pass'), signal('audit_append_only', 'pass'),
-       signal('tenant_isolation_rls', 'pass'), signal('backup_verified', 'pass')],
-    ));
-    expect(after.score!).toBeGreaterThan(before.score!);
-    expect(after.unsubstantiated).toBe(0);
+    expect(coverage.score).toBe(0);
+    expect(coverage.satisfied).toBe(0);
   });
 });
