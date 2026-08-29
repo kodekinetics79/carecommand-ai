@@ -185,6 +185,19 @@ export function evaluateSeverity(readingType: string, numericValue: number | nul
 
 export const SEVERITY_RANK: Record<string, number> = { normal: 0, warning: 1, high: 2, critical: 3 };
 
+/** Alert statuses that still represent outstanding work. */
+export const OPEN_ALERT_STATUSES = ['open', 'acknowledged', 'assigned'] as const;
+
+/**
+ * Numeric acuity for a severity string. Persisted on every ReadingAlert as
+ * `severityRank` so the queue can order by acuity IN THE DATABASE, before the
+ * row limit — otherwise a burst of low-severity alerts can truncate genuinely
+ * open criticals out of the nurse's view.
+ */
+export function severityRank(severity: string): number {
+  return SEVERITY_RANK[severity] ?? 0;
+}
+
 /**
  * Assemble the recent weight baselines (in kg) for a patient so evaluateWeight
  * can compute a CHF delta. Returns the most recent prior valid weight reading

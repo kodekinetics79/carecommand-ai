@@ -5,7 +5,7 @@ import { audit } from '../../lib/audit';
 import { requireRoles } from '../../plugins/roles';
 import { requireFeature } from '../../lib/entitlements';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
-import { resolveRule, evaluateSeverity, computeRiskScore, SEVERITY_RANK, DEFAULT_THRESHOLDS, weightBaselines } from '../../lib/monitoring';
+import { resolveRule, evaluateSeverity, computeRiskScore, SEVERITY_RANK, DEFAULT_THRESHOLDS, weightBaselines, severityRank, OPEN_ALERT_STATUSES } from '../../lib/monitoring';
 import { aiMorningBriefingService } from '../../lib/ai/services';
 import { invalidateRpmProviderSignoff, lockRpmEvidence, rpmPeriodBounds } from '../../lib/connectedCare/rpmEvidence';
 import { countCurrentReadyRpmPatients } from '../../lib/connectedCare/rpmReadinessService';
@@ -547,7 +547,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
       let alertId: string | null = null;
       if (severity !== 'normal') {
         const alert = await tx.readingAlert.create({
-          data: { tenantId, patientId: body.patientId ?? null, deviceId: body.deviceId ?? null, readingId: reading.id, branchId, severity, alertType: 'abnormal_reading', status: 'open', generatedReason: reason, assignedToUserId: rule?.assignedToUserId ?? null },
+          data: { tenantId, patientId: body.patientId ?? null, deviceId: body.deviceId ?? null, readingId: reading.id, branchId, severity, severityRank: severityRank(severity), alertType: 'abnormal_reading', status: 'open', generatedReason: reason, assignedToUserId: rule?.assignedToUserId ?? null },
           select: { id: true },
         });
         alertId = alert.id;

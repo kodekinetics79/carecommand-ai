@@ -8,7 +8,7 @@ import { requireFeature } from '../../lib/entitlements';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { decryptSecret } from '../../lib/security';
 import { verifyWebhookSignature, normalizeWebhook, readingDedupeKey, isPlausibleNormalizedReading } from '../../lib/connectedCare/deviceAdapters';
-import { resolveRule, evaluateSeverity, weightBaselines } from '../../lib/monitoring';
+import { resolveRule, evaluateSeverity, weightBaselines, severityRank } from '../../lib/monitoring';
 import { computeRpmReadiness, RPM_MIN_READING_DAYS } from '../../lib/connectedCare/rpmReadiness';
 import { DEVICE_KEYS } from '../../lib/connectedCare/catalog';
 import { enterTenantContext } from '../../lib/tenantContext';
@@ -493,7 +493,7 @@ export const connectedCareWebhookRoutes: FastifyPluginAsync = async app => {
             const recipient = rule?.assignedToUserId
               ? await tx.user.findFirst({ where: { id: rule.assignedToUserId, tenantId, active: true }, select: { id: true, displayName: true, role: true } })
               : await tx.user.findFirst({ where: { tenantId, active: true, role: { in: ['PROVIDER', 'MANAGER', 'ADMIN', 'OWNER'] }, ...(branchId ? { OR: [{ branchId }, { role: { in: ['ADMIN', 'OWNER'] } }] } : {}) }, orderBy: { createdAt: 'asc' }, select: { id: true, displayName: true, role: true } });
-            const alert = await tx.readingAlert.create({ data: { tenantId, patientId, branchId, readingId: reading.id, severity, alertType: 'abnormal_reading', status: 'open', generatedReason: reason, assignedToUserId: recipient?.id ?? null }, select: { id: true } });
+            const alert = await tx.readingAlert.create({ data: { tenantId, patientId, branchId, readingId: reading.id, severity, severityRank: severityRank(severity), alertType: 'abnormal_reading', status: 'open', generatedReason: reason, assignedToUserId: recipient?.id ?? null }, select: { id: true } });
             alertId = alert.id;
             await tx.notificationEvent.create({ data: { tenantId, alertId, patientId, recipientType: recipient?.role.toLowerCase() ?? 'unassigned_staff', recipientUserId: recipient?.id ?? null, recipientLabel: recipient?.displayName ?? 'unassigned clinical safety queue', channel: 'in_app', status: 'queued', attempts: 0, consentChecked: true, consentResult: 'not_required' } });
           }

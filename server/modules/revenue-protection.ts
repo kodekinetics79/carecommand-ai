@@ -18,6 +18,8 @@ import {
   eligibilityIdempotencyKey,
   runEligibilityExecution,
 } from '../lib/eligibilityExecution';
+import { getEffectiveGrowthPolicy } from './growth/service';
+import { GROWTH_POLICY_DEFAULTS } from './growth/defaults';
 
 // --- Idempotency -----------------------------------------------------------
 // Claims a unique (scope,key). Returns claimed=false on redelivery, exposing
@@ -139,9 +141,46 @@ type RevenueContext = {
   branchId?: string;
 };
 
+/**
+ * The tenant's configured risk thresholds, from GrowthPolicy. Both are
+ * INCLUSIVE lower bounds (value >= threshold), per the register in
+ * server/modules/growth/defaults.ts. The mock eligibility simulation used to
+ * escalate at `(churnRisk ?? noShowRisk ?? 0) > 65` — one unowned literal
+ * borrowed by two different concepts, diverging from the >= 50 rule every
+ * clinic-facing surface applies. Each concept now uses its own configured
+ * threshold: `churnRiskHigh` for a patient's churn risk, `noShowRiskHigh` for
+ * an appointment's no-show risk.
+ */
+export type EligibilityRiskThresholds = {
+  churnRiskHigh: number;
+  noShowRiskHigh: number;
+};
+
+/**
+ * Resolve the calling tenant's thresholds for the eligibility simulation.
+ *
+ * GrowthPolicy is RLS-enrolled: read on the global client outside tenant
+ * context it returns NO ROW and silently resolves to the code defaults — a
+ * fail-open on the tenant's own configuration that looks exactly like working
+ * code. The read is therefore made inside a tenant transaction, with the
+ * transaction client passed explicitly, so it is correct by construction from
+ * every caller: request, worker, job or script.
+ */
+async function loadEligibilityRiskThresholds(tenantId: string): Promise<EligibilityRiskThresholds> {
+  const policy = await runWithTenantContext(tenantId, tx => getEffectiveGrowthPolicy(tenantId, tx));
+  return { churnRiskHigh: policy.churnRiskHigh, noShowRiskHigh: policy.noShowRiskHigh };
+}
+
 type EligibilityCheckContext = RevenueContext & {
   providerExecutionKey?: string;
   serviceType?: string;
+  /**
+   * Optional because callers outside this module construct the context;
+   * `MockEligibilityProvider.runEligibilityCheck` resolves the tenant's
+   * configured values itself when they are absent, so every execution path
+   * classifies with the tenant's own rule.
+   */
+  riskThresholds?: EligibilityRiskThresholds;
   patient?: {
     id: string;
     firstName: string;
