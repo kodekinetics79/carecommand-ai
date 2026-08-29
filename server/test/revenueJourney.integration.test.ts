@@ -327,3 +327,67 @@ describe('provider revenue — net of refunds, like every other collected figure
     expect((await get(t, '/v1/revenue/summary')).revenueProtected).toBe(160);
   });
 });
+
+describe('the Revenue page is reachable by the role that owns billing', () => {
+  /**
+   * /revenue previously declared `revenue:read` while its page called four
+   * differently-guarded endpoints, so BILLING — the role the matrix explicitly
+   * grants revenue:read — hit a permanently broken page. The rebuilt page reads
+   * only /v1/revenue/* (revenue:read) and /v1/branches (authenticated), so the
+   * declaration is now true. This holds it true.
+   */
+  it('serves every endpoint the page calls to a BILLING user', async () => {
+    const t = await makeTenant();
+    const billing = await db.user.create({ data: {
+      tenantId: t.id, role: 'BILLING', active: true,
+      email: `bl-${randomUUID().slice(0, 8)}@rj.test`, displayName: 'Billing',
+    } });
+    const headers = { authorization: `Bearer ${app.jwt.sign({ userId: billing.id, tenantId: t.id, role: 'BILLING', type: 'access' })}` };
+
+    for (const url of ['/v1/revenue/summary', '/v1/revenue/trend?months=6', '/v1/revenue/by-service', '/v1/branches?limit=100']) {
+      const res = await app.inject({ method: 'GET', url, headers });
+      expect(res.statusCode, `${url} for BILLING`).toBe(200);
+    }
+  });
+});
+
+describe('eligibility alerts do not multiply', () => {
+  it('keeps one open alert per appointment however many times it is checked', async () => {
+    const t = await makeTenant();
+    // A future, still-actionable appointment: the eligibility check is a
+    // pre-visit action and refuses a visit that has already happened.
+    const booked = await app.inject({
+      method: 'POST', url: '/v1/appointments', headers: auth(t),
+      payload: {
+        branchId: t.branchId, patientId: t.patientId, providerProfileId: t.providerId,
+        serviceCatalogItemId: t.serviceId, service: 'Skin Consultation',
+        startsAt: BOOK_AT.toISOString(), endsAt: new Date(BOOK_AT.getTime() + 3_600_000).toISOString(), channel: 'EMAIL',
+      },
+    });
+    expect(booked.statusCode).toBe(201);
+    const appointmentId = booked.json().id;
+    const payer = await db.insurancePayer.create({ data: { tenantId: t.id, name: 'Dedupe Payer', sourceProvider: 'mock' } });
+    const policy = await db.patientInsurancePolicy.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId, payerId: payer.id,
+      planName: 'Dedupe PPO', memberId: 'DEDUPE-0001',
+    } });
+
+    // Three checks on the same appointment, each with its own idempotency key so
+    // they are genuinely three executions rather than one replayed.
+    // 8+ printable ASCII, as the endpoint requires.
+    for (const key of ['dedupe-check-one', 'dedupe-check-two', 'dedupe-check-three']) {
+      const res = await app.inject({
+        method: 'POST', url: '/v1/revenue-protection/eligibility/check',
+        headers: { ...auth(t), 'idempotency-key': key },
+        payload: { branchId: t.branchId, patientId: t.patientId, payerId: payer.id, policyId: policy.id, appointmentId, serviceType: 'office visit' },
+      });
+      expect(res.statusCode).toBe(200);
+    }
+
+    const open = await db.revenueProtectionAlert.count({
+      where: { tenantId: t.id, sourceType: 'eligibility', status: { not: 'resolved' } },
+    });
+    // Before the dedupe this was three, and the open-alert count could only grow.
+    expect(open).toBeLessThanOrEqual(1);
+  });
+});

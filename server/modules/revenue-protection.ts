@@ -1129,6 +1129,28 @@ async function createEligibilityAlert(context: RevenueContext, branchId: string,
   const riskThemes = deriveEligibilityRisk(outcome);
   if (!riskThemes.length) return null;
   const [primaryTheme, ...rest] = riskThemes;
+
+  // One open alert per subject, not one per check.
+  //
+  // Re-running eligibility for the same patient or appointment minted another
+  // alert every time, so the open-alert count could only ever grow — a front
+  // desk that verified a patient three times before their visit produced three
+  // identical "Eligibility risk" rows, and the "At Risk" tile summed all of
+  // them. The dedupe key is the subject the alert is ABOUT (appointment when
+  // there is one, otherwise patient), scoped to still-open alerts of this
+  // source, mirroring the intake-gap guard at server/lib/intake.ts:477.
+  const dedupeWhere = {
+    tenantId: context.tenantId,
+    sourceType: 'eligibility',
+    status: { not: 'resolved' },
+    ...(appointmentId ? { appointmentId } : patientId ? { patientId, appointmentId: null } : {}),
+  };
+  if (appointmentId || patientId) {
+    const existingOpen = client
+      ? await client.revenueProtectionAlert.findFirst({ where: dedupeWhere, select: { id: true } })
+      : await runWithTenantContext(context.tenantId, tx => tx.revenueProtectionAlert.findFirst({ where: dedupeWhere, select: { id: true } }));
+    if (existingOpen) return existingOpen;
+  }
   // RLS (B-3): RevenueProtectionAlert is tenant-isolated; create under context.
   const create = (tx: Prisma.TransactionClient) => tx.revenueProtectionAlert.create({
     data: {
