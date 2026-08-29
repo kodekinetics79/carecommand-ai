@@ -486,3 +486,75 @@ invalidated the test's own access token. MFA enforcement is real.
 | 3 | Entitlement limits + metering | AUDITED, not started |
 | 4 | Integrations connect flow | AUDITED, not started |
 | 5 | IA / navigation consolidation | AUDITED, not started |
+
+---
+
+## Cycle 3 — Feature 2: Compliance controls bound to real signals (G-001, G-008)
+
+### The doctrine, implemented
+
+`server/lib/complianceProvenance.ts` decides how each control's status is
+*justified*, replacing arithmetic over seed literals:
+
+- **MACHINE_VERIFIED** — the running system can observe the control, so its
+  status comes from a live posture signal and the stored claim does not override
+  it. Four controls are bound today: `mfa_password_policy → mfa_enforced`,
+  `audit_logging → audit_append_only`, `tenant_isolation → tenant_isolation_rls`,
+  `backup_recovery → backup_verified`.
+- **ATTESTED** — a human claim *with evidence attached*. Counts when IMPLEMENTED.
+- **UNSUBSTANTIATED** — a human claim with **no evidence**. Scores **zero**. It is
+  not a satisfied control; it is an unsupported assertion.
+
+**Partial credit is gone.** `STATUS_WEIGHT` (`IN_PROGRESS: 0.5`) is deleted from
+the codebase — it was the single largest inflation mechanism and the reason an
+untouched tenant read 47%. In-progress work is now reported as a separate
+`inProgress` count, never as fractional readiness.
+
+Unmeasurable controls (an unrunnable probe) are excluded from the denominator
+rather than counted either way.
+
+### The number changes, and that is the point
+
+A freshly-seeded tenant with no evidence now scores **17%**, not 47% — pinned by
+test. Two of twelve controls are genuinely satisfied (the two the system can
+actually observe passing); eight rest on nothing at all and are reported as
+unsubstantiated. That is the honest posture, and it is the number a clinic should
+see before they have done any work.
+
+The overall score is also now computed over **every control** rather than as an
+average of already-rounded per-framework averages that weighted a 12-control
+framework equally with a 16-control one.
+
+### One definition of readiness
+
+`runReadinessRecalc` (the nightly job) previously carried its **own copy** of the
+scoring formula. It now uses the same provenance engine, so the recorded score
+and the displayed score cannot drift apart.
+
+### Harness · `server/test/complianceProvenance.integration.test.ts` — 10 tests
+
+Pins: an unsubstantiated claim scores zero and the same control with evidence
+scores 100; a live signal overrides both a stale IMPLEMENTED claim and a stale
+NOT_IMPLEMENTED one; unknown is neither pass nor fail; NOT_APPLICABLE is excluded
+without being treated as compliance; there is no partial credit; every binding
+names a control key the seed actually creates; the seeded baseline yields 17%
+rather than 42/47; and the score rises when the clinic does the work.
+
+### Still open on this surface
+
+- **G-006 (framework duplication) is NOT fixed.** SOC 2 and HIPAA remain the same
+  12 cloned control rows, so they still report identical scores — now honestly,
+  but still identically. The requirement↔control crosswalk is the next fix and is
+  the one an auditor notices in ten seconds.
+- Evidence still cannot be linked to a control from any UI (G-007), so
+  `unsubstantiated` cannot yet be cleared by a customer. **The scoring is now
+  honest before the workflow to improve it exists** — that ordering is deliberate
+  (never overstate), but it means Feature 2 must be followed by the evidence
+  linking UI before pilot.
+
+### Verification
+
+Full suite: **1325 passed, 2 failed**. Both failures are in
+`server/test/pilotImport.test.ts` and reproduce identically on the main tree
+without these changes (a 22ms `updatedAt` mismatch and a `platformAuditEvent`
+count assertion) — pre-existing shared-database flakes, not regressions.

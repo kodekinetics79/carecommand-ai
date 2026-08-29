@@ -1,6 +1,8 @@
 import { db } from '../../lib/db';
 import type { Prisma } from '../../generated/prisma/client';
 import { forEachActiveJobTenant } from '../../lib/jobTenantResolver';
+import { collectPostureSignals } from '../../lib/posture';
+import { evaluateControls, summariseCoverage } from '../../lib/complianceProvenance';
 
 // ===========================================================================
 // Compliance Readiness Center — background job logic (Phase C-1D).
@@ -11,7 +13,6 @@ import { forEachActiveJobTenant } from '../../lib/jobTenantResolver';
 // fabricates passing evidence/scans.
 // ===========================================================================
 
-const STATUS_WEIGHT: Record<string, number> = { IMPLEMENTED: 1, IN_PROGRESS: 0.5, NOT_IMPLEMENTED: 0 };
 const OPEN_TASK = ['OPEN', 'IN_PROGRESS'] as const;
 
 // Jobs have no request context, so they write AuditEvent directly (actorUserId
@@ -64,20 +65,39 @@ function isoWeek(date = new Date()): string {
 export async function runReadinessRecalc(only?: string) {
   const results: Array<{ tenantId: string; overall: number }> = [];
   await forEachActiveJobTenant(only, 'worker:compliance:readiness', async tenantId => {
-    const [frameworks, controls] = await Promise.all([
+    const [frameworks, controls, evidenceLinks, postureSignals] = await Promise.all([
       db.complianceFramework.findMany({ where: { tenantId }, select: { id: true, key: true, weight: true } }),
-      db.complianceControl.findMany({ where: { tenantId }, select: { frameworkId: true, status: true } }),
+      db.complianceControl.findMany({ where: { tenantId }, select: { id: true, frameworkId: true, status: true, controlKey: true } }),
+      db.complianceControlEvidence.findMany({ where: { tenantId, evidence: { deletedAt: null } }, select: { controlId: true } }),
+      collectPostureSignals(tenantId),
     ]);
-    const scoreFor = (fid?: string) => {
-      const subset = fid ? controls.filter(c => c.frameworkId === fid) : controls;
-      const eligible = subset.filter(c => c.status !== 'NOT_APPLICABLE');
-      if (!eligible.length) return 0;
-      return Math.round((eligible.reduce((s, c) => s + (STATUS_WEIGHT[c.status] ?? 0), 0) / eligible.length) * 100);
-    };
-    const perFramework = frameworks.map(f => ({ key: f.key, score: scoreFor(f.id) }));
-    const weightTotal = frameworks.reduce((s, f) => s + f.weight, 0) || 1;
-    const overall = Math.round(frameworks.reduce((s, f) => s + scoreFor(f.id) * f.weight, 0) / weightTotal);
-    await auditJob(tenantId, 'compliance.readiness.recalculated', 'complianceReadiness', null, { overall, perFramework });
+    // Scored through the SAME provenance engine the dashboard uses. Keeping a
+    // second formula here is what let the recorded score and the displayed score
+    // drift apart; there is now one definition of readiness.
+    const withEvidence = new Set(evidenceLinks.map(link => link.controlId));
+    const evaluated = evaluateControls(
+      controls.map(control => ({
+        id: control.id,
+        frameworkId: control.frameworkId,
+        controlKey: control.controlKey,
+        status: control.status,
+        hasEvidence: withEvidence.has(control.id),
+      })),
+      postureSignals,
+    );
+    const coverage = summariseCoverage(evaluated);
+    const perFramework = frameworks.map(f => ({
+      key: f.key,
+      score: summariseCoverage(evaluated.filter(control => control.frameworkId === f.id)).score ?? 0,
+    }));
+    const overall = coverage.score ?? 0;
+    await auditJob(tenantId, 'compliance.readiness.recalculated', 'complianceReadiness', null, {
+      overall, perFramework,
+      measured: coverage.measured,
+      satisfied: coverage.satisfied,
+      machineVerified: coverage.machineVerified,
+      unsubstantiated: coverage.unsubstantiated,
+    });
     results.push({ tenantId, overall });
   });
   return results;

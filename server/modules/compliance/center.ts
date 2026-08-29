@@ -7,6 +7,8 @@ import { audit } from '../../lib/audit';
 import { env } from '../../config/env';
 import { requireRoles } from '../../plugins/roles';
 import { requireFeature } from '../../lib/entitlements';
+import { collectPostureSignals } from '../../lib/posture';
+import { evaluateControls, summariseCoverage } from '../../lib/complianceProvenance';
 import type { Prisma } from '../../generated/prisma/client';
 import { runWithTenantContext } from '../../lib/tenantContext';
 
@@ -32,7 +34,6 @@ const CONTROL_STATUSES = ['IMPLEMENTED', 'IN_PROGRESS', 'NOT_IMPLEMENTED', 'NOT_
 const REVIEW_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED'] as const;
 const RISK_STATUSES = ['OPEN', 'MITIGATING', 'ACCEPTED', 'CLOSED'] as const;
 
-const STATUS_WEIGHT: Record<string, number> = { IMPLEMENTED: 1, IN_PROGRESS: 0.5, NOT_IMPLEMENTED: 0 };
 
 // Validate that any referenced user id belongs to the caller's tenant.
 async function assertTenantUser(app: FastifyInstance, tenantId: string, userId?: string | null) {
@@ -85,7 +86,7 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
 
     const [frameworks, controls, risks, incidents, latestBackup, recentAudit, controlEvidenceLinks, expiringEvidence, activeUsers, mfaUsers, secPolicy] = await Promise.all([
       db.complianceFramework.findMany({ where: { tenantId } }),
-      db.complianceControl.findMany({ where: { tenantId }, select: { id: true, frameworkId: true, status: true } }),
+      db.complianceControl.findMany({ where: { tenantId }, select: { id: true, frameworkId: true, status: true, controlKey: true } }),
       db.complianceRisk.findMany({ where: { tenantId }, select: { status: true } }),
       db.securityIncident.findMany({ where: { tenantId }, select: { status: true } }),
       db.backupVerification.findFirst({ where: { tenantId }, orderBy: { runAt: 'desc' } }),
@@ -97,27 +98,52 @@ export const complianceCenterRoutes: FastifyPluginAsync = async app => {
       db.tenantSecurityPolicy.findUnique({ where: { tenantId } }),
     ]);
 
-    const scoreFor = (frameworkId?: string) => {
-      const subset = frameworkId ? controls.filter(c => c.frameworkId === frameworkId) : controls;
-      const eligible = subset.filter(c => c.status !== 'NOT_APPLICABLE');
-      if (!eligible.length) return 0;
-      const total = eligible.reduce((sum, c) => sum + (STATUS_WEIGHT[c.status] ?? 0), 0);
-      return Math.round((total / eligible.length) * 100);
-    };
+    // Controls are scored on PROVENANCE, not on a stored literal. See
+    // server/lib/complianceProvenance.ts for the doctrine; in short: where the
+    // system can observe a control it is machine-verified from a live posture
+    // signal, and a human claim with no evidence attached scores zero rather
+    // than counting as satisfied. This is why the number is far lower than the
+    // 47% this dashboard used to report for every tenant on day one.
+    const postureSignals = await collectPostureSignals(tenantId);
+    const controlsWithEvidenceSet = new Set(controlEvidenceLinks.map(link => link.controlId));
+    const evaluated = evaluateControls(
+      controls.map(control => ({
+        id: control.id,
+        frameworkId: control.frameworkId,
+        controlKey: control.controlKey,
+        status: control.status,
+        hasEvidence: controlsWithEvidenceSet.has(control.id),
+      })),
+      postureSignals,
+    );
+    const evaluatedByFramework = (frameworkId?: string) =>
+      frameworkId ? evaluated.filter(control => control.frameworkId === frameworkId) : evaluated;
+    const scoreFor = (frameworkId?: string) => summariseCoverage(evaluatedByFramework(frameworkId)).score ?? 0;
     const byKey = (key: string) => {
       const fw = frameworks.find(f => f.key === key);
       return fw ? scoreFor(fw.id) : 0;
     };
 
-    const frameworkScores = frameworks.map(f => ({ key: f.key, name: f.name, score: scoreFor(f.id) }));
-    const weightTotal = frameworks.reduce((sum, f) => sum + f.weight, 0) || 1;
-    const overall = Math.round(frameworks.reduce((sum, f) => sum + scoreFor(f.id) * f.weight, 0) / weightTotal);
+    const frameworkScores = frameworks.map(f => ({
+      key: f.key,
+      name: f.name,
+      score: scoreFor(f.id),
+      coverage: summariseCoverage(evaluatedByFramework(f.id)),
+    }));
+    // Computed over every control, not as an average of already-rounded
+    // per-framework averages weighting frameworks equally regardless of how many
+    // controls each contains.
+    const overallCoverage = summariseCoverage(evaluated);
+    const overall = overallCoverage.score ?? 0;
 
-    const controlsWithEvidence = new Set(controlEvidenceLinks.map(l => l.controlId));
-    const missingEvidence = controls.filter(c => c.status !== 'NOT_APPLICABLE' && !controlsWithEvidence.has(c.id)).length;
+    const missingEvidence = controls.filter(c => c.status !== 'NOT_APPLICABLE' && !controlsWithEvidenceSet.has(c.id)).length;
 
     return {
       overallReadinessScore: overall,
+      // The denominator, the provenance split, and the in-progress count, so the
+      // UI can say "N of M verified, as of ..." instead of a bare percentage.
+      coverage: overallCoverage,
+      postureSignals,
       frameworks: frameworkScores,
       soc2ReadinessPct: byKey('soc2_readiness'),
       hipaaAlignmentPct: byKey('hipaa_alignment'),
