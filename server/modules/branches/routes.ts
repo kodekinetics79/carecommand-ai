@@ -6,6 +6,7 @@ import { cursorPage, paginationSchema } from '../../lib/pagination';
 import { requireRoles } from '../../plugins/roles';
 import { branchScope } from '../../lib/scope';
 import { validateIanaTimezone } from '../../lib/scheduling';
+import { resolveLocationAllowance } from '../../lib/entitlements';
 
 const timezoneInput = z.string().trim().min(1).max(80).refine(value => {
   try { validateIanaTimezone(value); return true; } catch { return false; }
@@ -36,10 +37,29 @@ export const branchRoutes: FastifyPluginAsync = async app => {
 
   app.post('/', { preHandler: requireRoles('OWNER', 'ADMIN') }, async (request, reply) => {
     const input = branchInput.parse(request.body);
-    const branch = await db.branch.create({
-      data: { tenantId: request.auth.tenantId, ...input },
+    // The plan's location limit is enforced HERE, at the only write path that
+    // can exceed it, rather than being displayed on the Subscription page and
+    // enforced nowhere. Counted and created in one transaction so two
+    // concurrent creates cannot both pass the check.
+    const branch = await db.$transaction(async tx => {
+      const allowance = await resolveLocationAllowance(request.auth.tenantId, tx);
+      if (!allowance.allowed) {
+        return { limitExceeded: true as const, allowance };
+      }
+      return { limitExceeded: false as const, row: await tx.branch.create({
+        data: { tenantId: request.auth.tenantId, ...input },
+      }) };
     });
-    await audit(request, { action: 'branch.created', resource: 'branch', resourceId: branch.id });
-    return reply.code(201).send(branch);
+    if (branch.limitExceeded) {
+      return reply.code(403).send({
+        error: 'plan_limit_reached',
+        feature: 'multi_location',
+        limit: Number.isFinite(branch.allowance.limit) ? branch.allowance.limit : null,
+        used: branch.allowance.used,
+        message: branch.allowance.reason,
+      });
+    }
+    await audit(request, { action: 'branch.created', resource: 'branch', resourceId: branch.row.id });
+    return reply.code(201).send(branch.row);
   });
 };

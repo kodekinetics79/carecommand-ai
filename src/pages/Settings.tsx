@@ -655,7 +655,7 @@ function IntegrationsView({ rows, testingKey, onTest }: { rows: IntegrationStatu
                 )}
 
                 <div className="mt-auto flex items-center justify-between gap-2 pt-1">
-                  <span className="text-[10px] text-t3">{item.lastSyncAt ? `Synced ${new Date(item.lastSyncAt).toLocaleDateString('en-GB')}` : 'Never synced'}</span>
+                  <span className="text-[10px] text-t3">{item.lastSyncAt ? `Last activity ${new Date(item.lastSyncAt).toLocaleDateString('en-GB')}` : 'No recorded activity'}</span>
                   <button type="button" disabled={testingKey === item.key} onClick={() => onTest(item.key)} className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo bg-[var(--indigo-soft)] px-2.5 py-1 rounded-lg hover:opacity-80 disabled:opacity-40">
                     <RefreshCw className={`w-3 h-3 ${testingKey === item.key ? 'animate-spin' : ''}`} /> {testingKey === item.key ? 'Testing…' : 'Test connection'}
                   </button>

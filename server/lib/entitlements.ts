@@ -81,3 +81,62 @@ export function requireFeature(featureKey: string) {
     }
   };
 }
+
+export interface LocationAllowance {
+  /** Locations this tenant may have in total. */
+  limit: number;
+  /** Locations it already has. */
+  used: number;
+  allowed: boolean;
+  /** Why, in words a clinic administrator can act on. */
+  reason: string;
+}
+
+/**
+ * How many clinic locations a tenant may operate.
+ *
+ * The `multi_location` feature carries a limitValue (Growth 2, Command 5,
+ * Enterprise unlimited) and an "Extra Location" add-on that increments it — and
+ * until now NOTHING read either. A Starter tenant could create unlimited
+ * locations while the Subscription page showed the feature padlocked and told
+ * the customer in writing that "feature access is enforced by the backend, not
+ * just the UI". That sentence is on the page where we ask for money.
+ *
+ * Semantics: every tenant may operate ONE location without the feature —
+ * `multi_location` governs the second and beyond, so enforcing it can never
+ * strand a single-site clinic.
+ */
+export async function resolveLocationAllowance(
+  tenantId: string,
+  client: PrismaClient | Prisma.TransactionClient = db,
+): Promise<LocationAllowance> {
+  const [entitlement, used] = await Promise.all([
+    client.tenantFeatureEntitlement.findUnique({
+      where: { tenantId_featureKey: { tenantId, featureKey: 'multi_location' } },
+    }),
+    client.branch.count({ where: { tenantId } }),
+  ]);
+
+  // Not entitled: a single location, which is what a Starter clinic buys.
+  if (!entitlement?.enabled) {
+    return {
+      limit: 1, used, allowed: used < 1,
+      reason: used < 1
+        ? 'Your plan includes one location.'
+        : 'Your plan includes one location. Additional locations need a plan that includes Multi-Location, or an Extra Location add-on.',
+    };
+  }
+
+  // Entitled with no limit recorded: unlimited (Enterprise).
+  if (entitlement.limitValue === null) {
+    return { limit: Number.POSITIVE_INFINITY, used, allowed: true, reason: 'Your plan includes unlimited locations.' };
+  }
+
+  const limit = entitlement.limitValue;
+  return {
+    limit, used, allowed: used < limit,
+    reason: used < limit
+      ? `Your plan includes ${limit} locations; ${used} in use.`
+      : `Your plan includes ${limit} locations and all ${used} are in use. Add an Extra Location add-on or move to a higher plan.`,
+  };
+}

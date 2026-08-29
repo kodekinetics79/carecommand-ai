@@ -38,6 +38,15 @@ async function fixture() {
     db.user.create({ data: { tenantId, branchId: branchA.id, email: `target-${tenantId}@test.invalid`, displayName: 'Target', role: 'FRONT_DESK', passwordHash: await generatePasswordHash(password), passwordChangedAt: new Date() } }),
   ]);
   await db.userClinicAccess.create({ data: { tenantId, userId: target.id, branchId: branchA.id, isPrimary: true } });
+  // This fixture models a multi-location clinic, so it holds the entitlement a
+  // real one would. POST /v1/branches now enforces the plan's location limit,
+  // and without this the fixture's own two seeded branches would exhaust the
+  // single-location default before any test made its first API call.
+  await db.tenantFeatureEntitlement.upsert({
+    where: { tenantId_featureKey: { tenantId, featureKey: 'multi_location' } },
+    update: { enabled: true, limitValue: null, source: 'plan' },
+    create: { tenantId, featureKey: 'multi_location', enabled: true, limitValue: null, source: 'plan' },
+  });
   return { tenantId, branchA, branchB, owner, target, password };
 }
 

@@ -909,18 +909,13 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       },
     });
 
-    if (selected.integrationId) {
-      await db.integration.update({
-        where: { id: selected.integrationId },
-        data: { lastSyncAt: new Date() },
-      });
-    }
-    if (selected.providerConnectionId) {
-      await db.paymentProviderConnection.update({
-        where: { id: selected.providerConnectionId },
-        data: { lastSyncAt: new Date() },
-      });
-    }
+    // Deliberately NOT stamping lastSyncAt. This endpoint performs no provider
+    // I/O — it re-reads environment variables and database rows the caller
+    // already had. Advancing a "last synced" clock from a button that contacts
+    // nothing produced the production screen reading "Synced 19/06/2026" for a
+    // provider that has never synced: a fabricated freshness signal on a
+    // compliance-adjacent surface. The IntegrationRunLog written above is the
+    // honest record of what happened, which is that someone ran a check.
 
     await audit(request, {
       action: 'integration.tested',
@@ -937,7 +932,14 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       modeLabel: selected.modeLabel,
       configured: selected.configured,
       health: selected.health,
-      message: selected.configured ? 'Connection test recorded.' : 'Provider is not configured yet.',
+      // Says what actually happened. The previous wording ("Connection test
+      // recorded") was rendered by the UI as "Live Active · Connection test
+      // recorded", which a buyer reads as a successful live connectivity test.
+      message: selected.configured
+        ? 'Configuration is present. This check reads stored configuration and does not contact the provider.'
+        : 'Provider is not configured yet.',
+      /** True only when a request was actually made to the provider. */
+      providerContacted: false,
       lastCheckedAt: new Date().toISOString(),
       supportedWorkflows: selected.supportedWorkflows,
       missingConfigCount: selected.missingConfigCount,
