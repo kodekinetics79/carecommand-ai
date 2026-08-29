@@ -109,9 +109,19 @@ const get = async (t: T, url: string) => {
   return res.json();
 };
 
+type Bucket = { currency: string | null; amount: number };
+type TrendPoint = {
+  periodStart: string;
+  label: string;
+  collected: Bucket[];
+  campaignAttributed: Bucket[];
+  bookedValue: Bucket[];
+  lostValue: Bucket[];
+};
+
 /** Total of a per-currency bucket list, as the UI does for a single-currency tenant. */
-const bucketTotal = (buckets: Array<{ amount: number }>) => buckets.reduce((s, b) => s + b.amount, 0);
-const thisMonth = (trend: { points: Array<{ periodStart: string }> }) => trend.points[trend.points.length - 1];
+const bucketTotal = (buckets: Bucket[]) => buckets.reduce((s, b) => s + b.amount, 0);
+const thisMonth = (trend: { points: TrendPoint[] }): TrendPoint => trend.points[trend.points.length - 1];
 
 beforeAll(async () => { app = await buildApp(); }, 60_000);
 afterAll(async () => {
@@ -197,5 +207,60 @@ describe('revenue journey — a clinic\'s work reaches its revenue figures', () 
     expect((await get(a, '/v1/revenue/summary')).revenueProtected).toBe(999);
     expect((await get(b, '/v1/revenue/summary')).revenueProtected).toBe(0);
     expect(bucketTotal(thisMonth(await get(b, '/v1/revenue/trend?months=1')).collected)).toBe(0);
+  });
+});
+
+describe('appointment eligibility queue — today\'s work, not the tenant\'s history', () => {
+  /** Creates an appointment directly: the queue is a read, and history predates any API call. */
+  async function appointmentAt(t: T, startsAt: Date, status: 'CONFIRMED' | 'COMPLETED' | 'CANCELED') {
+    return db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId, providerProfileId: t.providerId,
+      serviceCatalogItemId: t.serviceId, service: 'Skin Consultation', channel: 'EMAIL',
+      startsAt, endsAt: new Date(startsAt.getTime() + 3_600_000), status, value: 220,
+    } });
+  }
+
+  it('excludes long-past appointments that used to fill the queue', async () => {
+    const t = await makeTenant();
+    const now = new Date();
+    // Two years of history, plus one appointment later today.
+    for (let i = 1; i <= 30; i++) {
+      await appointmentAt(t, new Date(now.getTime() - (i * 24 + 800) * 3_600_000), 'COMPLETED');
+    }
+    const todayLater = new Date(now.getTime() + 2 * 3_600_000);
+    const upcoming = await appointmentAt(t, todayLater, 'CONFIRMED');
+
+    const queue = await get(t, '/v1/revenue-protection/appointment-queue');
+    const ids = queue.appointments.map((row: { id: string }) => row.id);
+
+    // Before the fix this returned the 30 oldest rows and never reached today's.
+    expect(ids).toContain(upcoming.id);
+    expect(ids).toHaveLength(1);
+  });
+
+  it('leaves out appointments that are no longer actionable', async () => {
+    const t = await makeTenant();
+    const soon = new Date(Date.now() + 3 * 3_600_000);
+    const live = await appointmentAt(t, soon, 'CONFIRMED');
+    const cancelled = await appointmentAt(t, new Date(soon.getTime() + 3_600_000), 'CANCELED');
+    const done = await appointmentAt(t, new Date(soon.getTime() + 7_200_000), 'COMPLETED');
+
+    const ids = (await get(t, '/v1/revenue-protection/appointment-queue')).appointments.map((row: { id: string }) => row.id);
+    expect(ids).toContain(live.id);
+    expect(ids).not.toContain(cancelled.id);
+    expect(ids).not.toContain(done.id);
+  });
+
+  it('honours an explicit horizon', async () => {
+    const t = await makeTenant();
+    const inFiveDays = new Date(Date.now() + 5 * 24 * 3_600_000);
+    const later = await appointmentAt(t, inFiveDays, 'CONFIRMED');
+
+    // Default horizon is two days, so a visit five days out is not today's work.
+    const near = (await get(t, '/v1/revenue-protection/appointment-queue')).appointments.map((r: { id: string }) => r.id);
+    expect(near).not.toContain(later.id);
+
+    const wide = (await get(t, '/v1/revenue-protection/appointment-queue?horizonDays=7')).appointments.map((r: { id: string }) => r.id);
+    expect(wide).toContain(later.id);
   });
 });

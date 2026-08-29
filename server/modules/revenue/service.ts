@@ -149,6 +149,26 @@ export type ReportingZone = {
  * in Auckland than in Los Angeles and the reader is entitled to know which one
  * they are looking at.
  */
+/**
+ * The [start, end) window covering today plus `horizonDays` further days, cut in
+ * the clinic's own zone.
+ *
+ * Operational work queues are about the clinic's day, not the server's. A
+ * front desk in Los Angeles opening the eligibility queue at 22:00 local is
+ * still working on today's schedule, even though the server has already rolled
+ * over to tomorrow in UTC.
+ */
+export function zonedDayWindow(now: Date, timezone: string, horizonDays: number): { start: Date; end: Date } {
+  const today = localDateIn(now, timezone);
+  const start = zonedDayStartUtc(today, timezone);
+  const endDate = new Date(Date.UTC(today.year, today.month - 1, today.day + horizonDays + 1));
+  const end = zonedDayStartUtc(
+    { year: endDate.getUTCFullYear(), month: endDate.getUTCMonth() + 1, day: endDate.getUTCDate() },
+    timezone,
+  );
+  return { start, end };
+}
+
 export async function resolveReportingZone(tenantId: string, branchId?: string): Promise<ReportingZone> {
   const branches = await db.branch.findMany({
     where: { tenantId, ...(branchId ? { id: branchId } : { active: true }) },

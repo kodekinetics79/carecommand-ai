@@ -164,6 +164,16 @@ export default function RevenueProtection() {
   const [appointmentQueue, setAppointmentQueue] = useState<AppointmentVerificationQueueRow[]>([]);
   const [queueLoading, setQueueLoading] = useState(true);
   const [queueError, setQueueError] = useState<string | null>(null);
+  /**
+   * Bumped after every successful action so the queue refetches.
+   *
+   * The queue effect depended on `[selectedClinicId, reload]`, and `reload` has a
+   * stable identity — so it ran once and never again. "Request Payer Response"
+   * reported success while the row underneath kept showing the status it had
+   * before the payer answered, until the operator reloaded the browser. The
+   * overview reloaded; this list did not.
+   */
+  const [queueRefreshIndex, setQueueRefreshIndex] = useState(0);
   const [waiverTarget, setWaiverTarget] = useState<DepositRequirement | null>(null);
   const [ruleDraft, setRuleDraft] = useState({
     name: 'Same-day deposit',
@@ -198,7 +208,7 @@ export default function RevenueProtection() {
     return () => {
       active = false;
     };
-  }, [selectedClinicId, reload]);
+  }, [selectedClinicId, queueRefreshIndex]);
 
   // Several endpoints refuse work truthfully with HTTP 200 and a status envelope
   // (e.g. {status:'setup_required'}). apiRequest only throws on !response.ok, so
@@ -229,10 +239,14 @@ export default function RevenueProtection() {
       if (refusal) {
         setActionError(refusal);
         await reload();
+        setQueueRefreshIndex(index => index + 1);
         return result;
       }
       setMessage('Updated successfully');
       await reload();
+      // The queue is a separate feed from the overview; refresh it too, or the
+      // row the operator just acted on keeps showing its previous state.
+      setQueueRefreshIndex(index => index + 1);
       return result;
     } catch (actionError) {
       const text = actionError instanceof Error ? actionError.message : 'Action failed';

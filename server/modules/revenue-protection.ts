@@ -12,7 +12,7 @@ import { resolveIngressTenant } from '../lib/tenantIngressResolvers';
 import { recordWorkflowEvent, emitBusinessEvent } from '../lib/intelligence';
 import { eligibilityProviderStatus, runDenialPreventionForAppointment } from '../lib/insuranceIntelligence';
 import { paymentProviderStatus } from '../lib/deposits';
-import { revenueSummary } from './revenue/service';
+import { resolveReportingZone, revenueSummary, zonedDayWindow } from './revenue/service';
 import type { Prisma } from '../generated/prisma/client';
 import {
   EligibilityExecutionConflictError,
@@ -118,6 +118,15 @@ const listLimit = z.object({
   branchId: uuid.optional(),
   patientId: uuid.optional(),
   appointmentId: uuid.optional(),
+});
+
+/**
+ * The eligibility queue's window. `horizonDays: 0` means today only; the default
+ * of 2 covers today and the next two days, which is the span a front desk can
+ * usefully act on before a visit.
+ */
+const appointmentQueueQuery = listLimit.extend({
+  horizonDays: z.coerce.number().int().min(0).max(30).default(2),
 });
 
 const billingRead = requirePermission('billing:read');
@@ -1880,13 +1889,25 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     return result;
   });
 
+  // Statuses that still represent work the front desk can act on before the
+  // patient is seen. A cancelled or completed visit is not eligibility work.
+  const QUEUE_ACTIONABLE_STATUSES = ['CONFIRMED', 'RISKY', 'ARRIVED', 'WAITLIST'] as const;
+
   app.get('/appointment-queue', { preHandler: [insuranceFeature, billingRead] }, async request => {
-    const query = listLimit.parse(request.query);
+    const query = appointmentQueueQuery.parse(request.query);
     const filter = branchFilter(request, query.branchId);
+    // This queue had NO date bound and NO status filter, ordered startsAt asc and
+    // truncated — so it served the 25 OLDEST appointments in the tenant's entire
+    // history, cancelled and long-completed ones included, under the heading
+    // "Appointment Eligibility Queue". A clinic with any history never saw today.
+    const zone = await resolveReportingZone(request.auth.tenantId, request.auth.branchId ?? query.branchId);
+    const { start, end } = zonedDayWindow(new Date(), zone.timezone, query.horizonDays);
     const rows = await db.appointment.findMany({
       where: {
         tenantId: request.auth.tenantId,
         deletedAt: null,
+        startsAt: { gte: start, lt: end },
+        status: { in: [...QUEUE_ACTIONABLE_STATUSES] },
         ...filter,
       },
       orderBy: { startsAt: 'asc' },
