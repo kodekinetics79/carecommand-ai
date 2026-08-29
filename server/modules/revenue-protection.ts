@@ -250,7 +250,16 @@ type EligibilityOutcome = {
   benefitUncertainty: boolean;
   riskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
   recommendedAction: string;
-  revenueAtRisk: number;
+  /**
+   * Money at risk, or null when it is not derivable.
+   *
+   * This was a `number` produced by `Math.max(185, ...)` on both the mock and
+   * the live payer path — a floor with no derivation, over a patient balance
+   * column that only ever decrements. Nothing may write a monetary figure here
+   * that was not measured; a real PatientResponsibilityEstimate is the only
+   * source that qualifies.
+   */
+  revenueAtRisk: number | null;
   // Honesty flags: when the live payer 271 omits a benefit field we do NOT invent a
   // number. `missingBenefitFields` names the omitted fields and `benefitDataIncomplete`
   // marks the estimate as incomplete so no fabricated dollar figure is shown as real.
@@ -277,6 +286,29 @@ export type PaymentOutcome = {
   rawResponse?: unknown;
   storeRawResponse: boolean;
 };
+
+/**
+ * Like `toNumber`, but null and undefined survive as null.
+ *
+ * `toNumber` exists to coerce Prisma Decimals and numeric strings, and its
+ * `return 0` tail is right for an aggregate that genuinely summed nothing. It is
+ * wrong for a payer benefit: "not reported" and "reported as zero" are different
+ * answers, and only one of them may be shown to a patient as their copay.
+ */
+function toNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof value === 'object' && 'toNumber' in value && typeof (value as { toNumber: () => number }).toNumber === 'function') {
+    const parsed = (value as { toNumber: () => number }).toNumber();
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
 
 function toNumber(value: unknown) {
   if (typeof value === 'number') return value;
@@ -594,7 +626,14 @@ class MockEligibilityProvider {
     const benefitUncertainty = coverageActive && deductibleRemaining > 1400;
     const riskLevel = buildEligibilityRiskLevel({ coverageActive, deductibleRemaining, needsPriorAuth, benefitUncertainty, copay });
     const recommendedAction = buildRecommendedAction({ coverageActive, copay, deductibleRemaining, needsPriorAuth });
-    const revenueAtRisk = coverageActive ? 0 : Math.max(185, Math.round((patient?.outstandingBalance ?? 0) * 0.4 + copay));
+    // No monetary figure is invented here. The old expression was
+    // `Math.max(185, outstandingBalance * 0.4 + copay)`: a $185 floor with no
+    // derivation, over a Patient.outstandingBalance column that only ever
+    // decrements and is therefore structurally 0, so the "At Risk" tile it fed
+    // was really (number of alerts) x $185 of money nobody owed. A value at risk
+    // is knowable only from a recorded PatientResponsibilityEstimate; until one
+    // exists the honest answer is that it is not known.
+    const revenueAtRisk = null;
 
     return {
       coverageStatus: coverageActive ? (benefitUncertainty ? 'uncertain' : 'active') : 'inactive',
@@ -774,7 +813,9 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
     );
     const riskLevel = buildEligibilityRiskLevel({ coverageActive, copay, deductibleRemaining, needsPriorAuth, benefitUncertainty });
     const recommendedAction = buildRecommendedAction({ coverageActive, copay, deductibleRemaining, needsPriorAuth });
-    const revenueAtRisk = coverageActive ? 0 : Math.max(185, Math.round((context.patient?.outstandingBalance ?? 0) * 0.4 + copay));
+    // Same rule on the live payer path — this formula was NOT confined to the
+    // mock provider. A real 271 response produced an invented $185 too.
+    const revenueAtRisk = null;
     const eligibilityMessage = coverageStatusUncertain
       ? 'Payer response did not contain a recognized coverage status; coverage is not confirmed and requires manual review.'
       : benefitDataIncomplete
@@ -1084,7 +1125,12 @@ async function createEligibilityAlert(context: RevenueContext, branchId: string,
         coinsurance: outcome.coinsurance,
         alerts: rest,
       },
-      estimatedValue: outcome.revenueAtRisk > 0 ? outcome.revenueAtRisk : Math.max(0, outcome.deductibleRemaining * 0.18 + outcome.copay),
+      // An alert carries money only when money was actually estimated for it.
+      // This used to fall back to `deductibleRemaining * 0.18 + copay`, a third
+      // divergent formula, so every alert contributed a fabricated amount to the
+      // "At Risk" total. 0 means "this alert asserts no monetary claim" — the
+      // alert still exists and is still counted, which is the real signal.
+      estimatedValue: outcome.revenueAtRisk ?? 0,
       status: 'open',
       recommendedAction: outcome.needsPriorAuth
         ? 'Review prior authorisation before the appointment.'
@@ -1157,6 +1203,14 @@ function mapVerification(row: {
   payer?: { name: string } | null;
   policy?: { memberId: string; planName: string; groupNumber?: string | null } | null;
 }) {
+  const copayValue = toNullableNumber(row.copay);
+  const deductibleValue = toNullableNumber(row.deductibleRemaining);
+  const coinsuranceValue = toNullableNumber(row.coinsurance);
+  const missingBenefits = [
+    copayValue === null ? 'copay' : null,
+    deductibleValue === null ? 'deductible' : null,
+    coinsuranceValue === null ? 'coinsurance' : null,
+  ].filter((field): field is string => field !== null);
   return {
     id: row.id,
     branchId: row.branchId,
@@ -1171,19 +1225,34 @@ function mapVerification(row: {
     coverageStatus: row.coverageStatus,
     planName: row.planName,
     payerName: row.payerName,
-    copay: toNumber(row.copay),
-    deductibleRemaining: toNumber(row.deductibleRemaining),
-    coinsurance: toNumber(row.coinsurance),
+    // A benefit the payer did not report stays null all the way to the client.
+    // `toNumber` mapped null to 0, so "the payer told us nothing about the
+    // copay" was rendered as a confirmed "$0 copay" — the single-check endpoint
+    // has always returned null plus benefitDataIncomplete here, so the two
+    // routes were answering the same question differently.
+    copay: toNullableNumber(row.copay),
+    deductibleRemaining: toNullableNumber(row.deductibleRemaining),
+    coinsurance: toNullableNumber(row.coinsurance),
+    benefitDataIncomplete: missingBenefits.length > 0,
+    missingBenefitFields: missingBenefits,
     coverageActive: row.coverageActive,
     eligibilityMessage: row.eligibilityMessage,
     payerReference: row.payerReference ?? null,
     checkedAt: row.checkedAt.toISOString(),
     priorAuthRequired: row.coverageStatus.toLowerCase() !== 'active',
     recommendedAction: row.coverageStatus.toLowerCase() === 'active'
-      ? (toNumber(row.copay) > 0 ? `Collect $${Math.round(toNumber(row.copay))} copay before visit.` : 'Coverage is active and no immediate action is required.')
+      ? (copayValue !== null && copayValue > 0
+        ? `Collect $${Math.round(copayValue)} copay before visit.`
+        : copayValue === null
+          ? 'Coverage is active, but the payer did not report a copay. Confirm the amount before quoting the patient.'
+          : 'Coverage is active and no immediate action is required.')
       : 'Request updated insurance before appointment.',
-    riskLevel: row.coverageActive ? (toNumber(row.deductibleRemaining) > 1000 ? 'MEDIUM' : 'LOW') : 'HIGH',
-    revenueAtRisk: row.coverageActive ? 0 : Math.max(185, Math.round(toNumber(row.deductibleRemaining) * 0.18 + toNumber(row.copay))),
+    // An unknown deductible cannot be graded. Saying LOW because the number is
+    // missing is the same mistake as printing $0 for it.
+    riskLevel: !row.coverageActive
+      ? 'HIGH'
+      : deductibleValue === null ? 'UNKNOWN' : deductibleValue > 1000 ? 'MEDIUM' : 'LOW',
+    revenueAtRisk: null,
   };
 }
 

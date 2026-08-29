@@ -41,8 +41,7 @@ import {
   type RevenueProtectionAlert,
   type RevenueProtectionIntegrationStatus,
   type RevenueProtectionOverview,
-  type AppointmentVerificationQueueRow,
-} from '../lib/revenueProtection';
+  type AppointmentVerificationQueueRow, formatBenefit } from '../lib/revenueProtection';
 
 type ClinicOption = { id: string; name: string; location: string };
 type PaymentActionRow = {
@@ -84,8 +83,17 @@ function riskBadgeClass(status: string) {
   return 'badge badge-emerald';
 }
 
-function modeBanner(status: RevenueProtectionIntegrationStatus | null) {
-  if (!status) return 'Mock Mode';
+/**
+ * Never infer "mock" from absence.
+ *
+ * This returned the literal string 'Mock Mode' whenever integration status was
+ * null — which is every moment before the request lands and every moment after
+ * it fails. Tenants with Stedi configured in sandbox were told, in an emerald
+ * badge, that they were running on mocks. Returning null lets the caller say
+ * the one true thing: the status is not known yet.
+ */
+function modeBanner(status: RevenueProtectionIntegrationStatus | null): string | null {
+  if (!status) return null;
   const insuranceLabel = status.insurance.label;
   const paymentLabel = status.payment.label;
   if (insuranceLabel === paymentLabel) return insuranceLabel;
@@ -258,7 +266,17 @@ export default function RevenueProtection() {
 
   const handleRequestDeposit = async (row: EligibilityVerification) => {
     const estimate = estimateForVerification(overview, row);
-    const amount = estimate?.recommendedCollectAmount ?? Math.max(row.copay, 50);
+    // The amount a patient is charged may only come from a recorded figure.
+    // This previously fell back to `Math.max(row.copay, 50)`: a $50 floor
+    // invented in a component, which then became a live payment link for a real
+    // person. If nothing has been recorded, refuse and say what is missing.
+    const amount = estimate?.recommendedCollectAmount ?? (row.copay !== null && row.copay > 0 ? row.copay : null);
+    if (amount === null || amount <= 0) {
+      setActionError(
+        `No amount has been recorded for ${row.patientName}. The payer did not report a copay and no patient-responsibility estimate exists, so there is nothing to charge. Record an estimate first — no deposit request was created.`,
+      );
+      return;
+    }
     await withRefresh(`deposit-${row.id}`, () => createPaymentLink({
       patientId: row.patientId,
       appointmentId: row.appointmentId ?? undefined,
@@ -270,11 +288,18 @@ export default function RevenueProtection() {
   };
 
   const handleSendPaymentLink = async (row: PaymentActionRow) => {
+    // `?? 0` here would send the patient a payment link for nothing. An absent
+    // amount is a missing figure, not a zero balance.
+    const amount = row.amount ?? row.recommendedCollectAmount ?? null;
+    if (amount === null || amount <= 0) {
+      setActionError('This row carries no recorded amount, so no payment link was created. Record the amount owed first.');
+      return;
+    }
     await withRefresh(`link-${row.id}`, () => createPaymentLink({
       patientId: row.patientId ?? undefined,
       appointmentId: row.appointmentId ?? undefined,
       branchId: row.branchId,
-      amount: row.amount ?? row.recommendedCollectAmount ?? 0,
+      amount,
       reason: 'Patient responsibility payment link',
       createDepositRequirement: true,
     }));
@@ -354,7 +379,12 @@ export default function RevenueProtection() {
     <div className="space-y-3 pb-6">
       {/* Slim toolbar — the topbar breadcrumb carries the page title. */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className={`badge ph-badge-${integrationStatus?.insurance.mode === 'mock' && integrationStatus?.payment.mode === 'mock' ? 'amber' : 'emerald'}`}>{integrationStatus ? modeBanner(integrationStatus) : 'Loading'}</span>
+        {/* Amber is a claim that both providers are mocked. It may only be worn
+            once the server has actually said so — never as the default for an
+            unknown status. */}
+        <span className={`badge ${integrationStatus
+          ? `ph-badge-${integrationStatus.insurance.mode === 'mock' && integrationStatus.payment.mode === 'mock' ? 'amber' : 'emerald'}`
+          : 'badge-blue'}`}>{modeBanner(integrationStatus) ?? 'Checking integration…'}</span>
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => navigate('/advisory')} className="inline-flex items-center gap-2 rounded-lg border border-[var(--b1)] bg-white px-3 py-1.5 text-[13px] font-semibold text-t1 hover:bg-[var(--s2)] transition">
             <Sparkles className="w-4 h-4 text-t3" /> Ask Advisors
@@ -372,7 +402,12 @@ export default function RevenueProtection() {
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
           <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-t1"><ShieldCheck className="w-4 h-4 text-indigo" /> Revenue protection</span>
-          <span className="text-[12px] text-t3">{integrationStatus?.insurance.label ?? 'Mock Mode'} · {integrationStatus?.payment.label ?? 'Mock Mode'} · {openAlerts} open alert{openAlerts === 1 ? '' : 's'}</span>
+          <span className="text-[12px] text-t3">
+            {integrationStatus
+              ? `${integrationStatus.insurance.label} · ${integrationStatus.payment.label}`
+              : 'Checking integration status…'}
+            {' · '}{openAlerts} open alert{openAlerts === 1 ? '' : 's'}
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select value={selectedClinicId} onChange={e => setSelectedClinicId(e.target.value)} aria-label="Clinic scope"
@@ -389,14 +424,30 @@ export default function RevenueProtection() {
         <p className={`text-xs font-semibold ${error || actionError ? 'text-red-v' : 'text-indigo'}`}>{actionError ?? error ?? message}</p>
       )}
 
+      {/* Money tiles.
+          Every one of these used to read `?? 0`, so a request that was still in
+          flight — or one that had permanently failed — asserted "$0 unpaid,
+          $0 at risk, $0 collected" on a billing screen. An absent summary is an
+          unanswered question, not a zero balance: print a dash and say so. */}
       <div className="grid gap-3 grid-cols-2 xl:grid-cols-7">
-        <StatCard title="Payments Due Today" value={overview?.summary.paymentsDueToday ?? 0} subtitle="Copay / deposit queue" icon={<CreditCard className="w-4 h-4" />} accent="blue" />
-        <StatCard title="Open Payment Requests" value={formatCurrency(overview?.summary.copaysExpected ?? 0)} subtitle="Not final patient balances" icon={<DollarSign className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Deposits Recorded" value={formatCurrency(overview?.summary.depositsCollected ?? 0)} subtitle="Provider or staff status" icon={<Wallet className="w-4 h-4" />} accent="violet" />
-        <StatCard title="Unpaid Balances" value={formatCurrency(overview?.summary.unpaidBalances ?? 0)} subtitle="At risk balances" icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
-        <StatCard title="Failed Payments" value={overview?.summary.failedPayments ?? 0} subtitle="Needs follow-up" icon={<FileBadge2 className="w-4 h-4" />} accent="amber" />
-        <StatCard title="Net Recorded Collections" value={formatCurrency(overview?.summary.revenueProtected ?? 0)} subtitle="Transactions plus manual deposits" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="At Risk" value={formatCurrency(overview?.summary.revenueAtRisk ?? 0)} subtitle="Open alerts" icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
+        {(() => {
+          const summary = overview?.summary ?? null;
+          const known = summary !== null;
+          const money = (value: number | undefined) => (known && value !== undefined ? formatCurrency(value) : '—');
+          const count = (value: number | undefined) => (known && value !== undefined ? value : '—');
+          const note = (loaded: string) => (known ? loaded : loading ? 'Loading…' : 'Not loaded — do not read as zero');
+          return (
+            <>
+              <StatCard title="Payments Due Today" value={count(summary?.paymentsDueToday)} subtitle={note('Copay / deposit queue')} icon={<CreditCard className="w-4 h-4" />} accent="blue" />
+              <StatCard title="Open Payment Requests" value={money(summary?.copaysExpected)} subtitle={note('Not final patient balances')} icon={<DollarSign className="w-4 h-4" />} accent="emerald" />
+              <StatCard title="Deposits Recorded" value={money(summary?.depositsCollected)} subtitle={note('Provider or staff status')} icon={<Wallet className="w-4 h-4" />} accent="violet" />
+              <StatCard title="Unpaid Balances" value={money(summary?.unpaidBalances)} subtitle={note('At risk balances')} icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
+              <StatCard title="Failed Payments" value={count(summary?.failedPayments)} subtitle={note('Needs follow-up')} icon={<FileBadge2 className="w-4 h-4" />} accent="amber" />
+              <StatCard title="Net Recorded Collections" value={money(summary?.revenueProtected)} subtitle={note('Transactions plus manual deposits')} icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
+              <StatCard title="At Risk" value={money(summary?.revenueAtRisk)} subtitle={note('Open alerts')} icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
+            </>
+          );
+        })()}
       </div>
 
       <div className="w-fit">
@@ -420,8 +471,12 @@ export default function RevenueProtection() {
               </div>
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
                 <p className="text-xs font-bold uppercase tracking-widest text-t3">Mode</p>
-                <p className="mt-2 text-sm font-semibold text-t1">{modeBanner(integrationStatus)}</p>
-                <p className="mt-1 text-xs text-t3">Mock Mode appears whenever Stedi or payment providers are not configured.</p>
+                <p className="mt-2 text-sm font-semibold text-t1">{modeBanner(integrationStatus) ?? 'Not known yet'}</p>
+                <p className="mt-1 text-xs text-t3">
+                  {integrationStatus
+                    ? 'Mock Mode appears whenever Stedi or payment providers are not configured.'
+                    : 'The integration status has not loaded, so no mode is being claimed here.'}
+                </p>
               </div>
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
                 <p className="text-xs font-bold uppercase tracking-widest text-t3">Open alerts</p>
@@ -591,8 +646,11 @@ export default function RevenueProtection() {
                             <span className={riskBadgeClass(row.coverageStatus)}>{row.coverageStatus}</span>
                             <p className="mt-2 text-xs text-t3 leading-relaxed">{row.eligibilityMessage}</p>
                           </td>
-                          <td className="px-4 py-3 text-t2">{formatCurrency(row.copay)}</td>
-                          <td className="px-4 py-3 text-t2">{formatCurrency(row.deductibleRemaining)}</td>
+                          {/* "Not reported" rather than "$0.00": a silent payer is
+                              not a zero balance, and this column is read aloud
+                              to patients at the front desk. */}
+                          <td className="px-4 py-3 text-t2">{formatBenefit(row.copay, formatCurrency)}</td>
+                          <td className="px-4 py-3 text-t2">{formatBenefit(row.deductibleRemaining, formatCurrency)}</td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap gap-2">
                               <button type="button" disabled={actionBusy === `verified-${row.id}`} onClick={() => void handleMarkVerified(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition disabled:opacity-50">
@@ -716,8 +774,10 @@ export default function RevenueProtection() {
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
                 <p className="text-xs font-bold uppercase tracking-widest text-t3">Integration status</p>
                 <div className="mt-2 space-y-2 text-sm text-t1">
-                  <p>{integrationStatus?.payment.label ?? 'Mock Mode'}</p>
-                  <p className="text-xs text-t3">Configured: {integrationStatus?.payment.configured ? 'Yes' : 'No'}</p>
+                  <p>{integrationStatus?.payment.label ?? 'Not known yet'}</p>
+                  <p className="text-xs text-t3">
+                    {integrationStatus ? `Configured: ${integrationStatus.payment.configured ? 'Yes' : 'No'}` : 'Configuration state has not loaded.'}
+                  </p>
                 </div>
               </div>
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">

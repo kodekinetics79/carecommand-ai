@@ -103,17 +103,26 @@ export interface EligibilityVerification {
   providerMode: string;
   coverageStatus: string;
   planName: string;
-  copay: number;
-  deductibleRemaining: number;
-  coinsurance: number;
+  /**
+   * Payer-reported benefits. `null` means the payer did not report the field —
+   * which is NOT the same as reporting zero, and must never be rendered as
+   * "$0". `benefitDataIncomplete` and `missingBenefitFields` name the gap.
+   */
+  copay: number | null;
+  deductibleRemaining: number | null;
+  coinsurance: number | null;
+  benefitDataIncomplete?: boolean;
+  missingBenefitFields?: string[];
   coverageActive: boolean;
   eligibilityMessage: string;
   payerReference?: string | null;
   checkedAt: string;
   priorAuthRequired?: boolean;
   recommendedAction?: string;
-  riskLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
-  revenueAtRisk?: number;
+  /** UNKNOWN when the deductible was not reported — an ungradeable case. */
+  riskLevel?: 'LOW' | 'MEDIUM' | 'HIGH' | 'UNKNOWN';
+  /** Null unless a real patient-responsibility estimate produced a figure. */
+  revenueAtRisk?: number | null;
 }
 
 export interface PatientResponsibilityEstimate {
@@ -378,4 +387,16 @@ export async function fetchEligibilityHistory(patientId: string, branchId?: stri
 
 export function formatProtectionAmount(amount: number) {
   return formatCurrency(amount);
+}
+
+/**
+ * Renders a payer-reported benefit amount.
+ *
+ * `null` means the 271 carried no value for this field. That is a different
+ * claim from "$0.00 due", and quoting a patient $0 because the payer stayed
+ * silent is the error this helper exists to make impossible. Callers pass their
+ * own currency formatter so this module stays free of display concerns.
+ */
+export function formatBenefit(value: number | null | undefined, format: (amount: number) => string): string {
+  return value === null || value === undefined ? 'Not reported' : format(value);
 }

@@ -8,7 +8,7 @@ import { formatCurrency, formatDate } from '../utils/formatters';
 import { apiRequest } from '../lib/api';
 import { mapAppointment, mapPatient, mapProviderProfile, type ApiPatient, type ApiProviderProfile } from '../lib/apiAdapters';
 import { intakeApi } from '../lib/intake';
-import { checkEligibility, type EligibilityVerification } from '../lib/revenueProtection';
+import { checkEligibility, type EligibilityVerification, formatBenefit } from '../lib/revenueProtection';
 import { useApiResource } from '../hooks/useApiResource';
 
 interface ApiBranchOption { id: string; name: string }
@@ -490,11 +490,11 @@ export default function PatientProfile() {
                 <>
                   <div className="flex items-center justify-between gap-3 py-2 border-b border-[var(--b1)]">
                     <p className="text-xs text-t3">Copay</p>
-                    <p className="text-xs font-bold text-t1">{formatCurrency(latestEligibility.copay)}</p>
+                    <p className="text-xs font-bold text-t1">{formatBenefit(latestEligibility.copay, formatCurrency)}</p>
                   </div>
                   <div className="flex items-center justify-between gap-3 py-2 border-b border-[var(--b1)]">
                     <p className="text-xs text-t3">Deductible</p>
-                    <p className="text-xs font-bold text-t1">{formatCurrency(latestEligibility.deductibleRemaining)}</p>
+                    <p className="text-xs font-bold text-t1">{formatBenefit(latestEligibility.deductibleRemaining, formatCurrency)}</p>
                   </div>
                   <div className="flex items-center justify-between gap-3 py-2 border-b border-[var(--b1)]">
                     <p className="text-xs text-t3">Prior Authorization Response</p>
