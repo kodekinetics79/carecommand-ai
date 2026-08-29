@@ -558,3 +558,95 @@ Full suite: **1325 passed, 2 failed**. Both failures are in
 `server/test/pilotImport.test.ts` and reproduce identically on the main tree
 without these changes (a 22ms `updatedAt` mismatch and a `platformAuditEvent`
 count assertion) — pre-existing shared-database flakes, not regressions.
+
+---
+
+## Cycle 4 — Commercial integrity (G-003, G-034, G-017)
+
+### Plan location limits are now enforced
+
+`resolveLocationAllowance()` in `server/lib/entitlements.ts`, enforced at
+`POST /v1/branches` — the only write path that can exceed the limit — inside a
+transaction so two concurrent creates cannot both pass the check.
+
+Semantics chosen deliberately: **every tenant may operate one location without
+the feature.** `multi_location` governs the second and beyond, so enforcing it
+can never strand a single-site clinic. A refusal returns `plan_limit_reached`
+naming the limit, the current usage, and the remedy.
+
+This also makes the **Extra Location add-on do something**. It was a purchasable
+SKU that incremented a number nothing read.
+
+### A connection check no longer forges a sync
+
+`POST /v1/integrations/:provider/test` no longer writes `lastSyncAt`. It contacts
+no provider — it re-reads env vars and DB rows the caller already had — so
+advancing a freshness clock from it produced the production screen reading
+"Synced 19/06/2026" for a provider that has never synced. The response now
+carries `providerContacted: false` and states that it reads stored configuration.
+Settings renders "Last activity" instead of "Synced".
+
+### Harness · `server/test/governanceCommercialIntegrity.integration.test.ts` — 7 tests
+
+Pins: a tenant without the feature can still create its first location but not a
+second; a Growth-style limit of 2 admits exactly two; raising the limit (what the
+add-on does) admits the next one; unlimited is not capped; and testing an
+unconfigured provider leaves every freshness timestamp untouched.
+
+---
+
+## Cycle 5 — Making the honesty visible (G-012, G-027 partial)
+
+Backend truth is worthless if the page still renders the old claim. The
+Compliance Center's posture panel had three hardcoded badges:
+
+- a green **"append-only"** that would render identically on a database where
+  the trigger was never applied;
+- an amber **"app scoping active / RLS rollout in progress"** that was stale —
+  RLS is enabled and FORCEd on every tenant table;
+- an **MFA badge hardcoded `badge-red`**, so a tenant that *had* enforced MFA saw
+  the word "enforced" in alarm red forever.
+
+All three now render the live signal via a new `SignalRow`, which shows the
+verdict **and how it was reached** — "probed" vs "from records" vs "from
+configuration", with the observation time. On a compliance screen, "we probed
+the database and found this" is a materially different claim from "we believe
+this", and the UI now distinguishes them.
+
+The headline tile shows the denominator (`N of M controls substantiated · K
+verified automatically`) instead of a bare percentage, and "Not Implemented
+Controls" is replaced by **"Unsubstantiated Controls"** — the actionable number.
+
+### The rival score is renamed and its false subtitle corrected
+
+`productionReadinessScore` → `postureCompleteness`. It measures whether
+configuration checks pass; it was never a readiness or launch judgement and the
+name invited that reading. The subtitle claimed the score was "calculated from …
+tenant-isolation checks" — there was no such check in the set. It now lists what
+actually feeds it and states that unverifiable checks are excluded rather than
+counted as passing. When required checks fail, the tile turns amber and names
+the blockers.
+
+### Harness · `server/test/governanceTruthfulness.unit.test.ts` — 10 tests
+
+A regression guard for the "no hardcoded stuff" rule. Each literal pinned here
+was once asserted to a customer without being checked. It fails if any returns:
+the rigged scorer or a local `const checks = [...]`; a hardcoded 15-minute
+session lifetime on either surface; `tenantIsolationEnabled: true`; the three
+compliance posture literals; `STATUS_WEIGHT` / `IN_PROGRESS: 0.5`; a second
+definition of the readiness formula; `lastSyncAt: new Date()` in the test
+handler; `Synced ${...}` in Settings; a bare `status: 'pass'` in the posture
+engine; and it asserts the branch write path reads the location allowance.
+
+### Known remaining on this surface — NOT fixed
+
+**G-027 · `rbacEnabled: true` and the rest of the posture grid.**
+`control-plane/routes.ts:543` still returns `rbacEnabled`, `csrfEnabled`,
+`rateLimitingEnabled`, `adminRouteProtected`, `refreshRotationEnabled`,
+`clinicScopingEnabled` and `passwordLoginEnabled` as hardcoded `true`, rendered
+as a Yes/No control grid. **These no longer feed any score** — that was the
+dangerous part and it is fixed — but they are still asserted rather than probed.
+They are architectural invariants of the codebase rather than tenant
+configuration, so the right fix is to relabel that grid as built-in platform
+controls and keep it separate from measured signals, not to fake a probe. The
+guard test documents this explicitly rather than pretending otherwise.

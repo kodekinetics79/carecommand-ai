@@ -648,7 +648,12 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
         securityAlerts,
         paymentRailsStatus: securityPosture.paymentRailsStatus,
         insuranceRailsStatus: securityPosture.insuranceRailsStatus,
-        productionReadinessScore: securityPosture.readinessScore,
+        // Renamed from productionReadinessScore. It measures whether the
+        // environment's configuration checks pass; it was never a readiness or
+        // launch judgement, and the old name invited it to be read as one.
+        postureCompleteness: securityPosture.readinessScore,
+        postureBlockers: securityPosture.postureBlockers,
+        auditReady: securityPosture.auditReady,
       },
       branches,
       securityPosture,

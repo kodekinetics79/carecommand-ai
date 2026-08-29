@@ -63,7 +63,9 @@ interface ControlPlaneOverview {
     securityAlerts: number;
     paymentRailsStatus: string;
     insuranceRailsStatus: string;
-    productionReadinessScore: number;
+    postureCompleteness: number | null;
+    postureBlockers: string[];
+    auditReady: boolean;
   };
   branches: Array<{ id: string; name: string; location: string; active: boolean }>;
   securityPosture: SecurityPosture;
@@ -307,7 +309,7 @@ export default function ControlPlane() {
   const headerBadge = overview.state.status === 'loading'
     ? 'Loading…'
     : receivedOverview
-      ? `Checks ${receivedOverview.summary.productionReadinessScore}%`
+      ? `Checks ${receivedOverview.summary.postureCompleteness ?? '—'}%`
       : 'Checks unavailable';
 
   async function updateUserRole(userId: string, role: string) {
@@ -462,15 +464,30 @@ export default function ControlPlane() {
                   <StatCard title="Admin users" value={data.summary.adminUsers} subtitle="OWNER / ADMIN" icon={<ShieldCheck className="w-4 h-4" />} accent="violet" />
                   <StatCard title="Clinics" value={data.summary.clinics} subtitle="Branches in tenant" icon={<Building2 className="w-4 h-4" />} accent="amber" />
                   <StatCard title="Integration health" value={`${data.summary.activeIntegrations}/${data.integrations.length}`} subtitle="Active integrations" icon={<Network className="w-4 h-4" />} accent="indigo" />
-                  <StatCard title="Control checks" value={`${data.summary.productionReadinessScore}%`} subtitle="Configured-check score" icon={<BadgeCheck className="w-4 h-4" />} accent="emerald" />
+                  <StatCard
+                    title="Configuration checks"
+                    value={data.summary.postureCompleteness === null ? 'n/a' : `${data.summary.postureCompleteness}%`}
+                    subtitle={data.summary.auditReady ? 'All required checks pass' : `${data.summary.postureBlockers.length} required check(s) failing`}
+                    icon={<BadgeCheck className="w-4 h-4" />}
+                    accent={data.summary.auditReady ? 'emerald' : 'amber'}
+                  />
                 </div>
 
                 <BentoCard title="Configuration checks" subtitle="Calculated from the runtime signals listed below" headerRight={<BadgeCheck className="w-4 h-4 text-t3" />}>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="rounded-2xl border border-[var(--b1)] p-4">
-                      <p className="text-xs text-t3">Configured-check score</p>
-                      <p className="mt-2 text-3xl font-black text-t1">{data.summary.productionReadinessScore}%</p>
-                      <p className="mt-1 text-xs text-t3">Calculated from authentication, secret configuration, integration status, access controls, audit logging, and tenant-isolation checks.</p>
+                      <p className="text-xs text-t3">Configuration checks passing</p>
+                      <p className="mt-2 text-3xl font-black text-t1">{data.summary.postureCompleteness === null ? 'n/a' : `${data.summary.postureCompleteness}%`}</p>
+                      {/* Says what actually feeds the number. The previous copy
+                          claimed a tenant-isolation check that was not in the set. */}
+                      <p className="mt-1 text-xs text-t3">
+                        Measured from live signals: MFA policy and enrolment, backup verification, session and lockout policy,
+                        database tenant isolation, audit append-only enforcement, and signing secrets. Checks that could not be
+                        verified are excluded rather than counted as passing.
+                      </p>
+                      {!data.summary.auditReady && data.summary.postureBlockers.length > 0 && (
+                        <p className="mt-2 text-xs text-t2">Blocking: {data.summary.postureBlockers.join(', ')}.</p>
+                      )}
                     </div>
                     <div className="rounded-2xl border border-[var(--b1)] p-4">
                       <p className="text-xs text-t3">Payment rails</p>
@@ -1055,7 +1072,7 @@ export default function ControlPlane() {
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                   <StatCard title="Auth mode" value={data.authMode} subtitle="Current session strategy" icon={<KeyRound className="w-4 h-4" />} accent="blue" />
                   <ResourceSection label="Control check score" state={overview.state} onRetry={overview.reload} compact loading={<ResourceSkeleton label="control check score" lines={1} rowClassName="h-[104px] rounded-2xl" />}>
-                    {overviewData => <StatCard title="Control checks" value={`${overviewData.summary.productionReadinessScore}%`} subtitle={data.riskLabel} icon={<ShieldCheck className="w-4 h-4" />} accent="emerald" />}
+                    {overviewData => <StatCard title="Configuration checks" value={overviewData.summary.postureCompleteness === null ? 'n/a' : `${overviewData.summary.postureCompleteness}%`} subtitle={data.riskLabel} icon={<ShieldCheck className="w-4 h-4" />} accent={overviewData.summary.auditReady ? 'emerald' : 'amber'} />}
                   </ResourceSection>
                   <StatCard title="Alerts" value={data.alerts.length} subtitle="Security warnings" icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
                   <StatCard title="Access TTL" value={`${data.accessTokenTtlMinutes}m`} subtitle="Short-lived access tokens" icon={<Lock className="w-4 h-4" />} accent="violet" />

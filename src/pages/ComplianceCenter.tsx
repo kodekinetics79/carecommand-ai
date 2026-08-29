@@ -13,7 +13,7 @@ import { useSession } from '../hooks/useSession';
 import {
   complianceApi as api, canWriteCompliance,
   CONTROL_STATUS_BADGE, CONTROL_STATUS_LABEL, REPORT_KEYS, REPORT_LABELS,
-  type Control, type ControlStatus, type EvidenceVersion,
+  type Control, type ControlStatus, type EvidenceVersion, type Dashboard,
   type Risk, type Vendor, type Incident, type SecurityPolicy, type ReportBase, type ReportKey,
 } from '../lib/compliance';
 
@@ -129,14 +129,19 @@ function OverviewSection() {
         {data && (
           <div className="space-y-4">
             <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
-              <StatCard title="Self-Assessed Overall Readiness" value={`${data.overallReadinessScore}%`} subtitle="Calculated from recorded internal control status" accent="violet" />
+              <StatCard
+                title="Self-Assessed Overall Readiness"
+                value={`${data.overallReadinessScore}%`}
+                subtitle={`${data.coverage.satisfied} of ${data.coverage.measured} controls substantiated · ${data.coverage.machineVerified} verified automatically`}
+                accent="violet"
+              />
               <StatCard title="Self-Assessed SOC 2 Readiness" value={`${data.soc2ReadinessPct}%`} subtitle="Internal mapping · not an audit opinion" accent="blue" />
               <StatCard title="Self-Assessed HIPAA Alignment" value={`${data.hipaaAlignmentPct}%`} subtitle="Internal mapping · not a legal determination" accent="cyan" />
               <StatCard title="Self-Assessed Internal Baseline" value={`${data.internalBaselinePct}%`} subtitle="Calculated from recorded control status" accent="emerald" />
             </div>
             <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
               <StatCard title="Open Risks" value={String(data.openRisks)} accent="amber" />
-              <StatCard title="Not Implemented Controls" value={String(data.notImplementedControls)} accent="red" />
+              <StatCard title="Unsubstantiated Controls" value={String(data.coverage.unsubstantiated)} subtitle="Asserted with no evidence attached" accent="red" />
               <StatCard title="Missing Evidence" value={String(data.missingEvidenceCount)} accent="amber" />
               <StatCard title="Expiring Evidence (30d)" value={String(data.expiringEvidenceCount)} accent="blue" />
             </div>
@@ -145,21 +150,26 @@ function OverviewSection() {
               <div className="cc-card p-5 space-y-3">
                 <h3 className="text-sm font-bold text-t1">Posture (truthful status)</h3>
                 <StatusRow label="MFA adoption">
-                  <span className="badge badge-red">{data.mfaStatus.enforced ? 'enforced' : 'not enforced'}</span>
+                  {/* Was hardcoded badge-red, so a tenant that HAD enforced MFA
+                      still saw the word "enforced" in alarm red. */}
+                  <span className={`badge ${data.mfaStatus.enforced ? 'badge-emerald' : 'badge-red'}`}>
+                    {data.mfaStatus.enforced ? 'enforced' : 'not enforced'}
+                  </span>
                   <span className="text-[11px] text-t3">{data.mfaStatus.note}</span>
                 </StatusRow>
                 <StatusRow label="Backup verification">
                   <IntegrationBadge integrated={data.backupStatus.integrated} status={data.backupStatus.status} />
                   <span className="text-[11px] text-t3">{data.backupStatus.lastRunAt ? `Last: ${new Date(data.backupStatus.lastRunAt).toLocaleString()}` : 'No verified run'}</span>
                 </StatusRow>
-                <StatusRow label="Audit trail">
-                  <span className="badge badge-emerald">append-only</span>
-                  <span className="text-[11px] text-t3">Insert-only rows are enforced by database controls; verify those controls in each deployed environment.</span>
-                </StatusRow>
-                <StatusRow label="Tenant isolation">
-                  <span className="badge badge-amber">app scoping active</span>
-                  <span className="text-[11px] text-t3">Database RLS rollout in progress for compliance tables.</span>
-                </StatusRow>
+                {/* These two rows were hardcoded badges asserting database
+                    state the page never looked at: a green "append-only" that
+                    would render identically on a database where the trigger was
+                    never applied, and an amber "RLS rollout in progress" that
+                    was stale — RLS is enabled and FORCEd on every tenant table.
+                    Both now render whatever the probe actually found. */}
+                <SignalRow signals={data.postureSignals} signalKey="audit_append_only" label="Audit trail" />
+                <SignalRow signals={data.postureSignals} signalKey="tenant_isolation_rls" label="Tenant isolation" />
+                <SignalRow signals={data.postureSignals} signalKey="rls_runtime_role" label="Isolation cannot be bypassed" />
                 <StatusRow label="Security incidents">
                   <span className="badge badge-blue">{data.securityIncidents.open} open</span>
                   <span className="text-[11px] text-t3">{data.securityIncidents.total} total · {data.securityIncidents.resolved} resolved</span>
@@ -187,6 +197,48 @@ function OverviewSection() {
         )}
       </StateBlock>
     </div>
+  );
+}
+
+/**
+ * Renders one live posture signal in place of a hardcoded badge.
+ *
+ * Shows the verdict AND how it was reached, because "we probed the database and
+ * this is what we found" is a different claim from "we believe this is true",
+ * and a compliance screen is exactly where that distinction matters. An
+ * unrunnable probe renders as "not verified" — never as a pass.
+ */
+function SignalRow({ signals, signalKey, label }: {
+  signals: Dashboard['postureSignals'];
+  signalKey: string;
+  label: string;
+}) {
+  const signal = signals?.find(item => item.key === signalKey);
+  if (!signal) {
+    return (
+      <StatusRow label={label}>
+        <span className="badge badge-amber">not reported</span>
+        <span className="text-[11px] text-t3">This check did not run.</span>
+      </StatusRow>
+    );
+  }
+  const tone = signal.status === 'pass' ? 'badge-emerald'
+    : signal.status === 'fail' ? 'badge-red'
+    : 'badge-amber';
+  const verdict = signal.status === 'pass' ? 'verified'
+    : signal.status === 'fail' ? 'not met'
+    : signal.status === 'not_applicable' ? 'not applicable'
+    : 'not verified';
+  const how = signal.method === 'runtime_probe' ? 'probed'
+    : signal.method === 'db_query' ? 'from records'
+    : 'from configuration';
+  return (
+    <StatusRow label={label}>
+      <span className={`badge ${tone}`}>{verdict}</span>
+      <span className="text-[11px] text-t3">
+        {signal.detail} <span className="opacity-70">({how} {new Date(signal.observedAt).toLocaleTimeString()})</span>
+      </span>
+    </StatusRow>
   );
 }
 

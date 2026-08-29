@@ -32,6 +32,27 @@ export const CONTROL_STATUS_BADGE: Record<ControlStatus, string> = {
 
 export interface Dashboard {
   overallReadinessScore: number;
+  /** Denominator and provenance split, so the UI never shows a bare percentage. */
+  coverage: {
+    score: number | null;
+    satisfied: number;
+    measured: number;
+    unmeasured: number;
+    machineVerified: number;
+    attested: number;
+    unsubstantiated: number;
+    inProgress: number;
+  };
+  /** Live posture signals backing the machine-verified controls. */
+  postureSignals: Array<{
+    key: string;
+    title: string;
+    status: 'pass' | 'fail' | 'unknown' | 'not_applicable';
+    detail: string;
+    method: 'runtime_probe' | 'db_query' | 'config_read';
+    observedAt: string;
+    required: boolean;
+  }>;
   frameworks: Array<{ key: string; name: string; score: number }>;
   soc2ReadinessPct: number;
   hipaaAlignmentPct: number;
