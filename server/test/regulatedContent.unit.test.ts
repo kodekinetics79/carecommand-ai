@@ -11,6 +11,18 @@ describe('regulated product content guardrails', () => {
     const eligibility = source('src/pages/InsuranceEligibility.tsx');
 
     expect(insurance).toContain('Payer acceptance and an eligibility response do not guarantee coverage or payment.');
+    // A failed request is not an empty workspace. The summary slot used to read
+    // "No insurance overview is available yet, so no summary metrics are being
+    // estimated" for a request that ERRORED — a claim about the clinic made from
+    // an answer nobody received.
+    expect(insurance).not.toContain('no summary metrics are being estimated');
+    expect(insurance).toContain('The insurance summary could not be loaded.');
+    expect(insurance).toContain('should be read as zero, empty or healthy');
+    // And the payer-acceptance toggle must report its own refusal: acceptance
+    // drives the patient-facing "Insurances We Accept" list, so a silent no-op
+    // becomes a public wrong answer about who this practice takes.
+    expect(insurance).toContain('Could not change acceptance for');
+    expect(insurance).toContain('Nothing was saved.');
     expect(insurance).not.toContain("confirming they're covered before they ever call");
     expect(insurance).not.toContain('checked in real time during booking');
     expect(eligibility).toContain('a point-in-time response, not a coverage or payment guarantee');

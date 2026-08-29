@@ -87,9 +87,19 @@ export default function Insurance() {
 
   async function toggle(payer: Payer) {
     setPendingId(payer.id);
+    setError(null);
     try {
       await apiRequest(`/v1/insurance/payers/${payer.id}`, { method: 'PATCH', body: JSON.stringify({ active: !payer.active }) });
       await reload();
+    } catch (err) {
+      // This used to have no catch at all, so a 403 was a silent no-op: the
+      // toggle snapped back with no explanation for every role that can open
+      // the page but cannot write. Acceptance drives the patient-facing
+      // "Insurances We Accept" list, so a change that did not save and did not
+      // say so becomes a public wrong answer about who this practice takes.
+      setError(err instanceof Error
+        ? `Could not change acceptance for ${payer.name}. Nothing was saved. ${err.message}`
+        : `Could not change acceptance for ${payer.name}. Nothing was saved.`);
     } finally {
       setPendingId(null);
     }
@@ -119,13 +129,33 @@ export default function Insurance() {
           <StatCard title="Accepted Insurers" value={summary.acceptedPayers} subtitle={`of ${summary.totalPayers} configured`} icon={<ShieldCheck className="w-4 h-4" />} accent="emerald" />
           <StatCard title="Policies on File" value={summary.totalPolicies} subtitle="Patient coverage records" icon={<FileText className="w-4 h-4" />} accent="blue" />
           <StatCard title="Policies Checked" value={`${summary.verifiedPct}%`} subtitle={`${summary.verifiedPolicies} with a recorded check`} icon={<CheckCircle2 className="w-4 h-4" />} accent="violet" />
-          <StatCard title="Patient Policy Records" value={summary.totalPolicies} subtitle="Not a coverage guarantee" icon={<Users className="w-4 h-4" />} accent="amber" />
+          <StatCard
+            title="Unverified Policies"
+            value={summary.totalPolicies - summary.verifiedPolicies}
+            subtitle="No recorded payer check yet"
+            icon={<Users className="w-4 h-4" />}
+            accent={summary.totalPolicies - summary.verifiedPolicies > 0 ? 'amber' : 'emerald'}
+          />
         </div>
       ) : (
-        <div className="rounded-2xl border border-dashed border-[var(--b1)] bg-[var(--s2)] px-4 py-5 text-xs text-t3">
-          {loading
-            ? 'Loading the clinic insurance records.'
-            : 'No insurance overview is available yet, so no summary metrics are being estimated.'}
+        <div
+          role={loadError ? 'alert' : undefined}
+          className={`rounded-2xl border px-4 py-5 text-xs ${loadError
+            ? 'border-[rgba(220,38,38,0.18)] bg-[var(--red-soft)] text-t2'
+            : 'border-dashed border-[var(--b1)] bg-[var(--s2)] text-t3'}`}
+        >
+          {loading ? 'Loading the clinic insurance records.' : loadError ? (
+            <>
+              {/* The old copy said "no insurance overview is available yet" for a
+                  request that FAILED — a claim about the workspace made from an
+                  answer nobody received. */}
+              <strong className="text-t1">The insurance summary could not be loaded.</strong>{' '}
+              Nothing here should be read as zero, empty or healthy. {loadError}
+              <button type="button" onClick={() => void reload()} className="ml-2 rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1 text-[11px] font-semibold text-t1 hover:bg-[var(--s2)] transition">
+                Try again
+              </button>
+            </>
+          ) : 'The insurance overview loaded and this clinic has no insurer records yet.'}
         </div>
       )}
 
