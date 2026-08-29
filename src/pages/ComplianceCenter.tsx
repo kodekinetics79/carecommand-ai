@@ -413,8 +413,15 @@ function EvidenceForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
   const [sourceType, setSourceType] = useState('manual');
   const [expiresAt, setExpiresAt] = useState('');
   const [auditorNotes, setAuditorNotes] = useState('');
+  const [controlIds, setControlIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  // Evidence only means something in relation to the control it substantiates.
+  // POST /evidence has always accepted controlIds; this form never sent them,
+  // so "Missing Evidence: 40" was a number no customer could ever reduce and a
+  // control could never move from unsubstantiated to attested.
+  const { data: controls } = useAsync(useCallback(() => api.listControls(), []));
 
   async function save() {
     if (title.trim().length < 2) { setErr('Title is required'); return; }
@@ -427,6 +434,7 @@ function EvidenceForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
         sourceType,
         expiresAt: expiresAt || undefined,
         auditorNotes: auditorNotes.trim() || undefined,
+        controlIds,
       });
       onSaved();
     } catch (e) { setErr(e instanceof Error ? e.message : 'Failed to save'); }
@@ -444,6 +452,43 @@ function EvidenceForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
         <Field label="Expires at"><TextInput type="date" value={expiresAt} onChange={e => setExpiresAt(e.target.value)} /></Field>
         <Field label="Auditor notes"><TextInput value={auditorNotes} onChange={e => setAuditorNotes(e.target.value)} /></Field>
       </div>
+
+      <fieldset className="rounded-xl border border-[var(--b1)] p-3">
+        <legend className="px-1 text-[11px] font-bold uppercase tracking-widest text-t3">
+          Controls this evidence supports
+        </legend>
+        <p className="mb-2 text-[11px] text-t3">
+          A control asserted with no evidence attached is reported as unsubstantiated and does not
+          count towards readiness. Link this record to the controls it actually supports.
+        </p>
+        <div className="max-h-56 space-y-1 overflow-y-auto">
+          {(controls ?? []).map((control: Control) => {
+            const checked = controlIds.includes(control.id);
+            return (
+              <label key={control.id}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-t2 hover:bg-[var(--s3)]">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => setControlIds(prev =>
+                    checked ? prev.filter(id => id !== control.id) : [...prev, control.id])}
+                />
+                <span className="truncate">{control.title}</span>
+                <span className={`badge ${CONTROL_STATUS_BADGE[control.status]} ml-auto shrink-0`}>
+                  {CONTROL_STATUS_LABEL[control.status]}
+                </span>
+              </label>
+            );
+          })}
+          {(controls ?? []).length === 0 && (
+            <p className="px-2 py-1.5 text-[11px] text-t3">No controls are defined for this workspace yet.</p>
+          )}
+        </div>
+        <p className="mt-2 text-[11px] font-semibold text-t2">
+          {controlIds.length} control{controlIds.length === 1 ? '' : 's'} selected
+        </p>
+      </fieldset>
+
       {err && <p className="text-[11px] font-semibold text-red-v">{err}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Cancel</button>

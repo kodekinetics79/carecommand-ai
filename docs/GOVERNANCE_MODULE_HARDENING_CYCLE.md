@@ -650,3 +650,42 @@ They are architectural invariants of the codebase rather than tenant
 configuration, so the right fix is to relabel that grid as built-in platform
 controls and keep it separate from measured signals, not to fake a probe. The
 guard test documents this explicitly rather than pretending otherwise.
+
+---
+
+## Cycle 6 — Feature 3: Evidence linking (G-007)
+
+Making scoring honest without this would have been a lower number nobody could
+act on. `POST /evidence` always accepted `controlIds`; the form never sent them,
+so **"Missing Evidence: 40" was a number no customer could reduce**, and no
+control could move from `unsubstantiated` to `attested`.
+
+The evidence form now lists the workspace's controls with their current status
+and lets the author link the ones this record actually supports, with the
+consequence stated inline: *a control asserted with no evidence attached is
+reported as unsubstantiated and does not count towards readiness.*
+
+### Harness · `server/test/complianceEvidenceLinking.integration.test.ts` — 3 tests
+
+End-to-end over HTTP against a freshly seeded tenant: the seeded baseline no
+longer produces 47%; attaching evidence to an unbound control decrements both
+`unsubstantiated` and `missingEvidenceCount`; and **evidence linked to nothing
+improves nothing** — filing a document against no control must not move the
+posture, which is the obvious way to game an evidence-based score.
+
+### Status
+
+| # | Item | Status |
+|---|---|---|
+| S-001 | Role-editor privilege escalation | **SIGNED OFF** |
+| S-002 | Advisory PHI authorization | **SIGNED OFF** |
+| 1 | Truthful posture engine | **SIGNED OFF** |
+| 2 | Compliance provenance scoring | **SIGNED OFF** |
+| 3 | Evidence linking | **SIGNED OFF** |
+| 4 | Plan limit enforcement | **SIGNED OFF** |
+| 5 | Connection-check honesty | **SIGNED OFF** |
+| 6 | Framework crosswalk (SOC 2 ≠ HIPAA) | **OPEN** — highest remaining |
+| 7 | Integration connect flow | **OPEN** — largest remaining |
+| 8 | Password reset UI | **OPEN** |
+| 9 | Evidence approve/reject | **OPEN** |
+| 10 | IA consolidation (26 tabs → 11) | **OPEN** |
