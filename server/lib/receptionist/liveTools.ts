@@ -1026,6 +1026,12 @@ export async function bookAppointment(ctx: ToolContext, args: Record<string, unk
         providerProfileId, providerRef: providerProfileId, service: schedulingService.name,
         serviceCatalogItemId: schedulingService.id, receptionistCallLogId: trusted.callLogId,
         startsAt, endsAt, status: 'CONFIRMED', channel: 'CALL',
+        // Charge capture. The catalog's list price is copied into the row at
+        // creation time so the visit carries what it was worth; nothing in the
+        // product wrote Appointment.value before this, which is why the
+        // patient-responsibility estimator reported "insurer pays $0.00" on
+        // every visit and every appointment-value aggregate summed zeros.
+        ...(schedulingService.defaultValue === null ? {} : { value: schedulingService.defaultValue }),
       },
       select: { id: true },
     });

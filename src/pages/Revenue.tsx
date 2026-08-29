@@ -135,7 +135,13 @@ function TrendChart({ trend }: { trend: RevenueTrend }) {
           <YAxis tick={{ fontSize: 11, fill: '#9CA3AF' }} width={64} axisLine={false} tickLine={false} tickFormatter={v => formatMoneyIn(currency, Number(v))} />
           <Tooltip
             contentStyle={{ borderRadius: 12, border: '1px solid var(--b1)', fontSize: 12 }}
-            formatter={(value, name) => [formatMoneyIn(currency, Number(value ?? 0)), SERIES.find(s => s.key === name)?.label ?? String(name)]}
+            // recharts types the value as possibly absent. A missing point is
+            // not a zero-dollar point, so it renders as a dash — the same rule
+            // the rest of the page follows: no zero-valued fallback anywhere.
+            formatter={(value, name) => {
+              const label = SERIES.find(s => s.key === name)?.label ?? String(name);
+              return [typeof value === 'number' && Number.isFinite(value) ? formatMoneyIn(currency, value) : '—', label];
+            }}
           />
           {SERIES.map(s => (
             <Area key={s.key} type="monotone" dataKey={s.key} stroke={s.color} fill={s.color} fillOpacity={0.08} strokeWidth={2} />

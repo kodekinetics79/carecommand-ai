@@ -141,6 +141,12 @@ export const schedulingRoutes: FastifyPluginAsync = async app => {
             tenantId: request.auth.tenantId, branchId: provider.branchId, patientId: body.patientId,
             providerProfileId: providerId, providerRef: providerId, service: service.name, serviceCatalogItemId: service.id, startsAt: body.startsAt, endsAt,
             status: 'CONFIRMED', channel: body.channel,
+            // Charge capture. The catalog's list price is copied into the row at
+            // creation time so the visit carries what it was worth; nothing in the
+            // product wrote Appointment.value before this, which is why the
+            // patient-responsibility estimator reported "insurer pays $0.00" on
+            // every visit and every appointment-value aggregate summed zeros.
+            ...(service.defaultValue === null ? {} : { value: service.defaultValue }),
           },
         });
         return { appointment } as const;

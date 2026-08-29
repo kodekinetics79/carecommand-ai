@@ -61,6 +61,17 @@ export interface SchedulingService {
   name: string;
   durationMin: number;
   catalogConfigured: boolean;
+  /**
+   * The catalog's list price for this service, or null when the tenant has not
+   * set one.
+   *
+   * Booking paths copy this into `Appointment.value` at creation time. It is a
+   * point-in-time capture, deliberately not a join: re-pricing the catalog next
+   * quarter must not silently restate what last quarter's visits were worth.
+   * Null stays null — an unpriced service books at the column default rather
+   * than at a number nobody chose.
+   */
+  defaultValue: number | null;
 }
 
 export interface ProviderSchedulingContext {
@@ -172,7 +183,7 @@ export async function resolveSchedulingService(
 ): Promise<SchedulingService | null> {
   const catalog = await client.serviceCatalogItem.findMany({
     where: { tenantId: args.tenantId, active: true },
-    select: { id: true, name: true, defaultDurationMinutes: true },
+    select: { id: true, name: true, defaultDurationMinutes: true, defaultAppointmentValue: true },
     orderBy: { createdAt: 'asc' },
   });
   if (catalog.length > 0) {
@@ -182,12 +193,19 @@ export async function resolveSchedulingService(
       : Boolean(normalized) && item.name.trim().toLocaleLowerCase() === normalized);
     if (matches.length !== 1) return null;
     const item = matches[0];
-    return { id: item.id, name: item.name, durationMin: item.defaultDurationMinutes, catalogConfigured: true };
+    return {
+      id: item.id,
+      name: item.name,
+      durationMin: item.defaultDurationMinutes,
+      catalogConfigured: true,
+      defaultValue: item.defaultAppointmentValue === null ? null : Number(item.defaultAppointmentValue),
+    };
   }
   const name = args.service?.trim() || 'Consultation';
   const durationMin = args.fallbackDurationMin ?? 30;
   if (!Number.isInteger(durationMin) || durationMin < 5 || durationMin > 480) return null;
-  return { id: null, name, durationMin, catalogConfigured: false };
+  // No catalog at all: there is no price to capture, so none is invented.
+  return { id: null, name, durationMin, catalogConfigured: false, defaultValue: null };
 }
 
 interface ProviderDayContext {

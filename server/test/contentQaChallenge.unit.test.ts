@@ -72,11 +72,17 @@ describe('independent content QA challenge', () => {
     expect(campaigns).toContain('Create campaign draft');
     expect(campaigns).toContain('Recorded associated value');
     expect(campaigns).not.toContain('Attributed value');
-    expect(revenue).toContain('Values do not establish causal attribution.');
-    expect(revenue).toContain('not an attribution or reconciliation report');
-    expect(revenue).toContain('Open opportunities');
+    // /revenue no longer needs a blanket "no causal attribution" disclaimer,
+    // because it no longer performs the arithmetic the disclaimer was excusing:
+    // the waterfall that added cash received, campaign-attributed credit and
+    // appointment list value into one "calculated total" is gone. Each figure
+    // now says what it is and where it came from.
+    expect(revenue).not.toContain('Calculated total');
     expect(revenue).not.toContain('+ Automation Recovery');
     expect(revenue).not.toContain('+ Campaign Revenue');
+    expect(revenue).not.toContain('+ Campaign-associated field');
+    expect(revenue).toContain('three\n        separate measurements');
+    expect(revenue).toContain('Revenue protection');
     expect(chart).toContain("label: 'Associated value field'");
     expect(chart).not.toContain("label: 'Recovered'");
   });

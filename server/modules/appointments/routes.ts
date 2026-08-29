@@ -52,7 +52,10 @@ const appointmentInput = z.object({
   // transitions, never injected while creating a new appointment.
   status: z.enum(['CONFIRMED', 'WAITLIST']).default('CONFIRMED'),
   channel: z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']),
-  value: z.coerce.number().min(0).max(1_000_000).default(0),
+  // Optional, not `.default(0)`. Omitting the field means "price it from the
+  // catalog", which is what staff booking a catalog service actually intend;
+  // defaulting to 0 silently recorded every such visit as worthless.
+  value: z.coerce.number().min(0).max(1_000_000).optional(),
   notes: z.string().trim().max(2000).optional(),
 }).refine(input => input.endsAt > input.startsAt, {
   message: 'endsAt must be after startsAt',
@@ -135,7 +138,19 @@ export const appointmentRoutes: FastifyPluginAsync = async app => {
         if (conflict) return reply.code(409).send({ error: conflict, message: `Slot unavailable: ${conflict}` });
       }
       appointment = await runWithTenantContext(request.auth.tenantId, tx => tx.appointment.create({
-        data: { tenantId: request.auth.tenantId, ...input, service: service.name, serviceCatalogItemId: service.id, endsAt: new Date(input.startsAt.getTime() + service.durationMin * 60_000) },
+        data: {
+          tenantId: request.auth.tenantId,
+          ...input,
+          service: service.name,
+          serviceCatalogItemId: service.id,
+          endsAt: new Date(input.startsAt.getTime() + service.durationMin * 60_000),
+          // Charge capture: an explicitly supplied value always wins; otherwise
+          // take the catalog's list price, captured at creation time. When
+          // neither exists the column default stands rather than a made-up figure.
+          ...(input.value !== undefined
+            ? { value: input.value }
+            : service.defaultValue === null ? {} : { value: service.defaultValue }),
+        },
       }));
     } catch (error) {
       // Lost the race to a concurrent booking → the exclusion constraint fires.

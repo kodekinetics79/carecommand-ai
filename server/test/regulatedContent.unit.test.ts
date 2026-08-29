@@ -169,8 +169,16 @@ describe('regulated product content guardrails', () => {
     const telehealth = source('src/pages/Telehealth.tsx');
     const monitoring = source('src/pages/RemoteMonitoring.tsx');
 
-    expect(revenue).toContain('Unavailable metrics are shown as —; do not interpret them as zero or as a healthy state.');
-    expect(revenue).toContain("rpLive && rpSummary ? formatCurrency(rpSummary.revenueProtected) : '—'");
+    // Both of these pinned the old hand-rolled guard: a warning banner plus a
+    // `rpLive && rpSummary ? ... : '—'` ternary on every tile. That pattern is
+    // replaced by the repo's screen-state contract, where the figures live
+    // inside a render prop that only runs once a response has arrived — so
+    // there is no code path that can print a number for an unanswered request,
+    // and no banner is needed to apologise for one.
+    expect(revenue).toContain('<ResourceSection');
+    expect(revenue).toContain('state={summary.state}');
+    expect(revenue).not.toContain('?? 0');
+    expect(revenue).not.toContain("source === 'live'");
     expect(telehealth).toContain("metricsReady ? sessions.length : '—'");
     expect(telehealth).toContain('Virtual Visit Schedule');
     expect(monitoring).toContain('Latest Recorded Readings');

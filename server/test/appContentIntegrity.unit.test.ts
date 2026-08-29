@@ -64,7 +64,17 @@ describe('general app content integrity', () => {
     // An unrecognised sentiment is unclassified, never counted as positive.
     expect(reviews).toContain("sentimentPct === null ? 'Not classified'");
     expect(labs).toContain("value={metricsReady ? openCount : '—'}");
-    expect(providers).toContain("value={metricsReady ? providerRecords.length : '—'}");
+    // DoctorWorkspace no longer needs a `metricsReady` guard expression: every
+    // figure now lives inside a ResourceSection render prop, which runs only in
+    // the ready state, so a loading or failed fetch has no path to a number.
+    // The stronger claim is that the guard is structural rather than a ternary.
+    expect(providers).toContain('<ResourceSection');
+    expect(providers).toContain('state={state}');
+    expect(providers).not.toContain('metricsReady');
+    // And a metric that was not measured is a dash carrying its reason, never 0.
+    expect(providers).toContain('function Metric(');
+    expect(providers).toContain('doc.unavailable.utilization');
+    expect(providers).toContain('doc.unavailable.followUpRate');
   });
 
   it('keeps successful dashboard panels visible when an optional module is unavailable', () => {
@@ -124,7 +134,7 @@ describe('general app content integrity', () => {
     expect(patients).toContain('title="Patients"');
     expect(patients).not.toMatch(/Customer|customer/);
     expect(staff).toContain("confirm the patient's identity");
-    expect(providers).toContain('repeat patient rates');
+    expect(providers).toContain('repeat-visit rates');
     expect(portal).toContain('Patient portal · clinic-managed workspace');
     expect(portal).not.toContain('Secure patient portal');
     expect(platform).toContain('Deployment owners must separately verify encryption-key custody');
@@ -149,8 +159,24 @@ describe('general app content integrity', () => {
     expect(scheduling).not.toMatch(/customer/i);
     expect(autopilot).toContain('patient fit, recorded signals');
     expect(autopilot).not.toContain('customer fit');
-    expect(revenue).toContain('additional associated value after operational follow-up and an approved outreach campaign');
-    expect(revenue).toContain('This is not a forecast or causal attribution');
+    // The "Revenue Action Plan" card this line used to pin was an invented
+    // scenario badged "Illustrative example" — a fabricated figure shipped as
+    // the page's closing call to action. It is gone, and must not come back.
+    expect(revenue).not.toMatch(/illustrative example/i);
+    expect(revenue).not.toMatch(/example scenario/i);
+    expect(revenue).not.toContain('additional associated value after operational follow-up');
+    // What replaced it: figures derived from recorded transactions, and an
+    // explicit refusal to add four different measures into one total.
+    expect(revenue).toContain('/v1/revenue/summary');
+    expect(revenue).toContain('never added together');
+    // That disclaimer existed to hedge the invented scenario above it. With the
+    // fabrication removed there is nothing left to hedge — so the guard becomes
+    // the claim itself: the page may not assert causation or forecast anything,
+    // and it must say where each figure came from.
+    expect(revenue).not.toMatch(/forecast/i);
+    expect(revenue).not.toMatch(/attribut(ed|ion) to|caused by/i);
+    expect(revenue).toContain('Collected is money received');
+    expect(revenue).toContain('what was on the schedule, not what was collected');
   });
 
   it('does not fabricate ClinicRadar value, confidence, dates, or control success', () => {
