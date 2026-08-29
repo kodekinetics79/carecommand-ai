@@ -316,9 +316,21 @@ export async function createPaymentRequest(input: { patientId?: string; appointm
   });
 }
 
+/**
+ * Creates a payment link.
+ *
+ * `idempotencyKey` is derived from what the link is FOR, not from the click, so
+ * a double-click, a retry after a slow response, or a second operator acting on
+ * the same row all collapse to one link. Without it the server minted a second
+ * chargeable URL each time, and the patient received two live payment links for
+ * one visit.
+ */
 export async function createPaymentLink(input: { patientId?: string; appointmentId?: string; branchId?: string; amount: number; reason: string; depositRuleId?: string; dueAt?: string; createDepositRequirement?: boolean }) {
+  const subject = input.appointmentId ?? input.patientId ?? 'unscoped';
+  const idempotencyKey = `link:${subject}:${input.amount}:${input.reason}`;
   return apiRequest<PaymentRequest>('/v1/revenue-protection/payment-link', {
     method: 'POST',
+    headers: { 'idempotency-key': idempotencyKey },
     body: JSON.stringify(input),
   });
 }

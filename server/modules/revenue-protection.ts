@@ -378,6 +378,22 @@ function branchFilter(request: FastifyRequest, branchId?: string) {
   return branchId ? { branchId } : {};
 }
 
+/**
+ * Filter for a model whose `branchId` is nullable, where NULL means "every branch".
+ *
+ * `branchFilter` pins a branch-scoped caller to `branchId: X`, which excludes the
+ * tenant-wide rows. For DepositRule that was a governance hole rather than a
+ * cosmetic one: the evaluator at server/lib/deposits.ts:120 reads
+ * `OR: [{ branchId }, { branchId: null }]`, so a tenant-wide rule DOES charge a
+ * deposit at every branch — while a branch manager looking at the same screen
+ * could not see it. The read must match the write.
+ */
+function branchOrTenantWideFilter(request: FastifyRequest, branchId?: string) {
+  const scoped = branchFilter(request, branchId);
+  if (!('branchId' in scoped) || typeof scoped.branchId !== 'string') return {};
+  return { OR: [{ branchId: scoped.branchId }, { branchId: null }] };
+}
+
 function branchIdForWrite(request: FastifyRequest, branchId?: string) {
   if (request.auth.branchId) {
     if (branchId && branchId !== request.auth.branchId) {
@@ -1685,8 +1701,15 @@ async function loadOverview(context: RevenueContext, branchId?: string) {
       include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } } },
     }),
     // RLS (B-3): DepositRule is tenant-isolated — read under tenant context.
+    // Tenant-wide rules (branchId NULL) govern every branch and must be visible
+    // to a branch-scoped reader; see branchOrTenantWideFilter.
     runWithTenantContext(context.tenantId, tx => tx.depositRule.findMany({
-      where: { tenantId: context.tenantId, ...filter },
+      where: {
+        tenantId: context.tenantId,
+        ...('branchId' in filter && typeof filter.branchId === 'string'
+          ? { OR: [{ branchId: filter.branchId }, { branchId: null }] }
+          : filter),
+      },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
       take: 50,
       include: { branch: { select: { name: true } } },
@@ -2534,6 +2557,33 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: linkProviderStatus.provider, message: `Connect ${linkProviderStatus.provider} to generate real payment links.` });
     }
 
+    // Optional client idempotency, mirroring POST /payment/request. Without it a
+    // double-click on the deposit button minted TWO live payment links for the
+    // same deposit — two chargeable URLs sent to one patient for one visit.
+    const linkIdempotencyHeader = typeof request.headers['idempotency-key'] === 'string' ? request.headers['idempotency-key'].trim() : '';
+    const linkIdempotencyKey = linkIdempotencyHeader ? `${request.auth.tenantId}:${linkIdempotencyHeader}` : '';
+    if (linkIdempotencyKey) {
+      const claim = await claimIdempotency('payment.link', linkIdempotencyKey, request.auth.tenantId);
+      if (!claim.claimed) {
+        if (claim.resultId) {
+          const existing = await db.paymentRequest.findFirst({
+            where: { id: claim.resultId, tenantId: request.auth.tenantId },
+            include: {
+              branch: { select: { name: true } },
+              patient: { select: { firstName: true, lastName: true } },
+              appointment: { select: { service: true } },
+              depositRequirements: { select: { id: true }, take: 1 },
+            },
+          });
+          if (existing) {
+            assertBranchAccess(request, existing.branchId);
+            return reply.code(200).send({ ...mapPaymentRequest(existing), depositRequirementId: existing.depositRequirements[0]?.id ?? null });
+          }
+        }
+        throw app.httpErrors.conflict('A payment link for this idempotency key is already being processed');
+      }
+    }
+
     const entities = await resolveBranchIdAndEntities(request, { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined }, body);
     if (body.patientId && !entities.patient) throw app.httpErrors.notFound('Patient not found');
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');
@@ -2627,6 +2677,10 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       resourceId: requestRow.id,
       metadata: { providerReference: outcome.providerReference },
     });
+
+    // Record which request this key produced, so a replay returns the original
+    // link rather than conflicting or minting a second chargeable URL.
+    if (linkIdempotencyKey) await recordIdempotencyResult('payment.link', linkIdempotencyKey, requestRow.id);
 
     return reply.code(201).send({
       id: requestRow.id,
@@ -2722,7 +2776,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
 
   app.get('/deposit-rules', { preHandler: [paymentsFeature, billingRead] }, async request => {
     const query = listLimit.parse(request.query);
-    const filter = branchFilter(request, query.branchId);
+    const filter = branchOrTenantWideFilter(request, query.branchId);
     const rows = await runWithTenantContext(request.auth.tenantId, tx => tx.depositRule.findMany({
       where: { tenantId: request.auth.tenantId, ...filter },
       orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
@@ -2735,7 +2789,11 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
 
   app.post('/deposit-rules', { preHandler: [paymentsFeature, billingWrite] }, async (request, reply) => {
     const body = z.object({
-      branchId: uuid.optional(),
+      // Nullable, not merely optional. The page's default clinic scope is "All
+      // clinics" and it sends `branchId: null` to mean exactly that — which
+      // `uuid.optional()` rejected, so Create Rule answered 400 every time
+      // anyone used the form as it opens. Null is the tenant-wide scope.
+      branchId: uuid.nullable().optional(),
       name: z.string().min(2).max(160),
       ruleType: z.string().min(2).max(80),
       description: z.string().min(2).max(500),
@@ -2752,7 +2810,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       appliesToExemptPatients: z.boolean().default(false),
       sortOrder: z.coerce.number().int().min(0).default(0),
     }).parse(request.body);
-    const branchId = branchIdForWrite(request, body.branchId);
+    const branchId = branchIdForWrite(request, body.branchId ?? undefined);
     if (branchId) assertBranchAccess(request, branchId);
     const row = await runWithTenantContext(request.auth.tenantId, tx => tx.depositRule.create({
       data: {
