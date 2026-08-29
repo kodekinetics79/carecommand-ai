@@ -689,3 +689,27 @@ posture, which is the obvious way to game an evidence-based score.
 | 8 | Password reset UI | **OPEN** |
 | 9 | Evidence approve/reject | **OPEN** |
 | 10 | IA consolidation (26 tabs → 11) | **OPEN** |
+
+---
+
+## Cycle 7 — Password recovery is reachable (G-030)
+
+`POST /v1/control-plane/users/:id/password-reset` shipped implemented, guarded,
+audited, and covered by `passwordRecovery.integration.test.ts` — with **zero UI**.
+It is the only password recovery path in the product, so a clinic user who forgot
+their password had no route back in at all.
+
+Added to the Users & Access table: a per-user **Reset password** control with an
+inline panel. The copy states plainly that **no email is sent** — there is no
+delivery adapter integrated, so the administrator hands the temporary password
+over directly — and that all of the user's sessions are revoked. That is the
+honest description of what the endpoint does, and inventing a "we emailed them"
+message would be exactly the class of claim this whole cycle removed.
+
+Guarded by the truthfulness harness so the UI cannot silently disappear again.
+
+**Not addressed here:** the create-user form still asks the administrator to type
+a plaintext temporary password in a `type="text"` field and offers no way to
+transmit it — an out-of-band credential handoff. The reset panel uses
+`type="password"`, but the real fix is an invite flow with a delivery adapter,
+which is a larger piece of work.

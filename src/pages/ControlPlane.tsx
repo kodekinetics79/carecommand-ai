@@ -284,6 +284,9 @@ export default function ControlPlane() {
 
   // A mutation refreshes what it actually changed. Reported failures are shown;
   // they used to be swallowed, which left the screen claiming the change stuck.
+  const [resetPasswordUserId, setResetPasswordUserId] = useState<string | null>(null);
+  const [resetPasswordDraft, setResetPasswordDraft] = useState('');
+
   async function runAction(key: string, run: () => Promise<unknown>, afterSuccess: () => void) {
     if (!canManage) return;
     setSavingAction(key);
@@ -333,6 +336,21 @@ export default function ControlPlane() {
       `access:${userId}`,
       () => apiRequest(`/v1/control-plane/users/${userId}/clinic-access`, { method: 'PATCH', body: JSON.stringify(accessDraft) }),
       () => { setEditingAccessUserId(null); users.reload(); },
+    );
+  }
+
+  // Admin-initiated recovery. This endpoint has existed and been tested since
+  // password recovery shipped, with no UI — so a clinic user who forgot their
+  // password had no route back into the product at all. No email adapter is
+  // integrated, so the administrator sets a temporary password and hands it
+  // over directly, exactly as at user creation. The value is never echoed back.
+  async function resetUserPassword(userId: string) {
+    await runAction(
+      `password:${userId}`,
+      () => apiRequest(`/v1/control-plane/users/${userId}/password-reset`, {
+        method: 'POST', body: JSON.stringify({ password: resetPasswordDraft }),
+      }),
+      () => { setResetPasswordUserId(null); setResetPasswordDraft(''); users.reload(); sessions.reload(); },
     );
   }
 
@@ -725,6 +743,34 @@ export default function ControlPlane() {
                                   Update clinic access
                                 </button>
                               </div>
+                              {resetPasswordUserId === userRecord.id && (
+                                <div className="mt-3 rounded-xl border border-[var(--b1)] bg-[var(--s3)] p-3">
+                                  <p className="text-[11px] font-semibold text-t2">Set a temporary password for {userRecord.displayName}</p>
+                                  <p className="mt-1 text-[11px] text-t3">
+                                    No email is sent — the product has no delivery adapter integrated, so hand this
+                                    to the user directly and have them change it. All of their sessions are revoked.
+                                  </p>
+                                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                                    <input
+                                      type="password"
+                                      autoComplete="new-password"
+                                      value={resetPasswordDraft}
+                                      onChange={event => setResetPasswordDraft(event.target.value)}
+                                      placeholder="Temporary password"
+                                      className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-xs text-t1"
+                                    />
+                                    <button type="button" disabled={resetPasswordDraft.length < 8 || savingAction === `password:${userRecord.id}`}
+                                      onClick={() => void resetUserPassword(userRecord.id)}
+                                      className="rounded-xl bg-indigo px-3 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40">
+                                      {savingAction === `password:${userRecord.id}` ? 'Setting…' : 'Set password'}
+                                    </button>
+                                    <button type="button" onClick={() => { setResetPasswordUserId(null); setResetPasswordDraft(''); }}
+                                      className="rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s1)]">
+                                      Cancel
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                             </td>
                             <td className="px-4 py-3">
                               <span className={`badge ${userRecord.active ? 'badge-emerald' : 'badge-red'}`}>{userRecord.active ? 'Active' : 'Inactive'}</span>
@@ -741,6 +787,9 @@ export default function ControlPlane() {
                                 </button>
                                 <button type="button" onClick={() => void revokeSession(userRecord.id)} disabled={!canManage || !userRecord.sessionActive || savingAction === `session:${userRecord.id}`} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-40" title={!userRecord.sessionActive ? 'No active session to revoke' : ''}>
                                   Revoke session
+                                </button>
+                                <button type="button" onClick={() => { setResetPasswordUserId(resetPasswordUserId === userRecord.id ? null : userRecord.id); setResetPasswordDraft(''); }} disabled={!canManage} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition disabled:opacity-50">
+                                  Reset password
                                 </button>
                                 <button type="button" onClick={() => { setAuditTrailUserId(userRecord.id); setActiveTab('audit'); }} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition">
                                   View audit trail

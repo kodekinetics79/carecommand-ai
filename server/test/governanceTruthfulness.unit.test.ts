@@ -90,4 +90,10 @@ describe('the Governance module does not assert what it has not checked', () => 
   it('the plan location limit is read by the write path that can exceed it', () => {
     expect(read('server/modules/branches/routes.ts')).toContain('resolveLocationAllowance');
   });
+
+  it('admin password recovery is reachable, not just implemented', () => {
+    // The endpoint shipped tested and with no UI, so a clinic user who forgot
+    // their password had no route back into the product at all.
+    expect(read('src/pages/ControlPlane.tsx')).toContain('password-reset');
+  });
 });
