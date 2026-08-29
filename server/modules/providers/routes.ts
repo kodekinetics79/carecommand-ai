@@ -5,6 +5,7 @@ import { cursorPage, paginationSchema } from '../../lib/pagination';
 import { requirePermission } from '../../lib/permissions';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { runWithTenantContext } from '../../lib/tenantContext';
+import { providerMetrics } from '../revenue/service';
 
 // Provider identities are workforce master data, distinct from maintaining a
 // clinician's calendar. Reading requires staff-directory access; onboarding and
@@ -32,25 +33,76 @@ const providerUpdateInput = z.object({
 });
 
 export const providerRoutes: FastifyPluginAsync = async app => {
+  // ----- Clinician roster + live performance metrics --------------------------
+  // The row shape is unchanged; each row now carries a `metrics` object derived
+  // from real appointment, availability and payment data.
+  //
+  // Two things were removed here deliberately:
+  //
+  //   1. `orderBy: [{ revenueThisMonth }, { utilization }]`. Those two columns
+  //      have no writer anywhere in this repository, so every row held the
+  //      column default and the "top performers first" ordering was really
+  //      "whatever order Postgres felt like". Ordering by a clinician's name is
+  //      at least a claim the data can support.
+  //
+  //   2. The fully-tied sort itself. Cursor paging works by finding the cursor
+  //      row and taking what follows it IN THE SORT ORDER; when every row sorts
+  //      equal, "what follows" is undefined between queries and pages could skip
+  //      or repeat clinicians. `id` is appended as a unique tiebreak so the total
+  //      order is strict and paging is stable.
+  //
+  //   3. The eight stored metric columns are no longer SELECTED, let alone
+  //      returned. Serialising them beside `metrics` left the false number
+  //      reachable — and default — for every existing caller: the client mapper
+  //      reads `row.revenueThisMonth` and would print $0 for a clinician whose
+  //      derived figure is $440. A column nothing writes must not be on the wire.
+  //      Anything that needs these numbers reads `metrics`.
   app.get('/overview', { preHandler: canReadProviders }, async request => {
     const query = providerQuery.parse(request.query);
+    // A branch-restricted caller is pinned to their own branch; a `branchId` that
+    // disagrees is refused rather than silently ignored.
+    if (query.branchId) assertBranchAccess(request, query.branchId);
+    const branchId = request.auth.branchId ?? query.branchId;
     const rows = await db.providerProfile.findMany({
       where: {
         tenantId: request.auth.tenantId,
         ...branchScope(request),
-        branchId: request.auth.branchId ?? query.branchId,
+        branchId,
       },
-      orderBy: [{ revenueThisMonth: 'desc' }, { utilization: 'desc' }],
+      orderBy: [{ user: { displayName: 'asc' } }, { id: 'asc' }],
       cursor: query.cursor ? { id: query.cursor } : undefined,
       skip: query.cursor ? 1 : 0,
       take: query.limit + 1,
-      include: {
+      // An explicit select, not an include: it is what keeps the eight dead
+      // metric columns off the wire. Adding a field here is a deliberate act.
+      select: {
+        id: true,
+        tenantId: true,
+        branchId: true,
+        userId: true,
+        specialty: true,
+        createdAt: true,
+        updatedAt: true,
         branch: { select: { name: true } },
         user: { select: { displayName: true } },
       },
     });
 
-    return cursorPage(rows, query.limit);
+    const page = cursorPage(rows, query.limit);
+    // Bounded by construction: metrics are derived for the ids on THIS page only.
+    const metrics = await providerMetrics(
+      { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined },
+      { branchId: query.branchId, providerProfileIds: page.data.map(row => row.id) },
+    );
+    return {
+      ...page,
+      data: page.data.map(row => ({
+        ...row,
+        // Present even when every field inside is null — the absence of a
+        // measurement is itself information the UI has to be able to render.
+        metrics: metrics.get(row.id) ?? null,
+      })),
+    };
   });
 
   // ----- Onboard a clinician (create a ProviderProfile for a tenant user) -----

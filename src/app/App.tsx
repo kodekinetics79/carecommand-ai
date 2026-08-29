@@ -168,7 +168,11 @@ export default function App() {
           <Route path="/patient-intake" element={<IntakeQueue />} />
           <Route path="/advisory" element={<AdvisoryRoom />} />
           <Route path="/clinic-radar" element={<ClinicRadar />} />
-          <Route path="/benchmarking" element={<ClinicRadar />} />
+          {/* One page, one name. /benchmarking was a second mount of ClinicRadar under a
+              different label in a different sidebar section, promising cross-location
+              benchmarking that was never built. The path is kept as a redirect so existing
+              deep links and bookmarks still land somewhere real. */}
+          <Route path="/benchmarking" element={<Navigate to="/clinic-radar" replace />} />
           <Route path="/autopilot" element={<Autopilot />} />
           <Route path="/crm" element={<CRM />} />
           <Route path="/ai-receptionist" element={<AIReceptionist />} />

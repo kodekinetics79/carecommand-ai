@@ -26,6 +26,7 @@ import { complianceCenterRoutes } from './modules/compliance/center';
 import { settingsRoutes, adminRoutes, securityRoutes } from './modules/settings/routes';
 import { advisoryRoutes } from './modules/advisory/routes';
 import { revenueProtectionRoutes, revenueProtectionWebhookRoutes } from './modules/revenue-protection';
+import { revenueRoutes } from './modules/revenue/routes';
 import { paymentsCheckoutRoutes, paymentsPublicRoutes } from './modules/payments/checkout';
 import { serviceCatalogRoutes } from './modules/services/routes';
 import { crmRoutes, crmWebhookRoutes } from './modules/campaigns/routes';
@@ -216,6 +217,7 @@ export async function buildApp() {
     await protectedApi.register(securityRoutes, { prefix: '/security' });
     await protectedApi.register(controlPlaneRoutes, { prefix: '/control-plane' });
     await protectedApi.register(advisoryRoutes, { prefix: '/advisory' });
+    await protectedApi.register(revenueRoutes, { prefix: '/revenue' });
     await protectedApi.register(revenueProtectionRoutes, { prefix: '/revenue-protection' });
     await protectedApi.register(paymentsCheckoutRoutes, { prefix: '/payments' });
     await protectedApi.register(insuranceRoutes, { prefix: '/insurance' });

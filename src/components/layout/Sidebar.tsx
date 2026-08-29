@@ -95,7 +95,6 @@ const nav: NavSection[] = [
       { label: 'Insurance', path: '/insurance', icon: BadgeCheck },
       { label: 'Insurance Eligibility', path: '/insurance-eligibility', icon: BadgeCheck },
       { label: 'Provider Performance', path: '/doctor-workspace', icon: ClipboardList },
-      { label: 'Benchmarking', path: '/benchmarking', icon: Radar },
     ],
   },
   {

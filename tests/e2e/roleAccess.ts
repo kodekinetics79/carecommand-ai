@@ -64,7 +64,6 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
   { path: '/insurance', label: 'Insurance', primaryCall: '/v1/insurance/overview' },
   { path: '/insurance-eligibility', label: 'Insurance Eligibility', primaryCall: '/v1/insurance/eligibility/history' },
   { path: '/doctor-workspace', label: 'Provider Performance', primaryCall: '/v1/providers/overview' },
-  { path: '/benchmarking', label: 'Multi-Clinic Benchmarking', primaryCall: '/v1/competitors/radar' },
   { path: '/monitoring', label: 'Remote Monitoring', primaryCall: '/v1/monitoring/overview' },
   { path: '/devices', label: 'Device Integration', primaryCall: '/v1/devices/overview' },
   { path: '/enrollments', label: 'Device Enrollments', primaryCall: '/v1/connected-care/enrollments' },

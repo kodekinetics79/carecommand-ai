@@ -12,6 +12,7 @@ import { resolveIngressTenant } from '../lib/tenantIngressResolvers';
 import { recordWorkflowEvent, emitBusinessEvent } from '../lib/intelligence';
 import { eligibilityProviderStatus, runDenialPreventionForAppointment } from '../lib/insuranceIntelligence';
 import { paymentProviderStatus } from '../lib/deposits';
+import { revenueSummary } from './revenue/service';
 import type { Prisma } from '../generated/prisma/client';
 import {
   EligibilityExecutionConflictError,
@@ -344,15 +345,6 @@ function branchIdForWrite(request: FastifyRequest, branchId?: string) {
     return request.auth.branchId;
   }
   return branchId;
-}
-
-function todayRange() {
-  const now = new Date();
-  const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 1);
-  return { start, end };
 }
 
 function numberFromDateDistance(base: number, modifier: number) {
@@ -1632,66 +1624,14 @@ async function loadOverview(context: RevenueContext, branchId?: string) {
     }),
   ]);
 
-  // Headline financial totals MUST be computed with DB aggregates, not by summing
-  // the truncated `take: 50` collections above — otherwise the dashboard silently
-  // under-reports past 50 contributing rows. All numbers are tenant-scoped (and,
-  // for RLS tables, read under tenant context). The returned shape is unchanged.
-  const { start: dueStart, end: dueEnd } = todayRange();
-  // Statuses that are NOT genuinely-open AR. `expired`/`failed`/`cancelled` requests
-  // are dead (and expiry spawns a fresh row, so the same balance would otherwise be
-  // counted twice); `collected`/`refunded` are settled. Only truly-open requests are
-  // owed money. This prevents the stale-AR over-count.
-  const NON_OPEN_REQUEST_STATUSES = ['collected', 'failed', 'expired', 'cancelled', 'refunded'];
-  const [
-    paymentsDueTodayCount,
-    unpaidBalancesAgg,
-    depositsCollectedAgg,
-    failedPaymentsCount,
-    succeededTransactionsAgg,
-    refundedTransactionsAgg,
-    revenueAtRiskAgg,
-    collectedDeposits,
-    succeededTxnRequestRows,
-  ] = await Promise.all([
-    db.paymentRequest.count({ where: { tenantId: context.tenantId, ...filter, status: 'pending', dueAt: { gte: dueStart, lt: dueEnd } } }),
-    db.paymentRequest.aggregate({ _sum: { amount: true }, where: { tenantId: context.tenantId, ...filter, status: { notIn: NON_OPEN_REQUEST_STATUSES } } }),
-    runWithTenantContext(context.tenantId, tx => tx.depositRequirement.aggregate({ _sum: { collectedAmount: true }, where: { tenantId: context.tenantId, ...filter, status: 'collected' } })),
-    db.paymentTransaction.count({ where: { tenantId: context.tenantId, ...filter, status: 'failed' } }),
-    db.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: context.tenantId, ...filter, status: { in: ['succeeded', 'paid'] } } }),
-    db.paymentTransaction.aggregate({ _sum: { amount: true }, where: { tenantId: context.tenantId, ...filter, status: 'refunded' } }),
-    runWithTenantContext(context.tenantId, tx => tx.revenueProtectionAlert.aggregate({ _sum: { estimatedValue: true }, where: { tenantId: context.tenantId, ...filter, status: { not: 'resolved' } } })),
-    // Collected deposits (to add manually-collected ones that have no transaction).
-    runWithTenantContext(context.tenantId, tx => tx.depositRequirement.findMany({ where: { tenantId: context.tenantId, ...filter, status: 'collected' }, select: { paymentRequestId: true, collectedAmount: true } })),
-    // Payment requests that already have a succeeded/paid transaction — a collected
-    // deposit linked to one of these is ALREADY counted in the transaction total.
-    db.paymentTransaction.findMany({ where: { tenantId: context.tenantId, ...filter, status: { in: ['succeeded', 'paid'] }, paymentRequestId: { not: null } }, select: { paymentRequestId: true } }),
-  ]);
-
-  const unpaidBalancesTotal = toNumber(unpaidBalancesAgg._sum.amount);
-  const depositsCollectedTotal = toNumber(depositsCollectedAgg._sum.collectedAmount);
-  // revenueProtected must count each economic event ONCE. A webhook-settled deposit is
-  // written as BOTH a succeeded paymentTransaction AND a collected DepositRequirement,
-  // so naively adding both aggregates double-counts it. The money-movement truth is the
-  // net of transactions (succeeded/paid minus refunded); to that we add only the
-  // manually-collected deposits that have NO linked transaction. Refunds reduce the
-  // total via the refunded transactions (and their deposit flips out of 'collected').
-  const succeededTxnRequestIds = new Set(
-    succeededTxnRequestRows.map(r => r.paymentRequestId).filter((x): x is string => Boolean(x)),
-  );
-  const manualDepositsTotal = collectedDeposits
-    .filter(d => !d.paymentRequestId || !succeededTxnRequestIds.has(d.paymentRequestId))
-    .reduce((sum, d) => sum + toNumber(d.collectedAmount), 0);
-  const netTransactionsTotal = toNumber(succeededTransactionsAgg._sum.amount) - toNumber(refundedTransactionsAgg._sum.amount);
-  const summary = {
-    paymentsDueToday: paymentsDueTodayCount,
-    // copaysExpected and unpaidBalances share the same definition (genuinely-open requests).
-    copaysExpected: unpaidBalancesTotal,
-    depositsCollected: depositsCollectedTotal,
-    unpaidBalances: unpaidBalancesTotal,
-    failedPayments: failedPaymentsCount,
-    revenueProtected: netTransactionsTotal + manualDepositsTotal,
-    revenueAtRisk: toNumber(revenueAtRiskAgg._sum.estimatedValue),
-  };
+  // Headline financial totals are DB aggregates, not a fold over the truncated
+  // `take: 50` collections above — otherwise the dashboard silently under-reports
+  // past 50 contributing rows. The definition (including the deposit/transaction
+  // de-duplication that keeps a webhook-settled deposit from being counted twice)
+  // now lives in ONE place, server/modules/revenue/service.ts, so /v1/revenue and
+  // this overview can never drift apart into two different truths about the same
+  // money. The returned shape is unchanged apart from an added `timezone`.
+  const summary = await revenueSummary(context, filter);
 
   return {
     summary,

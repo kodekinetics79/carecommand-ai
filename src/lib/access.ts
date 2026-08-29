@@ -109,7 +109,10 @@ export const ROUTES = {
   '/reviews': { label: 'Reviews', permission: 'crm:read' },
   // GET /v1/competitors/radar — requirePermission('operations:read')
   '/clinic-radar': { label: 'ClinicRadar', permission: 'operations:read' },
-  '/benchmarking': { label: 'Multi-Clinic Benchmarking', permission: 'operations:read' },
+  // Retired second mount of ClinicRadar; the route now redirects to /clinic-radar.
+  // The entry stays so the access gate resolves the redirect rather than refusing it,
+  // and it must keep the same grant as its destination.
+  '/benchmarking': { label: 'ClinicRadar', permission: 'operations:read' },
 
   // GET /v1/revenue-snapshots — requirePermission('revenue:read')
   '/revenue': { label: 'Revenue Leaks', permission: 'revenue:read' },
