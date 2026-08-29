@@ -565,18 +565,21 @@ export default function Reviews() {
               onRetry={providers.reload}
               lines={3}
               rowClassName="h-6 rounded-lg"
-              // ProviderProfile.rating defaults to 0, so a provider with no
-              // reviews would otherwise be published as a 0.0-star clinician.
-              isEmpty={rows => rows.filter(doc => doc.reviewCount > 0 && Number.isFinite(doc.rating)).length === 0}
+              // A clinician rating is null unless it was actually measured. Today
+              // it always is null: Review carries a branchId and no provider
+              // link, so the database records that a CLINIC was reviewed, never
+              // which clinician it was about. Ranking clinicians on that would
+              // attach a stranger's opinion to a named doctor.
+              isEmpty={rows => rows.filter(doc => (doc.reviewCount ?? 0) > 0 && doc.rating !== null).length === 0}
               empty={{
                 icon: <Star className="w-5 h-5" />,
-                title: 'No provider has a recorded rating',
-                description: 'The provider feed loaded successfully and no provider has a review recorded against them yet.',
+                title: 'Ratings are recorded per clinic, not per clinician',
+                description: 'The provider feed loaded successfully. Reviews in this workspace carry a clinic, not a clinician, so no per-provider rating can be attributed.',
               }}
             >
               {rows => {
                 const ranked = rows
-                  .filter(doc => doc.reviewCount > 0 && Number.isFinite(doc.rating))
+                  .filter((doc): doc is typeof doc & { rating: number } => (doc.reviewCount ?? 0) > 0 && doc.rating !== null)
                   .sort((a, b) => b.rating - a.rating);
                 const visible = ranked.slice(0, TOP_PROVIDER_LIST_SIZE);
                 return (

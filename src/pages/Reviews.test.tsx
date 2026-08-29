@@ -453,19 +453,28 @@ describe('Reviews clinic rating bands', () => {
 });
 
 describe('Reviews top provider list', () => {
-  const provider = (id: string, name: string, rating: string) => ({
-    id, branchId: 'branch-1', specialty: 'General', utilization: 0, appointmentsToday: 0,
-    appointmentsThisMonth: 0, rating, reviewCount: 4, revenueThisMonth: '0',
-    repeatVisitRate: 0, followUpRate: 0, branch: { name: 'Riverside Clinic' },
+  // Metrics now arrive derived, under `metrics`, with null meaning "not
+  // measured". These fixtures give a rating explicitly because the card under
+  // test ranks on one; in the running product `rating` is null, since Review
+  // records a clinic rather than a clinician.
+  const provider = (id: string, name: string, rating: number) => ({
+    id, branchId: 'branch-1', specialty: 'General',
+    branch: { name: 'Riverside Clinic' },
     user: { displayName: name },
+    metrics: {
+      providerProfileId: id, timezone: 'Europe/London',
+      appointmentsToday: 0, appointmentsThisMonth: 0, utilization: null,
+      rating, reviewCount: 4, revenueThisMonth: null,
+      repeatVisitRate: null, followUpRate: null, unavailable: {},
+    },
   });
 
   it('says how much of the ranked list the card is showing when it cuts one', async () => {
     const providers = [
-      provider('p1', 'Ada Okafor', '4.9'), provider('p2', 'Ben Cole', '4.8'),
-      provider('p3', 'Cara Diaz', '4.7'), provider('p4', 'Dev Rao', '4.6'),
-      provider('p5', 'Eve Marsh', '4.5'), provider('p6', 'Finn Ward', '4.4'),
-      provider('p7', 'Gia Nunes', '4.3'),
+      provider('p1', 'Ada Okafor', 4.9), provider('p2', 'Ben Cole', 4.8),
+      provider('p3', 'Cara Diaz', 4.7), provider('p4', 'Dev Rao', 4.6),
+      provider('p5', 'Eve Marsh', 4.5), provider('p6', 'Finn Ward', 4.4),
+      provider('p7', 'Gia Nunes', 4.3),
     ];
     respond = (path: string) => (path.startsWith('/v1/providers')
       ? Promise.resolve(providers)
@@ -482,7 +491,7 @@ describe('Reviews top provider list', () => {
 
   it('makes no truncation claim when the whole ranked list fits', async () => {
     respond = (path: string) => (path.startsWith('/v1/providers')
-      ? Promise.resolve([provider('p1', 'Ada Okafor', '4.9'), provider('p2', 'Ben Cole', '4.8')])
+      ? Promise.resolve([provider('p1', 'Ada Okafor', 4.9), provider('p2', 'Ben Cole', 4.8)])
       : answerEverything(path));
     renderPage();
 

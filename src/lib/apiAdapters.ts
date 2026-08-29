@@ -114,20 +114,38 @@ export interface ApiIntegration {
   lastSyncAt?: string | null;
 }
 
+/**
+ * Derived clinician metrics from GET /v1/providers/overview.
+ *
+ * The eight stored ProviderProfile columns this replaced are gone from the wire
+ * on purpose: nothing ever wrote them, so every field held its column default
+ * and the UI rendered a permanent 0 as a measurement. Ratios arrive as 0..1;
+ * money arrives per currency because figures in different currencies are not
+ * addable. A field is `null` exactly when it could not be measured, and
+ * `unavailable` says why.
+ */
+export interface ApiProviderMetrics {
+  providerProfileId: string;
+  timezone: string;
+  appointmentsToday: number;
+  appointmentsThisMonth: number;
+  utilization: number | null;
+  rating: number | null;
+  reviewCount: number | null;
+  revenueThisMonth: Array<{ currency: string; amount: number }> | null;
+  repeatVisitRate: number | null;
+  followUpRate: number | null;
+  unavailable: Record<string, string>;
+}
+
 export interface ApiProviderProfile {
   id: string;
   branchId: string;
   specialty: string;
-  utilization: number;
-  appointmentsToday: number;
-  appointmentsThisMonth: number;
-  rating: string;
-  reviewCount: number;
-  revenueThisMonth: string;
-  repeatVisitRate: number;
-  followUpRate: number;
   branch: { name: string };
   user: { displayName: string };
+  /** Null when the server could not derive metrics for this row at all. */
+  metrics: ApiProviderMetrics | null;
 }
 
 export interface ApiAppointment {
@@ -372,20 +390,31 @@ export function mapIntegration(row: ApiIntegration): Integration {
   };
 }
 
+/** 0..1 ratio -> 0..100 percentage, preserving null. `?? null` would turn 0 into null. */
+function ratioToPercent(ratio: number | null | undefined): number | null {
+  return ratio === null || ratio === undefined ? null : Math.round(ratio * 100);
+}
+
 export function mapProviderProfile(row: ApiProviderProfile): Doctor {
+  const metrics = row.metrics;
   return {
     id: row.id,
     name: row.user.displayName,
     specialty: row.specialty,
     branchId: row.branchId,
-    utilization: row.utilization,
-    appointmentsToday: row.appointmentsToday,
-    appointmentsThisMonth: row.appointmentsThisMonth,
-    rating: Number(row.rating),
-    reviewCount: row.reviewCount,
-    revenueThisMonth: Number(row.revenueThisMonth),
-    repeatVisitRate: row.repeatVisitRate,
-    followUpRate: row.followUpRate,
+    timezone: metrics?.timezone ?? null,
+    utilization: ratioToPercent(metrics?.utilization),
+    appointmentsToday: metrics?.appointmentsToday ?? null,
+    appointmentsThisMonth: metrics?.appointmentsThisMonth ?? null,
+    rating: metrics?.rating ?? null,
+    reviewCount: metrics?.reviewCount ?? null,
+    revenueThisMonth: metrics?.revenueThisMonth ?? null,
+    repeatVisitRate: ratioToPercent(metrics?.repeatVisitRate),
+    followUpRate: ratioToPercent(metrics?.followUpRate),
+    // A row the server could not derive at all is entirely unmeasured, which is
+    // a different claim from "measured and empty" — say so rather than leaving
+    // the UI to infer it from a wall of nulls.
+    unavailable: metrics?.unavailable ?? { all: 'Metrics could not be derived for this provider.' },
   };
 }
 

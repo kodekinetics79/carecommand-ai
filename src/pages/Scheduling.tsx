@@ -571,13 +571,16 @@ export default function Scheduling() {
                     </div>
                     <div className="flex items-center gap-1.5">
                       <Clock className="w-3 h-3 text-t3" />
-                      <span className="text-xs font-bold text-t2">{doc.utilization}%</span>
+                      {/* Utilisation is null when the clinician has no recorded
+                          availability — there is no denominator, so there is no
+                          percentage. A dash, not a zero. */}
+                      <span className="text-xs font-bold text-t2">{doc.utilization === null ? '—' : `${doc.utilization}%`}</span>
                     </div>
                   </div>
-                  <ProgressBar value={doc.utilization} />
+                  <ProgressBar value={doc.utilization ?? 0} />
                   <div className="flex items-center justify-between mt-1">
                     <p className="text-[10px] text-t3">{doc.specialty}</p>
-                    <p className="text-[10px] text-t3">{doc.appointmentsToday} appts today</p>
+                    <p className="text-[10px] text-t3">{doc.appointmentsToday === null ? 'Appointments not counted' : `${doc.appointmentsToday} appts today`}</p>
                   </div>
                 </div>
               ))}

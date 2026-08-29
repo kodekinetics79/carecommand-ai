@@ -9,6 +9,29 @@ export const formatCurrency = (value: number): string => {
   }).format(value);
 };
 
+/**
+ * Formats money in the currency the SERVER said it was in.
+ *
+ * `formatCurrency` above paints every figure in the viewer's preferred currency
+ * symbol, which is right for a locally-chosen display unit and wrong for a
+ * recorded transaction: a GBP payment does not become dollars because the
+ * viewer prefers dollars. Anything that arrives from the API carrying its own
+ * currency code must be formatted with this instead.
+ */
+export const formatMoneyIn = (currency: string, value: number): string => {
+  try {
+    return new Intl.NumberFormat(getCurrencyLocale(), {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    }).format(value);
+  } catch {
+    // An unknown or malformed ISO code must not blank the figure out.
+    return `${currency} ${new Intl.NumberFormat(getLocale()).format(value)}`;
+  }
+};
+
 // Compact form ($12K / $1.2M) for axis ticks and dense chart chrome.
 export const formatCurrencyCompact = (value: number): string => {
   return new Intl.NumberFormat(getCurrencyLocale(), {

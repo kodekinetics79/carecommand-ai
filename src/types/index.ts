@@ -27,14 +27,33 @@ export interface Doctor {
   specialty: string;
   branchId: string;
   avatar?: string;
-  utilization: number;
-  appointmentsToday: number;
-  appointmentsThisMonth: number;
-  rating: number;
-  reviewCount: number;
-  revenueThisMonth: number;
-  repeatVisitRate: number;
-  followUpRate: number;
+  /**
+   * Derived clinician metrics. Every one of these is `null` when the system
+   * cannot measure it, and null must never be rendered as 0 — the columns these
+   * replaced had no writer, so every clinician showed 0% utilisation and $0
+   * revenue, which the UI then presented as a performance verdict about a named
+   * person. `unavailable` carries the reason, in words a user can read.
+   */
+  timezone: string | null;
+  /** Percentage 0-100. */
+  utilization: number | null;
+  appointmentsToday: number | null;
+  appointmentsThisMonth: number | null;
+  rating: number | null;
+  reviewCount: number | null;
+  /** Money received against this clinician's appointments, per currency. */
+  revenueThisMonth: ProviderMoney[] | null;
+  /** Percentage 0-100. */
+  repeatVisitRate: number | null;
+  /** Percentage 0-100. */
+  followUpRate: number | null;
+  /** Metric key -> plain-language reason it could not be measured. */
+  unavailable: Record<string, string>;
+}
+
+export interface ProviderMoney {
+  currency: string;
+  amount: number;
 }
 
 export interface Patient {
