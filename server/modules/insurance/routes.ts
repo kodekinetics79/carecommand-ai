@@ -28,7 +28,16 @@ function insStatus(def: { supportsSandbox: boolean }, mode: string, hasRequired:
 
 function providerRuntimeCapability(providerKey: string, mode: string) {
   if (providerKey !== 'stedi') return { enabled: false, simulated: false, reason: 'Adapter is not implemented' };
-  if (mode === 'sandbox') return { enabled: true, simulated: true, reason: null };
+  if (mode === 'sandbox') {
+    // A simulated 271 is a development affordance. Serving one from production
+    // puts invented benefit amounts in front of a real patient, so sandbox is
+    // refused there — the same rule eligibilityProviderStatus already applies to
+    // the mock provider (server/lib/insuranceIntelligence.ts:24-27).
+    if (env.NODE_ENV === 'production') {
+      return { enabled: false, simulated: true, reason: 'Sandbox eligibility is not available in production. Configure live Stedi credentials.' };
+    }
+    return { enabled: true, simulated: true, reason: null };
+  }
   const enabled = env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY) && !env.STEDI_TEST_MODE;
   return { enabled, simulated: false, reason: enabled ? null : 'Live Stedi adapter credentials and live mode are not enabled on this deployment' };
 }
@@ -532,18 +541,33 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
               normalizedResponse: { ...outcome.n, simulated: outcome.simulated } as unknown as Prisma.InputJsonValue,
             },
           });
-          const verificationStatus = outcome.n.status === 'NEEDS_REVIEW'
-            ? 'needs_review'
-            : outcome.n.coverageActive ? 'verified' : 'inactive';
-          const eligibilityStatus = outcome.n.status === 'NEEDS_REVIEW'
-            ? 'NEEDS_REVIEW'
-            : outcome.n.coverageActive ? 'ACTIVE' : 'INACTIVE';
-          await tx.patientInsurancePolicy.update({ where: { id: policy.id }, data: { verificationStatus, verifiedAt } });
-          if (policy.coverageOrder === 1) {
-            await tx.patient.update({ where: { id: patient.id }, data: { eligibilityStatus, eligibilityLastVerifiedAt: verifiedAt } });
-          }
-          if (appointment) {
-            await tx.appointment.update({ where: { id: appointment.id }, data: { eligibilityStatus, eligibilityLastVerifiedAt: verifiedAt } });
+          // A SIMULATED response may never become coverage state.
+          //
+          // The sandbox derives copay, deductible and coinsurance from
+          // sha256(memberId) (server/lib/connectedCare/eligibilityService.ts:98-101).
+          // Promoting that to verificationStatus='verified' and
+          // Patient.eligibilityStatus='ACTIVE' meant a hash permanently satisfied
+          // the self-book eligibility gate and counted toward the "Policies
+          // Checked" KPI — a real patient could book against a coverage decision
+          // nobody made.
+          //
+          // The verification row is still written, with decisionSource='SIMULATED',
+          // so the history shows the check happened and who ran it. Only the
+          // durable coverage state is withheld.
+          if (!outcome.simulated) {
+            const verificationStatus = outcome.n.status === 'NEEDS_REVIEW'
+              ? 'needs_review'
+              : outcome.n.coverageActive ? 'verified' : 'inactive';
+            const eligibilityStatus = outcome.n.status === 'NEEDS_REVIEW'
+              ? 'NEEDS_REVIEW'
+              : outcome.n.coverageActive ? 'ACTIVE' : 'INACTIVE';
+            await tx.patientInsurancePolicy.update({ where: { id: policy.id }, data: { verificationStatus, verifiedAt } });
+            if (policy.coverageOrder === 1) {
+              await tx.patient.update({ where: { id: patient.id }, data: { eligibilityStatus, eligibilityLastVerifiedAt: verifiedAt } });
+            }
+            if (appointment) {
+              await tx.appointment.update({ where: { id: appointment.id }, data: { eligibilityStatus, eligibilityLastVerifiedAt: verifiedAt } });
+            }
           }
           await tx.businessEvent.create({
             data: {

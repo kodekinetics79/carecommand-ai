@@ -1,6 +1,8 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { db } from '../../lib/db';
 import { branchScope } from '../../lib/scope';
+import { revenueSummary } from '../revenue/service';
+import { hasPermission } from '../../lib/permissions';
 
 export const dashboardRoutes: FastifyPluginAsync = async app => {
   app.get('/dashboard/summary', async request => {
@@ -12,7 +14,7 @@ export const dashboardRoutes: FastifyPluginAsync = async app => {
     const scope = branchScope(request);
 
     const [
-      snapshot,
+      revenue,
       activeCustomers,
       todaysAppointments,
       noShowRisk,
@@ -22,10 +24,15 @@ export const dashboardRoutes: FastifyPluginAsync = async app => {
       conversationOpportunity,
       pendingApprovals,
     ] = await Promise.all([
-      db.revenueSnapshot.findFirst({
-        where: { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? null },
-        orderBy: { period: 'desc' },
-      }),
+      // The headline money used to be the newest RevenueSnapshot row — a table
+      // with no writer anywhere in the product, so this tile has always read
+      // $0 for every tenant that ever existed. It now shares the one definition
+      // of collected money with /v1/revenue/summary and the revenue-protection
+      // overview, and therefore cannot disagree with them.
+      revenueSummary(
+        { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined },
+        request.auth.branchId ? { branchId: request.auth.branchId } : {},
+      ),
       db.patient.count({
         where: { tenantId: request.auth.tenantId, ...scope, deletedAt: null, lifecycleStage: { in: ['ACTIVE', 'RETAINED'] } },
       }),
@@ -61,10 +68,27 @@ export const dashboardRoutes: FastifyPluginAsync = async app => {
       }),
     ]);
 
+    // The Command Center is the fallback landing page and must stay reachable for
+    // every role, so the ENDPOINT is not gated — but its money is. Until now this
+    // route carried no permission check at all, which was harmless only because
+    // the figure was always 0; making it real would otherwise have handed every
+    // authenticated user the network's collections without the revenue:read
+    // grant that governs the same number everywhere else.
+    const canReadRevenue = await hasPermission(request, 'revenue:read');
+
     return {
       generatedAt: now.toISOString(),
-      networkRevenue: Number(snapshot?.revenue ?? 0),
-      revenueRecovered: Number(snapshot?.recovered ?? 0),
+      // Net money received: transactions less refunds, plus manually collected
+      // deposits that have no linked transaction.
+      // Null, not 0, when the caller may not read revenue: a withheld figure and
+      // a clinic that collected nothing must not look identical.
+      networkRevenue: canReadRevenue ? revenue.revenueProtected : null,
+      // Legacy response key. It never had a producer of its own; it now reports
+      // deposits actually collected, which is a real figure with a real writer.
+      revenueRecovered: canReadRevenue ? revenue.depositsCollected : null,
+      revenueCurrency: canReadRevenue ? revenue.currency : null,
+      revenueMixedCurrency: canReadRevenue ? revenue.mixedCurrency : false,
+      revenueWithheld: !canReadRevenue,
       activeCustomers,
       todaysAppointments,
       noShowRisk,

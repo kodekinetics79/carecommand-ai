@@ -44,7 +44,13 @@ export async function unmetPreVisitRequirements(
 ): Promise<PreVisitRequirement[]> {
   const unmet: PreVisitRequirement[] = [];
   if (policy.requireEligibilityForSelfBook) {
-    const elig = await client.eligibilityVerification.findFirst({ where: { tenantId, patientId, coverageActive: true }, select: { id: true } });
+    // A simulated 271 must not open the self-book door. Its benefits come from a
+    // hash of the member id, so treating it as evidence of coverage let a
+    // sandbox run satisfy this gate permanently for a real patient.
+    const elig = await client.eligibilityVerification.findFirst({
+      where: { tenantId, patientId, coverageActive: true, decisionSource: { not: 'SIMULATED' } },
+      select: { id: true },
+    });
     if (!elig) unmet.push('eligibility');
   }
   if (policy.requireIntakeForSelfBook) {

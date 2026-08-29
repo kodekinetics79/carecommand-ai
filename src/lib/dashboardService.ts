@@ -8,7 +8,17 @@ import { apiRequest } from './api';
 // ---- Summary ----------------------------------------------------------------
 export interface DashboardSummary {
   generatedAt: string;
-  networkRevenue: number; revenueRecovered: number;
+  /**
+   * Net money received this month, and deposits collected. Null when the
+   * caller does not hold `revenue:read` — a withheld figure and a clinic that
+   * collected nothing must not look the same.
+   */
+  networkRevenue: number | null; revenueRecovered: number | null;
+  /** The currency those figures are in; null when several are recorded. */
+  revenueCurrency?: string | null;
+  revenueMixedCurrency?: boolean;
+  /** True when the figures were withheld for permission reasons, not missing. */
+  revenueWithheld?: boolean;
   activeCustomers: number; todaysAppointments: number;
   noShowRisk: number; callsRecovered: number; missedCalls: number;
   activeOpportunities: number; pendingApprovals: number;
