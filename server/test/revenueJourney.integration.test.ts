@@ -264,3 +264,66 @@ describe('appointment eligibility queue — today\'s work, not the tenant\'s his
     expect(wide).toContain(later.id);
   });
 });
+
+describe('provider utilisation — leave is not idleness', () => {
+  it('removes approved leave from the denominator instead of grading the clinician down', async () => {
+    const t = await makeTenant();
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+
+    const before = (await get(t, '/v1/providers/overview')).data[0].metrics.utilization;
+    expect(before).toBeGreaterThanOrEqual(0);
+
+    // The whole month off. Every working day is removed, so there is no capacity
+    // left to measure — and the reason says exactly that, rather than "0%".
+    await db.providerTimeOff.create({ data: {
+      tenantId: t.id, providerProfileId: t.providerId, startsAt: monthStart, endsAt: monthEnd, reason: 'Sabbatical',
+    } });
+
+    const after = (await get(t, '/v1/providers/overview')).data[0].metrics;
+    expect(after.utilization).toBeNull();
+    expect(after.unavailable.utilization).toMatch(/approved leave/i);
+  });
+
+  it('raises utilisation rather than lowering it when part of the month is leave', async () => {
+    const t = await makeTenant();
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+
+    // One completed appointment gives a non-zero numerator to compare against.
+    await bookAndDate(t, 'COMPLETED');
+    const baseline = (await get(t, '/v1/providers/overview')).data[0].metrics.utilization as number;
+    expect(baseline).toBeGreaterThan(0);
+
+    // A week of leave shrinks the denominator, so the same delivered work must
+    // read as a HIGHER share of the capacity the clinician actually had.
+    await db.providerTimeOff.create({ data: {
+      tenantId: t.id, providerProfileId: t.providerId,
+      startsAt: monthStart, endsAt: new Date(monthStart.getTime() + 7 * 86_400_000), reason: 'Leave',
+    } });
+    const afterLeave = (await get(t, '/v1/providers/overview')).data[0].metrics.utilization as number;
+    expect(afterLeave).toBeGreaterThan(baseline);
+    expect(afterLeave).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('provider revenue — net of refunds, like every other collected figure', () => {
+  it('subtracts a refund from the clinician\'s month', async () => {
+    const t = await makeTenant();
+    const appointmentId = await bookAndDate(t, 'COMPLETED');
+    await db.paymentTransaction.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId, appointmentId,
+      amount: 220, status: 'succeeded', mode: 'mock', receivedAt: VISIT,
+    } });
+    await db.paymentTransaction.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId, appointmentId,
+      amount: 60, status: 'refunded', mode: 'mock', receivedAt: VISIT,
+    } });
+
+    const metrics = (await get(t, '/v1/providers/overview')).data[0].metrics;
+    expect(metrics.revenueThisMonth).toEqual([{ currency: 'USD', amount: 160 }]);
+    // And it agrees with the collected line on /revenue for the same money.
+    expect((await get(t, '/v1/revenue/summary')).revenueProtected).toBe(160);
+  });
+});

@@ -218,6 +218,20 @@ export type RevenueSummary = {
   unpaidBalances: number;
   failedPayments: number;
   revenueProtected: number;
+  /**
+   * The currency these totals are in, or null when the tenant records more than
+   * one and a single scalar cannot honestly carry them.
+   *
+   * The totals here are deliberately scalars — the revenue-protection overview
+   * has always returned them that way and its callers depend on it — so the
+   * currency has to travel beside them. Without it the UI had nothing to format
+   * with and stamped 'USD' on every figure, which prints a UK clinic's pounds
+   * as dollars. Branch.timezone defaults to Europe/London, so that is not a
+   * hypothetical tenant.
+   */
+  currency: string | null;
+  /** True when more than one currency code was recorded; read `currency` as unknown. */
+  mixedCurrency: boolean;
   revenueAtRisk: number;
   /** The IANA zone the "due today" window was cut in. */
   timezone: string;
@@ -257,6 +271,7 @@ export async function revenueSummary(context: RevenueScope, branchFilter: Branch
     revenueAtRiskAgg,
     collectedDeposits,
     succeededTxnRequestRows,
+    currencyRows,
   ] = await Promise.all([
     db.paymentRequest.count({ where: { tenantId: context.tenantId, ...filter, status: 'pending', dueAt: { gte: dueStart, lt: dueEnd } } }),
     db.paymentRequest.aggregate({ _sum: { amount: true }, where: { tenantId: context.tenantId, ...filter, status: { notIn: NON_OPEN_REQUEST_STATUSES } } }),
@@ -270,6 +285,13 @@ export async function revenueSummary(context: RevenueScope, branchFilter: Branch
     // Payment requests that already have a succeeded/paid transaction — a collected
     // deposit linked to one of these is ALREADY counted in the transaction total.
     db.paymentTransaction.findMany({ where: { tenantId: context.tenantId, ...filter, status: { in: ['succeeded', 'paid'] }, paymentRequestId: { not: null } }, select: { paymentRequestId: true } }),
+    // Which currencies these scalars actually mix together, if any.
+    db.paymentTransaction.findMany({
+      where: { tenantId: context.tenantId, ...filter },
+      select: { currency: true },
+      distinct: ['currency'],
+      take: 5,
+    }),
   ]);
 
   const unpaidBalancesTotal = toNumber(unpaidBalancesAgg._sum.amount);
@@ -295,6 +317,8 @@ export async function revenueSummary(context: RevenueScope, branchFilter: Branch
     unpaidBalances: unpaidBalancesTotal,
     failedPayments: failedPaymentsCount,
     revenueProtected: netTransactionsTotal + manualDepositsTotal,
+    currency: currencyRows.length === 1 ? currencyRows[0].currency : null,
+    mixedCurrency: currencyRows.length > 1,
     revenueAtRisk: toNumber(revenueAtRiskAgg._sum.estimatedValue),
     timezone: zone.timezone,
   };
@@ -702,7 +726,7 @@ export async function providerMetrics(
   const followUpCutoff = new Date(now.getTime() - FOLLOW_UP_WINDOW_DAYS * 86_400_000);
   const followUpLookback = new Date(followUpCutoff.getTime() - FOLLOW_UP_LOOKBACK_DAYS * 86_400_000);
 
-  const [countRows, availabilityRows, revenueRows, tenantPaymentCount, repeatRows, followUpRows] = await Promise.all([
+  const [countRows, availabilityRows, revenueRows, tenantPaymentCount, timeOffRows, repeatRows, followUpRows] = await Promise.all([
     // Appointment counts and occupied minutes, one aggregate for every provider.
     db.$queryRaw<Array<{ provider_id: string; today_count: number; month_count: number; booked_minutes: number }>>(Prisma.sql`
       WITH scope(provider_id, day_start, day_end, month_start, month_end) AS (VALUES ${scopeValues})
@@ -737,7 +761,10 @@ export async function providerMetrics(
       WITH scope(provider_id, day_start, day_end, month_start, month_end) AS (VALUES ${scopeValues})
       SELECT s.provider_id AS provider_id,
              t."currency" AS currency,
-             SUM(t."amount")::text AS amount
+             -- Net of refunds, matching the trend's definition at monthlyRevenueTrend.
+             -- Gross here would have made a clinician's figure disagree with the
+             -- collected line on /revenue for the same money.
+             SUM(CASE WHEN t."status" = 'refunded' THEN -t."amount" ELSE t."amount" END)::text AS amount
       FROM scope s
       JOIN "Appointment" a
         ON a."providerProfileId" = s.provider_id
@@ -746,7 +773,7 @@ export async function providerMetrics(
       JOIN "PaymentTransaction" t
         ON t."appointmentId" = a."id"
        AND t."tenantId" = ${tenantId}::uuid
-       AND t."status" IN ('succeeded', 'paid')
+       AND t."status" IN ('succeeded', 'paid', 'refunded')
        AND COALESCE(t."receivedAt", t."createdAt") >= s.month_start
        AND COALESCE(t."receivedAt", t."createdAt") <  s.month_end
       GROUP BY s.provider_id, t."currency"
@@ -756,6 +783,17 @@ export async function providerMetrics(
     // is how they are told apart: zero here means the metric is unavailable,
     // not that the provider earned nothing.
     db.paymentTransaction.count({ where: { tenantId }, take: 1 }),
+    // Approved leave, so a clinician who was away is not measured against the
+    // capacity of a month they were never available for.
+    db.providerTimeOff.findMany({
+      where: {
+        tenantId,
+        providerProfileId: { in: scopes.map(scope => scope.id) },
+        startsAt: { lt: new Date(Math.max(...scopes.map(scope => scope.monthEnd.getTime()))) },
+        endsAt: { gt: new Date(Math.min(...scopes.map(scope => scope.monthStart.getTime()))) },
+      },
+      select: { providerProfileId: true, startsAt: true, endsAt: true },
+    }),
     // Repeat visits are a lifetime property of a clinician's patient base, so
     // this aggregate is deliberately not windowed.
     db.$queryRaw<Array<{ provider_id: string; patients: number; repeat_patients: number }>>(Prisma.sql`
@@ -817,6 +855,12 @@ export async function providerMetrics(
     revenueByProvider.set(row.provider_id, list);
   }
   const tenantHasPayments = tenantPaymentCount > 0;
+  const timeOffByProvider = new Map<string, Array<{ startsAt: Date; endsAt: Date }>>();
+  for (const row of timeOffRows) {
+    const list = timeOffByProvider.get(row.providerProfileId) ?? [];
+    list.push({ startsAt: row.startsAt, endsAt: row.endsAt });
+    timeOffByProvider.set(row.providerProfileId, list);
+  }
 
   for (const scope of scopes) {
     const unavailable: Record<string, string> = {};
@@ -824,11 +868,28 @@ export async function providerMetrics(
 
     // Capacity: sum the weekly template over the weekdays this local month
     // actually contains, so a 31-day month is not measured against a 28-day one.
+    //
+    // Approved leave is removed from the denominator. Without this, a clinician
+    // on two weeks' leave is measured against a full month of capacity and
+    // published at roughly half the utilisation they earned — an adverse number
+    // beside a named person, caused by the system not knowing they were away.
+    //
+    // A day that leave touches at all contributes no capacity. That is exact for
+    // whole-day leave, which is the ordinary case, and for a half day it
+    // over-deducts — which can only raise the figure, never depress it. The bias
+    // is deliberately on the side that cannot slander someone, and utilisation
+    // is clamped at 100% below.
     const availability = availabilityByProvider.get(scope.id);
+    const leave = timeOffByProvider.get(scope.id) ?? [];
     let availableMinutes = 0;
     if (availability) {
       for (let day = { ...scope.monthStartLocal }; dateISO(day) < dateISO(scope.monthEndLocal); day = addDays(day, 1)) {
-        availableMinutes += availability.get(dayOfWeek(day)) ?? 0;
+        const dayMinutes = availability.get(dayOfWeek(day)) ?? 0;
+        if (dayMinutes === 0) continue;
+        const dayStart = zonedDayStartUtc(day, scope.timezone);
+        const dayEnd = zonedDayStartUtc(addDays(day, 1), scope.timezone);
+        const onLeave = leave.some(range => range.startsAt < dayEnd && range.endsAt > dayStart);
+        if (!onLeave) availableMinutes += dayMinutes;
       }
     }
     // Unknown is not zero: a provider with no availability rows has an unknown
@@ -837,7 +898,9 @@ export async function providerMetrics(
     if (availableMinutes > 0) {
       utilization = Math.min(1, (count?.booked_minutes ?? 0) / availableMinutes);
     } else {
-      unavailable.utilization = PROVIDER_METRIC_REASONS.utilization;
+      unavailable.utilization = availability && availability.size > 0
+        ? 'This provider was on approved leave for every working day of the month, so there is no capacity to measure against.'
+        : PROVIDER_METRIC_REASONS.utilization;
     }
 
     const revenueThisMonth = tenantHasPayments ? (revenueByProvider.get(scope.id) ?? []) : null;

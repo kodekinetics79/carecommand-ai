@@ -30,6 +30,7 @@ const LegacyCampaignRedirect = lazy(() => import('../pages/CampaignEngine'));
 const IntakeQueue = lazy(() => import('../pages/IntakeQueue'));
 const PublicIntake = lazy(() => import('../pages/PublicIntake'));
 const Revenue = lazy(() => import('../pages/Revenue'));
+const ServicePricing = lazy(() => import('../pages/ServicePricing'));
 const RevenueProtection = lazy(() => import('../pages/RevenueProtection'));
 const Insurance = lazy(() => import('../pages/Insurance'));
 const OpportunityCenter = lazy(() => import('../pages/OpportunityCenter'));
@@ -185,6 +186,7 @@ export default function App() {
           <Route path="/campaigner" element={<LegacyCampaignRedirect />} />
           <Route path="/reactivation" element={<LegacyCampaignRedirect />} />
           <Route path="/revenue" element={<Revenue />} />
+          <Route path="/service-pricing" element={<ServicePricing />} />
           <Route path="/revenue-protection" element={<RevenueProtection />} />
           <Route path="/insurance" element={<Insurance />} />
           <Route path="/opportunities" element={<OpportunityCenter />} />

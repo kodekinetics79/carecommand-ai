@@ -114,8 +114,12 @@ export const ROUTES = {
   // and it must keep the same grant as its destination.
   '/benchmarking': { label: 'ClinicRadar', permission: 'operations:read' },
 
-  // GET /v1/revenue-snapshots — requirePermission('revenue:read')
-  '/revenue': { label: 'Revenue Leaks', permission: 'revenue:read' },
+  // GET /v1/revenue/{summary,trend,by-service} — requirePermission('revenue:read')
+  '/revenue': { label: 'Revenue', permission: 'revenue:read' },
+  // GET /v1/services — authenticated + the appointments feature. Writing a price
+  // is OWNER/ADMIN/MANAGER, enforced server-side; the page reads for everyone who
+  // can see the catalog and reports a refusal rather than hiding the screen.
+  '/service-pricing': { label: 'Service Pricing' },
   // GET /v1/revenue-protection/overview — requirePermission('billing:read')
   '/revenue-protection': { label: 'Revenue Protection', permission: 'billing:read' },
   // GET /v1/insurance/overview — requirePermission('billing:read')

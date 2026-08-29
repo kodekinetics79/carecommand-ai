@@ -38,6 +38,8 @@ const SUMMARY = {
   revenueProtected: 430,
   revenueAtRisk: 0,
   timezone: 'America/New_York',
+  currency: 'USD',
+  mixedCurrency: false,
 };
 
 const TREND = {
@@ -172,5 +174,39 @@ describe('Revenue with recorded money', () => {
   it('says which timezone bounds the day it is reporting', async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText(/Requests due in America\/New_York/)).toBeInTheDocument());
+  });
+});
+
+describe('Revenue in a currency that is not the default', () => {
+  const base = (path: string) => {
+    if (path.startsWith('/v1/branches')) return Promise.resolve(BRANCHES);
+    if (path.startsWith('/v1/revenue/trend')) return Promise.resolve(TREND);
+    if (path.startsWith('/v1/revenue/by-service')) return Promise.resolve(BY_SERVICE);
+    return Promise.resolve({});
+  };
+
+  it('formats in the currency the server reported, not a hardcoded one', async () => {
+    apiRequestMock.mockImplementation((path: string) => (
+      path.startsWith('/v1/revenue/summary')
+        ? Promise.resolve({ ...SUMMARY, currency: 'GBP' })
+        : base(path)
+    ));
+    renderPage();
+    // A UK clinic's pounds must not be printed under a dollar sign — the schema
+    // default for Branch.timezone is Europe/London, so this is the common case.
+    expect(await screen.findByText('£430')).toBeInTheDocument();
+    expect(screen.queryByText('$430')).not.toBeInTheDocument();
+  });
+
+  it('declares a mixed-currency tenant instead of adding the amounts silently', async () => {
+    apiRequestMock.mockImplementation((path: string) => (
+      path.startsWith('/v1/revenue/summary')
+        ? Promise.resolve({ ...SUMMARY, currency: null, mixedCurrency: true })
+        : base(path)
+    ));
+    renderPage();
+    expect(await screen.findByText(/more than one currency/i)).toBeInTheDocument();
+    // No currency symbol may be asserted over an amount whose unit is unknown.
+    expect(screen.queryByText('$430')).not.toBeInTheDocument();
   });
 });

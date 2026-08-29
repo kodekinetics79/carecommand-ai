@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useLocation, Link, useNavigate } from 'react-router';
 import {
-  LayoutDashboard, Radar, Users2, Megaphone, TrendingUp,
+  LayoutDashboard, Radar, Users2, Megaphone, TrendingUp, Tag,
   CalendarDays, ClipboardList, Puzzle, Settings,
   Star, Orbit, Target, UserCircle2, ShieldCheck, Sparkles, BadgeCheck, Bot, FileText, CreditCard, Lock, Cpu, Activity, Plug,
   ChevronsLeft, ChevronsRight, ChevronDown, Search, X,
@@ -90,7 +90,8 @@ const nav: NavSection[] = [
   {
     label: 'Revenue',
     items: [
-      { label: 'Revenue Leaks', path: '/revenue', icon: TrendingUp },
+      { label: 'Revenue', path: '/revenue', icon: TrendingUp },
+      { label: 'Service Pricing', path: '/service-pricing', icon: Tag },
       { label: 'Revenue Protection', path: '/revenue-protection', icon: ShieldCheck },
       { label: 'Insurance', path: '/insurance', icon: BadgeCheck },
       { label: 'Insurance Eligibility', path: '/insurance-eligibility', icon: BadgeCheck },

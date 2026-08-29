@@ -53,6 +53,9 @@ interface RevenueSummary {
   revenueProtected: number;
   revenueAtRisk: number;
   timezone: string;
+  /** Null when the tenant records more than one currency. */
+  currency: string | null;
+  mixedCurrency: boolean;
 }
 
 interface TrendPoint {
@@ -108,6 +111,17 @@ const SERIES = [
 ];
 
 function TrendChart({ trend }: { trend: RevenueTrend }) {
+  // A single line cannot represent two currencies. Rather than adding them and
+  // labelling the sum with whichever bucket came back first, say so and stop.
+  const mixed = trend.points.some(p => p.collected.length > 1 || p.bookedValue.length > 1 || p.lostValue.length > 1);
+  if (mixed) {
+    return (
+      <p className="py-6 text-xs text-t3">
+        This clinic records payments in more than one currency, so a single trend line would add amounts that cannot be added.
+        Filter to one clinic to chart it.
+      </p>
+    );
+  }
   const rows = trend.points.map(p => ({
     label: p.label,
     collected: total(p.collected),
@@ -257,16 +271,30 @@ export default function Revenue() {
       {/* KPI strip — one request, one state. No tile can print a numeral until
           the response that carries it has arrived. */}
       <ResourceSection label="Revenue totals" state={summary.state} onRetry={summary.reload} lines={2} compact>
-        {s => (
-          <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
-            <StatCard title="Collected" value={formatMoneyIn('USD', s.revenueProtected)} subtitle="Transactions plus manual deposits" icon={<ShieldCheck className="w-4 h-4" />} accent="emerald" />
-            <StatCard title="Open balances" value={formatMoneyIn('USD', s.unpaidBalances)} subtitle="Payment requests still owed" icon={<Megaphone className="w-4 h-4" />} accent="cyan" />
-            <StatCard title="Deposits collected" value={formatMoneyIn('USD', s.depositsCollected)} subtitle="Checkout and staff records" icon={<DollarSign className="w-4 h-4" />} accent="violet" />
-            <StatCard title="Due today" value={s.paymentsDueToday} subtitle={`Requests due in ${s.timezone}`} icon={<TrendingUp className="w-4 h-4" />} accent="blue" />
-            <StatCard title="Failed payments" value={s.failedPayments} subtitle="Need follow-up" icon={<AlertCircle className="w-4 h-4" />} accent="amber" />
-            <StatCard title="In open alerts" value={formatMoneyIn('USD', s.revenueAtRisk)} subtitle="Recorded protection-alert values" icon={<AlertCircle className="w-4 h-4" />} accent="red" />
-          </div>
-        )}
+        {s => {
+          // Format in the currency the SERVER recorded, never a hardcoded one.
+          // When a tenant records several, a single scalar cannot honestly carry
+          // them, so the figure is shown unformatted and the mix is declared.
+          const money = (value: number) => (s.currency ? formatMoneyIn(s.currency, value) : value.toLocaleString());
+          const note = (text: string) => (s.mixedCurrency ? `${text} · mixed currencies` : text);
+          return (
+            <div className="space-y-2">
+              {s.mixedCurrency && (
+                <p role="alert" className="text-[11px] text-amber-v">
+                  This clinic records payments in more than one currency. These totals add those amounts together, so read them as a count of money moved, not as a single sum.
+                </p>
+              )}
+              <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
+                <StatCard title="Collected" value={money(s.revenueProtected)} subtitle={note('Transactions plus manual deposits')} icon={<ShieldCheck className="w-4 h-4" />} accent="emerald" />
+                <StatCard title="Open balances" value={money(s.unpaidBalances)} subtitle={note('Payment requests still owed')} icon={<Megaphone className="w-4 h-4" />} accent="cyan" />
+                <StatCard title="Deposits collected" value={money(s.depositsCollected)} subtitle={note('Checkout and staff records')} icon={<DollarSign className="w-4 h-4" />} accent="violet" />
+                <StatCard title="Due today" value={s.paymentsDueToday} subtitle={`Requests due in ${s.timezone}`} icon={<TrendingUp className="w-4 h-4" />} accent="blue" />
+                <StatCard title="Failed payments" value={s.failedPayments} subtitle="Need follow-up" icon={<AlertCircle className="w-4 h-4" />} accent="amber" />
+                <StatCard title="In open alerts" value={money(s.revenueAtRisk)} subtitle={note('Recorded protection-alert values')} icon={<AlertCircle className="w-4 h-4" />} accent="red" />
+              </div>
+            </div>
+          );
+        }}
       </ResourceSection>
 
       <BentoCard title="Revenue trend" subtitle={`Last six months · ${branchName}`}>
@@ -310,7 +338,7 @@ export default function Revenue() {
                         <p className="text-xs font-semibold text-t1 truncate">{row.service}</p>
                         <div className="flex items-center gap-2 shrink-0">
                           <span className="text-[10px] text-t3">{row.appointments} appts · {share}%</span>
-                          <span className="text-xs font-bold text-t1">{formatMoneyIn(row.currency ?? 'USD', row.value)}</span>
+                          <span className="text-xs font-bold text-t1">{row.currency ? formatMoneyIn(row.currency, row.value) : row.value.toLocaleString()}</span>
                         </div>
                       </div>
                       {/* Share of total, not a health score — a single flat colour,
