@@ -36,11 +36,17 @@ interface IntegrationStatus {
   mode: string; modeLabel: string; configured: boolean; health: string; lastSyncAt: string | null;
   missingConfigCount: number; riskLevel: string;
 }
+interface PostureSignal {
+  key: string; title: string; status: 'pass' | 'fail' | 'unknown' | 'not_applicable';
+  detail: string; method: 'runtime_probe' | 'db_query' | 'config_read'; observedAt: string; required: boolean;
+}
 interface SecurityPosture {
   authMode: string; rbacEnabled: boolean; auditLoggingEnabled: boolean; rateLimitingEnabled: boolean;
   devTokenDisabledInProduction: boolean; httpsRequired: boolean; csrf: { enabled: boolean };
   secrets: { jwtSecretConfigured: boolean; jwtRefreshSecretConfigured: boolean };
   accessTokenTtlMinutes: number; auditEventCount: number; loginEventCount: number;
+  postureSignals: PostureSignal[]; postureMeasured: number; postureUnknown: number;
+  auditReady: boolean; postureBlockers: string[];
 }
 interface SessionRow {
   id: string; revoked: boolean; issuedAt: string; expiresAt: string; lastActivityAt: string;
@@ -80,15 +86,22 @@ const inputClass = 'w-full px-3 py-2 rounded-lg border border-[var(--b1)] bg-[va
 
 // The recorded checks the summary tile counts. Kept next to the posture type so
 // the tile can never report a score for a posture that was not received.
-function postureChecks(posture: SecurityPosture): boolean[] {
-  return [
-    posture.rbacEnabled,
-    posture.auditLoggingEnabled,
-    posture.rateLimitingEnabled,
-    posture.csrf.enabled,
-    posture.secrets.jwtSecretConfigured,
-    posture.secrets.jwtRefreshSecretConfigured,
-  ];
+/**
+ * Counts of the shared posture signals (server/lib/posture.ts).
+ *
+ * This replaces a local list that counted four hardcoded server-side `true`
+ * literals plus two secrets the process cannot boot without — so it rendered
+ * 6/6 for every tenant, permanently, including tenants with MFA disabled and
+ * no verified backup. `measured` deliberately excludes signals whose probe
+ * could not run, so an unverifiable control never inflates the number.
+ */
+function postureCounts(posture: SecurityPosture): { passed: number; measured: number; unknown: number } {
+  const signals = posture.postureSignals ?? [];
+  return {
+    passed: signals.filter(item => item.status === 'pass').length,
+    measured: signals.filter(item => item.status === 'pass' || item.status === 'fail').length,
+    unknown: signals.filter(item => item.status === 'unknown').length,
+  };
 }
 
 export default function Settings() {
@@ -165,11 +178,15 @@ function SettingsSummary() {
           <ResourceSection label="Security checks" state={posture.state} onRetry={posture.reload} compact loading={<TileSkeleton label="security checks" />}>
             {data => (
               <StatCard
-                title="Security check results"
-                value={`${postureChecks(data).filter(Boolean).length}/${postureChecks(data).length}`}
-                subtitle="Latest recorded checks"
+                title="Security checks passing"
+                value={`${postureCounts(data).passed}/${postureCounts(data).measured}`}
+                subtitle={
+                  postureCounts(data).unknown > 0
+                    ? `${postureCounts(data).unknown} could not be verified`
+                    : data.auditReady ? 'All required checks pass' : `${data.postureBlockers.length} required check(s) failing`
+                }
                 icon={<ShieldCheck className="w-4 h-4" />}
-                accent="violet"
+                accent={data.auditReady ? 'violet' : 'amber'}
               />
             )}
           </ResourceSection>

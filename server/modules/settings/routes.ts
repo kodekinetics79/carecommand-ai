@@ -1,9 +1,13 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { env } from '../../config/env';
+import { getPostureReport } from '../../lib/posture';
 import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
-import { requirePermission, PERMISSIONS, ROLE_PERMISSIONS, sanitizePermissions } from '../../lib/permissions';
+import {
+  requirePermission, PERMISSIONS, ROLE_PERMISSIONS, sanitizePermissions,
+  ungrantablePermissions, denyPrivilegeEscalation,
+} from '../../lib/permissions';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { checkRlsRuntimeRole } from '../../lib/rlsGuard';
 import { setUserActiveSafely, setUserRoleSafely } from '../../lib/adminSafety';
@@ -582,9 +586,13 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
     });
   });
 
-  app.post('/roles', { preHandler: writeRoles }, async (request, reply) => {
+  app.post('/roles', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { permissions, ...input } = roleCreate.parse(request.body);
     const sanitizedPermissions = permissions === undefined ? undefined : sanitizePermissions(permissions);
+    if (sanitizedPermissions !== undefined) {
+      const ungrantable = await ungrantablePermissions(request, sanitizedPermissions);
+      if (ungrantable.length) return denyPrivilegeEscalation(reply, ungrantable);
+    }
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
       const created = await tx.roleDefinition.create({
         data: {
@@ -611,10 +619,14 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
     return reply.code(201).send(row);
   });
 
-  app.patch('/roles/:id', { preHandler: writeRoles }, async request => {
+  app.patch('/roles/:id', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
     const { permissions, ...input } = roleUpdate.parse(request.body);
     const sanitizedPermissions = permissions === undefined ? undefined : sanitizePermissions(permissions);
+    if (sanitizedPermissions !== undefined) {
+      const ungrantable = await ungrantablePermissions(request, sanitizedPermissions);
+      if (ungrantable.length) return denyPrivilegeEscalation(reply, ungrantable);
+    }
     return runWithTenantContext(request.auth.tenantId, async tx => {
       const existing = await tx.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Role not found');
@@ -642,7 +654,7 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
     });
   });
 
-  app.delete('/roles/:id', { preHandler: writeRoles }, async (request, reply) => {
+  app.delete('/roles/:id', { preHandler: ownerAdminRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
     await runWithTenantContext(request.auth.tenantId, async tx => {
       const existing = await tx.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
@@ -945,6 +957,12 @@ export const securityRoutes: FastifyPluginAsync = async app => {
         : null,
     ].filter(Boolean);
 
+    const posture = await getPostureReport(request.auth.tenantId);
+    const sessionPolicy = await db.tenantSecurityPolicy.findUnique({
+      where: { tenantId: request.auth.tenantId }, select: { sessionTimeoutMinutes: true },
+    }).catch(() => null);
+    const enforcedSessionTimeoutMinutes = Math.min(Math.max(sessionPolicy?.sessionTimeoutMinutes ?? accessTokenTtlMinutes, 5), 1440);
+
     return {
       authMode: env.NODE_ENV === 'production' ? 'password+refresh-cookie' : 'password+refresh-cookie with explicit dev-token fallback',
       refreshCookie: {
@@ -971,7 +989,21 @@ export const securityRoutes: FastifyPluginAsync = async app => {
         jwtSecretConfigured: Boolean(env.JWT_SECRET),
         jwtRefreshSecretConfigured: Boolean(env.JWT_REFRESH_SECRET),
       },
-      accessTokenTtlMinutes,
+      // The enforced lifetime from tenant policy, not the module constant this
+      // used to report. The old fixed 15 contradicted the tenant's own setting
+      // and the value /v1/auth/session-info already returned.
+      accessTokenTtlMinutes: enforcedSessionTimeoutMinutes,
+      // The shared posture engine (server/lib/posture.ts). The "N/6 security
+      // checks" tile above this used to count four hardcoded `true` literals
+      // plus two secrets the process cannot boot without, so it read 6/6 for
+      // every tenant forever — including one with MFA off and backups
+      // unverified. These signals can genuinely fail.
+      postureSignals: posture.signals,
+      postureCompleteness: posture.completeness,
+      postureMeasured: posture.measured,
+      postureUnknown: posture.unknown,
+      auditReady: posture.auditReady,
+      postureBlockers: posture.blockers,
       auditEventCount: auditCount,
       loginEventCount: loginCount,
       integrations: integrationRows.map(integration => ({

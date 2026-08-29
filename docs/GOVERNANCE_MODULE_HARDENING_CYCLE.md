@@ -1,0 +1,488 @@
+# Governance Module — Hardening Cycle
+
+Tracking document for the feature-by-feature hardening of the Governance module
+(Compliance Readiness, Control Plane, Integrations, Subscription, Settings) to a
+standard fit for independent customer pilot testing.
+
+## Cycle protocol
+
+Each feature passes through the full loop before the next is started:
+
+1. **SDET audit** — evidence-based, file:line, severity-tagged. No opinions.
+2. **Consultant verdict** — is this at/above the standard competitors ship? Where is the edge?
+3. **CTO decision** — what we do, explicitly scoped.
+4. **Design + build** — implementation against the decision.
+5. **CTO review** — of the actual diff.
+6. **SDET re-audit** — approve, or return with required changes.
+7. **Sign-off** → next feature.
+
+## Status legend
+`AUDIT` → `VERDICT` → `DECIDED` → `BUILDING` → `REVIEW` → `RETEST` → `SIGNED OFF`
+
+---
+
+## Cycle 0 — Module-wide audit (in progress)
+
+Six SDET auditors (Compliance, Control Plane, Integrations, Subscription,
+Settings/RBAC, cross-surface consistency) and three consultants (compliance/trust
+benchmark, admin/billing/identity bar, UX & journey) are running.
+
+### CTO baseline findings (verified personally, ahead of the audit)
+
+These were derived independently from the code and reconciled against the
+2026-08-29 production screenshots of tenant `harley-street-medical`.
+
+#### G-001 · P0 · Compliance readiness scores are constants of a seed file
+
+`server/modules/compliance/baseline.ts:15-32` seeds 12 control categories with
+hand-written statuses, applied identically to all 3 frameworks, plus 4 extra
+`IMPLEMENTED` controls on `internal_baseline` only. `server/modules/compliance/center.ts:100-114`
+scores them with `STATUS_WEIGHT` (IMPLEMENTED 1, IN_PROGRESS 0.5, NOT_IMPLEMENTED 0).
+
+The seed yields, for every tenant, forever:
+
+| Framework | Sum | Controls | Score |
+|---|---|---|---|
+| SOC 2 Readiness | 5.0 | 12 | **42%** |
+| HIPAA Alignment | 5.0 | 12 | **42%** |
+| Internal Baseline | 9.0 | 16 | **56%** |
+| Overall (equal weights) | — | — | **47%** |
+
+Production shows exactly 42 / 42 / 56 / 47. Derived counts match too:
+`notImplementedControls` = 4 × 3 = **12** (production: 12);
+`missingEvidenceCount` = 40 controls with zero evidence links = **40** (production: 40).
+
+**Every headline number on the Compliance Center is a deterministic constant of
+the seed script.** It carries no tenant-specific signal. A clinic that enables
+MFA, verifies a backup, and closes every risk still reads 47%. The score cannot
+move in response to reality.
+
+Aggravating: the *posture panel directly below* those scores IS real — it reads
+`TenantSecurityPolicy.requireMfa`, counts users with `mfaEnabled`, and reads the
+latest `BackupVerification` row (`center.ts:137-150`). Real signals sit underneath
+fabricated headline scores, and the two contradict each other on screen.
+
+#### G-002 · P0 · Control Plane "100%" is structurally incapable of failing
+
+`server/modules/control-plane/routes.ts:462-485` scores 8 checks; inputs at `:537-544`:
+
+| Check | Expression | Defect |
+|---|---|---|
+| `auth` | `JWT_SECRET && JWT_REFRESH_SECRET` | — |
+| `secrets` | `JWT_SECRET && JWT_REFRESH_SECRET` | **identical to `auth`** — one fact counted twice |
+| `https` | `NODE_ENV === 'production'` | **does not test TLS at all** |
+| `integrations` | `live + sandbox + mock > 0` | **mock counts as a pass** |
+| `insurance` | any row with `category === 'Insurance'` | passes on an unconfigured mock provider |
+| `payments` | `paymentRows.length > 0` | passes on a mock rail |
+| `rbac` | `true` | **hardcoded literal** |
+| `audit` | `auditCount > 0` | one row passes |
+
+For any deployed tenant this returns 100%. It is rendered as "Control checks 100%"
+directly beside "Payment rails: **mock**" and "Insurance rails: **mock**".
+
+#### G-003 · P0 · Unenforced plan limits (revenue leakage + false written claim)
+
+`server/modules/subscriptions/catalog.ts:41,45,50` define `multi_location` limits
+(Growth 2, Command 5, Enterprise unlimited) and `:67` sells an `extra_location`
+add-on that increments the limit (`server/lib/entitlements.ts:35-41`).
+**Nothing anywhere reads that limit.** Only `voice_minutes` has real metering
+(`server/modules/receptionist/routes.ts:2163`).
+
+`src/pages/Subscription.tsx` tells the customer in writing: *"Feature access is
+enforced by the backend, not just the UI."* For limits, that is false. The
+"Usage limited" legend state is unreachable for every feature.
+
+#### G-004 · P1 · Entitlement guard coverage gaps
+
+`requireFeature` is genuinely enforced at 19 sites — the binary on/off claim is
+substantially TRUE. But 6 of 15 feature keys have no guard: `basic_reports`,
+`advanced_reports`, `staff_kpis`, `multi_location`, `api_access`, `custom_integrations`.
+
+#### G-005 · P1 · Two parallel authorization systems
+
+`requirePermission` is used at 68 sites across 15 modules. `control-plane` and
+`subscriptions` instead use raw `requireRoles('OWNER','ADMIN')`
+(`control-plane/routes.ts:17`, `subscriptions/routes.ts:8`). These are guarded —
+not an open door — but tenant-configured custom roles (`RoleDefinition.permissions`)
+are **silently bypassed on the two most sensitive admin surfaces**.
+
+### Root cause
+
+> **The Governance module scores itself with numbers that are not derived from
+> the system it governs.**
+
+Compliance reports seed constants. Control Plane reports rigged checks. Both sit
+directly on top of real signals — MFA policy, backup verification, integration
+health, RLS status — that they decline to read. This single defect class explains
+the cross-surface contradictions a customer can see on screen today.
+
+---
+
+## Feature ledger
+
+| # | Feature | Status | Notes |
+|---|---|---|---|
+| 1 | Truthful posture engine (G-001, G-002) | AUDIT | Root-cause fix; blocks pilot |
+| 2 | Entitlement limits + metering (G-003, G-004) | AUDIT | Revenue integrity |
+| 3 | Unified authorization (G-005) | AUDIT | Security architecture |
+| 4 | Integrations: connect flow | AUDIT | Awaiting audit |
+| 5 | Settings: security policy control | AUDIT | Awaiting audit |
+| 6 | Compliance: evidence & control lifecycle | AUDIT | Awaiting audit |
+| 7 | IA / navigation consolidation | AUDIT | Awaiting UX verdict |
+
+---
+
+## Cycle 0 — Audit results (2 of 6 SDET reports in)
+
+### Compliance Readiness Center — confirmed
+
+Independently reproduced the 42/42/56/47 derivation from source. Additional
+findings beyond the CTO baseline:
+
+- **G-006 · P0 · SOC 2 and HIPAA are mathematically incapable of differing.**
+  `baseline.ts:49-61` clones the *same 12 categories with the same 12 statuses*
+  into all three frameworks. SOC 2 42% and HIPAA 42% are not a coincidence — they
+  are the same rows counted twice. There is **no SOC 2 Trust Services Criterion
+  reference (CC1.1, CC6.1…) and no HIPAA §164 citation anywhere in the repo**. An
+  auditor cannot map one row to one criterion.
+- **G-007 · P0 · "Missing Evidence: 40" is unfixable through the product.**
+  `POST /evidence` accepts `controlIds` (`center.ts:208,224-226`) but
+  `EvidenceForm.save` never sends them (`ComplianceCenter.tsx:371-378`). There is
+  no UI anywhere to link evidence to a control. The number can only ever go up.
+- **G-008 · P0 · The score can be gamed to 100% with no record.**
+  `center.ts:102` drops `NOT_APPLICABLE` from the denominator. Any writer can set
+  it from a dropdown (`ComplianceCenter.tsx:274-276`) with no justification, no
+  approver, no evidence. `ComplianceException` (`schema.prisma:2439`) exists for
+  exactly this purpose and is **never referenced by any code**.
+- **G-009 · P1 · Dead tables and orphaned APIs.** `CompliancePolicy` and
+  `ComplianceException`: zero references anywhere. `ComplianceTask`: written by
+  jobs (`jobs.ts:102,167`), never read by any API or UI — tasks are created into a
+  void. `/access-reviews` (3 endpoints, `center.ts:621-657`): no UI. `PATCH /evidence/:id`
+  and `PATCH /vendors/:id`: client wrappers exist, zero callers.
+- **G-010 · P1 · Vendor review job cannot fire.** `nextReviewAt` is absent from
+  `VendorForm` (`ComplianceCenter.tsx:541-546`), so no vendor created through the
+  product can ever match `runVendorReviewReminder`'s filter (`jobs.ts:161`).
+- **G-011 · P1 · Evidence is permanently PENDING.** No approve/reject UI exists.
+- **G-012 · P1 · The UI *understates* its own security.** `ComplianceCenter.tsx:160-161`
+  shows an amber "app scoping active / RLS rollout in progress" badge, and
+  `center.ts:20-21` says the tables "are not RLS-enabled yet". Both are **stale**:
+  migration `20260730120000_complete_rls_isolation:312-343` enables and FORCEs RLS
+  on every table with a `tenantId`, which is all 16 compliance models. Wrong in the
+  safe direction, but wrong on a compliance screen.
+- **G-013 · P1 · `/reports/deployment-history` is broken in production.**
+  `center.ts:466` queries `_prisma_migrations`; that migration `:12` executes
+  `REVOKE ALL ON TABLE "_prisma_migrations" FROM app_rls` with no re-grant.
+- **G-014 · P1 · The compliance worker is not running in production.** Backup shows
+  "No verified run" though `runBackupPlaceholder` inserts daily; no
+  `compliance.readiness.recalculated` audit events exist. Schedule is defined
+  (`workers/queues.ts:137`) but not executing. Root cause unverified.
+- **G-015 · P2 · `/consent-summary` has no authz preHandler** (`routes.ts:40`) and
+  sits outside the entitlement gate — any role can read tenant-wide consent rates.
+- **G-016 · P0 · No test covers the score, RBAC, or tenant isolation.** The only
+  compliance-center test greps the TSX for disclaimer strings
+  (`regulatedContent.unit.test.ts:113-125`). The two `.verify.ts` files hold the
+  valuable assertions but are in no test glob and run in no CI step.
+
+**Credit where due:** tenant scoping is clean on all 30 endpoints, RLS covers every
+compliance table, the anti-fabrication discipline in job placeholders is real
+(`jobs.ts:124-135` refuses to claim a verified backup), and the Security Policy tab
+is a genuinely complete product — enabling MFA revokes all refresh tokens
+(`center.ts:513-518`).
+
+### Integrations — confirmed
+
+**There are three separate, non-communicating integration systems.**
+
+| System | Catalog | Credential entry | Seen at |
+|---|---|---|---|
+| A — "Integrations" | 19 literals, `operations/routes.ts:51-218` | **none — no create endpoint exists** | `/integrations`, `/settings` |
+| B — "Integration Setup" | 9 defs, `lib/connectedCare/catalog.ts:16-53` | real form, AES-256-GCM | `/integration-setup` |
+| C — Control Plane | a *third* list of 17, `control-plane/routes.ts:83-100` | n/a | `/control-plane` |
+
+- **G-017 · P0 · "Test connection" contacts no provider and forges a timestamp.**
+  `operations/routes.ts:833-894` re-reads env vars and DB rows, writes an
+  `IntegrationRunLog`, and unconditionally sets `Integration.lastSyncAt = new Date()`
+  (`:860-865`) — with no `fetch`, no adapter, no provider SDK, and regardless of
+  whether the provider is configured. Settings then renders that as
+  **"Synced 19/06/2026"** (`Settings.tsx:641`). Nothing synced. Someone clicked a button.
+- **G-018 · P0 · Captured credentials are encrypted and never used.** The one working
+  form writes `InsuranceProvider.encryptedConfig`, but **`decryptSecret` has zero
+  call sites against `encryptedConfig`** — all five are MFA secrets. Live capability
+  reads `env.STEDI_API_KEY` instead (`insurance/routes.ts:29-34`). An owner can enter
+  a valid production key, see it saved, see "Active", and the system will never use it.
+- **G-019 · P0 · No UI path connects any of the 19 catalog providers.** No endpoint
+  in the repo creates an `Integration` row. 10 of 19 providers are hardcoded
+  unconfigurable (`operations:409-414`); 13 of 19 move only by redeploying with new
+  env vars. *"Setup required — your administrator must finish connecting this
+  provider"* is a dead end shown **to the administrator**.
+- **G-020 · P0 · "healthy" means "a string is non-empty in `process.env`"**
+  (`operations:372-408`). No probe is ever made. The adjacent "Status definitions"
+  panel claims "the latest recorded production connection check succeeded"
+  (`Integrations.tsx:262-264`) — no such check exists.
+- **G-021 · P0 · The 0/17 vs 3-configured contradiction is a key typo.** Control
+  plane uses `whatsapp_business` (`:95`); operations uses `whatsapp-business`
+  (`:53`). Plus divergent Stripe predicates and `retell` missing from the
+  control-plane catalog entirely.
+- **G-022 · P1 · Genuine duplicate.** `whatsapp-business` (`:52-60`) and `whatsapp`
+  (`:160-168`) render side by side in contradictory states.
+- **G-023 · P1 · 12 catalog entries ship the literal word "placeholder" to
+  customers**; the Control Plane overwrites that honesty with a generated
+  `"${name} readiness and health"` string (`control-plane:252`).
+- **G-024 · P1 · `GET /v1/integrations` returns the raw plaintext `config` column**
+  (`operations:812`, unencrypted per `schema.prisma:860`).
+- **G-025 · P1 · `AUTH_ENCRYPTION_KEY` falls back to `JWT_SECRET`**
+  (`security.ts:72`) — a JWT rotation silently bricks every stored credential.
+
+**Credit where due:** authz and tenant isolation on the integration endpoints are
+clean, env var *names* are never disclosed to tenants (only a count), and secrets
+are correctly absent from every API projection.
+
+### Control Plane — confirmed
+
+- **G-026 · P0 · The score is pinned at 100% by construction.** Check-by-check
+  reachability analysis of `routes.ts:464-485` + `:536-545`: `auth` and `secrets`
+  are the *same expression* and neither can be false (`config/env.ts:98-99` requires
+  both ≥32 chars to boot); `integrations` sums over a 17-entry literal so it is
+  **always 17**; `insurance` `.some(category==='Insurance')` over that same literal
+  is **always 1**; `payments` is `paymentProviders.length` = **always 5**; `rbac` is
+  literal `true`; `audit` passes on one login. **The only reachable non-100% value
+  is 88%, in non-production, from a `NODE_ENV` string compare.**
+  Its own subtitle (`ControlPlane.tsx:473`) claims the score covers
+  "tenant-isolation checks" — there is no such check in the set.
+- **G-027 · P1 · 11 hardcoded posture booleans rendered as a Yes/No control grid**
+  (`routes.ts:549-562` → `ControlPlane.tsx:1066-1082`). Includes
+  `accessTokenTtlMinutes: 15`, stale against a real tenant-driven 5–1440 min TTL
+  (`auth/routes.ts:156,501`).
+- **G-028 · P1 · Capability flags literal `true` for adapter-less providers.**
+  `paymentLinksSupported/depositsSupported/copayCollectionSupported: true`
+  (`routes.ts:400-403`) returned for all 5 payment providers including PayPal and
+  Clover — contradicted by the module's own honesty gate at `:1338-1341`. Same
+  pattern for insurance workflow badges (`:340`).
+- **G-029 · P1 · Mislabelled metrics.** "Integrations" column = count of *log rows*
+  (`:918`); "Security alerts" column = *revenue-protection* alerts (`:919`) while a
+  tile with the identical label on the same tab shows a different number (`:634`);
+  "Error rate" = share of patients legitimately *not covered* (`:335`); audit
+  "Result" badge = substring match on the action name (`:982`).
+- **G-030 · P1 · Password reset is implemented, tested, and unreachable.**
+  `routes.ts:779` works and has tests (`passwordRecovery.integration.test.ts:68`);
+  zero references in the UI. There is no other recovery path in the product — a
+  clinic user who forgets their password cannot be recovered from the admin console.
+- **G-031 · P1 · Audit filters are exact-match behind free-text inputs.**
+  `{ resource: query.module }` / `{ action: query.action }` (`:958-959`) — typing
+  "login" never matches `auth.login.success`; the user gets a silent empty state.
+  No pagination anywhere (fixed limit 50). `result` param parsed and never applied.
+- **G-032 · P1 · Zero authorization tests on all 28 admin routes.**
+  `endpointAuthorization.integration.test.ts` contains no control-plane entry. The
+  e2e only asserts *nav link visibility*, not server 403s.
+- **G-033 · P1 · Two integration catalogs with mismatched keys.** Beyond the
+  WhatsApp typo: `twilio`/`twilio_sms`, `sendgrid`/`sendgrid_smtp`, `meta`/`facebook_meta`,
+  and `retell` absent entirely. A row saved by `PATCH /v1/integrations/:id` under an
+  operations-style key is structurally invisible to the Control Plane.
+
+**Credit where due:** all 28 routes are guarded, tenant scoping is clean across every
+handler, the *test buttons* are genuinely honest and well-engineered (a real
+`fetch` to `api.stripe.com/v1/balance` with a 6s abort at `:1150-1176`, and explicit
+refusal to synthesize a 271 or a payment link when unconfigured), and
+`moneyIntegrity.integration.test.ts:88-140` pins exactly that honesty. The
+disclaimer banner is pinned by a test.
+
+### CTO adjudication — auditors in conflict on RLS
+
+The Control Plane auditor raised as P0 that `tenantIsolationEnabled: true` is shown
+while RLS is disabled, citing `20260721160000_defer_phi_rls_pending_runtime_context:28-29`.
+**This is wrong and I am overruling it.** That migration was superseded nine days
+later: `20260730120000_complete_rls_isolation:312-343` dynamically `ENABLE`s and
+`FORCE`s RLS on *every* `public` table possessing a `tenantId` column, dropping
+prior policies first and creating per-command policies (with `AuditEvent`
+deliberately excluded from UPDATE/DELETE to preserve append-only).
+
+- `tenantIsolationEnabled: true` is **substantively TRUE**. The defect is that it is
+  asserted rather than probed → **downgraded P0 → P1**, folded into G-027.
+- This *confirms* G-012: the Compliance Center's amber "RLS rollout in progress"
+  badge and the stale code comments understate a control that is actually in place.
+
+Lesson recorded for the cycle: a migration-state claim must be adjudicated against
+the **latest** migration touching the object, never the first one found.
+
+### Subscription & entitlements — confirmed
+
+**Two corrections to the CTO baseline (G-004):**
+1. Enforcement coverage was *understated*. The 19 `requireFeature` call sites are
+   mostly plugin-wide `addHook` gates, covering **~191 routes** across 11 modules.
+   The machinery is genuinely good.
+2. Unenforced keys are **7, not 6** — `revenue_protection` must be added. I had
+   assumed `revenue-protection.ts` gated on it; it gates on `payments_deposits` and
+   `insurance_eligibility` instead. `Sidebar.tsx:28` padlocks the nav on
+   `revenue_protection` while all 14 revenue routes stay open, and
+   `Sidebar.tsx:15-16` claims "backend still enforces access regardless of the UI."
+
+- **G-034 · P0 · `multi_location` confirmed unenforced at the write path.**
+  `POST /v1/branches` (`branches/routes.ts:37-44`) has `requireRoles('OWNER','ADMIN')`
+  and no feature gate, no count check. A Starter tenant showing a red padlock can
+  create unlimited locations.
+- **G-035 · P0 · `api_access` and `custom_integrations` are sold with no product.**
+  No `ApiKey`/`ApiToken` model exists in the schema; no key-management route or page
+  exists. Enterprise sees "API Access — Included" for a capability with no surface.
+- **G-036 · P0 · Trials never expire.** `trialEndsAt` is written at provisioning
+  (`tenantProvisioning.ts:69-73`) and read by **no scheduler, worker, or job**. In
+  the dev DB, 12 tenants are past `trialEndsAt`, still `TRIAL`, still fully
+  entitled. A trial grants access forever absent human intervention.
+- **G-037 · P0 · `PAST_DUE` grants full access indefinitely.** `catalog.ts:73-74`
+  comments "past_due keeps a grace window" — there is no window.
+  `TenantBilling.gracePeriodDays` is stored and editable but never read by any
+  enforcement path, and `paymentStatus` never propagates to `TenantSubscription.status`.
+- **G-038 · P0 · There is no subscription billing.** Stripe is `mode:'payment'`
+  one-off only (`revenue-protection.ts:917-918`); the webhook handles no
+  `customer.subscription.*` or `invoice.*` events; `TenantSubscription` has no
+  `stripeCustomerId`/`stripeSubscriptionId`. Plan is a column an operator sets by
+  hand, with a literal "Mark payment failed/ok" button in the Platform Console.
+- **G-039 · P1 · `recomputeEntitlements` silently reverts platform overrides.**
+  `platform_override` rows (`platform/routes.ts:451-453`) are unconditionally
+  overwritten by `entitlements.ts:46-52` on any later plan/add-on/status change.
+- **G-040 · P1 · Every plan price is NULL** and the only price-bearing endpoint
+  (`GET /subscriptions/plans`) has zero callers. No customer ever sees a price.
+- **G-041 · P1 · Two of four legend states have never rendered.** Zero
+  `TenantFeatureEntitlement` rows have a non-null `limitValue`; zero
+  `TenantSubscriptionAddon` rows exist at all. There is no add-on purchase UI —
+  `overview.addons` is fetched, typed, and discarded.
+
+**Note:** a real quota system exists (`TenantUsageLimit`, genuinely enforced for
+voice minutes at `receptionist/routes.ts:2152-2163`) but is entirely disconnected
+from the subscription surface. Its `locations`/`seats`/`devices` keys are seeded and
+operator-editable, and enforced nowhere. **The plumbing for limits already exists —
+it just isn't wired to the plan.**
+
+**Third independent confirmation of the RLS adjudication:** direct SQL shows
+`relrowsecurity=true` AND `relforcerowsecurity=true` on all four subscription
+tables. Stale comments at `entitlements.ts:9-10` and `schema.prisma:2611-2612` claim
+the opposite, and `subscriptions.verify.ts:93-94` still asserts "no RLS" — that
+verify script would now fail.
+
+**Caveat carried from the auditor:** all row-count figures are from the local dev DB,
+which accumulates fixtures. Reachability conclusions are corroborated by static
+traces; production plan/trial state is UNVERIFIED.
+
+---
+
+## Cycle 1 — SECURITY (jumped the queue)
+
+Two live security defects were found during the audit. Both were fixed ahead of
+any feature work, with a regression harness.
+
+### S-001 · P0 · FIXED · Privilege escalation via the role editor
+
+**The defect.** `POST`/`PATCH /v1/settings/roles` were gated on `settings:write`,
+which `MANAGER` holds by default (`permissions.ts:123`). Those routes accept a
+caller-supplied `permissions[]`, and `sanitizePermissions` validated only that
+each string was in the *vocabulary* — never that the caller was *entitled* to it.
+A stored `RoleDefinition` override **replaces** the code defaults
+(`resolvePermissions`), and `MANAGER` maps to the row named `Branch Manager`.
+So any manager could write their own role's row with `['admin:manage']` and hold
+full tenant admin on the next request.
+
+The asymmetry proved it was a mistake, not a design: *reading* the permission
+catalogue required `admin:manage` (`routes.ts:562`), while *rewriting the
+enforcement table* required only `settings:write`.
+
+**The fix.** Two layers:
+1. Role mutation (`POST`/`PATCH`/`DELETE /roles`) raised to `admin:manage`.
+   Writing a RoleDefinition rewrites the enforcement table; it is an admin act,
+   not a settings edit. `DELETE` is included — dropping a narrowed `Admin`
+   override silently restores full code defaults.
+2. A **privilege ceiling** in `server/lib/permissions.ts`:
+   `ungrantablePermissions()` refuses any grant the caller does not itself hold,
+   returning `403 privilege_escalation_blocked`. Narrowing stays allowed. This
+   holds even if a gate regresses later.
+
+### S-002 · P0 · FIXED · Unauthorized PHI read on the advisory surface
+
+**The defect.** `/v1/advisory/brief` and `/v1/advisory/ask` had **no
+authorization whatsoever** — no `requirePermission`, no `requireRoles`, not even
+a feature gate; only the blanket `authenticate` hook. `advisory/service.ts:79`
+selects named patients with `lifecycleStage`, `churnRisk`, `lifetimeValue`,
+`outstandingBalance`, and `lastVisitAt`, joined with revenue, campaign, and staff
+data. **Any authenticated user of any role** — front desk, analyst, auditor —
+could read tenant-wide named-patient PHI plus revenue intelligence. This is a
+HIPAA minimum-necessary violation and required no exploitation; it was simply open.
+
+**The fix.** Both routes now require `patient:read` AND `revenue:read`. That
+admits OWNER/ADMIN/MANAGER/BILLING/ANALYST and refuses FRONT_DESK, PROVIDER,
+COMPLIANCE_OFFICER, and AUDITOR. `src/lib/access.ts` was updated to match so the
+nav stops offering a door the API now closes.
+
+### Harness · `server/test/governanceAuthorization.integration.test.ts` — 10 tests
+
+Covers: the gate is `admin:manage`; the original exploit fails end to end with a
+before/after check that no escalation occurred; a narrowed ADMIN cannot exceed
+itself; the ceiling applies to PATCH as well as POST; narrowing is still allowed;
+advisory admits/refuses by role; and a tenant override that grants both classes
+correctly admits an otherwise-refused role.
+
+---
+
+## Cycle 2 — Feature 1: Truthful posture engine (G-001, G-002, G-026)
+
+### What was built
+
+**`server/lib/posture.ts`** — one tenant-scoped signal engine, now the single
+source of truth for the Control Plane and Settings. Rules it holds to:
+
+1. No signal returns a literal PASS. Every one reads runtime state.
+2. A probe that cannot run yields **UNKNOWN, never PASS** — posture fails
+   honest, not open.
+3. Every signal names **how** (`runtime_probe` / `db_query` / `config_read`) and
+   **when** it was observed, so surfaces can show provenance instead of a tick.
+4. Signals are PHI-free.
+
+The two claims that were previously hardcoded are now genuinely probed:
+- `tenant_isolation_rls` queries `pg_class` for `relrowsecurity` **and**
+  `relforcerowsecurity` across every table carrying a `tenantId`.
+- `audit_append_only` queries `pg_trigger` for the trigger on `AuditEvent`.
+
+Scoring doctrine, per the consultant verdict: unknowns are excluded from the
+denominator rather than counted as passes; required signals gate `auditReady`
+independently of the percentage; and the report exposes counts and a blocker
+list so a surface can render "N of M, as of …" instead of a bare number.
+
+### What was removed
+
+`productionReadinessScore()` is **deleted**. Its 8 checks contained a hardcoded
+`rbac: true`, counted the same secrets expression twice as `auth` and `secrets`,
+tested `NODE_ENV` while calling it `https`, and passed `integrations`/`insurance`/
+`payments` on the mere existence of mock catalogue rows. It could not return
+anything but 100% in production.
+
+Also corrected: both surfaces reported a hardcoded `accessTokenTtlMinutes: 15`.
+They now report the tenant's enforced lifetime, clamped exactly as the auth
+module clamps it.
+
+### Harness · `server/test/governancePosture.integration.test.ts` — 9 tests
+
+The load-bearing assertion is not that the score is *right* but that it **can
+fail and does move**: a fresh tenant does not score 100%, and the score rises
+when the tenant actually verifies a backup and bounds its session. Also pinned:
+unknowns never inflate the numerator or the denominator; a failing required
+signal blocks audit-readiness at any percentage; isolation and append-only are
+`runtime_probe`, never asserted; and **the Control Plane and Settings return
+identical signal keys and verdicts for the same tenant** — the cross-surface
+contradiction is now structurally impossible.
+
+**Note discovered by the harness:** the engine reads under the request's tenant
+context. Called directly with no ambient context every tenant-scoped signal
+returns UNKNOWN — correct fail-honest behaviour, and the reason the moving-score
+test runs over HTTP.
+
+**Confirmed working during testing:** enabling `requireMfa` mid-test immediately
+invalidated the test's own access token. MFA enforcement is real.
+
+### Status
+
+| # | Feature | Status |
+|---|---|---|
+| S-001 | Role-editor privilege escalation | **SIGNED OFF** — fixed + 10 tests |
+| S-002 | Advisory PHI authorization | **SIGNED OFF** — fixed + tests |
+| 1 | Truthful posture engine | **BUILT + TESTED** — 9 tests green |
+| 2 | Compliance controls bound to signals | NEXT — needs schema migration |
+| 3 | Entitlement limits + metering | AUDITED, not started |
+| 4 | Integrations connect flow | AUDITED, not started |
+| 5 | IA / navigation consolidation | AUDITED, not started |
