@@ -713,3 +713,92 @@ a plaintext temporary password in a `type="text"` field and offers no way to
 transmit it — an out-of-band credential handoff. The reset panel uses
 `type="password"`, but the real fix is an invite flow with a delivery adapter,
 which is a larger piece of work.
+
+---
+
+# Handover
+
+## What changed, in one line
+
+The Governance module used to score itself with numbers it had not measured.
+It now measures, and where it cannot measure it says so.
+
+## Shipped (7 cycles, 6 commits, branch `governance/hardening-20260829`)
+
+| Defect | Was | Now |
+|---|---|---|
+| Role editor | Any MANAGER could grant themselves `admin:manage` | `admin:manage` gate + privilege ceiling |
+| Advisory | No authorization on named-patient PHI + revenue | Requires `patient:read` AND `revenue:read` |
+| Control Plane score | Pinned at 100% by construction | Derived from probed signals; can and does fail |
+| Settings "6/6" | Four literals + two unbootable-without secrets | Same shared engine; agrees with Control Plane |
+| Compliance 47% | A constant of the seed file | 17% for an untouched tenant, and it moves |
+| Partial credit | `IN_PROGRESS: 0.5` inflated every score | Removed; reported as remaining work |
+| Session TTL | Hardcoded 15m on two surfaces | The tenant's enforced value |
+| Posture badges | Hardcoded green/amber literals | Live probes, with method and timestamp |
+| Location limits | Sold, displayed, enforced nowhere | Enforced at the only write path |
+| "Test connection" | Forged `lastSyncAt`, read as "Synced" | Writes no timestamp; `providerContacted: false` |
+| Evidence linking | Impossible from any UI | Control picker in the evidence form |
+| Password recovery | Endpoint with no UI | Reachable in Users & Access |
+
+**Harness: 39 new tests across 5 files.** The load-bearing ones assert *properties*,
+not values — that a score can fail, that it moves with configuration, that two
+surfaces agree, that unknowns never inflate, that unlinked evidence improves
+nothing, and that a list of specific hardcoded literals never returns.
+
+## Ranked remaining work
+
+Adopting the consultant verdicts, adjusted for what is now already done.
+
+**Before any external pilot**
+
+1. **Framework crosswalk (G-006).** SOC 2 and HIPAA are still the same 12 cloned
+   control rows and still report the same number — now honestly, but identically.
+   There is no SOC 2 TSC reference (CC1.1…) or HIPAA §164 citation anywhere in
+   the repo, so no row maps to a criterion. An auditor spots this in ten seconds.
+   Needs a requirement↔control mapping table; it is the cheapest it will ever be.
+2. **Evidence file storage + server-computed hash (G-007 remainder).** The vault
+   stores no files, and `contentHash` is **client-supplied** — the chain is
+   well-formed but anchored to a value the user typed.
+3. **Any export.** There is none, anywhere in the module. A compliance officer's
+   job is handing an artifact to a third party.
+
+**Wins the pilot**
+
+4. Guided HIPAA Security Risk Analysis — the artifact §164.308(a)(1)(ii)(A)
+   legally requires and the reason clinics buy this category at all.
+5. Integration connect flow (G-019). Still no UI path configures any of the 19
+   catalogue providers, and credentials captured by `/integration-setup` are
+   **encrypted and never read** — the live path reads `env.STEDI_API_KEY`.
+6. BAA/vendor register wired to the integration hub.
+
+**The moat** (from the compliance consultant, and buildable today)
+
+7. **PHI access review.** `patient.read` is already logged with `resourceId` on
+   every chart view, plus `patient.data_exported` and consent events. The
+   telemetry for "who opened this patient's record" is already flowing and
+   nothing reads it. Vanta and Drata structurally cannot do this.
+8. **Minimum-necessary detection** — join access logs against the schedule and
+   care team to distinguish treatment relationships from snooping.
+
+**Also open**
+
+- G-027: the posture Yes/No grid still returns architectural literals. Relabel as
+  built-in platform controls; do not fake probes.
+- Two parallel authz systems (`requireRoles` vs `requirePermission`) — 105
+  mutating routes bypass tenant role overrides, including all of control-plane.
+- Trials never expire; `PAST_DUE` grants full access; no subscription billing.
+- IA: 5 pages / 26 tabs with four duplicated surfaces.
+- 27 statuses report a problem with no adjacent control to fix it.
+
+## Environment warning
+
+This work was done in an isolated git worktree
+(`scratchpad/gov-wt`, branch `governance/hardening-20260829`) because roughly ten
+other Claude Code sessions and a Codex process were concurrently mutating the
+main working tree — they reverted these edits twice mid-session and left
+`.git/AUTO_MERGE` behind. **Nothing was lost**; stashes were left untouched. Merge
+this branch when the tree is quiet.
+
+Three suite failures are pre-existing and reproduce on `main` without these
+changes: two `pilotImport` assertions and one Redis namespace test, all
+shared-environment contention.
