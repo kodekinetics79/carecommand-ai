@@ -70,6 +70,10 @@ server/modules/revenue-protection.ts.
 | 6 | `fix(revenue): make the eligibility queue today's work again` | Clinic-timezone day window + actionable statuses; the queue refetches after every action |
 | 7 | `fix(revenue): close the regressions the verification audit found` | `revenue:read` gate on per-clinician money; Dashboard migrated off the removed columns; a fourth fabricated figure (`?? 180`) removed; lint restored |
 | 8 | `feat(revenue): give the clinic a way to price its work…` | Service Pricing page; leave removed from the utilisation denominator; currency reported and honoured instead of hardcoded USD |
+| 9 | `fix(revenue): a simulated payer response is not coverage…` | SIMULATED results no longer write coverage state, open the self-book gate or count in the KPI; sandbox refused in production; the Command Center headline reads real money and gates it on `revenue:read` |
+| 10 | `fix(revenue): repair the three broken write paths…` | Create Rule accepts the tenant-wide scope; branch-scoped staff can see the network rules charging their patients; `/payment-link` is idempotent |
+| 11 | `fix(insurance): a refused toggle must say so…` | Payer-acceptance failures are reported; duplicate KPI tile replaced; failed load no longer claims an empty clinic |
+| 12 | `fix(revenue): one open alert per subject, not one per check` | Eligibility alerts dedupe; BILLING's access to `/revenue` held true by test |
 
 ### The verification round
 An independent four-lens SDET audit plus a consultant re-judgement ran against
@@ -91,7 +95,7 @@ available), provider revenue 440 USD, month boundaries at `2026-08-01T04:00:00Z`
 — midnight Aug 1 in `America/New_York`.
 
 ### Test position
-143/143 frontend. Full server suite 1140 passing. The three failures
+147/147 frontend. Full server suite 1164 passing. The three failures
 (`pilotImport` ×2, `eligibilityReconciliationQueue`) reproduce identically at
 f4ebfbc in a separate worktree, so they are pre-existing and unrelated.
 
@@ -99,19 +103,14 @@ f4ebfbc in a separate worktree, so they are pre-existing and unrelated.
 
 Wave B of the audit backlog is not done and should not be assumed:
 one branch semantic for nullable-branch rows, cents precision, alert lifecycle
-closure and de-duplication, PHI minimisation on `/overview`, cursor pagination
-on the work queues, and the `/insurance` and `/insurance-eligibility` surfaces'
-own screen-state migration. `/clinic-radar` is still backed by tables with no
+CLOSURE (de-duplication is done; a resolve path is not), PHI minimisation on
+`/overview`, cursor pagination on the work queues, and the
+`/insurance-eligibility` surface's own screen-state migration plus its
+patient picker, which is still capped at the first 100 patients by UUID. `/clinic-radar` is still backed by tables with no
 ingestion path.
 
-Two known gaps the audit named that are deliberately still open:
+One known gap the audit named that is deliberately still open:
 
-- **The Dashboard's headline money still reads `RevenueSnapshot`**
-  (`server/modules/dashboard/routes.ts:25`), a table with no writer. It is
-  pre-existing rather than a regression, and out of the Revenue module's scope,
-  but it is the same defect on the first screen a clinic sees. Pointing
-  `/v1/dashboard/summary` at `revenueSummary()` is a small change and should be
-  the next one.
 - **`recommendedCollectAmount` is assembled from undocumented coefficients**
   (deductible x 0.25, visit x 0.5, balance x 0.25, visit x 0.4). It is now gated
   on a recorded visit price, so it is no longer fabricated from a constant — but
