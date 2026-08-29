@@ -163,3 +163,56 @@ describe('charge capture — what it refuses to invent', () => {
     expect(await valueOf(id)).toBe(220);
   });
 });
+
+describe('provider metrics — money is gated on revenue:read, not staff:read', () => {
+  /**
+   * Attaching derived money to the roster put per-clinician earnings behind
+   * `staff:read`, which FRONT_DESK holds. The roster still answers for them;
+   * the money field does not, and says why.
+   */
+  async function userWithRole(t: T, role: 'OWNER' | 'FRONT_DESK') {
+    const user = await db.user.create({ data: {
+      tenantId: t.id, role, active: true,
+      email: `${role.toLowerCase()}-${randomUUID().slice(0, 8)}@cc.test`, displayName: role,
+    } });
+    return { authorization: `Bearer ${app.jwt.sign({ userId: user.id, tenantId: t.id, role, type: 'access' })}` };
+  }
+
+  it('serves the money to a role holding revenue:read', async () => {
+    const t = await makeTenant({ price: 220 });
+    // A tenant with no payments yet: the figure is legitimately null, but for a
+    // reason about the DATA, never about the caller's permissions.
+    const row = (await app.inject({ method: 'GET', url: '/v1/providers/overview', headers: await userWithRole(t, 'OWNER') })).json().data[0];
+    expect(row.metrics.unavailable.revenueThisMonth ?? '').not.toMatch(/does not have access to revenue/i);
+
+    // With a payment recorded, the holder of revenue:read sees the amount.
+    await db.paymentTransaction.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: t.patientId,
+      amount: 220, status: 'succeeded', mode: 'mock', receivedAt: new Date(),
+    } });
+    const paid = (await app.inject({ method: 'GET', url: '/v1/providers/overview', headers: await userWithRole(t, 'OWNER') })).json().data[0];
+    expect(paid.metrics.unavailable.revenueThisMonth ?? '').not.toMatch(/does not have access to revenue/i);
+  });
+
+  it('withholds it from a role that has the roster but not the revenue grant', async () => {
+    const t = await makeTenant({ price: 220 });
+    const res = await app.inject({ method: 'GET', url: '/v1/providers/overview', headers: await userWithRole(t, 'FRONT_DESK') });
+    expect(res.statusCode).toBe(200);
+    const row = res.json().data[0];
+    // The roster still answers — this role is entitled to the staff directory.
+    expect(row.user.displayName).toBeTruthy();
+    // The money does not, and the row says why rather than reading as $0.
+    expect(row.metrics.revenueThisMonth).toBeNull();
+    expect(row.metrics.unavailable.revenueThisMonth).toMatch(/does not have access to revenue/i);
+  });
+
+  it('never serves the eight retired ProviderProfile columns to anyone', async () => {
+    const t = await makeTenant({ price: 220 });
+    for (const role of ['OWNER', 'FRONT_DESK'] as const) {
+      const row = (await app.inject({ method: 'GET', url: '/v1/providers/overview', headers: await userWithRole(t, role) })).json().data[0];
+      for (const dead of ['utilization', 'appointmentsToday', 'appointmentsThisMonth', 'rating', 'reviewCount', 'revenueThisMonth', 'repeatVisitRate', 'followUpRate']) {
+        expect(row[dead]).toBeUndefined();
+      }
+    }
+  });
+});

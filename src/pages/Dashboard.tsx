@@ -69,8 +69,11 @@ export default function Dashboard() {
   const reportDate = receivedSummary ? new Date(receivedSummary.generatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 
   const receivedBranches = receivedData(branches.state);
-  const avgHealth = receivedBranches && receivedBranches.length > 0
-    ? Math.round(receivedBranches.reduce((s, b) => s + b.healthScore, 0) / receivedBranches.length)
+  // Averaged over the branches that actually have a score; a branch whose
+  // inputs were never measured must not be folded in as a zero.
+  const scoredBranches = (receivedBranches ?? []).filter((b): b is typeof b & { healthScore: number } => b.healthScore !== null);
+  const avgHealth = scoredBranches.length > 0
+    ? Math.round(scoredBranches.reduce((s, b) => s + b.healthScore, 0) / scoredBranches.length)
     : null;
 
   const openCta = (a: PriorityAction) => navigate(a.cta.route);

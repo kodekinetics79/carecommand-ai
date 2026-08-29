@@ -16,7 +16,7 @@ import { ApiError } from '../lib/api';
 import { appointmentsApi, schedulingApi, type LifecycleStatus, type ProviderSlot } from '../lib/appointments';
 import { intakeApi } from '../lib/intake';
 import { useSession } from '../hooks/useSession';
-import { checkEligibility, fetchAppointmentVerificationQueue, type AppointmentVerificationQueueRow } from '../lib/revenueProtection';
+import { checkEligibility, fetchAppointmentVerificationQueue, type AppointmentVerificationQueueRow, formatBenefit } from '../lib/revenueProtection';
 
 const isoDate = (offsetDays: number) => {
   const d = new Date();
@@ -433,8 +433,10 @@ export default function Scheduling() {
                             <span className={`badge ${active ? 'badge-emerald' : 'badge-amber'}`}>{active ? 'Eligibility active' : row.eligibilityStatus}</span>
                             <p className="mt-1 text-[11px] text-t3">{row.coverageStatus}</p>
                           </td>
-                          <td className="px-4 py-3 text-t2">{active ? formatCurrency(row.copay) : '—'}</td>
-                          <td className="px-4 py-3 text-t2">{active ? formatCurrency(row.deductibleRemaining) : '—'}</td>
+                          {/* Coverage inactive -> a dash. Coverage active but the
+                              payer reported nothing -> "Not reported", never $0.00. */}
+                          <td className="px-4 py-3 text-t2">{active ? formatBenefit(row.copay, formatCurrency) : '—'}</td>
+                          <td className="px-4 py-3 text-t2">{active ? formatBenefit(row.deductibleRemaining, formatCurrency) : '—'}</td>
                           <td className="px-4 py-3">
                             <span className={`badge ${row.priorAuthStatus === 'Not Required' ? 'badge-emerald' : row.priorAuthStatus.toLowerCase().includes('pending') ? 'badge-amber' : 'badge-blue'}`}>{row.priorAuthStatus}</span>
                           </td>

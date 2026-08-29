@@ -48,9 +48,12 @@ export interface ApiPatient {
     coverageStatus: string;
     coverageActive: boolean;
     planName: string;
-    copay: string;
-    deductibleRemaining: string;
-    coinsurance: string;
+    // Nullable on the wire: the payer may report none of these. Typing them as
+    // plain strings meant `Number(null)` produced 0 downstream, so "not
+    // reported" reached the patient chart as a confirmed $0.00 benefit.
+    copay: string | null;
+    deductibleRemaining: string | null;
+    coinsurance: string | null;
     eligibilityMessage: string;
     payerReference?: string | null;
     checkedAt: string;

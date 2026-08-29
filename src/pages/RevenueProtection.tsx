@@ -534,8 +534,10 @@ export default function RevenueProtection() {
                             <span className={riskBadgeClass(row.coverageStatus)}>{row.eligibilityStatus}</span>
                             <p className="mt-2 text-xs text-t3 leading-relaxed">{row.recommendedAction}</p>
                           </td>
-                          <td className="px-4 py-3 text-t2">{row.eligibilityStatus === 'Active' ? formatCurrency(row.copay) : '—'}</td>
-                          <td className="px-4 py-3 text-t2">{row.eligibilityStatus === 'Active' ? formatCurrency(row.deductibleRemaining) : '—'}</td>
+                          {/* Coverage inactive -> a dash. Coverage active but the
+                              payer reported nothing -> "Not reported", never $0.00. */}
+                          <td className="px-4 py-3 text-t2">{row.eligibilityStatus === 'Active' ? formatBenefit(row.copay, formatCurrency) : '—'}</td>
+                          <td className="px-4 py-3 text-t2">{row.eligibilityStatus === 'Active' ? formatBenefit(row.deductibleRemaining, formatCurrency) : '—'}</td>
                           <td className="px-4 py-3"><span className={riskBadgeClass(row.priorAuthStatus)}>{row.priorAuthStatus}</span></td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap gap-2">

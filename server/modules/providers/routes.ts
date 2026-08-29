@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
 import { cursorPage, paginationSchema } from '../../lib/pagination';
-import { requirePermission } from '../../lib/permissions';
+import { hasPermission, requirePermission } from '../../lib/permissions';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { providerMetrics } from '../revenue/service';
@@ -94,14 +94,37 @@ export const providerRoutes: FastifyPluginAsync = async app => {
       { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined },
       { branchId: query.branchId, providerProfileIds: page.data.map(row => row.id) },
     );
+
+    // The roster is staff-directory data and reads on `staff:read`. Money is not:
+    // per-clinician collected revenue is exactly what `revenue:read` governs on
+    // every sibling route, and attaching it to the roster would have let any
+    // holder of `staff:read` — FRONT_DESK among them — read each clinician's
+    // earnings without ever holding the revenue grant. The roster still answers;
+    // the money field is withheld with a reason, the same shape the UI already
+    // renders for a metric that could not be measured.
+    const canReadRevenue = await hasPermission(request, 'revenue:read');
+
     return {
       ...page,
-      data: page.data.map(row => ({
-        ...row,
-        // Present even when every field inside is null — the absence of a
-        // measurement is itself information the UI has to be able to render.
-        metrics: metrics.get(row.id) ?? null,
-      })),
+      data: page.data.map(row => {
+        const derived = metrics.get(row.id) ?? null;
+        if (!derived) {
+          // Present even when every field inside is null — the absence of a
+          // measurement is itself information the UI has to be able to render.
+          return { ...row, metrics: null };
+        }
+        return {
+          ...row,
+          metrics: canReadRevenue ? derived : {
+            ...derived,
+            revenueThisMonth: null,
+            unavailable: {
+              ...derived.unavailable,
+              revenueThisMonth: 'Your role does not have access to revenue figures. Ask a workspace administrator if you need them.',
+            },
+          },
+        };
+      }),
     };
   });
 

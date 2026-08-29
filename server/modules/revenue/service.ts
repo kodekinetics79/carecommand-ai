@@ -131,6 +131,20 @@ function zonedDayStartUtc(date: LocalDate, timezone: string): Date {
   throw new Error(`Timezone ${timezone} has no representable start for ${iso}`);
 }
 
+/**
+ * A usable IANA zone, or the default.
+ *
+ * A branch row carrying an unparseable zone must not take a whole report down;
+ * the read falls back to the column default and keeps serving numbers.
+ */
+function safeTimezone(candidate: string | null | undefined): string {
+  try {
+    return validateIanaTimezone(candidate ?? DEFAULT_REPORTING_TIMEZONE);
+  } catch {
+    return DEFAULT_REPORTING_TIMEZONE;
+  }
+}
+
 export type ReportingZone = {
   timezone: string;
   /** 'branch' when exactly one branch was in scope; 'tenant' when the read spans the tenant. */
@@ -177,15 +191,7 @@ export async function resolveReportingZone(tenantId: string, branchId?: string):
     take: 200,
   });
   const zones = branches.map(branch => branch.timezone).filter(Boolean);
-  const chosen = zones[0] ?? DEFAULT_REPORTING_TIMEZONE;
-  let timezone = DEFAULT_REPORTING_TIMEZONE;
-  try {
-    timezone = validateIanaTimezone(chosen);
-  } catch {
-    // A branch row carrying an unparseable zone must not take the whole report
-    // down; fall back to the column default and keep serving numbers.
-    timezone = DEFAULT_REPORTING_TIMEZONE;
-  }
+  const timezone = safeTimezone(zones[0]);
   return {
     timezone,
     scope: branchId ? 'branch' : 'tenant',
@@ -666,8 +672,7 @@ export async function providerMetrics(
   // Each provider's day and month are cut in ITS OWN branch's zone. A tenant
   // with a London and a Sydney clinic does not have one "today".
   const scopes = providers.map(provider => {
-    let timezone = DEFAULT_REPORTING_TIMEZONE;
-    try { timezone = validateIanaTimezone(provider.branch.timezone); } catch { timezone = DEFAULT_REPORTING_TIMEZONE; }
+    const timezone = safeTimezone(provider.branch.timezone);
     const today = localDateIn(now, timezone);
     const monthStart = { ...today, day: 1 };
     const monthEnd = addMonths(monthStart, 1);

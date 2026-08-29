@@ -21,6 +21,19 @@ const lifecycleConfig: Record<string, { label: string; color: string; bg: string
   inactive: { label: 'Inactive', color: 'text-red-v',     bg: 'badge badge-red' },
 };
 
+/**
+ * Null-preserving coercion for a payer-reported benefit.
+ *
+ * `Number(null)` is 0, so mapping these with `Number()` turned "the payer did
+ * not report a copay" into a confirmed $0.00 on the patient's chart — and made
+ * the formatBenefit "Not reported" branch unreachable.
+ */
+function benefitNumber(value: string | number | null | undefined): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export default function PatientProfile() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -89,9 +102,9 @@ export default function PatientProfile() {
           providerMode: item.providerMode === 'mock' ? 'mock' : 'sandbox',
           coverageStatus: item.coverageStatus,
           planName: item.planName,
-          copay: Number(item.copay),
-          deductibleRemaining: Number(item.deductibleRemaining),
-          coinsurance: Number(item.coinsurance),
+          copay: benefitNumber(item.copay),
+          deductibleRemaining: benefitNumber(item.deductibleRemaining),
+          coinsurance: benefitNumber(item.coinsurance),
           coverageActive: item.coverageActive,
           eligibilityMessage: item.eligibilityMessage,
           payerReference: item.payerReference ?? null,
@@ -176,9 +189,9 @@ export default function PatientProfile() {
       providerMode: item.providerMode === 'mock' ? 'mock' : 'sandbox',
       coverageStatus: item.coverageStatus,
       planName: item.planName,
-      copay: Number(item.copay),
-      deductibleRemaining: Number(item.deductibleRemaining),
-      coinsurance: Number(item.coinsurance),
+      copay: benefitNumber(item.copay),
+      deductibleRemaining: benefitNumber(item.deductibleRemaining),
+      coinsurance: benefitNumber(item.coinsurance),
       coverageActive: item.coverageActive,
       eligibilityMessage: item.eligibilityMessage,
       payerReference: item.payerReference ?? null,

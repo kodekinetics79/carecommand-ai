@@ -19,18 +19,36 @@ export interface DashboardSummary {
 // ---- Branch health (derived from provider aggregation) ----------------------
 export interface BranchHealth {
   id: string; name: string; location: string;
-  healthScore: number; utilization: number; appointmentsToday: number;
-  providers: number; monthlyRevenue: number; avgRating: number;
+  // Null wherever the underlying metric could not be measured — never 0.
+  healthScore: number | null; utilization: number | null; appointmentsToday: number | null;
+  providers: number;
+  monthlyRevenue: Array<{ currency: string; amount: number }> | null;
+  avgRating: number | null;
   // Enrichment not yet in the API — null until backend lands (never faked).
   missedCalls: number | null; noShowRisk: number | null; revenueLeakage: number | null; staffLoad: number | null;
 }
 
 // ---- Provider utilization ---------------------------------------------------
-export type CapacityBand = 'overbooked' | 'ideal' | 'underutilized';
+/**
+ * `unknown` is a real band, not a placeholder.
+ *
+ * Utilisation is null when a clinician has no recorded availability — there is
+ * no denominator, so there is no percentage. Bucketing that into
+ * "underutilized" is what published an amber chip against every named clinician
+ * in the product, because the column this used to read had no writer at all.
+ */
+export type CapacityBand = 'overbooked' | 'ideal' | 'underutilized' | 'unknown';
 export interface ProviderUtilization {
   id: string; name: string; specialty: string; branch: string;
-  utilization: number; appointmentsToday: number; monthlyRevenue: number; rating: number;
+  /** Percentage 0-100, or null when it could not be measured. */
+  utilization: number | null;
+  appointmentsToday: number | null;
+  /** Per-currency; null when the caller may not read revenue or none was recorded. */
+  monthlyRevenue: Array<{ currency: string; amount: number }> | null;
+  rating: number | null;
   band: CapacityBand;
+  /** Metric key -> plain-language reason it could not be measured. */
+  unavailable: Record<string, string>;
 }
 
 // ---- Campaign ROI -----------------------------------------------------------
@@ -50,7 +68,27 @@ export interface PriorityAction {
   cta: { label: string; route: string };
 }
 
-const bandFor = (u: number): CapacityBand => u >= 88 ? 'overbooked' : u >= 60 ? 'ideal' : 'underutilized';
+const bandFor = (u: number | null): CapacityBand =>
+  u === null ? 'unknown' : u >= 88 ? 'overbooked' : u >= 60 ? 'ideal' : 'underutilized';
+
+/** The derived metrics block /v1/providers/overview attaches to each row. */
+type ApiMetrics = {
+  utilization: number | null;
+  appointmentsToday: number | null;
+  rating: number | null;
+  revenueThisMonth: Array<{ currency: string; amount: number }> | null;
+  unavailable?: Record<string, string>;
+};
+const metricsOf = (row: Record<string, unknown>): ApiMetrics | null =>
+  (row.metrics as ApiMetrics | null | undefined) ?? null;
+/** 0..1 ratio -> 0..100 percentage, preserving null (`?? null` would turn 0 into null). */
+const pct = (ratio: number | null | undefined): number | null =>
+  ratio === null || ratio === undefined ? null : Math.round(ratio * 100);
+/** Mean over only the rows that have the metric; null when none do. */
+const meanOf = (values: Array<number | null>): number | null => {
+  const known = values.filter((v): v is number => v !== null);
+  return known.length === 0 ? null : known.reduce((a, b) => a + b, 0) / known.length;
+};
 const num = (v: unknown): number => typeof v === 'string' ? Number(v) || 0 : typeof v === 'number' ? v : 0;
 const optionalNum = (v: unknown): number | null => {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
@@ -71,17 +109,33 @@ export const dashboardService = {
     const branches = (Array.isArray(branchesRes) ? branchesRes : branchesRes.data ?? []) as Array<{ id: string; name: string; location: string }>;
     const providers = providersRes.data ?? [];
     return branches.map(b => {
-      const ps = providers.filter(p => p.branchId === b.id);
-      const util = ps.length ? Math.round(ps.reduce((s, p) => s + num(p.utilization), 0) / ps.length) : 0;
-      const appts = ps.reduce((s, p) => s + num(p.appointmentsToday), 0);
-      const revenue = ps.reduce((s, p) => s + num(p.revenueThisMonth), 0);
-      const rating = ps.length ? ps.reduce((s, p) => s + num(p.rating), 0) / ps.length : 0;
-      // Unvalidated planning index: fixed 70% utilization + 6 points per rating star.
-      const healthScore = Math.max(0, Math.min(100, Math.round(util * 0.7 + rating * 6)));
+      // Every figure below comes from the derived `metrics` block. The eight
+      // ProviderProfile columns this used to read had no writer and are no
+      // longer on the wire, so `num(p.utilization)` would now coerce undefined
+      // to 0 and publish a confident "0% utilised, $0 revenue" for every clinic.
+      const ps = providers.filter(p => p.branchId === b.id).map(metricsOf);
+      const util = meanOf(ps.map(m => pct(m?.utilization)));
+      const appts = ps.map(m => m?.appointmentsToday).filter((v): v is number => v !== null && v !== undefined);
+      const rating = meanOf(ps.map(m => m?.rating ?? null));
+      const revenueByCurrency = new Map<string, number>();
+      for (const m of ps) {
+        for (const money of m?.revenueThisMonth ?? []) {
+          revenueByCurrency.set(money.currency, (revenueByCurrency.get(money.currency) ?? 0) + money.amount);
+        }
+      }
+      // Unvalidated planning index: fixed 70% utilization + 6 points per rating
+      // star. It is only meaningful once both inputs were measured.
+      const healthScore = util === null || rating === null
+        ? null
+        : Math.max(0, Math.min(100, Math.round(util * 0.7 + rating * 6)));
       return {
         id: b.id, name: b.name, location: b.location,
-        healthScore, utilization: util, appointmentsToday: appts, providers: ps.length,
-        monthlyRevenue: revenue, avgRating: Math.round(rating * 10) / 10,
+        healthScore,
+        utilization: util === null ? null : Math.round(util),
+        appointmentsToday: appts.length ? appts.reduce((a, c) => a + c, 0) : null,
+        providers: ps.length,
+        monthlyRevenue: revenueByCurrency.size === 0 ? null : [...revenueByCurrency.entries()].map(([currency, amount]) => ({ currency, amount })),
+        avgRating: rating === null ? null : Math.round(rating * 10) / 10,
         missedCalls: null, noShowRisk: null, revenueLeakage: null, staffLoad: null,
       };
     });
@@ -93,9 +147,15 @@ export const dashboardService = {
     return (res.data ?? []).map(p => ({
       id: String(p.id), name: String((p.user as { displayName?: string })?.displayName ?? 'Provider'),
       specialty: String(p.specialty ?? ''), branch: String((p.branch as { name?: string })?.name ?? ''),
-      utilization: num(p.utilization), appointmentsToday: num(p.appointmentsToday),
-      monthlyRevenue: num(p.revenueThisMonth), rating: num(p.rating), band: bandFor(num(p.utilization)),
-    })).sort((a, b) => b.utilization - a.utilization);
+      utilization: pct(metricsOf(p)?.utilization),
+      appointmentsToday: metricsOf(p)?.appointmentsToday ?? null,
+      monthlyRevenue: metricsOf(p)?.revenueThisMonth ?? null,
+      rating: metricsOf(p)?.rating ?? null,
+      band: bandFor(pct(metricsOf(p)?.utilization)),
+      unavailable: metricsOf(p)?.unavailable ?? {},
+      // Measured clinicians rank first; unmeasured ones sort to the end rather
+      // than to the bottom of a scale they were never placed on.
+    })).sort((a, b) => (b.utilization ?? -1) - (a.utilization ?? -1));
   },
 
   // [LIVE] GET /v1/campaigns → ROI rows with premium empty-state fields

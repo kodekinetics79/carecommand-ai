@@ -17,7 +17,6 @@ import { fixtureDb as db } from '../server/test/helpers/fixtureDb';
 import { recomputeEntitlements } from '../server/lib/entitlements';
 
 const now = new Date();
-const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 function daysAgo(n: number) { return new Date(now.getTime() - n * 86_400_000); }
 function at(base: Date, hour: number) { const d = new Date(base); d.setUTCHours(hour, 0, 0, 0); return d; }
 

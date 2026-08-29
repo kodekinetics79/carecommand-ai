@@ -46,8 +46,9 @@ export interface AppointmentVerificationQueueRow {
   memberId: string;
   groupNumber?: string | null;
   eligibilityStatus: string;
-  copay: number;
-  deductibleRemaining: number;
+  /** Null when no verification has run, or the payer reported no value. Never render as $0. */
+  copay: number | null;
+  deductibleRemaining: number | null;
   priorAuthStatus: string;
   verificationId?: string | null;
   priorAuthId?: string | null;

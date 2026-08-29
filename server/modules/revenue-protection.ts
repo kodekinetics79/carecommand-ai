@@ -1161,12 +1161,28 @@ async function buildResponsibilityEstimate(context: RevenueContext, branchId: st
     where: { id: patientId, tenantId: context.tenantId },
     select: { outstandingBalance: true, churnRisk: true, lifecycleStage: true },
   });
-  const appointmentValue = toNumber(appointment?.value ?? 180);
-  const deductiblePortion = Math.min(outcome.deductibleRemaining * 0.25, appointmentValue * 0.5);
-  const responsibility = Math.max(0, outcome.copay + deductiblePortion + toNumber(patient?.outstandingBalance ?? 0) * 0.25);
+  // An estimate may only be built from a recorded visit price. This read was
+  // `appointment?.value ?? 180`: a made-up $180 visit whenever the check had no
+  // appointment, or the appointment carried no value — which, before charge
+  // capture existed, was every appointment in the product. That number set
+  // `recommendedCollectAmount`, and the deposit button on /revenue-protection
+  // turns `recommendedCollectAmount` into a live payment link. A patient was one
+  // click away from being charged against a constant in a server file.
+  //
+  // With no price there is no estimate. The caller writes nothing, the UI has no
+  // figure to offer, and the deposit flow already refuses when no figure exists.
+  const appointmentValue = toNullableNumber(appointment?.value);
+  if (appointmentValue === null || appointmentValue <= 0) return null;
+
+  // Benefits the payer did not report cannot enter the arithmetic either; they
+  // contribute nothing rather than a zero that silently shrinks the estimate.
+  const copay = outcome.copay ?? 0;
+  const deductibleRemaining = outcome.deductibleRemaining ?? 0;
+  const deductiblePortion = Math.min(deductibleRemaining * 0.25, appointmentValue * 0.5);
+  const responsibility = Math.max(0, copay + deductiblePortion + toNumber(patient?.outstandingBalance ?? 0) * 0.25);
   const insurancePortion = Math.max(0, appointmentValue - responsibility);
   const recommendedCollectAmount = Math.max(
-    outcome.copay,
+    copay,
     Math.min(responsibility, appointmentValue * 0.4),
   );
 
@@ -1375,8 +1391,12 @@ function mapAppointmentQueueRow(row: {
     eligibilityStatus: latestVerification
       ? (latestVerification.coverageActive ? 'Active' : 'Inactive')
       : (latestPolicy?.verificationStatus === 'verified' ? 'Active' : 'Not Verified'),
-    copay: latestVerification ? toNumber(latestVerification.copay) : 0,
-    deductibleRemaining: latestVerification ? toNumber(latestVerification.deductibleRemaining) : 0,
+    // Null, not 0, on both branches. "No verification has been run" and "the
+    // payer reported no copay" are different facts, and neither of them is
+    // "$0.00 due" — which is what this column printed to a receptionist reading
+    // an amount aloud to the patient in front of them.
+    copay: latestVerification ? toNullableNumber(latestVerification.copay) : null,
+    deductibleRemaining: latestVerification ? toNullableNumber(latestVerification.deductibleRemaining) : null,
     priorAuthStatus: latestVerification?.eligibilityMessage.toLowerCase().includes('prior')
       ? 'Required'
       : (latestPriorAuth?.status ?? 'Not Required'),

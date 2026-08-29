@@ -187,11 +187,46 @@ describe('#6 both eligibility surfaces use the durable execution boundary', () =
     expect(await db.eligibilityExecution.count({ where: { tenantId: t.id } })).toBe(1);
     expect(await db.eligibilityVerification.count({ where: { tenantId: t.id } })).toBe(1);
     expect(await db.benefitSnapshot.count({ where: { tenantId: t.id } })).toBe(1);
-    expect(await db.patientResponsibilityEstimate.count({ where: { tenantId: t.id } })).toBe(1);
+    // No appointment was supplied, so there is no recorded visit price and no
+    // patient responsibility can be estimated against one. This used to write an
+    // estimate anyway, off a hardcoded $180 visit — and the deposit button on
+    // /revenue-protection turns that estimate's recommendedCollectAmount into a
+    // live payment link. No price, no estimate.
+    expect(await db.patientResponsibilityEstimate.count({ where: { tenantId: t.id } })).toBe(0);
     expect(await db.integrationRunLog.count({ where: { tenantId: t.id, operation: 'eligibility.check', status: 'success' } })).toBe(1);
     expect(await db.auditEvent.count({ where: { tenantId: t.id, action: 'eligibility.checked' } })).toBe(1);
     const storedVerification = await db.eligibilityVerification.findFirstOrThrow({ where: { tenantId: t.id } });
     expect(storedVerification.rawResponse).toBeNull();
     expect(JSON.stringify(storedVerification.normalizedResponse)).not.toContain('REV-MEMBER-1234');
+  });
+
+  it('does estimate patient responsibility when the appointment carries a recorded price', async () => {
+    const t = await makeTenant();
+    const patient = await db.patient.create({ data: { tenantId: t.id, branchId: t.branchId, firstName: 'Priced', lastName: 'Patient' } });
+    const payer = await db.insurancePayer.create({ data: { tenantId: t.id, name: 'Priced Payer', sourceProvider: 'mock' } });
+    const policy = await db.patientInsurancePolicy.create({
+      data: { tenantId: t.id, branchId: t.branchId, patientId: patient.id, payerId: payer.id, planName: 'Priced PPO', memberId: 'PRICED-1234' },
+    });
+    const startsAt = new Date(Date.now() + 3 * 86_400_000);
+    const appointment = await db.appointment.create({ data: {
+      tenantId: t.id, branchId: t.branchId, patientId: patient.id, service: 'Office visit',
+      channel: 'EMAIL', startsAt, endsAt: new Date(startsAt.getTime() + 1_800_000), value: 260,
+    } });
+
+    const res = await app.inject({
+      method: 'POST', url: '/v1/revenue-protection/eligibility/check',
+      headers: { ...auth(t, t.ownerId), 'idempotency-key': 'priced-eligibility' },
+      payload: { branchId: t.branchId, patientId: patient.id, payerId: payer.id, policyId: policy.id, appointmentId: appointment.id, serviceType: 'office visit' },
+    });
+    expect(res.statusCode).toBe(200);
+
+    const estimate = await db.patientResponsibilityEstimate.findFirstOrThrow({ where: { tenantId: t.id } });
+    // Derived from the recorded 260, not from a constant, so the two portions
+    // must account for the visit and nothing may exceed it.
+    const insurance = Number(estimate.estimatedInsurancePortion);
+    const responsibility = Number(estimate.estimatedPatientResponsibility);
+    expect(responsibility).toBeGreaterThanOrEqual(0);
+    expect(insurance + responsibility).toBeCloseTo(260, 2);
+    expect(Number(estimate.recommendedCollectAmount)).toBeLessThanOrEqual(260);
   });
 });

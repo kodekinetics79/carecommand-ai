@@ -1,12 +1,16 @@
-import { Flame, TrendingDown, CircleCheck } from 'lucide-react';
+import { Flame, TrendingDown, CircleCheck, CircleHelp } from 'lucide-react';
 import type { ProviderUtilization, CapacityBand } from '../../lib/dashboardService';
 
 const BAND: Record<CapacityBand, { label: string; bar: string; chip: string; dot: string; icon: typeof Flame }> = {
   overbooked: { label: 'Overbooked', bar: 'pf-red', chip: 'badge-red', dot: 'bg-[var(--red)]', icon: Flame },
   ideal: { label: 'Ideal', bar: 'pf-emerald', chip: 'badge-emerald', dot: 'bg-[var(--emerald)]', icon: CircleCheck },
   underutilized: { label: 'Underutilized', bar: 'pf-amber', chip: 'badge-amber', dot: 'bg-[var(--amber)]', icon: TrendingDown },
+  // Not a grade. A clinician with no recorded availability has no denominator,
+  // so there is no percentage to band — and calling that "Underutilized" is how
+  // an unwritten column became a published judgement about a named person.
+  unknown: { label: 'Not measured', bar: 'pf-slate', chip: 'badge-blue', dot: 'bg-[var(--b2)]', icon: CircleHelp },
 };
-const BAND_ORDER: CapacityBand[] = ['overbooked', 'ideal', 'underutilized'];
+const BAND_ORDER: CapacityBand[] = ['overbooked', 'ideal', 'underutilized', 'unknown'];
 
 // Default export so it can be React.lazy()-imported and code-split.
 export default function ProviderUtilizationPanel({ providers }: { providers: ProviderUtilization[] }) {
@@ -52,9 +56,11 @@ export default function ProviderUtilizationPanel({ providers }: { providers: Pro
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[12px] font-semibold text-t1 truncate">{p.name} <span className="text-t3 font-normal">· {p.specialty}</span></p>
-                <span className="text-[11px] font-bold text-t2 tabular-nums shrink-0">{p.utilization}%</span>
+                <span className="text-[11px] font-bold text-t2 tabular-nums shrink-0" title={p.utilization === null ? p.unavailable.utilization : undefined}>
+                  {p.utilization === null ? '—' : `${p.utilization}%`}
+                </span>
               </div>
-              <div className="prog-track md mt-1"><div className={`prog-fill ${BAND[p.band].bar}`} style={{ width: `${Math.min(100, p.utilization)}%` }} /></div>
+              <div className="prog-track md mt-1"><div className={`prog-fill ${BAND[p.band].bar}`} style={{ width: `${p.utilization === null ? 0 : Math.min(100, p.utilization)}%` }} /></div>
             </div>
             <span className={`badge ${BAND[p.band].chip} shrink-0`}>{BAND[p.band].label}</span>
           </li>
