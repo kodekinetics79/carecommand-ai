@@ -562,14 +562,20 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const p = await db.patient.findUnique({ where: { id: patientId }, select: { firstName: true, lastName: true, email: true, phone: true } });
     return { firstName: p?.firstName ?? '', lastName: p?.lastName ?? '', email: p?.email ?? '', phone: p?.phone ?? '' };
   });
-  app.patch('/profile', async request => {
+  app.patch('/profile', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
     const body = z.object({ email: z.string().email().trim().optional(), phone: z.string().trim().max(40).optional() }).refine(value => value.email !== undefined || value.phone !== undefined, { message: 'Provide an email or phone update.' }).parse(request.body);
-    await db.$transaction(async tx => {
-      await tx.patient.update({ where: { id: patientId }, data: { email: body.email, phone: body.phone } });
-      await tx.patientPortalAccount.updateMany({ where: { tenantId, patientId }, data: { email: body.email, phone: body.phone } });
-      await portalAudit(tenantId, 'portal.profile.updated', patientId, request, undefined, { critical: true, tx });
-    });
+    // Email and phone are where sign-in codes go, so a portal session must not
+    // be able to repoint them: whoever held it would keep the account. Changes
+    // go through clinic staff, who can check who is asking. The form resubmits
+    // both values, so unchanged ones succeed.
+    const current = await db.patient.findUniqueOrThrow({ where: { id: patientId }, select: { email: true, phone: true } });
+    const emailChanged = body.email !== undefined && body.email.toLowerCase() !== (current.email ?? '').toLowerCase();
+    const phoneChanged = body.phone !== undefined && body.phone !== (current.phone ?? '').trim();
+    if (emailChanged || phoneChanged) {
+      await portalAudit(tenantId, 'portal.profile.contact_change_refused', patientId, request, { email: emailChanged, phone: phoneChanged });
+      return reply.code(409).send({ error: 'contact_change_requires_clinic', message: 'To change your email or phone number, please contact your clinic.' });
+    }
     return { ok: true };
   });
 

@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { UserRole } from '../generated/prisma/enums';
 import { env } from '../config/env';
 import { db } from '../lib/db';
+import { isIpAllowed, NETWORK_NOT_ALLOWED_MESSAGE } from '../lib/security';
 import { enterTenantContext, initializeTenantContextScope } from '../lib/tenantContext';
 
 const authErrorMessage = 'Session expired. Please sign in again.';
@@ -131,9 +132,12 @@ export const authPlugin = fp(async app => {
       selectedBranchId
         ? db.branch.findFirst({ where: { id: selectedBranchId, tenantId: user.tenant_id, active: true }, select: { id: true } })
         : Promise.resolve({ id: 'tenant-wide' }),
-      db.tenantSecurityPolicy.findUnique({ where: { tenantId: user.tenant_id }, select: { requireMfa: true } }),
+      db.tenantSecurityPolicy.findUnique({ where: { tenantId: user.tenant_id }, select: { requireMfa: true, allowedIpRanges: true } }),
       db.user.findFirst({ where: { id: user.user_id, tenantId: user.tenant_id }, select: { mfaEnabled: true } }),
     ]);
+    if (!isIpAllowed(request.ip, securityPolicy?.allowedIpRanges ?? [])) {
+      throw app.httpErrors.forbidden(NETWORK_NOT_ALLOWED_MESSAGE);
+    }
     if (!activeBranch) throw app.httpErrors.forbidden('Your assigned clinic location is not active. Contact your administrator.');
     if (securityPolicy?.requireMfa && !assuranceUser?.mfaEnabled) {
       throw app.httpErrors.unauthorized('Multi-factor authentication is required. Sign in again to complete setup.');
