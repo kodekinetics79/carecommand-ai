@@ -86,7 +86,12 @@ export async function runTenantComplianceJob(operation: ComplianceJobName, tenan
       // around the network call; each database operation remains RLS-scoped.
       await runInTenantContext(
         { tenantId, actorId: 'worker:receptionist-artifact-retention-purge', actorRole: 'WORKER', source: 'worker' },
-        async () => { await purgeDueReceptionistArtifacts(); },
+        async () => {
+          // Deleting is opt-in: anything but exactly "enforce" only reports.
+          const dryRun = process.env.RECEPTIONIST_RETENTION_PURGE_MODE !== 'enforce';
+          const result = await purgeDueReceptionistArtifacts({ dryRun });
+          if (result.wouldPurge) console.info({ tenantId, ...result }, '[compliance-job] receptionist retention purge');
+        },
       );
       break;
   }

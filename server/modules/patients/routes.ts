@@ -428,9 +428,9 @@ export const patientRoutes: FastifyPluginAsync = async app => {
         eligibilityVerifications: { take: CAP },
         priorAuthorizations: { take: CAP },
         patientResponsibilityEstimates: { take: CAP },
-        paymentRequests: { take: CAP },
+        paymentRequests: { omit: { publicToken: true, paymentUrl: true }, take: CAP },
         paymentTransactions: { take: CAP },
-        intakePackets: { include: { sections: true }, take: CAP },
+        intakePackets: { omit: { publicTokenHash: true }, include: { sections: true }, take: CAP },
       },
     }));
     if (!patient) throw app.httpErrors.notFound('Patient not found');
@@ -439,10 +439,73 @@ export const patientRoutes: FastifyPluginAsync = async app => {
       patientInsurancePolicies, eligibilityVerifications, priorAuthorizations, patientResponsibilityEstimates,
       paymentRequests, paymentTransactions, intakePackets, ...demographics } = patient;
 
+    const tenantId = request.auth.tenantId;
+    const own = { tenantId, patientId: id };
+    // One short transaction per category, so a long history cannot run into the
+    // interactive transaction timeout.
+    const read = <T>(query: (tx: Prisma.TransactionClient) => Promise<T>) => runWithTenantContext(tenantId, query);
+    const related = {
+      // A call with no patient of its own still belongs here when the outbound
+      // target or dial authorization names this patient.
+      calls: await read(tx => tx.receptionistCallLog.findMany({
+        where: { tenantId, OR: [{ patientId: id }, { patientId: null, target: { patientId: id } }, { patientId: null, outboundProviderIntent: { patientId: id } }] },
+        omit: { boundProviderAgentId: true, boundProviderAgentVersion: true, boundProviderConfigRevision: true, boundProviderFingerprint: true,
+          // Staff working notes and review workflow are not the patient's record.
+          operationalNotes: true, unresolvedActionItems: true, reviewStatus: true, reviewRevision: true,
+          reviewedByUserId: true, reviewedAt: true, signedOffByUserId: true, signedOffAt: true },
+        include: { recordingConsentEvents: true },
+        take: CAP,
+      })),
+      voiceConsents: await read(tx => tx.receptionistVoiceConsentEvent.findMany({ where: own, omit: { actorUserId: true }, take: CAP })),
+      appointmentNotes: await read(tx => tx.appointmentNote.findMany({ where: { tenantId, appointment: { patientId: id, deletedAt: null } }, omit: { actorUserId: true }, take: CAP })),
+      conversations: await read(tx => tx.conversation.findMany({
+        where: own,
+        omit: { estimatedValue: true },
+        include: { replyAttempts: { select: { channel: true, status: true, destinationMasked: true, createdAt: true, completedAt: true } } },
+        take: CAP,
+      })),
+      campaignDeliveries: await read(tx => tx.campaignDelivery.findMany({ where: own, omit: { idempotencyKey: true }, take: CAP })),
+      notifications: await read(tx => tx.notificationEvent.findMany({ where: own, omit: { recipientUserId: true, recipientLabel: true, idempotencyKey: true }, take: CAP })),
+      suppressions: await read(tx => tx.campaignSuppression.findMany({ where: own, take: CAP })),
+      portalAccount: await read(tx => tx.patientPortalAccount.findFirst({ where: own })),
+      deviceEnrollments: await read(tx => tx.patientDeviceEnrollment.findMany({ where: own, take: CAP })),
+      deviceReadings: await read(tx => tx.deviceReading.findMany({ where: own, omit: { rawPayload: true, dedupeKey: true }, orderBy: { capturedAt: 'desc' }, take: CAP })),
+      deviceAlerts: await read(tx => tx.readingAlert.findMany({ where: own, omit: { assignedToUserId: true }, take: CAP })),
+      monitoringRules: await read(tx => tx.monitoringRule.findMany({ where: own, omit: { assignedToUserId: true }, take: CAP })),
+      deviceConsents: await read(tx => tx.patientConsent.findMany({ where: own, take: CAP })),
+      billingReadiness: await read(tx => tx.rPMBillingReadiness.findMany({ where: own, omit: { providerSignoffUserId: true }, take: CAP })),
+    };
+    // Sign-in token history only; the hashes are credentials, not patient records.
+    const account = related.portalAccount;
+    const portalTokens = account
+      ? await runWithTenantContext(tenantId, tx => tx.patientPortalToken.findMany({
+          where: { tenantId, accountId: account.id },
+          select: { type: true, createdAt: true, expiresAt: true, usedAt: true },
+          take: CAP,
+        }))
+      : [];
+
     const records = {
       appointments,
       appointmentRequests,
-      consents: { events: consentEvents, communications: communicationConsents, records: patientConsentRecords },
+      appointmentNotes: related.appointmentNotes,
+      calls: related.calls,
+      messages: {
+        conversations: related.conversations,
+        campaignDeliveries: related.campaignDeliveries,
+        notifications: related.notifications,
+        suppressions: related.suppressions,
+      },
+      portal: { account, tokens: portalTokens },
+      devices: {
+        enrollments: related.deviceEnrollments,
+        readings: related.deviceReadings,
+        alerts: related.deviceAlerts,
+        monitoringRules: related.monitoringRules,
+        consents: related.deviceConsents,
+        billingReadiness: related.billingReadiness,
+      },
+      consents: { events: consentEvents, communications: communicationConsents, records: patientConsentRecords, voice: related.voiceConsents },
       insurance: { policies: patientInsurancePolicies, eligibility: eligibilityVerifications, priorAuthorizations, responsibilityEstimates: patientResponsibilityEstimates },
       payments: { requests: paymentRequests, transactions: paymentTransactions },
       intake: intakePackets,
@@ -460,7 +523,23 @@ export const patientRoutes: FastifyPluginAsync = async app => {
       paymentRequests: paymentRequests.length,
       paymentTransactions: paymentTransactions.length,
       intakePackets: intakePackets.length,
+      appointmentNotes: related.appointmentNotes.length,
+      calls: related.calls.length,
+      voiceConsents: related.voiceConsents.length,
+      conversations: related.conversations.length,
+      campaignDeliveries: related.campaignDeliveries.length,
+      notifications: related.notifications.length,
+      suppressions: related.suppressions.length,
+      portalTokens: portalTokens.length,
+      deviceEnrollments: related.deviceEnrollments.length,
+      deviceReadings: related.deviceReadings.length,
+      deviceAlerts: related.deviceAlerts.length,
+      monitoringRules: related.monitoringRules.length,
+      deviceConsents: related.deviceConsents.length,
+      billingReadiness: related.billingReadiness.length,
     };
+    // A category at the cap may be incomplete; say so instead of implying it is all.
+    const truncated = Object.entries(counts).filter(([, count]) => count >= CAP).map(([category]) => category);
 
     // Disclosure accounting: who exported which patient, when (no PHI in the log).
     await audit(request, { action: 'patient.data_exported', resource: 'patient', resourceId: id, metadata: { counts } });
@@ -473,6 +552,7 @@ export const patientRoutes: FastifyPluginAsync = async app => {
       patient: demographics,
       records,
       counts,
+      truncated,
     };
   });
 

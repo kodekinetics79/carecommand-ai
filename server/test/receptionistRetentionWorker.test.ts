@@ -36,6 +36,18 @@ describe('receptionist artifact retention worker', () => {
     expect(purge).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    [undefined, true],
+    ['', true],
+    ['ENFORCE ', true],
+    ['enforce', false],
+  ])('deletes only when RECEPTIONIST_RETENTION_PURGE_MODE is exactly "enforce" (%j)', async (mode, dryRun) => {
+    vi.stubEnv('RECEPTIONIST_RETENTION_PURGE_MODE', mode);
+    await runTenantComplianceJob('receptionist-artifact-retention-purge', '00000000-0000-4000-8000-000000000006');
+    expect(purge).toHaveBeenCalledWith({ dryRun });
+    vi.unstubAllEnvs();
+  });
+
   it('enqueues a signed tenant-scoped job envelope', async () => {
     const tenantId = '00000000-0000-4000-8000-000000000007';
     const add = vi.spyOn(complianceQueue, 'add').mockResolvedValue({} as never);

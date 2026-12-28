@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
 import { requirePermission } from '../../lib/permissions';
+import { legalHoldRoutes } from './legalHolds';
 
 const logQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -15,6 +16,10 @@ const canReadAuditLog = requirePermission('audit:read');
 const CONSENT_PURPOSES = ['WHATSAPP', 'SMS', 'EMAIL', 'MARKETING'] as const;
 
 export const complianceRoutes: FastifyPluginAsync = async app => {
+  // Registered here, not in center.ts: preserving evidence must not depend on
+  // the compliance_readiness entitlement.
+  await app.register(legalHoldRoutes);
+
   // Recent compliance/audit events for the tenant.
   app.get('/audit-log', { preHandler: canReadAuditLog }, async request => {
     const query = logQuery.parse(request.query);
