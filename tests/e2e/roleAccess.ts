@@ -53,16 +53,13 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
   // the sidebar badge polls it from every page and a probe another surface also
   // issues would pass without this one loading.
   { path: '/front-desk', label: 'Front Desk', primaryCall: '/v1/tasks' },
-  { path: '/ai-receptionist', label: 'AI Receptionist', primaryCall: '/v1/conversations' },
   { path: '/revenue-protection', label: 'Revenue Protection', primaryCall: '/v1/revenue-protection/overview' },
   { path: '/monitoring', label: 'Connected Care', primaryCall: '/v1/monitoring/overview' },
-  { path: '/clinic-radar', label: 'Insights', primaryCall: '/v1/competitors/radar' },
   { path: '/settings', label: 'Settings', primaryCall: null },
   // Specialist destinations appear in the closed "All capabilities" drawer,
   // after the short daily workspace. This order is the visible information
   // architecture, not a derivation from the component under test.
   { path: '/advisory', label: 'Advisory Room', primaryCall: '/v1/advisory/brief' },
-  { path: '/opportunities', label: 'Opportunity Center', primaryCall: '/v1/opportunities' },
   { path: '/patient-intake', label: 'Patient Intake', primaryCall: '/v1/intake/queue' },
   { path: '/receptionist-studio', label: 'Receptionist Studio', primaryCall: '/v1/receptionist/overview' },
   { path: '/staff', label: 'Staff Tasks', primaryCall: '/v1/staff/overview' },
@@ -75,13 +72,10 @@ export const NAV_DESTINATIONS: readonly NavDestination[] = [
   // they merged into the single /campaigns workspace (both old paths now
   // redirect there — asserted by growth-redirects-and-nav.spec.ts).
   { path: '/campaigns', label: 'Campaigns', primaryCall: '/v1/crm/campaigns' },
-  { path: '/autopilot', label: 'Autopilot', primaryCall: '/v1/autopilot/playbooks' },
   { path: '/reviews', label: 'Reviews', primaryCall: '/v1/reviews' },
-  { path: '/revenue', label: 'Revenue Leaks', primaryCall: '/v1/revenue-snapshots' },
   { path: '/insurance', label: 'Insurance', primaryCall: '/v1/insurance/overview' },
   { path: '/insurance-eligibility', label: 'Insurance Eligibility', primaryCall: '/v1/insurance/eligibility/history' },
-  { path: '/doctor-workspace', label: 'Provider Performance', primaryCall: '/v1/providers/overview' },
-  { path: '/benchmarking', label: 'Multi-Clinic Benchmarking', primaryCall: '/v1/competitors/radar' },
+  { path: '/doctor-workspace', label: 'Provider Productivity', primaryCall: '/v1/providers/overview' },
   // The bands a clinic's own alerts fire on. Reading them is the whole point of
   // the screen and is on the monitoring module's role gate; writing one is
   // narrower (OWNER/ADMIN/MANAGER), which is why the probe is the read.
@@ -114,6 +108,11 @@ export interface RoleAccessContract {
 }
 
 export const ROLE_ACCESS: Record<CrawlRole, RoleAccessContract> = {
+  // 2026-12-28: unfinished screens left the menu for every role (AI Receptionist
+  // inbox, Insights, Opportunity Center, Autopilot, Revenue Leaks,
+  // Benchmarking): OWNER 31 -> 25, FRONT_DESK 18 -> 16, PROVIDER 15 -> 14,
+  // AUDITOR 6 -> 5. Connected Care is off by default; this suite runs with it
+  // on (playwright.config.ts) so those screens stay covered.
   // Every permission in the vocabulary: the whole inventory.
   // 2026-08-29: 32 -> 31 when /campaigner and /reactivation merged into the
   // single /campaigns destination.
@@ -127,7 +126,7 @@ export const ROLE_ACCESS: Record<CrawlRole, RoleAccessContract> = {
   // integrations:read and the device entitlement, so it was offered both; every
   // other declaration for this role is unchanged.
   OWNER: {
-    navDestinations: 31,
+    navDestinations: 25,
     mustOffer: ['/', '/settings', '/patients', '/scheduling', '/insurance', '/staff', '/monitoring', '/compliance', '/control-plane', '/campaigns', '/front-desk', '/alert-thresholds', '/advisory'],
     mustNotOffer: [],
   },
@@ -149,7 +148,7 @@ export const ROLE_ACCESS: Record<CrawlRole, RoleAccessContract> = {
   // permission at all (entitlement only), so every signed-in user was offered a
   // screen with API-key fields on it. That destination no longer exists.
   FRONT_DESK: {
-    navDestinations: 18,
+    navDestinations: 16,
     mustOffer: ['/', '/settings', '/patients', '/scheduling', '/insurance', '/staff', '/crm', '/campaigns', '/front-desk'],
     mustNotOffer: ['/control-plane', '/compliance', '/monitoring', '/revenue', '/receptionist-studio', '/alert-thresholds', '/advisory'],
   },
@@ -166,7 +165,7 @@ export const ROLE_ACCESS: Record<CrawlRole, RoleAccessContract> = {
   // 2026-08-30: 16 -> 15, for the same reason as FRONT_DESK — the permissionless
   // /integration-setup entry it was being offered is gone.
   PROVIDER: {
-    navDestinations: 15,
+    navDestinations: 14,
     mustOffer: ['/', '/settings', '/patients', '/scheduling', '/staff', '/monitoring', '/doctor-workspace', '/alert-thresholds'],
     mustNotOffer: ['/control-plane', '/compliance', '/crm', '/campaigns', '/insurance', '/revenue', '/front-desk', '/advisory'],
   },
@@ -181,7 +180,7 @@ export const ROLE_ACCESS: Record<CrawlRole, RoleAccessContract> = {
   // 2026-08-30: 7 -> 6. Same single cause: /integration-setup asked for nothing,
   // so an auditor was offered a credential-entry screen too.
   AUDITOR: {
-    navDestinations: 6,
+    navDestinations: 5,
     mustOffer: ['/', '/settings', '/compliance'],
     mustNotOffer: ['/control-plane', '/patients', '/scheduling', '/insurance', '/staff', '/monitoring', '/revenue', '/campaigns', '/front-desk', '/alert-thresholds', '/advisory'],
   },

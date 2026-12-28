@@ -8,7 +8,10 @@ import { apiRequest } from './api';
 // ---- Summary ----------------------------------------------------------------
 export interface DashboardSummary {
   generatedAt: string;
-  networkRevenue: number; revenueRecovered: number;
+  /** null until a revenue snapshot is recorded — never shown as zero. */
+  networkRevenue: number | null; revenueRecovered: number | null;
+  /** Timezones of the clinics the counts cover. */
+  timezones?: string[];
   activeCustomers: number; todaysAppointments: number;
   noShowRisk: number; callsRecovered: number; missedCalls: number;
   activeOpportunities: number; pendingApprovals: number;
@@ -196,13 +199,13 @@ export function buildPriorityActions(opps: Array<Record<string, unknown>>, leaks
       return 'revenue';
     };
     const routeFor = (cat: ActionCategory): string => ({
-      revenue: '/opportunities', no_shows: '/scheduling', missed_calls: '/ai-receptionist',
+      revenue: '/opportunities', no_shows: '/scheduling', missed_calls: '/front-desk',
       insurance: '/insurance', payments: '/revenue-protection', device_alerts: '/control-plane', reputation: '/reviews',
     }[cat]);
     const ctaFor = (cat: ActionCategory): PriorityAction['cta'] => ({
       revenue: { label: 'Review opportunity', route: routeFor(cat) },
       no_shows: { label: 'Review schedule', route: routeFor(cat) },
-      missed_calls: { label: 'Open AI Front Desk', route: routeFor(cat) },
+      missed_calls: { label: 'Open Work Queue', route: routeFor(cat) },
       insurance: { label: 'Review insurance', route: routeFor(cat) },
       payments: { label: 'Review payment queue', route: routeFor(cat) },
       device_alerts: { label: 'Review device alerts', route: routeFor(cat) },

@@ -165,7 +165,7 @@ export default function DoctorWorkspace() {
             )}
           </div>
           <button type="button" onClick={() => navigate('/campaigns', { state: {
-            goal: 'reviews', source: 'Doctor Workspace', contextLabel: 'Review campaign for all providers',
+            goal: 'reviews', source: 'Provider Productivity', contextLabel: 'Review campaign for all providers',
           } satisfies CampaignHandoff })} className="mt-3 w-full flex items-center justify-center gap-1 text-xs font-semibold text-indigo py-2 border border-dashed border-[var(--b2)] rounded-xl hover:bg-[var(--s3)] transition-colors">
             Launch review campaign for all providers <ArrowRight className="w-3.5 h-3.5" />
           </button>

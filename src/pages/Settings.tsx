@@ -4,7 +4,7 @@ import ClinicCreateForm from '../components/ClinicCreateForm';
 import { useSession } from '../hooks/useSession';
 import {
   Building2, Users, Lock, Bell, ShieldCheck, CheckCircle2, Circle,
-  Trash2, Plus, MapPin, Activity, KeyRound, Clock, Coins, Globe, Check,
+  Trash2, Plus, MapPin, Activity, KeyRound, Clock,
 } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import BentoCard from '../components/ui/BentoCard';
@@ -15,8 +15,6 @@ import { apiRequest } from '../lib/api';
 import { describeFailure, hasResponse, type ResourceFailure } from '../lib/resourceState';
 import { useResource, type UseResourceResult } from '../hooks/useResource';
 import { useCrudResource } from '../hooks/useCrudResource';
-import { usePreferences, CURRENCIES, LANGUAGES } from '../lib/preferences';
-import { formatCurrency } from '../utils/formatters';
 import { hasPermission } from '../lib/access';
 
 /* ------------------------------------------------------------------ types */
@@ -58,7 +56,6 @@ const accentBadge: Record<string, string> = {
 };
 const NAV = [
   { id: 'overview', label: 'Workspace Overview', icon: Building2, access: 'admin' },
-  { id: 'preferences', label: 'Display & Currency', icon: Coins, access: 'all' },
   { id: 'team', label: 'Team & Users', icon: Users, access: 'admin' },
   { id: 'roles', label: 'Roles & Access', icon: Lock, access: 'settings-write' },
   { id: 'notifications', label: 'Notifications', icon: Bell, access: 'settings-write' },
@@ -105,7 +102,7 @@ export default function Settings() {
     || (item.access === 'admin' && canAdminister)
     || (item.access === 'settings-write' && canWriteSettings)
   ));
-  const activeSection = visibleNav.some(item => item.id === section) ? section : (visibleNav[0]?.id ?? 'preferences');
+  const activeSection = visibleNav.some(item => item.id === section) ? section : (visibleNav[0]?.id ?? 'account');
 
   return (
     <div className="space-y-6 pb-8">
@@ -113,7 +110,7 @@ export default function Settings() {
         title="Administration"
         subtitle={canAdminister
           ? 'Manage workspace identity, staff access, communication templates, and recorded security controls.'
-          : 'Manage your display preferences and account security within the access assigned to your role.'}
+          : 'Manage your account security within the access assigned to your role.'}
         badge={canAdminister ? 'Tenant administration' : 'Personal settings'}
         badgeColor="violet"
       />
@@ -147,7 +144,6 @@ export default function Settings() {
         <div className="min-w-0 space-y-4">
           {loading && <ResourceSkeleton label="administration access" lines={4} rowClassName="h-16 rounded-xl" />}
           {!loading && activeSection === 'overview' && <OverviewSection overview={overview} canCreate={!!user && ['OWNER', 'ADMIN'].includes(user.role)} />}
-          {!loading && activeSection === 'preferences' && <PreferencesSection />}
           {!loading && activeSection === 'team' && <TeamSection />}
           {!loading && activeSection === 'roles' && <RolesSection />}
           {!loading && activeSection === 'notifications' && <NotificationsSection />}
@@ -217,50 +213,6 @@ function SettingsSummary({ overview, posture }: {
         </div>
       </div>
     </BentoCard>
-  );
-}
-
-/* --------------------------------------------------------- Display & Currency */
-function PreferencesSection() {
-  const { currency, language, setCurrency, setLanguage } = usePreferences();
-  const active = CURRENCIES.find(c => c.code === currency) ?? CURRENCIES[1];
-  return (
-    <div className="space-y-4">
-      <BentoCard title="Display currency" subtitle="Choose how monetary figures are shown across the app. Amounts are formatted (not converted) — your operating currency stays the same.">
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {CURRENCIES.map(c => {
-            const on = c.code === currency;
-            return (
-              <button key={c.code} type="button" onClick={() => setCurrency(c.code)} aria-pressed={on ? 'true' : 'false'}
-                className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-sm font-semibold transition-all focus-visible:outline-2 focus-visible:outline-[var(--indigo)] ${on ? 'border-[var(--indigo)] bg-[var(--indigo-soft)] text-indigo' : 'border-[var(--b1)] bg-[var(--s1)] text-t1 hover:border-[var(--b2)]'}`}>
-                <span className="inline-flex items-center gap-2"><Coins className="w-4 h-4 text-t3" aria-hidden="true" /> {c.label}</span>
-                {on && <Check className="w-4 h-4" aria-hidden="true" />}
-              </button>
-            );
-          })}
-        </div>
-        <div className="mt-3 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3">
-          <p className="text-[11px] uppercase tracking-wide text-t3">Preview</p>
-          <p className="text-lg font-bold text-t1 tabular-nums">{formatCurrency(27200)} <span className="text-[11px] font-normal text-t3">· {active.code} ({active.locale})</span></p>
-        </div>
-      </BentoCard>
-
-      <BentoCard title="Language" subtitle="Sets the saved interface preference and page direction for supported locales.">
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {LANGUAGES.map(l => {
-            const on = l.code === language;
-            return (
-              <button key={l.code} type="button" onClick={() => setLanguage(l.code)} aria-pressed={on ? 'true' : 'false'}
-                className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-sm font-semibold transition-all focus-visible:outline-2 focus-visible:outline-[var(--indigo)] ${on ? 'border-[var(--indigo)] bg-[var(--indigo-soft)] text-indigo' : 'border-[var(--b1)] bg-[var(--s1)] text-t1 hover:border-[var(--b2)]'}`}>
-                <span className="inline-flex items-center gap-2"><Globe className="w-4 h-4 text-t3" aria-hidden="true" /> {l.label}</span>
-                {on && <Check className="w-4 h-4" aria-hidden="true" />}
-              </button>
-            );
-          })}
-        </div>
-        <p className="mt-3 text-[11px] text-t3">Some interface text may remain in English while translations are completed. Number and currency formatting use the preferences selected above.</p>
-      </BentoCard>
-    </div>
   );
 }
 

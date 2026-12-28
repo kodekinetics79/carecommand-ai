@@ -1,11 +1,10 @@
 import { useState } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router';
-import { Search, Command, ChevronDown, ChevronRight, LogOut, Settings as SettingsIcon, Globe, Menu, MapPin } from 'lucide-react';
+import { Search, Command, ChevronDown, ChevronRight, LogOut, Settings as SettingsIcon, Menu, MapPin } from 'lucide-react';
 import CommandPalette from '../ui/CommandPalette';
 import BackButton from './BackButton';
 import { useSession } from '../../hooks/useSession';
 import { matchRoute } from '../../lib/access';
-import { usePreferences, LANGUAGES } from '../../lib/preferences';
 import { getSelectedClinicId, selectClinic } from '../../lib/session';
 
 function initials(name: string): string {
@@ -25,7 +24,6 @@ export default function Topbar({ mobileNavOpen = false, onOpenNavigation }: { mo
   const [cmdOpen, setCmdOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const { user, signOut } = useSession();
-  const { language, setLanguage } = usePreferences();
 
   // Destination names come from the shared route registry, so the breadcrumb
   // and the no-access notice always call a section the same thing.
@@ -97,15 +95,6 @@ export default function Topbar({ mobileNavOpen = false, onOpenNavigation }: { mo
             </select>
           </label>
         )}
-
-        {/* Language switcher — auto-translates the whole app */}
-        <label className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] bg-white px-2 py-1.5" title="Language" data-no-translate>
-          <Globe className="w-3.5 h-3.5 text-t3 shrink-0" aria-hidden="true" />
-          <select aria-label="Language" value={language} onChange={e => setLanguage(e.target.value)}
-            className="bg-transparent text-[12px] font-medium text-t2 outline-none cursor-pointer pr-1">
-            {LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
-          </select>
-        </label>
 
         {/* User menu */}
         {user && (

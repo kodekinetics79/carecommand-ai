@@ -1,15 +1,21 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { db } from '../../lib/db';
 import { branchScope } from '../../lib/scope';
+import { clinicTodayRange } from '../telehealth/routes';
 
 export const dashboardRoutes: FastifyPluginAsync = async app => {
   app.get('/dashboard/summary', async request => {
     const now = new Date();
-    const dayStart = new Date(now);
-    dayStart.setHours(0, 0, 0, 0);
-    const dayEnd = new Date(dayStart);
-    dayEnd.setDate(dayEnd.getDate() + 1);
     const scope = branchScope(request);
+    // "Today" is each clinic's local day, not the server's.
+    const branches = await db.branch.findMany({
+      where: { tenantId: request.auth.tenantId, ...(request.auth.branchId ? { id: request.auth.branchId } : {}) },
+      select: { id: true, timezone: true, active: true },
+    });
+    const todayByBranch = branches.map(branch => {
+      const range = clinicTodayRange(branch.timezone, now);
+      return { branchId: branch.id, startsAt: { gte: range.from, lt: range.to } };
+    });
 
     const [
       snapshot,
@@ -30,10 +36,10 @@ export const dashboardRoutes: FastifyPluginAsync = async app => {
         where: { tenantId: request.auth.tenantId, ...scope, deletedAt: null, lifecycleStage: { in: ['ACTIVE', 'RETAINED'] } },
       }),
       db.appointment.count({
-        where: { tenantId: request.auth.tenantId, ...scope, deletedAt: null, startsAt: { gte: dayStart, lt: dayEnd } },
+        where: { tenantId: request.auth.tenantId, ...scope, deletedAt: null, OR: todayByBranch },
       }),
       db.appointment.count({
-        where: { tenantId: request.auth.tenantId, ...scope, deletedAt: null, startsAt: { gte: dayStart, lt: dayEnd }, status: { in: ['RISKY', 'NO_SHOW'] } },
+        where: { tenantId: request.auth.tenantId, ...scope, deletedAt: null, OR: todayByBranch, status: { in: ['RISKY', 'NO_SHOW'] } },
       }),
       db.conversationReplyAttempt.findMany({
         where: {
@@ -63,8 +69,10 @@ export const dashboardRoutes: FastifyPluginAsync = async app => {
 
     return {
       generatedAt: now.toISOString(),
-      networkRevenue: Number(snapshot?.revenue ?? 0),
-      revenueRecovered: Number(snapshot?.recovered ?? 0),
+      // null means nothing has been recorded yet, which is not the same as zero.
+      networkRevenue: snapshot ? Number(snapshot.revenue) : null,
+      revenueRecovered: snapshot ? Number(snapshot.recovered) : null,
+      timezones: [...new Set(branches.filter(branch => branch.active).map(branch => branch.timezone))].sort(),
       activeCustomers,
       todaysAppointments,
       noShowRisk,

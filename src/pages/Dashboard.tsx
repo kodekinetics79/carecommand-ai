@@ -1,12 +1,12 @@
 import { useEffect, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import {
-  ArrowRight, Building2, CalendarClock, CheckCircle2,
+  Building2, CalendarClock, CheckCircle2,
   CircleDot, Clock3, Database, ExternalLink, Info,
   ShieldCheck, Signal, UserRound,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { canOpenPath, hasPermission } from '../lib/access';
+import { canOpenPath, hasPermission, isOfferedInNav } from '../lib/access';
 import { dashboardService, type BranchHealth, type PriorityAction } from '../lib/dashboardService';
 import { useBackendHealth } from '../hooks/useBackendHealth';
 import { useResource } from '../hooks/useResource';
@@ -88,7 +88,12 @@ export default function Dashboard() {
     .slice(0, 8);
   const capabilityRows = receivedData(capabilities.state) ?? [];
   const generatedAt = summaryData?.generatedAt;
-  const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local timezone';
+  // Dates follow the clinics, not the browser. With clinics on both sides of
+  // midnight there is no single "today", so no date is shown.
+  const timezones = summaryData?.timezones ?? [];
+  const clinicDates = new Set(timezones.map(timeZone => new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())));
+  const clinicDate = clinicDates.size === 1 ? [...clinicDates][0] : null;
+  const timezoneLabel = timezones.length > 1 ? `${timezones.length} timezones` : timezones[0] ?? 'Not available';
   const syntheticWorkspace = !!user && (
     /(^|[-_])(demo|synthetic|test)([-_]|$)/i.test(user.tenant.slug)
     || user.email.endsWith('.local')
@@ -100,14 +105,14 @@ export default function Dashboard() {
     <section className="today-workspace" aria-labelledby="today-heading">
       <div className="today-scope" aria-label="Active workspace scope">
         <ScopeChip icon={<Building2 />} value={user?.tenant.name ?? 'Clinic network'} label="Network scope" />
-        <ScopeChip icon={<Clock3 />} value={localTimezone} label="Browser timezone" />
+        <ScopeChip icon={<Clock3 />} value={timezoneLabel} label="Clinic timezone" />
         <ScopeChip className="today-scope-clinics" icon={<Database />} value={branchRows.length > 0 ? `All ${branchRows.length} clinics` : user?.branch?.name ?? 'Accessible clinics'} label="Clinic coverage" />
       </div>
 
       <header className="today-heading-row">
         <div>
           <h1 id="today-heading">Operational Briefing</h1>
-          <p>{new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())} · {user?.tenant.name ?? 'Clinic workspace'}</p>
+          <p>{clinicDate ? `${clinicDate} · ` : ''}{user?.tenant.name ?? 'Clinic workspace'}</p>
         </div>
         <div className={`today-data-state ${syntheticWorkspace ? 'is-synthetic' : 'is-live'}`}><CircleDot aria-hidden="true" />{syntheticWorkspace ? 'Synthetic data' : 'Tenant data'}</div>
       </header>
@@ -131,7 +136,6 @@ export default function Dashboard() {
       <section className="today-ledger" aria-labelledby="ledger-heading">
         <div className="today-section-head">
           <div><h2 id="ledger-heading">Live work ledger</h2><p>Recorded priorities with source, ownership, due state and evidence freshness.</p></div>
-          {canSeeRevenue && <button type="button" className="today-secondary-action" onClick={() => navigate('/opportunities')}>View full work queue <ArrowRight aria-hidden="true" /></button>}
         </div>
         {canSeeRevenue && actions.state.status === 'loading' && <div className="today-ledger-loading skeleton" aria-label="Loading work ledger" />}
         {canSeeRevenue && actions.state.status === 'error' && <StateMessage error actionLabel="Retry" onAction={actions.reload}>The work ledger could not be loaded.</StateMessage>}
@@ -142,7 +146,6 @@ export default function Dashboard() {
             {actionRows.slice(0, 5).map(action => <LedgerRow key={action.id} action={action} freshness={freshnessLabel(action.updatedAt ?? undefined)} canOpen={canOpenPath(user, action.cta.route)} onOpen={() => navigate(action.cta.route)} />)}
             <div className="today-ledger-footer">
               <span>1–{Math.min(5, actionRows.length)} of {actionRows.length}</span>
-              {actionRows.length > 5 && <button type="button" onClick={() => navigate('/opportunities')}>View remaining {actionRows.length - 5} <ArrowRight aria-hidden="true" /></button>}
             </div>
           </div>
         )}
@@ -186,12 +189,12 @@ function StateMessage({ children, icon, error = false, actionLabel, onAction }: 
 
 function PriorityBrief({ action, index, canOpen, onOpen }: { action: PriorityAction; index: number; canOpen: boolean; onOpen: () => void }) {
   const due = ageLabel(action.dueDate);
-  return <article className="today-priority"><div className={`today-priority-number severity-${action.severity}`}>{index}</div><div className="today-priority-copy"><div className="today-priority-title-row"><h3>{action.title}</h3><span className={`today-severity severity-${action.severity}`}>{action.severity}</span></div><p>{action.description || `${categoryLabel[action.category]} record`}</p><dl><div><dt>Owner</dt><dd><UserRound aria-hidden="true" /> {action.owner}</dd></div><div><dt>SLA / due</dt><dd className={`tone-${due.tone}`}><Clock3 aria-hidden="true" /> {due.label}</dd></div></dl></div><button type="button" disabled={!canOpen} onClick={onOpen}>{canOpen ? action.cta.label : 'Unavailable for this role'}</button></article>;
+  return <article className="today-priority"><div className={`today-priority-number severity-${action.severity}`}>{index}</div><div className="today-priority-copy"><div className="today-priority-title-row"><h3>{action.title}</h3><span className={`today-severity severity-${action.severity}`}>{action.severity}</span></div><p>{action.description || `${categoryLabel[action.category]} record`}</p><dl><div><dt>Owner</dt><dd><UserRound aria-hidden="true" /> {action.owner}</dd></div><div><dt>SLA / due</dt><dd className={`tone-${due.tone}`}><Clock3 aria-hidden="true" /> {due.label}</dd></div></dl></div>{isOfferedInNav(action.cta.route) && <button type="button" disabled={!canOpen} onClick={onOpen}>{canOpen ? action.cta.label : 'Unavailable for this role'}</button>}</article>;
 }
 
 function LedgerRow({ action, freshness, canOpen, onOpen }: { action: PriorityAction; freshness: string; canOpen: boolean; onOpen: () => void }) {
   const due = ageLabel(action.dueDate);
-  return <div className="today-ledger-row" role="row"><span role="cell" data-label="Scope"><Building2 aria-hidden="true" /> Network</span><span role="cell" data-label="Work item / context"><strong>{action.title}</strong><small>{action.description || 'No additional context supplied by the source.'}</small></span><span role="cell" data-label="Source"><Database aria-hidden="true" /> {categoryLabel[action.category]}</span><span role="cell" data-label="Owner"><UserRound aria-hidden="true" /> {action.owner}</span><span role="cell" data-label="SLA / due" className={`tone-${due.tone}`}><Clock3 aria-hidden="true" /> {due.label}</span><span role="cell" data-label="Evidence / freshness"><CircleDot aria-hidden="true" /> API record<small>{freshness}</small></span><span role="cell" data-label="Next action"><button type="button" disabled={!canOpen} onClick={onOpen}>{canOpen ? action.cta.label : 'Unavailable for this role'}</button></span></div>;
+  return <div className="today-ledger-row" role="row"><span role="cell" data-label="Scope"><Building2 aria-hidden="true" /> Network</span><span role="cell" data-label="Work item / context"><strong>{action.title}</strong><small>{action.description || 'No additional context supplied by the source.'}</small></span><span role="cell" data-label="Source"><Database aria-hidden="true" /> {categoryLabel[action.category]}</span><span role="cell" data-label="Owner"><UserRound aria-hidden="true" /> {action.owner}</span><span role="cell" data-label="SLA / due" className={`tone-${due.tone}`}><Clock3 aria-hidden="true" /> {due.label}</span><span role="cell" data-label="Evidence / freshness"><CircleDot aria-hidden="true" /> API record<small>{freshness}</small></span><span role="cell" data-label="Next action">{isOfferedInNav(action.cta.route) ? <button type="button" disabled={!canOpen} onClick={onOpen}>{canOpen ? action.cta.label : 'Unavailable for this role'}</button> : 'No action screen yet'}</span></div>;
 }
 
 function ConnectionStatus({ icon, label, status, tone, detail }: { icon: ReactNode; label: string; status: string; tone: string; detail: string }) {
