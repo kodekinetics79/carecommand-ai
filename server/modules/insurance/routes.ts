@@ -12,7 +12,7 @@ import { encryptSecret } from '../../lib/security';
 import { INSURANCE_PROVIDERS, maskMemberId } from '../../lib/connectedCare/catalog';
 import { runStediEligibility, type NormalizedEligibility } from '../../lib/connectedCare/eligibilityService';
 import { env } from '../../config/env';
-import { createInsuranceProvider, eligibilityProviderReconciliationCapability } from '../revenue-protection';
+import { createInsuranceProvider, eligibilityInformationRequired, eligibilityProviderReconciliationCapability } from '../revenue-protection';
 import { getRequestPermissions, requirePermission } from '../../lib/permissions';
 import {
   EligibilityExecutionConflictError,
@@ -448,6 +448,22 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
       };
     };
 
+    const sendsToStedi = input.providerKey === 'stedi' && provider.mode === 'production' && liveConfigured;
+    const inquiryContext = {
+      tenantId,
+      branchId: patient.branchId,
+      payer: policyPayer,
+      policy: { id: policy.id, planName: policy.planName, memberId: policy.memberId },
+      serviceType: requestedServiceType ?? undefined,
+    };
+    // Checked before an execution is claimed: nothing is sent, so there is no
+    // payer outcome to reconcile.
+    if (sendsToStedi) {
+      const missing = await createInsuranceProvider().missingRequirements(inquiryContext);
+      // This route reports setup problems as a 400; its screen renders any 200 as a coverage result.
+      if (missing.length) throw app.httpErrors.badRequest(eligibilityInformationRequired(input.providerKey, missing).message);
+    }
+
     try {
       const execution = await runEligibilityExecution({
         context: {
@@ -485,15 +501,8 @@ export const insuranceRoutes: FastifyPluginAsync = async app => {
         providerKey: input.providerKey,
         providerMode: provider.mode,
         executeProvider: async providerExecutionKey => {
-          if (input.providerKey === 'stedi' && provider.mode === 'production' && liveConfigured) {
-            const outcome = await createInsuranceProvider().runEligibilityCheck({
-              tenantId,
-              branchId: patient.branchId,
-              providerExecutionKey,
-              payer: policyPayer,
-              policy: { id: policy.id, planName: policy.planName, memberId: policy.memberId },
-              serviceType: requestedServiceType ?? undefined,
-            });
+          if (sendsToStedi) {
+            const outcome = await createInsuranceProvider().runEligibilityCheck({ ...inquiryContext, providerExecutionKey });
             const n: NormalizedEligibility = {
               status: outcome.coverageActive ? (outcome.coverageStatus === 'uncertain' ? 'NEEDS_REVIEW' : 'ACTIVE') : 'INACTIVE',
               coverageActive: outcome.coverageActive,

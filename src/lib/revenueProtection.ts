@@ -288,7 +288,12 @@ export async function fetchRevenueProtectionCapabilities() {
 
 export async function checkEligibility(input: { patientId?: string; appointmentId?: string; branchId?: string; payerId?: string; serviceType?: string }, idempotencyKey?: string) {
   const send = (key: string) => apiRequest<EligibilityVerification>('/v1/revenue-protection/eligibility/check', { method: 'POST', headers: eligibilityRequestHeaders(key), body: JSON.stringify(input) });
-  return idempotencyKey ? send(idempotencyKey) : runEligibilityAction('revenue_protection_v1', input, send);
+  const result = await (idempotencyKey ? send(idempotencyKey) : runEligibilityAction('revenue_protection_v1', input, send));
+  // A 200 "setup_required" means nothing was checked. Callers treat a resolved
+  // promise as a completed check, so it has to be a failure here.
+  const refusal = result as { setupRequired?: boolean; message?: string };
+  if (refusal.setupRequired) throw new Error(refusal.message ?? 'Eligibility is not set up yet, so nothing was checked.');
+  return result;
 }
 
 export async function markEligibilityVerified(id: string) {
