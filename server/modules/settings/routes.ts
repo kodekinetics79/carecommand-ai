@@ -351,7 +351,8 @@ async function replaceUserClinicAccess(request: FastifyRequest, userId: string, 
     const existing = await tx.user.findFirst({ where: { id: userId, tenantId } });
     if (!existing) throw request.server.httpErrors.notFound('User not found');
     if (primaryBranchId && !branchIds.includes(primaryBranchId)) throw request.server.httpErrors.badRequest('Primary branch must be included in selected clinic access');
-    if (['MANAGER', 'PROVIDER', 'FRONT_DESK', 'BILLING'].includes(existing.role) && branchIds.length === 0) {
+    // An empty list stores `branchId = null`, which means "every branch".
+    if (existing.role !== 'OWNER' && existing.role !== 'ADMIN' && branchIds.length === 0) {
       throw request.server.httpErrors.badRequest('Select at least one clinic. To remove this user\u2019s access entirely, deactivate the account instead.');
     }
     const validBranches = branchIds.length > 0
@@ -653,6 +654,12 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
 
   app.delete('/roles/:id', { preHandler: writeRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
+    const target = await runWithTenantContext(request.auth.tenantId, tx => tx.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { name: true } }));
+    if (!target) throw app.httpErrors.notFound('Role not found');
+    // Deleting an override restores the built-in defaults, which can be broader
+    // than the override, so it needs the same authority as editing it.
+    const authority = await assertRoleEditWithinAuthority(request, { names: [target.name] });
+    if (!authority.ok) return reply.code(authority.status).send({ error: authority.error, message: authority.message });
     await runWithTenantContext(request.auth.tenantId, async tx => {
       const existing = await tx.roleDefinition.findFirst({ where: { id, tenantId: request.auth.tenantId } });
       if (!existing) throw app.httpErrors.notFound('Role not found');

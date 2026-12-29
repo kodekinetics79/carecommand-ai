@@ -2,6 +2,7 @@ import {
   createCipheriv, createDecipheriv, createHmac, randomBytes,
   scrypt as scryptCallback, scryptSync, timingSafeEqual,
 } from 'node:crypto';
+import { BlockList, isIP } from 'node:net';
 import { promisify } from 'node:util';
 import { env } from '../config/env';
 
@@ -27,8 +28,27 @@ export async function verifyPassword(password: string, storedHash?: string | nul
   return timingSafeEqual(actual, expected);
 }
 
-export function createRefreshToken() {
-  return randomBytes(48).toString('base64url');
+export interface RefreshTokenFamily { tenantId: string; userId: string; familyId: string }
+
+function signRefreshPayload(payload: string) {
+  return createHmac('sha256', env.JWT_REFRESH_SECRET).update(`refresh-family:${payload}`).digest('base64url');
+}
+
+// The signed prefix lets an already-rotated token still be traced to its account
+// and sign-in, which the stored hash alone cannot do once it has been replaced.
+export function createRefreshToken({ tenantId, userId, familyId }: RefreshTokenFamily) {
+  const payload = `v2.${tenantId}.${userId}.${familyId}.${randomBytes(48).toString('base64url')}`;
+  return `${payload}.${signRefreshPayload(payload)}`;
+}
+
+export function readRefreshTokenFamily(token: string): RefreshTokenFamily | null {
+  const parts = token.split('.');
+  if (parts.length !== 6 || parts[0] !== 'v2') return null;
+  const [, tenantId, userId, familyId, , signature] = parts;
+  const expected = Buffer.from(signRefreshPayload(parts.slice(0, 5).join('.')));
+  const actual = Buffer.from(signature);
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null;
+  return { tenantId, userId, familyId };
 }
 
 export function createCsrfToken() {
@@ -38,6 +58,37 @@ export function createCsrfToken() {
 export function hashRefreshToken(token: string) {
   return createHmac('sha256', env.JWT_REFRESH_SECRET).update(token).digest('hex');
 }
+
+// --- Tenant network allow-list ---------------------------------------------
+function parseIpRange(entry: string) {
+  const [address, prefixText, ...rest] = entry.trim().split('/');
+  const version = isIP(address);
+  if (!version || rest.length > 0) return null;
+  const bits = version === 4 ? 32 : 128;
+  if (prefixText !== undefined && !/^\d{1,3}$/.test(prefixText)) return null;
+  const prefix = prefixText === undefined ? bits : Number(prefixText);
+  return prefix <= bits ? { address, prefix, type: version === 4 ? 'ipv4' as const : 'ipv6' as const } : null;
+}
+
+export function isIpRange(entry: string) {
+  return parseIpRange(entry) !== null;
+}
+
+/**
+ * Whether an address may use a workspace. No entries means no restriction. A
+ * list with no usable entry admits nobody, rather than quietly meaning "anyone".
+ */
+export function isIpAllowed(ip: string, ranges: string[]) {
+  if (ranges.length === 0) return true;
+  const list = new BlockList();
+  for (const range of ranges.map(parseIpRange)) {
+    if (range) list.addSubnet(range.address, range.prefix, range.type);
+  }
+  const version = isIP(ip);
+  return version !== 0 && list.check(ip, version === 4 ? 'ipv4' : 'ipv6');
+}
+
+export const NETWORK_NOT_ALLOWED_MESSAGE = 'Access to this workspace is not allowed from your network. Contact your administrator.';
 
 // --- Password policy -------------------------------------------------------
 export interface PasswordPolicyResult { ok: boolean; message?: string }
@@ -122,4 +173,14 @@ export function safeEqual(a: string, b: string): boolean {
   const bb = Buffer.from(b);
   if (ab.length !== bb.length) return false;
   return timingSafeEqual(ab, bb);
+}
+
+/**
+ * One quoted CSV field. A leading = + - @ tab or CR makes a spreadsheet treat
+ * the cell as a formula, so those are prefixed with an apostrophe.
+ */
+export function csvCell(value: unknown): string {
+  const text = value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
+  const inert = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return `"${inert.replaceAll('"', '""')}"`;
 }

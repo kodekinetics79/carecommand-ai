@@ -74,8 +74,8 @@ export async function seedComplianceBaseline(db: PrismaClient | Prisma.Transacti
     where: { tenantId },
     update: {},
     create: {
-      tenantId, requireMfa: false, passwordExpiryDays: null, sessionTimeoutMinutes: 15,
-      failedLoginLockout: false, allowedIpRanges: [], dataRetentionDays: 2555,
+      tenantId, requireMfa: true, passwordExpiryDays: null, sessionTimeoutMinutes: 15,
+      failedLoginLockout: true, allowedIpRanges: [], dataRetentionDays: 2555,
       backupFrequency: 'daily', evidenceReviewFrequency: 'quarterly',
     },
   });
