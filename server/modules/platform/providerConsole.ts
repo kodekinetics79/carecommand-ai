@@ -267,14 +267,10 @@ export const platformProviderConsoleRoutes: FastifyPluginAsync = async app => {
     const canRunReal = payments.kind === provider;
 
     if (!canRunReal) {
-      const simulated = payments.kind === 'mock';
-      const outcomeStatus = simulated ? 'simulated' : 'not_configured';
-      const note = simulated
-        ? `${provider} is in mock/demo mode — no real payment link is created and nothing is persisted.`
-        : `${provider} is not configured. Connect ${provider} (set credentials) to generate a real payment link.`;
-      await recordRun(request, { tenantId, branchId, provider, providerMode: simulated ? 'mock' : 'unconfigured', operation: 'test-payment-link', status: outcomeStatus, requestSummary: { provider }, responseSummary: { status: outcomeStatus, note } });
-      await platformAuditEvent(request, 'tenant.financeRail.tested', { type: 'financeRail', id: provider, tenantId }, { status: outcomeStatus });
-      return reply.send({ provider, providerName: connection?.displayName ?? provider, status: outcomeStatus, configured: false, paymentUrl: null, note, message: note });
+      const note = `${provider} is not configured. Connect ${provider} (set credentials) to generate a real payment link.`;
+      await recordRun(request, { tenantId, branchId, provider, providerMode: 'unconfigured', operation: 'test-payment-link', status: 'not_configured', requestSummary: { provider }, responseSummary: { status: 'not_configured', note } });
+      await platformAuditEvent(request, 'tenant.financeRail.tested', { type: 'financeRail', id: provider, tenantId }, { status: 'not_configured' });
+      return reply.send({ provider, providerName: connection?.displayName ?? provider, status: 'not_configured', configured: false, paymentUrl: null, note, message: note });
     }
 
     // Real provider path: create an ACTUAL payment link and report the real
