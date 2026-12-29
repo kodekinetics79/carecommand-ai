@@ -68,21 +68,28 @@ export function generateTotp(base32Secret: string, forTime: number = Date.now(),
 }
 
 /**
- * Verify a submitted code against the secret, allowing +/- `window` steps for
- * clock drift. Uses constant-time comparison. Never logs the code.
+ * Match a submitted code against the secret, allowing +/- `window` steps for
+ * clock drift, and return the time step it belongs to. Callers that sign someone
+ * in must store that step and refuse it (and any earlier one) afterwards, or a
+ * code can be replayed. Uses constant-time comparison. Never logs the code.
  */
-export function verifyTotp(base32Secret: string, token: string, window = 1, forTime: number = Date.now(), step = 30): boolean {
+export function matchTotpCounter(base32Secret: string, token: string, window = 1, forTime: number = Date.now(), step = 30): number | null {
   const normalized = String(token ?? '').replace(/\s/g, '');
-  if (!/^\d{6}$/.test(normalized)) return false;
+  if (!/^\d{6}$/.test(normalized)) return null;
   const secret = base32Decode(base32Secret);
   const counter = Math.floor(forTime / 1000 / step);
   for (let errorWindow = -window; errorWindow <= window; errorWindow += 1) {
     const candidate = hotp(secret, counter + errorWindow);
     const a = Buffer.from(candidate);
     const b = Buffer.from(normalized);
-    if (a.length === b.length && timingSafeEqual(a, b)) return true;
+    if (a.length === b.length && timingSafeEqual(a, b)) return counter + errorWindow;
   }
-  return false;
+  return null;
+}
+
+/** Whether the code matches. Does not protect against replay: see matchTotpCounter. */
+export function verifyTotp(base32Secret: string, token: string, window = 1, forTime: number = Date.now(), step = 30): boolean {
+  return matchTotpCounter(base32Secret, token, window, forTime, step) !== null;
 }
 
 /** otpauth:// provisioning URI for QR-code enrollment in an authenticator app. */

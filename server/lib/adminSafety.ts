@@ -13,6 +13,19 @@ import { lockClinicAccessMutation } from './clinicAccessSafety';
 // ===========================================================================
 
 const isAdminRole = (role: string) => role === 'OWNER' || role === 'ADMIN';
+const OWNER_ONLY_MESSAGE = 'Only an OWNER can grant the OWNER role or change an OWNER account.';
+
+// ADMIN and OWNER share the admin routes, so without this an ADMIN could take
+// ownership by promoting themselves or by setting an OWNER's password.
+const needsOwner = (request: FastifyRequest, ...roles: string[]) => request.auth.role !== 'OWNER' && roles.includes('OWNER');
+
+/** For creation paths, where there is no existing target to guard. */
+export async function assertCanGrantRole(request: FastifyRequest, role: string) {
+  if (!needsOwner(request, role)) return;
+  await recordBlocked(request, request.auth.userId, { operation: 'userCreate', reason: 'owner_required', attemptedRole: role });
+  throw request.server.httpErrors.forbidden(OWNER_ONLY_MESSAGE);
+}
+
 const requiresClinicAssignment = (role: string) => role === 'MANAGER' || role === 'PROVIDER' || role === 'FRONT_DESK' || role === 'BILLING';
 
 async function activeAdminCount(tenantId: string, excludeUserId?: string) {
@@ -92,6 +105,10 @@ export async function setUserActiveSafely(request: FastifyRequest, targetId: str
     await lockClinicAccessMutation(tx, request.auth.tenantId);
     const target = await tx.user.findFirst({ where: { id: targetId, tenantId: request.auth.tenantId } });
     if (!target) return { kind: 'not_found' as const };
+    if (needsOwner(request, target.role)) {
+      await tx.auditEvent.create({ data: auditData(request, 'admin.roleSafety.blocked', target.id, { operation: 'statusChange', reason: 'owner_required', role: target.role }) });
+      return { kind: 'forbidden' as const };
+    }
     if (active && !target.active) {
       const access = await tx.userClinicAccess.findMany({ where: { tenantId: request.auth.tenantId, userId: target.id }, select: { branchId: true } });
       const assignedIds = [...new Set([target.branchId, ...access.map(row => row.branchId)].filter((id): id is string => Boolean(id)))];
@@ -124,6 +141,7 @@ export async function setUserActiveSafely(request: FastifyRequest, targetId: str
     return { kind: 'updated' as const, updated };
   });
   if (result.kind === 'not_found') throw request.server.httpErrors.notFound('User not found');
+  if (result.kind === 'forbidden') throw request.server.httpErrors.forbidden(OWNER_ONLY_MESSAGE);
   if (result.kind === 'blocked') throw request.server.httpErrors.conflict(result.message);
   if (result.kind === 'inactive_clinic') throw request.server.httpErrors.conflict(result.message);
   return result.updated;
@@ -136,6 +154,10 @@ export async function setUserRoleSafely(request: FastifyRequest, targetId: strin
     await lockClinicAccessMutation(tx, request.auth.tenantId);
     const target = await tx.user.findFirst({ where: { id: targetId, tenantId: request.auth.tenantId } });
     if (!target) return { kind: 'not_found' as const };
+    if (needsOwner(request, target.role, role)) {
+      await tx.auditEvent.create({ data: auditData(request, 'admin.roleSafety.blocked', target.id, { operation: 'roleChange', reason: 'owner_required', fromRole: target.role, attemptedRole: role }) });
+      return { kind: 'forbidden' as const };
+    }
     const demotingFromAdmin = isAdminRole(target.role) && !isAdminRole(role);
     if (demotingFromAdmin && request.auth.userId === target.id) {
       await tx.auditEvent.create({ data: auditData(request, 'admin.roleSafety.blocked', target.id, { operation: 'roleChange', reason: 'self_demotion', fromRole: target.role, attemptedRole: role }) });
@@ -162,6 +184,7 @@ export async function setUserRoleSafely(request: FastifyRequest, targetId: strin
     return { kind: 'updated' as const, updated };
   });
   if (result.kind === 'not_found') throw request.server.httpErrors.notFound('User not found');
+  if (result.kind === 'forbidden') throw request.server.httpErrors.forbidden(OWNER_ONLY_MESSAGE);
   if (result.kind === 'blocked') throw request.server.httpErrors.conflict(result.message);
   return result.updated;
 }
@@ -190,6 +213,10 @@ export async function setUserPasswordSafely(request: FastifyRequest, targetId: s
       await tx.auditEvent.create({ data: auditData(request, 'admin.user.passwordResetBlocked', target.id, { operation: 'passwordReset', reason: 'self_target' }) });
       return { kind: 'blocked' as const, message: 'Change your own password in Settings → Security, where your current password is required.' };
     }
+    if (needsOwner(request, target.role)) {
+      await tx.auditEvent.create({ data: auditData(request, 'admin.user.passwordResetBlocked', target.id, { operation: 'passwordReset', reason: 'owner_required' }) });
+      return { kind: 'forbidden' as const };
+    }
     const changedAt = new Date();
     await tx.passwordResetToken.updateMany({ where: { tenantId: request.auth.tenantId, userId: target.id, usedAt: null }, data: { usedAt: changedAt } });
     const updated = await tx.user.update({
@@ -201,6 +228,7 @@ export async function setUserPasswordSafely(request: FastifyRequest, targetId: s
     return { kind: 'updated' as const, updated, changedAt };
   });
   if (result.kind === 'not_found') throw request.server.httpErrors.notFound('User not found');
+  if (result.kind === 'forbidden') throw request.server.httpErrors.forbidden(OWNER_ONLY_MESSAGE);
   if (result.kind === 'blocked') throw request.server.httpErrors.conflict(result.message);
   return { id: result.updated.id, passwordChangedAt: result.changedAt };
 }

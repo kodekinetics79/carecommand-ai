@@ -325,6 +325,10 @@ model User {
   mfaSecretEnc           String?
   mfaEnabled             Boolean              @default(false)
   mfaEnrolledAt          DateTime?
+  // Last TOTP time step accepted, so a code cannot be used twice.
+  totpLastCounter        Int?
+  // Refresh tokens from one sign-in share a family; reuse of an old one ends it.
+  refreshFamilyId        String?
   active                 Boolean              @default(true)
   createdAt              DateTime             @default(now())
   updatedAt              DateTime             @updatedAt
@@ -3867,6 +3871,7 @@ model PlatformUser {
   status            String    @default("active")
   mfaEnabled        Boolean   @default(false)
   mfaSecretEnc      String?
+  totpLastCounter   Int?
   failedLoginCount  Int       @default(0)
   lockedUntil       DateTime?
   passwordChangedAt DateTime  @default(now())
