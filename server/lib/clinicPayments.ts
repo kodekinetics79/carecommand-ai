@@ -49,7 +49,13 @@ export async function loadClinicPayments(tenantId: string, client: ConnectionRea
     const url = field(row.configuration, 'url');
     return url ? { kind: 'link', connectionId: row.id, displayName: row.displayName, url } : { kind: 'none' };
   }
-  return env.PAYMENT_PROVIDER === 'mock' ? { kind: 'mock' } : { kind: 'none' };
+  if (env.PAYMENT_PROVIDER !== 'mock') return { kind: 'none' };
+  // Turned off is a decision: it must not turn into demo payments.
+  const turnedOff = await client.paymentProviderConnection.findFirst({
+    where: { tenantId, status: 'disabled', providerKey: { in: ['stripe', 'link'] } },
+    select: { id: true },
+  });
+  return turnedOff ? { kind: 'none' } : { kind: 'mock' };
 }
 
 /**

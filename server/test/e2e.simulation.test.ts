@@ -74,7 +74,7 @@ async function provisionClinic(seq: number): Promise<Clinic> {
   const account = await db.patientPortalAccount.create({ data: { tenantId: id, patientId: patient.id, status: 'active', email: `sp-${id.slice(0, 8)}@sim.test` } });
   const admin = await db.user.create({ data: { tenantId: id, role: 'ADMIN', active: true, email: `ad-${id.slice(0, 8)}@sim.test`, displayName: 'Admin' } });
   const portalToken = await issuePortalSession(app, account, db);
-  await connectStripe(id, { secretKey: 'sk_test_sim', webhookSecret: SECRET, status: 'disabled' });
+  await connectStripe(id, { secretKey: 'sk_test_sim', webhookSecret: SECRET });
   return { id, branchId: branch.id, providerId: provider.id, patientId: patient.id, accountId: account.id, deviceId: device.id, adminId: admin.id, payerId: payer.id, policyId: policy.id, externalRef: `EXT-${id.slice(0, 8)}`, ip: `203.0.113.${(seq % 240) + 10}`, portalToken };
 }
 
@@ -122,7 +122,7 @@ async function runJourney(c: Clinic): Promise<Record<string, StepResult>> {
     const pr = await db.paymentRequest.findFirst({ where: { tenantId: c.id, appointmentId }, orderBy: { createdAt: 'desc' }, select: { id: true, providerReference: true } });
     payDetail = `link=${link.statusCode} ref=${pr?.providerReference ? 'y' : 'n'}`;
     if (pr?.providerReference) {
-      const evt = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
+      const evt = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: `cs_${randomUUID()}`, payment_link: pr.providerReference, payment_status: 'paid' } } });
       const hook = await app.inject({ method: 'POST', url: stripeWebhookUrl(c.id), headers: { 'content-type': 'application/json', 'stripe-signature': stripeSig(evt) }, payload: evt });
       const after = await db.paymentRequest.findUnique({ where: { id: pr.id }, select: { status: true } });
       paymentsOk = hook.statusCode === 200 && after?.status === 'collected';
@@ -161,8 +161,19 @@ async function runJourney(c: Clinic): Promise<Record<string, StepResult>> {
   return steps;
 }
 
-beforeAll(async () => { app = await buildApp(); }, 60_000);
+beforeAll(async () => {
+  // Stripe is the one outside call here: stand in for its payment-link API.
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url) => {
+    if (!String(url).startsWith('https://api.stripe.com/')) throw new Error(`unexpected outbound call: ${String(url)}`);
+    const id = `plink_${randomUUID()}`;
+    return new Response(JSON.stringify({ id, url: `https://buy.stripe.test/${id}`, active: true }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    });
+  }));
+  app = await buildApp();
+}, 60_000);
 afterAll(async () => {
+  vi.unstubAllGlobals();
   for (const id of createdTenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
   await app?.close();
   await db.$disconnect();

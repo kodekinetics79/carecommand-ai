@@ -119,7 +119,7 @@ export default function ClinicPaymentSettings({ tid, canManage, onChanged }: { t
               <p className="text-[10.5px] text-t3">Secret key: {setOrNot(view.stripe.secretKeySet)} · webhook signing secret: {setOrNot(view.stripe.webhookSecretSet)}</p>
               <p className="text-[10.5px] text-t3">
                 In the clinic’s Stripe account, add a webhook at this address for checkout.session.completed, checkout.session.expired,
-                payment_intent.succeeded, payment_intent.payment_failed, charge.refunded and charge.dispute.created:
+                checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, payment_intent.succeeded, payment_intent.payment_failed, charge.refunded and charge.dispute.created:
               </p>
               <code className="block break-all rounded bg-[var(--s1)] px-2 py-1 text-[11px] text-t1">{apiAddress(view.webhookPath)}</code>
               <Field label="Stripe secret key" value={secretKey} onChange={setSecretKey} secret />

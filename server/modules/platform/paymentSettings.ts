@@ -59,6 +59,14 @@ async function view(tenantId: string) {
   };
 }
 
+// A link made under the old settings pays the old destination, so stop handing
+// it out. The request stays open: a payment on the old link is still recorded.
+const expireOpenLinks = (client: Pick<typeof db, 'paymentRequest'>, tenantId: string) =>
+  client.paymentRequest.updateMany({
+    where: { tenantId, status: { in: ['pending', 'link_sent', 'failed'] }, paymentUrl: { not: null } },
+    data: { linkExpiresAt: new Date() },
+  });
+
 async function save(tenantId: string, input: z.infer<typeof settings>) {
   const row = input.provider === 'stripe'
     ? {
@@ -74,6 +82,7 @@ async function save(tenantId: string, input: z.infer<typeof settings>) {
       where: { tenantId, providerKey: { not: input.provider }, status: 'connected' },
       data: { status: 'disabled' },
     });
+    await expireOpenLinks(tx, tenantId);
     return tx.paymentProviderConnection.upsert({
       where: { tenantId_providerKey: { tenantId, providerKey: input.provider } },
       create: { tenantId, providerKey: input.provider, ...data },
@@ -117,7 +126,9 @@ export const platformPaymentSettingsRoutes: FastifyPluginAsync = async app => {
     withSupportSession(request, reply, async tenantId => {
       const input = settings.parse(request.body);
       const row = await save(tenantId, input);
-      await platformAuditEvent(request, 'tenant.paymentSettings.saved', { type: 'paymentSettings', id: row.id, tenantId }, { provider: input.provider });
+      // Never the secrets: only enough to tell where patient money was sent.
+      const where = input.provider === 'link' ? { displayName: input.displayName, url: input.url } : { mode: row.mode };
+      await platformAuditEvent(request, 'tenant.paymentSettings.saved', { type: 'paymentSettings', id: row.id, tenantId }, { provider: input.provider, ...where });
       return view(tenantId);
     }));
 
@@ -125,6 +136,7 @@ export const platformPaymentSettingsRoutes: FastifyPluginAsync = async app => {
     withSupportSession(request, reply, async tenantId => {
       // Stored secrets stay, so events for money already in flight still verify.
       await db.paymentProviderConnection.updateMany({ where: { tenantId, status: 'connected' }, data: { status: 'disabled' } });
+      await expireOpenLinks(db, tenantId);
       await platformAuditEvent(request, 'tenant.paymentSettings.disabled', { type: 'paymentSettings', tenantId });
       return view(tenantId);
     }));

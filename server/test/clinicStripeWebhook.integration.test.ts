@@ -232,3 +232,85 @@ describe('refunds and disputes', () => {
     expect(res.statusCode).toBe(200);
   });
 });
+
+const eventOf = (type: string, object: Record<string, unknown>) =>
+  JSON.stringify({ id: stripeId('evt'), type, data: { object } });
+const tasksFor = async (tenantId: string) => db.staffTask.findMany({ where: { tenantId } });
+
+describe('payment links and delayed payment methods', () => {
+  it('keeps a payment link open when one visit to it is abandoned', async () => {
+    const a = await makeClinic();
+    const pr = await makeRequest(a, `plink_${randomUUID()}`);
+
+    const res = await deliver(stripeWebhookUrl(a.id), eventOf('checkout.session.expired', { id: stripeId('cs'), payment_link: pr.providerReference, payment_status: 'unpaid' }), a.secret);
+
+    expect(res.statusCode).toBe(200);
+    expect(await statusOf(pr.id)).toBe('link_sent');
+    expect(await tasksFor(a.id)).toEqual([]);
+  });
+
+  it('does not record a checkout that finished without the money yet', async () => {
+    const a = await makeClinic();
+    const pr = await makeRequest(a);
+    const session = { id: pr.providerReference, payment_intent: stripeId('pi'), amount_total: 5000 };
+
+    await deliver(stripeWebhookUrl(a.id), completed({ ...session, payment_status: 'unpaid' }), a.secret);
+    expect(await statusOf(pr.id)).toBe('link_sent');
+    expect(await ledgerCount(pr.id)).toBe(0);
+
+    await deliver(stripeWebhookUrl(a.id), eventOf('checkout.session.async_payment_succeeded', { ...session, payment_status: 'paid' }), a.secret);
+    expect(await statusOf(pr.id)).toBe('collected');
+    expect(await ledgerCount(pr.id)).toBe(1);
+  });
+
+  it('marks a delayed payment that bounces as failed', async () => {
+    const a = await makeClinic();
+    const pr = await makeRequest(a);
+
+    await deliver(stripeWebhookUrl(a.id), eventOf('checkout.session.async_payment_failed', { id: pr.providerReference, payment_status: 'unpaid' }), a.secret);
+
+    expect(await statusOf(pr.id)).toBe('failed');
+    expect(await ledgerCount(pr.id)).toBe(0);
+  });
+
+  const urlOf = async (id: string) => (await db.paymentRequest.findUniqueOrThrow({ where: { id } })).paymentUrl;
+
+  it('stops offering a single-use link that a bounced bank debit used up', async () => {
+    const a = await makeClinic();
+    const pr = await makeRequest(a, `plink_${randomUUID()}`);
+    const session = { id: stripeId('cs'), payment_link: pr.providerReference, payment_status: 'unpaid' };
+
+    await deliver(stripeWebhookUrl(a.id), completed(session), a.secret);
+    await deliver(stripeWebhookUrl(a.id), eventOf('checkout.session.async_payment_failed', session), a.secret);
+
+    expect(await statusOf(pr.id)).toBe('failed');
+    expect(await urlOf(pr.id)).toBeNull();
+  });
+
+  it('keeps the link after a declined card, which the patient can retry', async () => {
+    const a = await makeClinic();
+    const pr = await makeRequest(a);
+
+    await deliver(stripeWebhookUrl(a.id), eventOf('payment_intent.payment_failed', { id: pr.providerReference }), a.secret);
+
+    expect(await statusOf(pr.id)).toBe('failed');
+    expect(await urlOf(pr.id)).toBe('https://pay.example/checkout/abc');
+  });
+
+  it('asks staff to look at a second payment on the same link', async () => {
+    const a = await makeClinic();
+    const { pr, intent } = await makePaidRequest(a, `plink_${randomUUID()}`);
+    // Another event about the first payment is not a second payment.
+    await deliver(stripeWebhookUrl(a.id), eventOf('payment_intent.succeeded', { id: intent, amount_received: 5000 }), a.secret);
+    expect(await tasksFor(a.id)).toEqual([]);
+
+    const second = { id: stripeId('cs'), payment_link: pr.providerReference, payment_status: 'paid', amount_total: 5000 };
+    await deliver(stripeWebhookUrl(a.id), completed(second), a.secret);
+    await deliver(stripeWebhookUrl(a.id), completed(second), a.secret);
+
+    const tasks = await tasksFor(a.id);
+    expect(tasks.map(task => task.title)).toEqual(['Check a second payment for one request']);
+    expect(tasks[0].metadata).toMatchObject({ paymentRequestId: pr.id, checkoutSession: second.id });
+    expect(await ledgerCount(pr.id)).toBe(1);
+  });
+});

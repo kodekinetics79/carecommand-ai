@@ -35,6 +35,7 @@ describe('clinic payment settings panel', () => {
 
     expect(await screen.findByText('https://api.example.test/v1/revenue-protection/webhooks/stripe/clinic-1')).toBeInTheDocument();
     expect(screen.getByText('Secret key: set · webhook signing secret: set')).toBeInTheDocument();
+    expect(screen.getByText(/checkout\.session\.async_payment_succeeded, checkout\.session\.async_payment_failed/)).toBeInTheDocument();
     expect(screen.getByLabelText('Stripe secret key')).toHaveValue('');
     expect(screen.getByLabelText('Webhook signing secret')).toHaveValue('');
     expect(screen.getByLabelText('Stripe secret key')).toHaveAttribute('type', 'password');

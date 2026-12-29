@@ -127,6 +127,19 @@ describe('saving, reading and turning off', () => {
     expect(everything).not.toMatch(/SyntheticKey|SyntheticSecret|gcm\$/);
   });
 
+  it('records where the money was sent', async () => {
+    const { tenantId, operator } = await supported();
+    await save(tenantId, operator.headers, LINK);
+    await save(tenantId, operator.headers, STRIPE);
+
+    const audit = await db.platformAuditEvent.findMany({ where: { tenantId }, orderBy: { createdAt: 'asc' } });
+
+    expect(audit.map(a => a.metadata)).toMatchObject([
+      { provider: 'link', displayName: 'Front Desk Pay', url: LINK.url },
+      { provider: 'stripe', mode: 'sandbox' },
+    ]);
+  });
+
   it('keeps one provider switched on at a time', async () => {
     const { tenantId, operator } = await supported();
     await save(tenantId, operator.headers, STRIPE);

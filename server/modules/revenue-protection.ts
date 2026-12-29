@@ -1159,6 +1159,10 @@ export class StripePaymentProvider extends MockPaymentProvider {
         'after_completion[redirect][url]': env.STRIPE_SUCCESS_URL,
         'metadata[tenantId]': input.tenantId,
         'metadata[branchId]': input.branchId ?? '',
+        // Copied by Stripe onto the charge: see the refund deferral in the webhook.
+        'payment_intent_data[metadata][carecommandClinicId]': input.tenantId,
+        // Each link is one request's payment, so it must not be payable twice.
+        'restrictions[completed_sessions][limit]': '1',
       });
       if (!payload) throw new ProviderOperationError(this.displayName, 'payment link creation');
       return {
@@ -3268,12 +3272,17 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
     // Audit receipt of the verified webhook (no PHI — ids + event type only).
     await db.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId: event.id, type: event.type } } });
 
-    const succeeded = ['checkout.session.completed', 'payment_intent.succeeded', 'charge.succeeded'].includes(event.type)
+    // A delayed method (a bank debit) completes checkout before any money moves.
+    const succeeded = (['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'payment_intent.succeeded', 'charge.succeeded'].includes(event.type)
+      && object.payment_status !== 'unpaid')
       || object.payment_status === 'paid';
     const refunded = event.type === 'charge.refunded';
     const disputed = event.type === 'charge.dispute.created';
-    const failed = ['payment_intent.payment_failed', 'charge.failed'].includes(event.type);
-    const expired = ['checkout.session.expired', 'payment_link.expired'].includes(event.type);
+    const fromCheckout = event.type.startsWith('checkout.session.');
+    const failed = ['payment_intent.payment_failed', 'charge.failed', 'checkout.session.async_payment_failed'].includes(event.type);
+    // One abandoned visit to a payment link expires its session, not the link.
+    const expired = event.type === 'payment_link.expired'
+      || (event.type === 'checkout.session.expired' && typeof object.payment_link !== 'string');
 
     // Reconcile against the ACTUAL settled amount reported by Stripe (minor units),
     // not the requested amount — a partial/adjusted settlement must be recorded truthfully.
@@ -3290,6 +3299,27 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
         // for the same payment intent/session. Those states describe the last
         // observed attempt, not proof that money can never settle later.
         if (!['pending', 'link_sent', 'provider_pending', 'reconciliation_required', 'reconciliation_required_paid', 'failed', 'expired'].includes(locked.paymentStatus ?? '')) {
+          // A checkout we have no ledger row for, paid on a request that is
+          // already settled, is money nobody is looking for. A person decides.
+          if (locked.paymentStatus === 'collected' && fromCheckout && typeof object.id === 'string') {
+            const recorded = await tx.paymentTransaction.findFirst({
+              where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, providerReference: object.id, rawResponse: { path: ['source'], equals: 'stripe-webhook' } },
+              select: { id: true },
+            });
+            const flagged = await tx.staffTask.findFirst({
+              where: { tenantId: paymentRequest.tenantId, metadata: { path: ['checkoutSession'], equals: object.id } },
+              select: { id: true },
+            });
+            if (!recorded && !flagged) {
+              await tx.staffTask.create({
+                data: {
+                  tenantId: paymentRequest.tenantId, branchId: paymentRequest.branchId,
+                  title: 'Check a second payment for one request', priority: 'high', status: 'OPEN',
+                  metadata: { source: 'payment_webhook', paymentRequestId: paymentRequest.id, checkoutSession: object.id, amount: settledAmount },
+                },
+              });
+            }
+          }
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return 'terminal_state' as const;
         }
@@ -3502,6 +3532,13 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       const terminal = await db.$transaction(async tx => {
         const locked = await lockStripeReconciliation(tx, eventId, paymentRequest.id);
         if (locked.eventComplete) return { duplicate: true, ignored: false };
+        if (event.type === 'checkout.session.async_payment_failed') {
+          // The finished session used up the single-use link, so stop offering it.
+          await tx.paymentRequest.updateMany({
+            where: { id: paymentRequest.id, status: { in: ['pending', 'link_sent', 'failed'] } },
+            data: { paymentUrl: null },
+          });
+        }
         if (locked.paymentStatus !== 'pending' && locked.paymentStatus !== 'link_sent') {
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return { duplicate: false, ignored: true };

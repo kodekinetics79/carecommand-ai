@@ -125,6 +125,30 @@ describe('each clinic uses its own payment settings', () => {
     expect(sent.get('payment_intent_data[metadata][carecommandClinicId]')).toBe(clinic.id);
   });
 
+  it('tags a payment link\'s charge with the clinic and lets it be paid once', async () => {
+    platformStripe();
+    const clinic = await makeClinic();
+    await connectStripe(clinic.id, { secretKey: 'sk_test_clinic_plink', webhookSecret: 'whsec_plink' });
+    const fetchMock = stubStripe();
+
+    const res = await clinic.createLink();
+
+    expect(res.statusCode).toBe(201);
+    const sent = new URLSearchParams(String(fetchMock.mock.calls[0][1]?.body));
+    expect(sent.get('payment_intent_data[metadata][carecommandClinicId]')).toBe(clinic.id);
+    expect(sent.get('restrictions[completed_sessions][limit]')).toBe('1');
+  });
+
+  it('does not fall back to demo payments when a clinic\'s settings are turned off', async () => {
+    Object.assign(env, { PAYMENT_PROVIDER: 'mock' });
+    const clinic = await makeClinic();
+    await connectStripe(clinic.id, { secretKey: 'sk_test_clinic_off', webhookSecret: 'whsec_off', status: 'disabled' });
+
+    const res = await clinic.createLink();
+
+    expect(res.json()).toMatchObject({ status: 'setup_required' });
+  });
+
   it('uses the clinic key for the appointment deposit link', async () => {
     platformStripe();
     const clinic = await makeClinic();
@@ -212,6 +236,35 @@ describe('payment by link', () => {
     expect(res.json()).toMatchObject({ status: 'link_created', checkoutUrl: URL });
     const row = await db.paymentRequest.findFirstOrThrow({ where: { tenantId: clinic.id } });
     expect(row).toMatchObject({ status: 'link_sent', providerReference: null, paymentUrl: URL });
+  });
+});
+
+describe('after a clinic\'s settings change', () => {
+  async function operatorWithSession(tenantId: string) {
+    const user = await db.platformUser.create({ data: { email: `ops-${randomUUID().slice(0, 8)}@cp.test`, name: 'Ops', passwordHash: 'x', role: 'PLATFORM_ADMIN' } });
+    createdOperatorIds.push(user.id);
+    await db.supportAccessSession.create({ data: { tenantId, platformUserId: user.id, reason: 'payment setup', expiresAt: new Date(Date.now() + 3_600_000) } });
+    return { authorization: `Bearer ${signPlatformToken(app, { id: user.id, role: 'PLATFORM_ADMIN' } as never)}` };
+  }
+
+  it('hands out the new link, not the one made under the old settings', async () => {
+    platformStripe();
+    const clinic = await makeClinic();
+    await connectLink(clinic.id, { url: 'https://pay.example/wrong' });
+    const appointment = await clinic.bookWithDeposit();
+    const send = () => app.inject({ method: 'POST', url: `/v1/payments/appointments/${appointment.id}/payment-link`, headers: clinic.owner });
+    const first = await send();
+    expect(first.json().checkoutUrl).toBe('https://pay.example/wrong');
+
+    const saved = await app.inject({
+      method: 'PUT', url: `/v1/platform/tenants/${clinic.id}/payment-settings`, headers: await operatorWithSession(clinic.id),
+      payload: { provider: 'link', displayName: 'Front Desk Pay', url: 'https://pay.example/right' },
+    });
+    expect(saved.statusCode).toBe(200);
+    const oldPage = await app.inject({ method: 'GET', url: `/v1/payments/public/checkout/${first.json().publicToken}` });
+
+    expect(oldPage.json()).toMatchObject({ status: 'expired', checkoutUrl: null });
+    expect((await send()).json().checkoutUrl).toBe('https://pay.example/right');
   });
 });
 
