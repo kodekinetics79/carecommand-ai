@@ -481,3 +481,67 @@ describe('CSV exports cannot carry spreadsheet formulas', () => {
     expect(response.body).toContain(`"'@SUM(A1)"`);
   });
 });
+
+describe('10. a clinic assignment restricts every role below ADMIN', () => {
+  async function twoClinics() {
+    const tenant = await makeTenant();
+    const patient = (branchId: string, name: string) => db.patient.create({ data: { tenantId: tenant.id, branchId, firstName: name, lastName: 'Scope' } });
+    await patient(tenant.branchA, 'InA');
+    await patient(tenant.branchB, 'InB');
+    return tenant;
+  }
+  const names = (body: string) => (JSON.parse(body).data as Array<{ firstName: string }>).map(p => p.firstName).sort();
+  const inClinic = (headers: Record<string, string>, branchId: string) => ({ ...headers, 'x-carecommand-clinic-id': branchId });
+
+  it('an ANALYST assigned to one clinic reads only that clinic', async () => {
+    const tenant = await twoClinics();
+    const analyst = await makeUser(tenant, 'ANALYST');
+    const response = await call({ method: 'GET', url: '/v1/patients', headers: analyst.headers });
+    expect(response.statusCode).toBe(200);
+    expect(names(response.body)).toEqual(['InA']);
+  });
+
+  for (const role of ['ANALYST', 'COMPLIANCE_OFFICER', 'AUDITOR'] as const) {
+    it(`a ${role} cannot select a clinic they are not assigned to`, async () => {
+      const tenant = await twoClinics();
+      const user = await makeUser(tenant, role);
+      const own = await call({ method: 'GET', url: '/v1/branches', headers: inClinic(user.headers, tenant.branchA) });
+      expect(own.statusCode).toBe(200);
+      const other = await call({ method: 'GET', url: '/v1/branches', headers: inClinic(user.headers, tenant.branchB) });
+      expect(other.statusCode).toBe(403);
+    });
+  }
+
+  it('an ANALYST with two assignments can switch between them', async () => {
+    const tenant = await twoClinics();
+    const analyst = await makeUser(tenant, 'ANALYST');
+    await db.userClinicAccess.create({ data: { tenantId: tenant.id, userId: analyst.id, branchId: tenant.branchB } });
+    const response = await call({ method: 'GET', url: '/v1/patients', headers: inClinic(analyst.headers, tenant.branchB) });
+    expect(names(response.body)).toEqual(['InB']);
+  });
+
+  it('an ANALYST whose only clinic is deactivated does not become tenant-wide', async () => {
+    const tenant = await twoClinics();
+    const analyst = await makeUser(tenant, 'ANALYST');
+    await db.user.update({ where: { id: analyst.id }, data: { branchId: null } });
+    await db.branch.update({ where: { id: tenant.branchA }, data: { active: false } });
+    expect((await call({ method: 'GET', url: '/v1/patients', headers: analyst.headers })).statusCode).toBe(403);
+  });
+
+  it('an ANALYST with no assignment stays tenant-wide', async () => {
+    const tenant = await twoClinics();
+    const analyst = await makeUser(tenant, 'ANALYST');
+    await db.userClinicAccess.deleteMany({ where: { userId: analyst.id } });
+    await db.user.update({ where: { id: analyst.id }, data: { branchId: null } });
+    const response = await call({ method: 'GET', url: '/v1/patients', headers: analyst.headers });
+    expect(names(response.body)).toEqual(['InA', 'InB']);
+  });
+
+  it('an ADMIN with an assignment row stays tenant-wide', async () => {
+    const tenant = await twoClinics();
+    const admin = await makeUser(tenant, 'ADMIN');
+    await db.userClinicAccess.create({ data: { tenantId: tenant.id, userId: admin.id, branchId: tenant.branchA } });
+    const response = await call({ method: 'GET', url: '/v1/patients', headers: admin.headers });
+    expect(names(response.body)).toEqual(['InA', 'InB']);
+  });
+});

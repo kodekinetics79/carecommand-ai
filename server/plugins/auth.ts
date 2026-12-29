@@ -73,11 +73,12 @@ export const authPlugin = fp(async app => {
     if (requestedClinicId && !UUID_RE.test(requestedClinicId)) {
       throw app.httpErrors.badRequest('The selected clinic identifier is invalid.');
     }
-    const assignedClinics = await db.userClinicAccess.findMany({
-      where: { tenantId: user.tenant_id, userId: user.user_id, branch: { active: true } },
+    const assignments = await db.userClinicAccess.findMany({
+      where: { tenantId: user.tenant_id, userId: user.user_id },
       orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-      select: { branchId: true, isPrimary: true },
+      select: { branchId: true, branch: { select: { active: true } } },
     });
+    const assignedClinics = assignments.filter(row => row.branch.active);
     // Backward-compatible fallback for pre-UserClinicAccess accounts. New and
     // edited accounts always write the assignment table, but an older primary
     // branch remains a single-clinic restriction—not tenant-wide authority.
@@ -85,16 +86,21 @@ export const authPlugin = fp(async app => {
       ...assignedClinics.map(row => row.branchId),
       ...(assignedClinics.length === 0 && user.branch_id ? [user.branch_id] : []),
     ])];
-    if (clinicScopedRoles.has(user.user_role) && assignedBranchIds.length === 0) {
-      throw app.httpErrors.forbidden('This operational account has no active clinic assignment. Contact your administrator.');
+    // OWNER/ADMIN are tenant-wide. Everyone else is confined to their clinics
+    // as soon as they have any, and operational roles must have one. A
+    // deactivated assignment still confines: it must not widen to the tenant.
+    const clinicRestricted = !tenantWideRoles.has(user.user_role)
+      && (clinicScopedRoles.has(user.user_role) || assignments.length > 0 || Boolean(user.branch_id));
+    if (clinicRestricted && assignedBranchIds.length === 0) {
+      throw app.httpErrors.forbidden('This account has no active clinic assignment. Contact your administrator.');
     }
-    if (requestedClinicId && clinicScopedRoles.has(user.user_role) && !assignedBranchIds.includes(requestedClinicId)) {
+    if (requestedClinicId && clinicRestricted && !assignedBranchIds.includes(requestedClinicId)) {
       throw app.httpErrors.forbidden('The selected clinic is not assigned to your account.');
     }
-    // Owners/admins remain tenant-wide by default. A clinic selection narrows
-    // a request for any tenant-wide or multi-clinic user; it never broadens it.
+    // A clinic selection narrows a request for any tenant-wide or multi-clinic
+    // user; it never broadens it.
     const selectedBranchId = requestedClinicId
-      ?? (clinicScopedRoles.has(user.user_role) ? assignedBranchIds[0] : undefined);
+      ?? (clinicRestricted ? assignedBranchIds[0] : undefined);
     // Platform "revoke all sessions": use the millisecond claim for newly
     // issued sessions and retain second-precision compatibility for old tokens.
     const revokedAt = user.sessions_revoked_at;
