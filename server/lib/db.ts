@@ -36,7 +36,8 @@ export async function applyTenantContextToTransaction(
     SELECT id FROM "Tenant" WHERE id = ${context.tenantId}::uuid AND status = 'active' LIMIT 1
   `;
   if (tenants.length !== 1) {
-    throw new Error('TenantContext: tenant is unknown, suspended, or archived (fail-closed)');
+    // 403: also reached when this request's actor is deactivated while it is in flight.
+    throw Object.assign(new Error('TenantContext: tenant is unknown, suspended, or archived (fail-closed)'), { statusCode: 403 });
   }
 }
 
