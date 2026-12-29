@@ -100,7 +100,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.get('/appointments', async request => {
     const { tenantId, patientId } = request.portal!;
     const now = new Date();
-    const rows = await db.appointment.findMany({ where: { tenantId, patientId }, orderBy: { startsAt: 'desc' }, take: 50, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerProfileId: true, branch: { select: { name: true, timezone: true } }, providerProfile: { select: { user: { select: { displayName: true } } } } } });
+    const rows = await db.appointment.findMany({ where: { tenantId, patientId }, orderBy: { startsAt: 'desc' }, take: 50, select: { id: true, service: true, serviceCatalogItemId: true, startsAt: true, endsAt: true, status: true, providerProfileId: true, branch: { select: { name: true, timezone: true } }, providerProfile: { select: { user: { select: { displayName: true } } } } } });
     return {
       upcoming: rows.filter(r => r.startsAt >= now && !['CANCELED', 'NO_SHOW'].includes(r.status)).map(safeAppt),
       past: rows.filter(r => r.startsAt < now || ['CANCELED', 'NO_SHOW'].includes(r.status)).slice(0, 20).map(safeAppt),
@@ -112,7 +112,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const a = await db.appointment.findFirst({
       where: { id, tenantId, patientId },
       select: {
-        id: true, service: true, startsAt: true, endsAt: true, status: true, providerProfileId: true,
+        id: true, service: true, serviceCatalogItemId: true, startsAt: true, endsAt: true, status: true, providerProfileId: true,
         branch: { select: { name: true, timezone: true } },
         providerProfile: { select: { user: { select: { displayName: true } } } },
       },
@@ -164,6 +164,14 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     return providers.map(p => ({ id: p.id, name: p.user.displayName, specialty: p.specialty, rating: n(p.rating), reviewCount: p.reviewCount, branchName: p.branch.name, clinicTimezone: p.branch.timezone }));
   });
 
+  // The clinic's service list. When it is not empty, only a listed service can
+  // be booked, so the patient has to choose from it.
+  app.get('/booking/services', async request => {
+    const { tenantId } = request.portal!;
+    const items = await db.serviceCatalogItem.findMany({ where: { tenantId, active: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, defaultDurationMinutes: true } });
+    return items.map(item => ({ id: item.id, name: item.name, durationMin: item.defaultDurationMinutes }));
+  });
+
   async function loadBookableProvider(tenantId: string, patientId: string, providerId: string) {
     const patient = await db.patient.findUnique({ where: { id: patientId }, select: { branchId: true } });
     if (!patient) return null;
@@ -177,7 +185,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const provider = await loadBookableProvider(tenantId, patientId, providerId);
     if (!provider) return reply.code(404).send({ error: 'not_found' });
     const service = await resolveSchedulingService({ tenantId, serviceCatalogItemId, service: serviceName, fallbackDurationMin: durationMin });
-    if (!service) return reply.code(400).send({ error: 'invalid_service' });
+    if (!service) return reply.code(400).send({ error: 'invalid_service', message: 'Choose a service to see open times.' });
     const slots = await computeProviderSlots({ tenantId, providerProfileId: providerId, dateISO: date, durationMin: service.durationMin });
     return { providerId, date, branchName: provider.branch.name, clinicTimezone: provider.branch.timezone, slots: slots.map(s => ({ startsAt: s.startsAt.toISOString(), endsAt: s.endsAt.toISOString() })) };
   });
@@ -355,7 +363,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
           appointmentVersion: appt.version + 1,
           startsAt: body.startsAt,
         });
-        const appointment = await tx.appointment.findUniqueOrThrow({ where: { id }, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerProfileId: true, branch: { select: { name: true, timezone: true } }, providerProfile: { select: { user: { select: { displayName: true } } } } } });
+        const appointment = await tx.appointment.findUniqueOrThrow({ where: { id }, select: { id: true, service: true, serviceCatalogItemId: true, startsAt: true, endsAt: true, status: true, providerProfileId: true, branch: { select: { name: true, timezone: true } }, providerProfile: { select: { user: { select: { displayName: true } } } } } });
         await portalAudit(tenantId, 'portal.appointment.rescheduled', id, request, { startsAt: body.startsAt.toISOString() }, { critical: true, tx });
         return { appointment } as const;
       });
@@ -689,6 +697,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
 type PortalSafeAppointment = {
   id: string;
   service: string;
+  serviceCatalogItemId: string | null;
   startsAt: Date;
   endsAt: Date;
   status: string;
@@ -700,6 +709,7 @@ function safeAppt(a: PortalSafeAppointment) {
   return {
     id: a.id,
     service: a.service,
+    serviceCatalogItemId: a.serviceCatalogItemId,
     startsAt: a.startsAt.toISOString(),
     endsAt: a.endsAt.toISOString(),
     status: a.status,

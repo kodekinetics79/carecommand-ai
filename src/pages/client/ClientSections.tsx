@@ -11,7 +11,7 @@ import {
   type PortalDashboard, type PortalAppt, type PortalRequest, type PortalIntake,
   type PortalIntakePacket, type PortalIntakeSection,
   type PortalInsurance, type PortalPayment, type PortalEstimate, type PortalPreferences,
-  type PortalBookingProvider, type PortalBookingSlot,
+  type PortalBookingProvider, type PortalBookingSlot, type PortalBookingService,
 } from '../../lib/portalClient';
 import { clinicDateOffset, clinicLocalDateTimeToIso, formatClinicDateTime, formatClinicTime } from '../../lib/portalTime';
 
@@ -148,18 +148,19 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
   const [date, setDate] = useState(() => clinicDateOffset(0, appt.clinicTimezone, new Date(appt.startsAt)));
   const [slots, setSlots] = useState<PortalBookingSlot[]>([]);
   const [selectedSlot, setSelectedSlot] = useState('');
+  const [slotsUnavailable, setSlotsUnavailable] = useState(false);
 
   useEffect(() => {
     if (mode !== 'reschedule' || !providerId) return;
     let a = true;
     void (async () => {
       try {
-        const data = await portalClient.bookingSlots(providerId, date);
-        if (a) { setSlots(data.slots); setSelectedSlot(data.slots[0]?.startsAt ?? ''); }
-      } catch { if (a) { setSlots([]); setSelectedSlot(''); } }
+        const data = await portalClient.bookingSlots(providerId, date, { serviceCatalogItemId: appt.serviceCatalogItemId, service: appt.service, durationMin });
+        if (a) { setSlotsUnavailable(false); setSlots(data.slots); setSelectedSlot(data.slots[0]?.startsAt ?? ''); }
+      } catch { if (a) { setSlotsUnavailable(true); setSlots([]); setSelectedSlot(''); } }
     })();
     return () => { a = false; };
-  }, [mode, providerId, date]);
+  }, [mode, providerId, date, appt.serviceCatalogItemId, appt.service, durationMin]);
 
   async function doCancel() {
     setBusy(true); setErr(null); setMsg(null);
@@ -207,9 +208,10 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
               <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">New date</span><input className={inp} type="date" value={date} onChange={e => { setSlots([]); setSelectedSlot(''); setDate(e.target.value); }} /></label>
               <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Open slots</span>
                 <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots">
-                  {slots.length === 0 ? <option value="">No open slots on this date</option> : slots.map(s => <option key={s.startsAt} value={s.startsAt}>{formatClinicTime(s.startsAt, appt.clinicTimezone)}</option>)}
+                  {slots.length === 0 ? <option value="">{slotsUnavailable ? 'Times unavailable' : 'No open slots on this date'}</option> : slots.map(s => <option key={s.startsAt} value={s.startsAt}>{formatClinicTime(s.startsAt, appt.clinicTimezone)}</option>)}
                 </select>
               </label>
+              {slotsUnavailable && <p role="alert" className="text-[12px] text-red-v">Online rescheduling is not available for this appointment. Please contact your clinic.</p>}
               <p className="text-[11px] text-t3">Times shown in {appt.clinicTimezone} for {appt.branchName}.</p>
             </>
           ) : <p className="text-[12px] text-t2">This appointment needs clinic review before it can be moved. Submit a request and the front desk will confirm an available time.</p>}
@@ -265,6 +267,8 @@ export function ClientAppointments() {
 export function ClientRequests() {
   const [rows, setRows] = useState<PortalRequest[] | null>(null);
   const [providers, setProviders] = useState<PortalBookingProvider[] | null>(null);
+  const [services, setServices] = useState<PortalBookingService[] | null>(null);
+  const [serviceId, setServiceId] = useState('');
   const [slots, setSlots] = useState<PortalBookingSlot[]>([]);
   const [providerId, setProviderId] = useState('');
   const [bookingDate, setBookingDate] = useState('');
@@ -281,9 +285,10 @@ export function ClientRequests() {
   const [bookingMsgIsError, setBookingMsgIsError] = useState(false);
   const [bookingBusy, setBookingBusy] = useState(false);
   async function load() { setRows(await portalClient.requests()); }
+  const selectedService = services?.find(item => item.id === serviceId);
   async function loadSlots(nextProviderId = providerId, nextDate = bookingDate) {
     if (!nextProviderId || !nextDate) { setSlots([]); setSelectedSlot(''); return; }
-    const data = await portalClient.bookingSlots(nextProviderId, nextDate);
+    const data = await portalClient.bookingSlots(nextProviderId, nextDate, { serviceCatalogItemId: serviceId });
     setSlots(data.slots);
     setSelectedSlot(data.slots[0]?.startsAt ?? '');
   }
@@ -292,10 +297,12 @@ export function ClientRequests() {
     void (async () => {
       setLoadError(null);
       try {
-        const [x, p, dashboard] = await Promise.all([portalClient.requests(), portalClient.bookingProviders(), portalClient.dashboard()]);
+        const [x, p, dashboard, catalog] = await Promise.all([portalClient.requests(), portalClient.bookingProviders(), portalClient.dashboard(), portalClient.bookingServices()]);
         if (a) {
           setRows(x);
           setProviders(p);
+          setServices(catalog);
+          setServiceId(catalog[0]?.id ?? '');
           setClinicContext({ name: dashboard.branchName ?? dashboard.clinicName, timezone: dashboard.clinicTimezone });
           setProviderId(p[0]?.id ?? '');
           if (p[0]) setBookingDate(clinicDateOffset(7, p[0].clinicTimezone));
@@ -309,9 +316,10 @@ export function ClientRequests() {
   useEffect(() => {
     let a = true;
     void (async () => {
-      if (!providerId || !bookingDate) { setSlots([]); setSelectedSlot(''); return; }
+      // Wait for the service list: a clinic that has one rejects a request without a service.
+      if (!providerId || !bookingDate || !services) { setSlots([]); setSelectedSlot(''); return; }
       try {
-        const data = await portalClient.bookingSlots(providerId, bookingDate);
+        const data = await portalClient.bookingSlots(providerId, bookingDate, { serviceCatalogItemId: serviceId });
         if (a) {
           setSlots(data.slots);
           setSelectedSlot(data.slots[0]?.startsAt ?? '');
@@ -321,7 +329,7 @@ export function ClientRequests() {
       }
     })();
     return () => { a = false; };
-  }, [providerId, bookingDate]);
+  }, [providerId, bookingDate, serviceId, services]);
   async function submit() {
     setBusy(true); setMsg(null); setMsgIsError(false);
     const converted = when && clinicTimezone ? clinicLocalDateTimeToIso(when, clinicTimezone) : null;
@@ -336,7 +344,9 @@ export function ClientRequests() {
   async function book() {
     setBookingBusy(true); setBookingMsg(null); setBookingMsgIsError(false);
     try {
-      const appt = await portalClient.bookSlot(providerId, { startsAt: selectedSlot, durationMin: 30, reason: bookingReason.trim(), channel: 'EMAIL' });
+      const appt = await portalClient.bookSlot(providerId, selectedService
+        ? { startsAt: selectedSlot, serviceCatalogItemId: selectedService.id, reason: selectedService.name, channel: 'EMAIL' }
+        : { startsAt: selectedSlot, durationMin: 30, reason: bookingReason.trim(), channel: 'EMAIL' });
       setBookingMsg(`The scheduling system confirmed ${appt.service} for ${formatClinicDateTime(appt.startsAt, appt.clinicTimezone)}.`);
       setBookingReason('');
       await loadSlots(providerId, bookingDate);
@@ -359,10 +369,18 @@ export function ClientRequests() {
           </div>
           <StateBadge state={providers && providers.length > 0 ? 'scheduled' : 'unavailable'} />
         </div>
-        {!providers ? <Skel n={2} /> : providers.length === 0 ? (
+        {!providers || !services ? <Skel n={2} /> : providers.length === 0 ? (
           <p className="text-[12px] text-t3">Online booking is not configured for your clinic yet. Use the request form below.</p>
         ) : (
           <>
+            {services.length > 0 && (
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Service</span>
+                <select className={inp} value={serviceId} onChange={e => { setSlots([]); setSelectedSlot(''); setBookingMsg(null); setServiceId(e.target.value); }} aria-label="Service">
+                  {services.map(item => <option key={item.id} value={item.id}>{item.name} · {item.durationMin} min</option>)}
+                </select>
+              </label>
+            )}
             <div className="grid gap-2.5 sm:grid-cols-2">
               <label className="block space-y-1">
                 <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Provider</span>
@@ -389,13 +407,15 @@ export function ClientRequests() {
               </select>
             </label>
             {selectedProvider && <p className="text-[11px] text-t3">Times shown in {selectedProvider.clinicTimezone} for {selectedProvider.branchName}.</p>}
-            <label className="block space-y-1">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Reason for visit</span>
-              <input className={inp} value={bookingReason} onChange={e => setBookingReason(e.target.value)} placeholder="e.g. Annual physical" />
-            </label>
+            {services.length === 0 && (
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Reason for visit</span>
+                <input className={inp} value={bookingReason} onChange={e => setBookingReason(e.target.value)} placeholder="e.g. Annual physical" />
+              </label>
+            )}
             <button
               type="button"
-              disabled={bookingBusy || !providerId || !selectedSlot || bookingReason.trim().length < 2}
+              disabled={bookingBusy || !providerId || !selectedSlot || (!selectedService && bookingReason.trim().length < 2)}
               onClick={book}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
             >
