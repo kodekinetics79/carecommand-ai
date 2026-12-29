@@ -4,6 +4,7 @@ import { db } from '../../lib/db';
 import { buildPilotChecklist, createPilotShareToken } from '../../lib/pilotStatus';
 import { platformAuditEvent, requirePlatformAccess } from '../../lib/platformAuth';
 import { enterTenantContext, type TenantTxClient } from '../../lib/tenantContext';
+import { withPilotIdempotency } from '../../lib/pilotIdempotency';
 import {
   analyzePilotImport,
   buildPreviewSample,
@@ -76,6 +77,27 @@ async function loadOrCreateBranch(tx: TenantTxClient, tenantId: string, branchNa
 function fieldSpecs(entityType: PilotEntityType): PilotFieldSpec[] {
   return PILOT_ENTITY_SPECS[entityType];
 }
+
+// Resolve what a commit would do: the workspace's active mapping preset merged
+// with the caller's overrides, applied to the CSV. Kept out of the route body so
+// the commit handler can defer it until the idempotency layer has ruled — a
+// replay must not consult the preset, which may have been edited since.
+async function resolveCommit(tenantId: string, entityType: PilotEntityType, body: { csvText: string; mapping: Record<string, string> }) {
+  const preset = await loadPresetMapping(tenantId, entityType);
+  const analysis = analyzePilotImport(entityType, body.csvText, { ...preset.mapping, ...body.mapping });
+  return { preset, analysis, validRows: analysis.rows.filter(row => !rowHasFatalIssues(row)) };
+}
+
+// Operation identity for the replay claim. The tenant id is inside the string
+// because IdempotencyKey's unique constraint is (scope, key) with no tenant
+// column, and entityType is inside it because importing patients and importing
+// appointments are different operations that must not collide on one key.
+const pilotScope = {
+  presetSave: (tenantId: string) => `pilot:import.preset.save:${tenantId}`,
+  presetDelete: (tenantId: string, presetId: string) => `pilot:import.preset.delete:${tenantId}:${presetId}`,
+  importCommit: (tenantId: string, entityType: PilotEntityType) => `pilot:import.commit.${entityType}:${tenantId}`,
+  statusLink: (tenantId: string) => `pilot:status_link.create:${tenantId}`,
+};
 
 async function loadPresetMapping(tenantId: string, entityType: PilotEntityType) {
   const preset = await db.pilotImportPreset.findFirst({
@@ -186,24 +208,41 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
     const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
     if (!tenant) return reply.code(404).send({ error: 'not_found', message: 'Tenant not found' });
     const mapping = body.mapping ?? {};
-    if (body.isDefault) {
-      await db.pilotImportPreset.updateMany({ where: { tenantId, entityType: body.entityType, isDefault: true }, data: { isDefault: false } });
-    }
-    const preset = await db.pilotImportPreset.upsert({
-      where: { tenantId_entityType_name: { tenantId, entityType: body.entityType, name: body.name } },
-      update: { mapping, isDefault: body.isDefault },
-      create: { tenantId, entityType: body.entityType, name: body.name, mapping, isDefault: body.isDefault },
-    });
-    await platformAuditEvent(request, 'pilot.import.preset.saved', { type: 'tenant', id: tenantId, tenantId }, { entityType: body.entityType, name: body.name, isDefault: body.isDefault });
-    return reply.code(201).send({
-      id: preset.id,
-      tenantId: preset.tenantId,
-      entityType: preset.entityType as PilotEntityType,
-      name: preset.name,
-      isDefault: preset.isDefault,
-      mapping: preset.mapping,
-      createdAt: preset.createdAt.toISOString(),
-      updatedAt: preset.updatedAt.toISOString(),
+    return withPilotIdempotency(request, reply, {
+      tenantId,
+      scope: pilotScope.presetSave(tenantId),
+      payload: body,
+      recordIntent: () => platformAuditEvent(
+        request,
+        'pilot.import.preset.saved.requested',
+        { type: 'tenant', id: tenantId, tenantId },
+        { entityType: body.entityType, name: body.name, isDefault: body.isDefault },
+      ),
+    }, async tx => {
+      // Demoting the previous default and writing the new preset are one edit:
+      // a failure between them leaves the workspace with no default mapping at
+      // all, which silently changes what the next import maps.
+      if (body.isDefault) {
+        await tx.pilotImportPreset.updateMany({ where: { tenantId, entityType: body.entityType, isDefault: true }, data: { isDefault: false } });
+      }
+      const preset = await tx.pilotImportPreset.upsert({
+        where: { tenantId_entityType_name: { tenantId, entityType: body.entityType, name: body.name } },
+        update: { mapping, isDefault: body.isDefault },
+        create: { tenantId, entityType: body.entityType, name: body.name, mapping, isDefault: body.isDefault },
+      });
+      return {
+        status: 201,
+        body: {
+          id: preset.id,
+          tenantId: preset.tenantId,
+          entityType: preset.entityType as PilotEntityType,
+          name: preset.name,
+          isDefault: preset.isDefault,
+          mapping: preset.mapping,
+          createdAt: preset.createdAt.toISOString(),
+          updatedAt: preset.updatedAt.toISOString(),
+        },
+      };
     });
   });
 
@@ -211,9 +250,20 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
     const { tenantId, presetId } = z.object({ tenantId: uuid, presetId: uuid }).parse(request.params);
     const preset = await db.pilotImportPreset.findFirst({ where: { id: presetId, tenantId }, select: { id: true, entityType: true, name: true } });
     if (!preset) return reply.code(404).send({ error: 'not_found', message: 'Preset not found' });
-    await db.pilotImportPreset.delete({ where: { id: presetId } });
-    await platformAuditEvent(request, 'pilot.import.preset.deleted', { type: 'tenant', id: tenantId, tenantId }, { entityType: preset.entityType, name: preset.name });
-    return reply.code(204).send();
+    return withPilotIdempotency(request, reply, {
+      tenantId,
+      scope: pilotScope.presetDelete(tenantId, presetId),
+      payload: {},
+      recordIntent: () => platformAuditEvent(
+        request,
+        'pilot.import.preset.deleted.requested',
+        { type: 'tenant', id: tenantId, tenantId },
+        { entityType: preset.entityType, name: preset.name },
+      ),
+    }, async tx => {
+      await tx.pilotImportPreset.delete({ where: { id: presetId } });
+      return { status: 204 };
+    });
   });
 
   app.get('/tenants/:tenantId/pilot-status-links', async (request, reply) => {
@@ -230,7 +280,13 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
       active: row.expiresAt.getTime() > Date.now(),
-      url: `${process.env.PUBLIC_APP_URL ?? ''}/pilot/${row.id}`,
+      // No URL is recoverable here, and pretending otherwise was worse than
+      // useless: this list built `/pilot/<row.id>`, but the public route
+      // resolves a share by TOKEN HASH and only the hash is stored, so that link
+      // never resolved for anyone who followed it. The plaintext token is shown
+      // once, at creation, and is unrecoverable by design.
+      publicUrlAvailable: false,
+      url: null,
     }));
   });
 
@@ -239,27 +295,46 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
     const body = shareBodySchema.parse(request.body);
     const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { id: true, name: true, slug: true } });
     if (!tenant) return reply.code(404).send({ error: 'not_found', message: 'Tenant not found' });
-    const { token, hash } = createPilotShareToken();
+    const label = body.label?.trim() || null;
     const expiresAt = new Date(Date.now() + body.expiresInDays * 86400000);
-    const row = await db.pilotStatusShare.create({
-      data: {
-        tenantId,
-        tokenHash: hash,
-        label: body.label?.trim() || null,
-        expiresAt,
-        createdById: request.platformUser?.legacy ? null : request.platformUser?.id,
-      },
-    });
-    await platformAuditEvent(request, 'pilot.status_link.created', { type: 'tenant', id: tenantId, tenantId }, { label: row.label, expiresAt: row.expiresAt.toISOString() });
-    return reply.code(201).send({
-      id: row.id,
-      tenantId: row.tenantId,
-      label: row.label,
-      expiresAt: row.expiresAt.toISOString(),
-      token,
-      url: `${process.env.PUBLIC_APP_URL ?? ''}/pilot/${token}`,
-      clinicName: tenant.name,
-      clinicSlug: tenant.slug,
+    return withPilotIdempotency(request, reply, {
+      tenantId,
+      scope: pilotScope.statusLink(tenantId),
+      payload: body,
+      // Intent before the work, in the past-conditional, for the same reason the
+      // import commit does it: the platform plane is a different connection and
+      // cannot be atomic with the tenant write, so it must not assert an outcome
+      // it cannot guarantee. This previously wrote ".created" after the fact.
+      recordIntent: () => platformAuditEvent(
+        request,
+        'pilot.status_link.created.requested',
+        { type: 'tenant', id: tenantId, tenantId },
+        { label, expiresAt: expiresAt.toISOString() },
+      ),
+    }, async tx => {
+      const { token, hash } = createPilotShareToken();
+      const row = await tx.pilotStatusShare.create({
+        data: {
+          tenantId,
+          tokenHash: hash,
+          label,
+          expiresAt,
+          createdById: request.platformUser?.legacy ? null : request.platformUser?.id,
+        },
+      });
+      return {
+        status: 201,
+        body: {
+          id: row.id,
+          tenantId: row.tenantId,
+          label: row.label,
+          expiresAt: row.expiresAt.toISOString(),
+          token,
+          url: `${process.env.PUBLIC_APP_URL ?? ''}/pilot/${token}`,
+          clinicName: tenant.name,
+          clinicSlug: tenant.slug,
+        },
+      };
     });
   });
 
@@ -296,34 +371,46 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
   app.post('/tenants/:tenantId/pilot-import/:entityType/commit', async (request, reply) => {
     const { tenantId, entityType } = z.object({ tenantId: uuid, entityType: entityTypeSchema }).parse(request.params);
     const body = importBodySchema.parse(request.body);
-    const preset = await loadPresetMapping(tenantId, entityType);
-    const mapping = { ...preset.mapping, ...body.mapping };
-    const analysis = analyzePilotImport(entityType, body.csvText, mapping);
-    const validRows = analysis.rows.filter(row => !rowHasFatalIssues(row));
-    if (validRows.length === 0) return reply.code(400).send({ error: 'no_valid_rows', message: 'No rows are ready to import.' });
 
-    // Durable intent on the platform plane, recorded BEFORE the work and in the
-    // past-conditional: ".requested", not ".committed". The platform plane sits
-    // on a different connection from the tenant transaction below, so it cannot
-    // be atomic with it — a plane that cannot guarantee the outcome must not
-    // assert one. The route previously wrote "pilot.import.committed" here after
-    // the fact, which claimed an import that a later rollback could erase. The
-    // outcome is recorded on the tenant plane, inside the same transaction as
-    // the rows. Same order the public pilot-share route uses.
-    await platformAuditEvent(
-      request,
-      'pilot.import.committed.requested',
-      { type: 'tenant', id: tenantId, tenantId },
-      { entityType, totalRows: analysis.summary.total, validRows: validRows.length },
-    );
+    // Deferred and memoised. Resolving the mapping reads the workspace's active
+    // preset, and that preset can be edited between a commit and its replay — a
+    // replay has to answer from the stored receipt without consulting it, or the
+    // same key would describe a different import. Nothing here runs until
+    // withPilotIdempotency has ruled that this request is not a replay.
+    let pending: ReturnType<typeof resolveCommit> | null = null;
+    const resolve = () => (pending ??= resolveCommit(tenantId, entityType, body));
 
-    // One transaction for the whole commit, tenant audit evidence included.
-    // A pilot import carries a customer's real clinic data: applying it in
-    // pieces leaves a half-populated workspace nobody can reconcile against the
-    // source file, and evidence written separately can survive rows that were
-    // rolled back — or describe rows that never landed. Both go in together or
-    // neither does. Generous timeout: the CSV ceiling is 2MB of rows.
-    const results = await db.$transaction(async tx => {
+    // One transaction for the whole commit, tenant audit evidence and the replay
+    // receipt included. A pilot import carries a customer's real clinic data:
+    // applying it in pieces leaves a half-populated workspace nobody can
+    // reconcile against the source file, and evidence written separately can
+    // survive rows that were rolled back — or describe rows that never landed.
+    // Generous timeout: the CSV ceiling is 2MB of rows.
+    return withPilotIdempotency(request, reply, {
+      tenantId,
+      scope: pilotScope.importCommit(tenantId, entityType),
+      payload: body,
+      // Durable intent on the platform plane, recorded BEFORE the work and in
+      // the past-conditional: ".requested", not ".committed". The platform plane
+      // sits on a different connection from the tenant transaction below, so it
+      // cannot be atomic with it — a plane that cannot guarantee the outcome
+      // must not assert one. The route previously wrote "pilot.import.committed"
+      // here after the fact, which claimed an import that a later rollback could
+      // erase. The outcome is recorded on the tenant plane, inside the same
+      // transaction as the rows. Same order the public pilot-share route uses.
+      recordIntent: async () => {
+        const { analysis, validRows } = await resolve();
+        await platformAuditEvent(
+          request,
+          'pilot.import.committed.requested',
+          { type: 'tenant', id: tenantId, tenantId },
+          { entityType, totalRows: analysis.summary.total, validRows: validRows.length },
+        );
+      },
+      transaction: { timeout: 120_000, maxWait: 15_000 },
+    }, async tx => {
+      const { preset, analysis, validRows } = await resolve();
+      if (validRows.length === 0) return { status: 400, body: { error: 'no_valid_rows', message: 'No rows are ready to import.' } };
       const tally = { created: 0, updated: 0, skipped: 0, warnings: analysis.summary.warnings };
 
       for (const row of validRows) {
@@ -438,14 +525,15 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
         },
       });
 
-      return tally;
-    }, { timeout: 120_000, maxWait: 15_000 });
-
-    return {
-      entityType,
-      preset: preset.preset ? { id: preset.preset.id, name: preset.preset.name, isDefault: preset.preset.isDefault } : null,
-      summary: { ...results, total: analysis.summary.total, validRows: validRows.length, invalidRows: analysis.summary.invalid },
-      preview: analysis.rows.slice(0, 10).map(row => ({ index: row.index, status: row.status, issues: row.issues, sample: buildPreviewSample(row) })),
-    };
+      return {
+        status: 200,
+        body: {
+          entityType,
+          preset: preset.preset ? { id: preset.preset.id, name: preset.preset.name, isDefault: preset.preset.isDefault } : null,
+          summary: { ...tally, total: analysis.summary.total, validRows: validRows.length, invalidRows: analysis.summary.invalid },
+          preview: analysis.rows.slice(0, 10).map(row => ({ index: row.index, status: row.status, issues: row.issues, sample: buildPreviewSample(row) })),
+        },
+      };
+    });
   });
 };

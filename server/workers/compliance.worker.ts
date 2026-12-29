@@ -12,6 +12,7 @@ import { assertSchedulerTick, validateTenantJobEnvelope } from '../lib/jobEnvelo
 import { resolveActiveJobTenantIds } from '../lib/jobTenantResolver';
 import { runWithJobTenantContext } from '../lib/tenantContext';
 import { dispatchDueAppointmentConfirmations } from '../lib/receptionist/confirmationOutbox';
+import { purgeExpiredIdempotencyReceipts } from '../lib/pilotIdempotency';
 import {
   runReadinessRecalc,
   runEvidenceExpiry,
@@ -32,6 +33,7 @@ const COMPLIANCE_SCHEDULERS: Record<ComplianceJobName, string> = {
   'vendor-review-reminder': 'compliance-vendor-review',
   'security-scan-placeholder': 'compliance-security-scan',
   'receptionist-confirmation-dispatch': 'receptionist-confirmation-dispatch',
+  'pilot-receipt-expiry': 'pilot-receipt-expiry',
 };
 
 function isComplianceJobName(name: string): name is ComplianceJobName {
@@ -53,6 +55,17 @@ export async function runTenantComplianceJob(operation: ComplianceJobName, tenan
         tenantId,
         async () => { await dispatchDueAppointmentConfirmations(tenantId); },
         'worker:receptionist-confirmation',
+      );
+      break;
+    // Retention, not housekeeping: a stored pilot import receipt embeds sample
+    // rows from the operator's CSV, so leaving it forever would turn a replay
+    // guard into a permanent PHI sink. Rows with a NULL expiresAt predate the
+    // replay columns and are left alone.
+    case 'pilot-receipt-expiry':
+      await runWithJobTenantContext(
+        tenantId,
+        async () => { await purgeExpiredIdempotencyReceipts(tenantId); },
+        'worker:pilot-receipt-expiry',
       );
       break;
   }

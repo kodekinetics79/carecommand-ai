@@ -2031,8 +2031,21 @@ model IdempotencyKey {
   resultId  String?
   createdAt DateTime @default(now())
 
+  // Replay state for keyed operations (the platform pilot routes today). Every
+  // column is nullable: the campaign-delivery webhook and the receptionist live
+  // tools claim keys through this same table and predate all of it.
+  requestFingerprint String?
+  responseStatus     Int?
+  /// PHI-bearing. A stored pilot import receipt embeds sample rows from the
+  /// operator's CSV. Bounded by expiresAt and the compliance purge job.
+  responseBody       String?
+  inFlightUntil      DateTime?
+  completedAt        DateTime?
+  expiresAt          DateTime?
+
   @@unique([scope, key])
   @@index([tenantId, scope])
+  @@index([expiresAt])
 }
 
 // ===========================================================================
