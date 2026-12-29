@@ -536,7 +536,7 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
           message:
             'DEPLOYMENT_PROFILE=enterprise forbids mock payments — payments are the money path and cannot be ' +
             'mocked in an enterprise validation environment, even via ALLOWED_MOCK_INTEGRATIONS. ' +
-            'Fix: set PAYMENT_PROVIDER to a real provider (e.g. stripe, with STRIPE_SECRET_KEY + STRIPE_WEBHOOK_SECRET), ' +
+            'Fix: set PAYMENT_PROVIDER to a real provider (e.g. stripe; each clinic\'s keys are entered in Platform Admin), ' +
             'or use DEPLOYMENT_PROFILE=pilot if this environment genuinely is not an enterprise validation.',
         });
         continue;
@@ -555,12 +555,8 @@ export const envSchema = baseEnvSchema.superRefine((cfg, ctx) => {
     }
 
     if (cfg.PAYMENT_PROVIDER === 'stripe') {
-      if (!cfg.STRIPE_SECRET_KEY) {
-        addProfileIssue('STRIPE_SECRET_KEY', 'Stripe mode requires STRIPE_SECRET_KEY.');
-      }
-      if (!cfg.STRIPE_WEBHOOK_SECRET) {
-        addProfileIssue('STRIPE_WEBHOOK_SECRET', 'Stripe mode requires STRIPE_WEBHOOK_SECRET.');
-      }
+      // No platform-wide keys: each clinic's Stripe keys are entered in Platform
+      // Admin. The return URLs are still the platform's.
       if (!publicHttpsUrl(cfg.STRIPE_SUCCESS_URL)) {
         addProfileIssue('STRIPE_SUCCESS_URL', 'Stripe mode requires a non-loopback HTTPS success URL.');
       }
