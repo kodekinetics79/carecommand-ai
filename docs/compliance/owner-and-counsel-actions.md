@@ -9,7 +9,7 @@ As of 28 December 2026.
 | # | Action | Who | Blocks |
 | --- | --- | --- | --- |
 | 1 | Confirm the first market is the US | Owner | Everything below |
-| 2 | Decide whether the source repository stays public. It describes, and these documents list, weaknesses that are still open | Owner | Publishing this pack |
+| 2 | Keep the source repository private (made private 28 December 2026). It was public before, and these documents list weaknesses that are still open | Owner | Keeping this pack confidential |
 | 3 | Choose **one** production setup, and budget for covered plans. Render's HIPAA workspace alone is reported as $499/month plus 20% of usage; Twilio needs a higher edition | Owner | Real patient data |
 
 ## Before any real patient data

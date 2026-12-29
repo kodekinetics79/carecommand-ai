@@ -41,6 +41,6 @@ No production system, vendor console or contract was inspected. No application t
 
 ## Keeping it current
 
-- Three pull requests were open and unmerged when this was written: #81 (login, sessions, access), #82 (screens and reported numbers), #83 (retention, legal holds, patient export). After each merges, re-check the statements it affects.
+- Five pull requests were open and unmerged when this was written: #81 (login, sessions, access), #82 (screens and reported numbers), #83 (retention, legal holds, patient export), #84 (dependency audit), #85 (clinic isolation). None was reviewed for this pack. After each merges, re-check the statements it affects.
 - Review the whole pack at least once a year, and after any new vendor, new patient data type, incident or major release.
 - Related engineering records: [PHI data flow register](../security/PHI_DATA_FLOW_REGISTER.md), [incident and integration failure runbook](../INCIDENT_AND_INTEGRATION_FAILURE_RUNBOOK.md), [backup and restore runbook](../BACKUP_RESTORE_ROLLBACK_RUNBOOK.md). Where [the P0 control matrix](../P0_COMPLIANCE_CONTROL_MATRIX.md) (July 2026) differs from this pack, check the code.

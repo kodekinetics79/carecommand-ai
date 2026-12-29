@@ -79,17 +79,17 @@ These reduce risk. None has been independently tested.
 | R14 | Signing out ends the refresh token, but an issued access token works until it expires (15 minutes by default, settable to 24 hours) | C | PR #81; cap the setting |
 | R15 | Two-factor set-up needs no password; turning it off needs a password but no code; a code may be reusable | C / C / R | PR #81; re-check |
 | R16 | A clinic can save an IP allow-list that is never enforced, and may believe it is protected | C | Enforce it or remove the setting (PR #81, #82) |
-| R17 | A user with no clinic list may see all clinics in the group on some routes; some modules lack clinic checks | R | Fix and test per route |
+| R17 | A user with no clinic list may see all clinics in the group on some routes; some modules lack clinic checks | R | Fix and test per route. PR #85 (open) targets this; re-check after merge |
 | R18 | CareCommand platform staff can reportedly change clinic data without an approved support session (viewing the staff list does require one) | R (writes); C (list) | Require a session for all access; review platform audit |
 | R19 | A committed debug script (`server/_dbg.ts`) uses the database owner connection and creates sign-in tokens | C | Remove it and rotate anything it touched |
-| R20 | Third-party production packages with known flaws: 37 advisories (5 critical, 25 high, 7 moderate) | `npm audit`, 28 December 2026 | Upgrade or replace; set a fix deadline by severity. CI has a gate for high and critical, so find out why these are present |
+| R20 | Third-party production packages with known flaws: 37 advisories (5 critical, 25 high, 7 moderate) | `npm audit`, 28 December 2026 | Upgrade or replace; set a fix deadline by severity. CI has a gate for high and critical, so find out why these are present. PR #84 (open) targets this; re-check after merge |
 | R21 | Patient export omits calls, messages, portal and device data and stops at 1,000 rows per category, so access requests cannot be met from it | C | PR #83; re-check |
 | R22 | The only scheduled deletion of patient data found covers recording links and transcript summaries; there is no way to place a legal hold; a failed vendor deletion is not retried | C | See [retention policy](retention-policy.md); PR #83 |
 | R23 | Audit records have no retention rule, off-site copy or alerting | C / U | Export to protected storage; alert on unusual access |
 | R24 | Encryption at rest is not verified for this deployment; patient fields have no application-level encryption | U / C | Confirm in each vendor account and record it |
 | R25 | Alerting exists as files; nobody is confirmed to be paged; the incident process has not been exercised | U | Connect paging; run a tabletop exercise |
 | R26 | A merge to `main` deploys and migrates production automatically; required reviews are not verified | C / U | Protect the branch; require review and passing checks |
-| R27 | Source code is public, so these weaknesses can be found by reading it; a committed secret or patient record would be exposed at once | C | Decide whether the repository should be private |
+| R27 | The source repository was public until 28 December 2026, so anything committed before then, including a secret or a weakness visible in code, may have been copied | Visibility checked | Keep it private; scan the whole history for secrets and patient data; rotate anything found |
 | R28 | Retell processes caller speech outside CareCommand's AI gateway; its retention and training terms are unreviewed | C / U | Review terms; record the settings actually deployed |
 | R29 | Outreach campaigns have optional quiet hours, judged on server time rather than the clinic's | C | Default quiet hours on, in clinic time, before marketing |
 | R30 | Error logs may carry patient values | R | Sanitise error text; check log retention |

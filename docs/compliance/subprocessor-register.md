@@ -38,7 +38,7 @@ What data each vendor receives comes from reading the code, not from watching li
 
 | Party | Condition to keep it that way |
 | --- | --- |
-| GitHub and CI | No patient data in code, fixtures, issues or logs. **The repository is public** |
+| GitHub and CI | No patient data in code, fixtures, issues or logs. The repository is private since 28 December 2026 and was public before |
 | Expo / EAS (mobile builds) | Builds the app only. Re-assess before adding push notifications or crash reporting |
 | AI coding assistants | Never used against real patient data or production logs, unless covered by a BAA |
 | Translation services (MyMemory, DeepL, Google) | The runtime route is retired; keep it retired |
