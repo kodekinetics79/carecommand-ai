@@ -112,6 +112,19 @@ describe('each clinic uses its own payment settings', () => {
     expect(row.paymentProviderConnectionId).toBe(connectionA.id);
   });
 
+  it('tags a checkout session\'s charge with the clinic, so an early refund can be recognised', async () => {
+    platformStripe();
+    const clinic = await makeClinic();
+    await connectStripe(clinic.id, { secretKey: 'sk_test_clinic_tag', webhookSecret: 'whsec_tag' });
+    const fetchMock = stubStripe();
+
+    const res = await app.inject({ method: 'POST', url: '/v1/revenue-protection/payment/request', headers: clinic.owner, payload: { patientId: clinic.patientId, amount: 40, reason: 'Visit deposit' } });
+
+    expect(res.statusCode).toBe(201);
+    const sent = new URLSearchParams(String(fetchMock.mock.calls[0][1]?.body));
+    expect(sent.get('payment_intent_data[metadata][carecommandClinicId]')).toBe(clinic.id);
+  });
+
   it('uses the clinic key for the appointment deposit link', async () => {
     platformStripe();
     const clinic = await makeClinic();

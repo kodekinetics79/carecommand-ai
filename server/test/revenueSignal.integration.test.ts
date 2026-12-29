@@ -1,5 +1,4 @@
 import 'dotenv/config';
-process.env.STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET || 'whsec_rev_signal';
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomUUID, createHmac } from 'node:crypto';
@@ -22,10 +21,11 @@ vi.mock('../workers/queues', () => ({
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
+const { connectStripe, stripeWebhookUrl } = await import('./helpers/clinicPayments');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
-const SECRET = process.env.STRIPE_WEBHOOK_SECRET!;
+const SECRET = 'whsec_rev_signal';
 
 function stripeSig(body: string) {
   const ts = Math.floor(Date.now() / 1000);
@@ -42,6 +42,7 @@ async function makeTenant() {
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
   const patient = await db.patient.create({ data: { tenantId: id, branchId: branch.id, firstName: 'Pat', lastName: 'Roe', lifecycleStage: 'NEW' } });
   const admin = await db.user.create({ data: { tenantId: id, role: 'ADMIN', active: true, email: `ad-${id.slice(0, 8)}@rev.test`, displayName: 'Admin' } });
+  await connectStripe(id, { secretKey: 'sk_test_rev_signal', webhookSecret: SECRET, status: 'disabled' });
   return { id, branchId: branch.id, patientId: patient.id, adminId: admin.id };
 }
 
@@ -63,7 +64,7 @@ describe('revenue intelligence — payment failure → signal + recommendation �
     });
 
     const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'payment_intent.payment_failed', data: { object: { id: providerReference } } });
-    const hook = await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': stripeSig(body) }, payload: body });
+    const hook = await app.inject({ method: 'POST', url: stripeWebhookUrl(t.id), headers: { 'content-type': 'application/json', 'stripe-signature': stripeSig(body) }, payload: body });
     expect(hook.statusCode).toBe(200);
 
     // payment request moved to failed
@@ -89,9 +90,9 @@ describe('revenue intelligence — payment failure → signal + recommendation �
     const evt = (id: string) => JSON.stringify({ id, type: 'payment_intent.payment_failed', data: { object: { id: providerReference } } });
 
     const b1 = evt(`evt_${randomUUID()}`);
-    await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': stripeSig(b1) }, payload: b1 });
+    await app.inject({ method: 'POST', url: stripeWebhookUrl(t.id), headers: { 'content-type': 'application/json', 'stripe-signature': stripeSig(b1) }, payload: b1 });
     const b2 = evt(`evt_${randomUUID()}`); // distinct event id, same failure
-    await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': stripeSig(b2) }, payload: b2 });
+    await app.inject({ method: 'POST', url: stripeWebhookUrl(t.id), headers: { 'content-type': 'application/json', 'stripe-signature': stripeSig(b2) }, payload: b2 });
 
     // the failure-dedupe key keeps it to a single signal/recommendation
     expect(await db.operationalSignal.count({ where: { tenantId: t.id, signalType: 'payment_failed' } })).toBe(1);

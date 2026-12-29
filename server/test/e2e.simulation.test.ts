@@ -1,6 +1,5 @@
 import 'dotenv/config';
 // Enforce signed Stripe webhooks for the payments leg (set before app/env import).
-process.env.STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET || 'whsec_sim_secret';
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomUUID, createHmac } from 'node:crypto';
@@ -29,10 +28,11 @@ const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
 const { encryptSecret } = await import('../lib/security');
 const { issuePortalSession } = await import('../lib/portalAuth');
+const { connectStripe, stripeWebhookUrl } = await import('./helpers/clinicPayments');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
-const SECRET = process.env.STRIPE_WEBHOOK_SECRET!;
+const SECRET = 'whsec_sim_secret';
 const N = Math.min(Math.max(Number(process.env.SIM_CLINICS) || 6, 1), 24);
 
 function nextMondayISO(): string {
@@ -74,6 +74,7 @@ async function provisionClinic(seq: number): Promise<Clinic> {
   const account = await db.patientPortalAccount.create({ data: { tenantId: id, patientId: patient.id, status: 'active', email: `sp-${id.slice(0, 8)}@sim.test` } });
   const admin = await db.user.create({ data: { tenantId: id, role: 'ADMIN', active: true, email: `ad-${id.slice(0, 8)}@sim.test`, displayName: 'Admin' } });
   const portalToken = await issuePortalSession(app, account, db);
+  await connectStripe(id, { secretKey: 'sk_test_sim', webhookSecret: SECRET, status: 'disabled' });
   return { id, branchId: branch.id, providerId: provider.id, patientId: patient.id, accountId: account.id, deviceId: device.id, adminId: admin.id, payerId: payer.id, policyId: policy.id, externalRef: `EXT-${id.slice(0, 8)}`, ip: `203.0.113.${(seq % 240) + 10}`, portalToken };
 }
 
@@ -122,7 +123,7 @@ async function runJourney(c: Clinic): Promise<Record<string, StepResult>> {
     payDetail = `link=${link.statusCode} ref=${pr?.providerReference ? 'y' : 'n'}`;
     if (pr?.providerReference) {
       const evt = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
-      const hook = await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': stripeSig(evt) }, payload: evt });
+      const hook = await app.inject({ method: 'POST', url: stripeWebhookUrl(c.id), headers: { 'content-type': 'application/json', 'stripe-signature': stripeSig(evt) }, payload: evt });
       const after = await db.paymentRequest.findUnique({ where: { id: pr.id }, select: { status: true } });
       paymentsOk = hook.statusCode === 200 && after?.status === 'collected';
       payDetail += ` hook=${hook.statusCode} status=${after?.status}`;

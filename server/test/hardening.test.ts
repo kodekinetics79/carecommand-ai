@@ -18,6 +18,7 @@ vi.mock('../workers/queues', () => ({
 
 const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
+const { stripeWebhookUrl } = await import('./helpers/clinicPayments');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
@@ -36,7 +37,7 @@ describe('hardening — request body size limit', () => {
     const huge = JSON.stringify({ blob: 'x'.repeat(2 * 1024 * 1024) });
     const res = await app.inject({
       method: 'POST',
-      url: '/v1/revenue-protection/webhooks/stripe',
+      url: stripeWebhookUrl(randomUUID()),
       headers: { 'content-type': 'application/json' },
       payload: huge,
     });

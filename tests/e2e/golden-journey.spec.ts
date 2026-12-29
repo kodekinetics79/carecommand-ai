@@ -3,6 +3,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { randomUUID, createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fixtureDb as db } from '../../server/test/helpers/fixtureDb';
+import { connectStripe } from '../../server/test/helpers/clinicPayments';
 import { generatePasswordHash } from '../../server/lib/security';
 import { recomputeEntitlements } from '../../server/lib/entitlements';
 import { assertAccessibilityContract } from './accessibility';
@@ -48,6 +49,8 @@ async function seedGoldenData(projectName: string): Promise<GoldenData> {
   const plan = await ensureE2eSubscriptionPlan();
   await db.tenantSubscription.create({ data: { tenantId, planId: plan.id, status: 'ACTIVE', startedAt: new Date() } });
   await recomputeEntitlements(tenantId, db);
+  // Switched off: verifies this clinic's webhooks; payments stay on the demo provider.
+  await connectStripe(tenantId, { secretKey: 'sk_test_e2e', webhookSecret: STRIPE_SECRET, status: 'disabled' });
 
   // Keep the fixture's explicit clinic calendar aligned with tomorrowISO().
   // Relying on Branch's Europe/London default made this journey cross a date
@@ -330,12 +333,12 @@ test.describe.serial('production-style browser golden journey', () => {
 
     const eventId = `evt_${randomUUID()}`;
     const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: paymentRequest.providerReference } } });
-    const webhook = await request.post(`${API}/v1/revenue-protection/webhooks/stripe`, {
+    const webhook = await request.post(`${API}/v1/revenue-protection/webhooks/stripe/${data.tenantId}`, {
       headers: { 'content-type': 'application/json', 'stripe-signature': stripeSignature(body) },
       data: body,
     });
     expect(webhook.ok()).toBeTruthy();
-    const replay = await request.post(`${API}/v1/revenue-protection/webhooks/stripe`, {
+    const replay = await request.post(`${API}/v1/revenue-protection/webhooks/stripe/${data.tenantId}`, {
       headers: { 'content-type': 'application/json', 'stripe-signature': stripeSignature(body) },
       data: body,
     });

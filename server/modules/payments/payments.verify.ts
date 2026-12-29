@@ -18,11 +18,14 @@ const { PrismaPg } = await import('@prisma/adapter-pg');
 const { PrismaClient } = await import('../../generated/prisma/client');
 const { buildApp } = await import('../../app');
 const { env } = await import('../../config/env');
+const { encryptSecret } = await import('../../lib/security');
 const { recomputeEntitlements } = await import('../../lib/entitlements');
 
 const ownerDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL }) });
 let fail = 0;
 const check = (l: string, ok: boolean) => { console.log(`${ok ? '✓' : '✗'} ${l}`); if (!ok) fail++; };
+
+const WEBHOOK_SECRET = env.STRIPE_WEBHOOK_SECRET ?? 'whsec_verify_script';
 
 async function setupTenant(tag: string, planKey: string) {
   const id = randomUUID();
@@ -36,6 +39,8 @@ async function setupTenant(tag: string, planKey: string) {
   const admin = await mkUser('ADMIN');
   const frontDesk = await mkUser('FRONT_DESK');
   const provider = await mkUser('PROVIDER');
+  // Switched off: verifies this clinic's webhooks without ever calling Stripe.
+  await ownerDb.paymentProviderConnection.create({ data: { tenantId: id, providerKey: 'stripe', displayName: 'Stripe', mode: 'sandbox', status: 'disabled', configuration: { webhookSecret: encryptSecret(WEBHOOK_SECRET) } } });
   return { id, branchId: branch.id, patientId: patient.id, admin, frontDesk, provider };
 }
 
@@ -133,15 +138,15 @@ async function main() {
   check('4b. public tokenized checkout is patient-safe (no patient/tenant ids)', pub.statusCode === 200 && !('patientId' in pubBody) && !('tenantId' in pubBody) && typeof pubBody.amount === 'number' && typeof pubBody.clinicName === 'string');
 
   // 10) Stripe webhook signature enforced.
-  const signed = (raw: string) => { const t = Math.floor(Date.now() / 1000); return `t=${t},v1=${createHmac('sha256', env.STRIPE_WEBHOOK_SECRET!).update(`${t}.${raw}`).digest('hex')}`; };
+  const signed = (raw: string) => { const t = Math.floor(Date.now() / 1000); return `t=${t},v1=${createHmac('sha256', WEBHOOK_SECRET).update(`${t}.${raw}`).digest('hex')}`; };
   const evtId = `evt_${randomUUID().slice(0, 12)}`;
   const rawOk = JSON.stringify({ id: evtId, type: 'checkout.session.completed', data: { object: { id: paymentRequest!.providerReference, payment_status: 'paid' } } });
-  const badSig = await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': 't=1,v1=deadbeef', 'x-forwarded-for': ip() }, payload: rawOk });
+  const badSig = await app.inject({ method: 'POST', url: `/v1/revenue-protection/webhooks/stripe/${tEnt.id}`, headers: { 'content-type': 'application/json', 'stripe-signature': 't=1,v1=deadbeef', 'x-forwarded-for': ip() }, payload: rawOk });
   check('10. webhook rejects invalid signature (400)', badSig.statusCode === 400);
 
   // 11) Webhook updates status idempotently.
-  const wh1 = await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': signed(rawOk), 'x-forwarded-for': ip() }, payload: rawOk });
-  const wh2 = await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': signed(rawOk), 'x-forwarded-for': ip() }, payload: rawOk });
+  const wh1 = await app.inject({ method: 'POST', url: `/v1/revenue-protection/webhooks/stripe/${tEnt.id}`, headers: { 'content-type': 'application/json', 'stripe-signature': signed(rawOk), 'x-forwarded-for': ip() }, payload: rawOk });
+  const wh2 = await app.inject({ method: 'POST', url: `/v1/revenue-protection/webhooks/stripe/${tEnt.id}`, headers: { 'content-type': 'application/json', 'stripe-signature': signed(rawOk), 'x-forwarded-for': ip() }, payload: rawOk });
   const txnCount = await ownerDb.paymentTransaction.count({ where: { tenantId: tEnt.id, paymentRequestId: paymentRequest!.id, status: 'succeeded' } });
   check('11. webhook is idempotent on event id (one succeeded txn)', wh1.statusCode === 200 && wh2.statusCode === 200 && JSON.parse(wh2.body).duplicate === true && txnCount === 1);
 
@@ -156,7 +161,7 @@ async function main() {
   const failPr = await ownerDb.paymentRequest.findFirst({ where: { tenantId: tEnt.id, appointmentId: failAppt.id }, orderBy: { createdAt: 'desc' } });
   const failEvt = `evt_${randomUUID().slice(0, 12)}`;
   const rawFail = JSON.stringify({ id: failEvt, type: 'payment_intent.payment_failed', data: { object: { id: failPr!.providerReference } } });
-  await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': signed(rawFail), 'x-forwarded-for': ip() }, payload: rawFail });
+  await app.inject({ method: 'POST', url: `/v1/revenue-protection/webhooks/stripe/${tEnt.id}`, headers: { 'content-type': 'application/json', 'stripe-signature': signed(rawFail), 'x-forwarded-for': ip() }, payload: rawFail });
   const task = await ownerDb.staffTask.findFirst({ where: { tenantId: tEnt.id, title: 'Review failed deposit payment' } });
   const alert = await ownerDb.revenueProtectionAlert.findFirst({ where: { tenantId: tEnt.id, sourceType: 'deposit_payment', appointmentId: failAppt.id } });
   check('13. failed payment creates staff task + revenue alert', !!task && !!alert);
