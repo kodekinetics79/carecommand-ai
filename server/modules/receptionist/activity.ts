@@ -21,8 +21,8 @@ import {
 import { assertBranchAccess } from '../../lib/scope';
 import { auditReceptionistMutation } from './shared';
 import {
-  appointmentRequestScope, assertClinicVisible, confirmationScope, exclusiveBranchCallScope, limitedBranch,
-  optOutScope, outboundCampaignScope, servedClinicScope,
+  appointmentRequestScope, assertClinicVisible, callTargetScope, confirmationScope, exclusiveBranchCallScope,
+  limitedBranch, optOutScope, outboundCampaignScope, servedClinicScope,
 } from './branchScope';
 
 const LIVE_TASK_STATUS = ['OPEN', 'IN_PROGRESS'] as const;
@@ -513,8 +513,9 @@ export const activityRoutes: FastifyPluginAsync = async app => {
   // still be live. Explicitly resolved signal/task evidence removes the row.
   app.get('/outbound-campaigns/:id/reconciliations', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
+    const branch = await limitedBranch(request);
     const campaign = await db.receptionistOutboundCampaign.findFirst({
-      where: { id, tenantId: request.auth.tenantId, ...outboundCampaignScope(await limitedBranch(request)) }, select: { id: true },
+      where: { id, tenantId: request.auth.tenantId, ...outboundCampaignScope(branch) }, select: { id: true },
     });
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
     const reconciliationSignalTypes = [
@@ -583,6 +584,7 @@ export const activityRoutes: FastifyPluginAsync = async app => {
       where: {
         tenantId: request.auth.tenantId, outboundCampaignId: id,
         id: { in: candidateCallLogIds },
+        ...(branch ? { OR: [{ targetId: null }, { target: { is: callTargetScope(branch) } }] } : {}),
       },
       orderBy: { createdAt: 'desc' },
       select: { id: true, retellCallId: true, targetId: true, outcome: true, createdAt: true },

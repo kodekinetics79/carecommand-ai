@@ -252,6 +252,29 @@ describe('receptionist reads are limited to the caller\'s branch', () => {
     }
   });
 
+  it('GET reconciliations leaves out another branch\'s recipient inside a visible campaign', async () => {
+    const campaignId = ids.outboundShared!;
+    const bravo = await db.receptionistCallTarget.findFirstOrThrow({ where: { tenantId, campaignId, patientId: ids.patientB! } });
+    const alpha = await db.receptionistCallTarget.create({ data: { tenantId, campaignId, patientId: ids.patientA!, firstName: 'Alpha', lastName: 'Ames', phone: '+15550001111' } });
+    const callFor = async (targetId: string) => {
+      const log = await db.receptionistCallLog.create({ data: { tenantId, clinicId: ids.clinicShared!, outboundCampaignId: campaignId, targetId, retellCallId: `reconcile-${targetId}`, direction: 'outbound', outcome: 'IN_PROGRESS' } });
+      await db.receptionistCallTarget.update({ where: { id: targetId }, data: { lastOutcome: 'RECONCILIATION_REQUIRED', lastCallLogId: log.id } });
+      return log.id;
+    };
+    const alphaCall = await callFor(alpha.id);
+    const bravoCall = await callFor(bravo.id);
+    try {
+      const listed = async (actor: Actor) => (await call(actor, 'GET', `/outbound-campaigns/${campaignId}/reconciliations`)).json()
+        .map((row: { localCallLogId: string }) => row.localCallLogId).sort();
+      expect(await listed(admin)).toEqual([alphaCall, bravoCall].sort());
+      expect(await listed(managerA)).toEqual([alphaCall]);
+    } finally {
+      await db.receptionistCallTarget.updateMany({ where: { id: { in: [alpha.id, bravo.id] } }, data: { lastOutcome: null, lastCallLogId: null } });
+      await db.receptionistCallLog.deleteMany({ where: { id: { in: [alphaCall, bravoCall] } } });
+      await db.receptionistCallTarget.delete({ where: { id: alpha.id } });
+    }
+  });
+
   it('GET /outbound-campaigns/:id/call-logs', async () => {
     const own = await call(managerA, 'GET', `/outbound-campaigns/${ids.outboundA}/call-logs`);
     expect(own.json()).toHaveLength(1);
