@@ -9,6 +9,8 @@ import StatCard from '../components/ui/StatCard';
 import { apiRequest } from '../lib/api';
 import { useApiData } from '../hooks/useApiData';
 import { useCrudResource } from '../hooks/useCrudResource';
+import { useSession } from '../hooks/useSession';
+import { hasPermission, type Permission } from '../lib/access';
 import { usePreferences, CURRENCIES, LANGUAGES } from '../lib/preferences';
 import { formatCurrency } from '../utils/formatters';
 
@@ -60,21 +62,35 @@ const modeBadge: Record<string, string> = {
   live: 'badge badge-emerald', sandbox: 'badge badge-blue', mock: 'badge badge-amber',
 };
 
-const NAV = [
-  { id: 'overview', label: 'Overview', icon: Building2 },
-  { id: 'preferences', label: 'Display & Currency', icon: Coins },
-  { id: 'team', label: 'Team & Users', icon: Users },
-  { id: 'roles', label: 'Roles & Access', icon: Lock },
-  { id: 'notifications', label: 'Notifications', icon: Bell },
-  { id: 'integrations', label: 'Integrations', icon: Cable },
-  { id: 'security', label: 'Security', icon: ShieldCheck },
-] as const;
-type SectionId = typeof NAV[number]['id'];
+type SectionId = 'overview' | 'preferences' | 'team' | 'roles' | 'notifications' | 'integrations' | 'security';
+
+// Section nav is nav: each entry declares the permission its panel's endpoints
+// enforce, and a section the user's grants do not cover is not offered. Entries
+// with no permission call endpoints that guard nothing beyond authentication.
+const NAV: ReadonlyArray<{ id: SectionId; label: string; icon: React.ElementType; permission?: Permission }> = [
+  { id: 'overview', label: 'Overview', icon: Building2, permission: 'admin:manage' },          // GET /v1/admin/overview
+  { id: 'preferences', label: 'Display & Currency', icon: Coins },                             // local preferences only
+  { id: 'team', label: 'Team & Users', icon: Users, permission: 'admin:manage' },              // GET /v1/admin/users
+  { id: 'roles', label: 'Roles & Access', icon: Lock },                                        // GET /v1/settings/roles
+  { id: 'notifications', label: 'Notifications', icon: Bell },                                 // GET /v1/settings/notification-templates
+  { id: 'integrations', label: 'Integrations', icon: Cable, permission: 'integrations:read' }, // GET /v1/integrations/status
+  { id: 'security', label: 'Security', icon: ShieldCheck, permission: 'admin:manage' },        // GET /v1/security/posture
+];
 
 const inputClass = 'w-full px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none focus:border-[var(--b3)]';
 
 export default function Settings() {
+  const { user, loading } = useSession();
   const [section, setSection] = useState<SectionId>('overview');
+  // Until the grant set resolves nothing is offered, so the section list settles
+  // once instead of collapsing and re-expanding under the user's cursor.
+  const sections = loading ? [] : NAV.filter(item => !item.permission || hasPermission(user, item.permission));
+  // Fall back to the first section this account can actually open rather than
+  // leaving the default selected and empty.
+  const active = sections.some(item => item.id === section) ? section : sections[0]?.id;
+  // The workspace summary is entirely tenant-administration data; without that
+  // grant it is four dashes and three denied requests.
+  const showSummary = hasPermission(user, 'admin:manage');
 
   return (
     <div className="space-y-6 pb-8">
@@ -85,22 +101,23 @@ export default function Settings() {
         badgeColor="violet"
       />
 
-      <SettingsSummary />
+      {showSummary && <SettingsSummary />}
 
       <div className="grid gap-4 lg:grid-cols-[220px_1fr] items-start">
         {/* Section nav */}
         <nav className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-2 lg:sticky lg:top-4">
           <div className="flex lg:flex-col gap-1 overflow-x-auto">
-            {NAV.map(item => {
+            {loading && <div className="skeleton h-9 w-full rounded-xl" aria-hidden="true" />}
+            {sections.map(item => {
               const Icon = item.icon;
-              const active = section === item.id;
+              const current = active === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setSection(item.id)}
-                  aria-current={active ? 'page' : undefined}
-                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${active ? 'bg-[var(--indigo)] text-white shadow-sm' : 'text-t2 hover:bg-[var(--s3)]'}`}
+                  aria-current={current ? 'page' : undefined}
+                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${current ? 'bg-[var(--indigo)] text-white shadow-sm' : 'text-t2 hover:bg-[var(--s3)]'}`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
                   {item.label}
@@ -112,13 +129,13 @@ export default function Settings() {
 
         {/* Section content */}
         <div className="min-w-0 space-y-4">
-          {section === 'overview' && <OverviewSection />}
-          {section === 'preferences' && <PreferencesSection />}
-          {section === 'team' && <TeamSection />}
-          {section === 'roles' && <RolesSection />}
-          {section === 'notifications' && <NotificationsSection />}
-          {section === 'integrations' && <IntegrationsSection />}
-          {section === 'security' && <SecuritySection />}
+          {active === 'overview' && <OverviewSection />}
+          {active === 'preferences' && <PreferencesSection />}
+          {active === 'team' && <TeamSection />}
+          {active === 'roles' && <RolesSection />}
+          {active === 'notifications' && <NotificationsSection />}
+          {active === 'integrations' && <IntegrationsSection />}
+          {active === 'security' && <SecuritySection />}
         </div>
       </div>
     </div>
