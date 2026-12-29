@@ -13,6 +13,7 @@ import {
   type PlatformSettings, type PlatformSettingPreset, type UsageLimitRow, type TenantProviderConsole,
 } from '../lib/platformAdmin';
 import PlatformPilot from './PlatformPilot';
+import ClinicPaymentSettings from '../components/platform/ClinicPaymentSettings';
 
 type Overview = { tenants: number; activeTenants: number; suspendedTenants: number; pendingRequests: number; platformUsers: number };
 
@@ -1116,6 +1117,8 @@ function ProvidersTab({ tid, canManage }: { tid: string; canManage: boolean }) {
         ))}
       </section>
 
+      <ClinicPaymentSettings key={tid} tid={tid} canManage={canManage} onChanged={() => void load()} />
+
       <section className="space-y-2">
         <p className="text-[11px] font-bold uppercase tracking-widest text-t3">Payment rails</p>
         {view.financeRails.map(rail => (
@@ -1125,12 +1128,13 @@ function ProvidersTab({ tid, canManage }: { tid: string; canManage: boolean }) {
               <span className={`badge ${rail.configured ? 'badge-emerald' : 'badge-amber'}`}>{rail.modeLabel}</span>
             </div>
             <p className="mt-1 text-[10.5px] text-t3">
-              Links {rail.paymentLinksSupported ? 'yes' : 'no'} \u00b7 deposits {rail.depositsSupported ? 'yes' : 'no'} \u00b7
-              copays {rail.copayCollectionSupported ? 'yes' : 'no'} \u00b7 webhooks {rail.webhooksConfigured ? 'configured' : 'missing'} \u00b7
+              Links {rail.paymentLinksSupported ? 'yes' : 'no'} · deposits {rail.depositsSupported ? 'yes' : 'no'} ·
+              copays {rail.copayCollectionSupported ? 'yes' : 'no'} ·{rail.provider !== 'link' && ` webhooks ${rail.webhooksConfigured ? 'configured' : 'missing'} ·`}{' '}
               failed payments {rail.failedPaymentCount}
             </p>
             {result[`f:${rail.provider}`] && <p className="mt-1 text-[10.5px] text-t2">{result[`f:${rail.provider}`]}</p>}
-            {canManage && (
+            {/* A clinic's own link is pasted in, not created by us: there is nothing to test. */}
+            {canManage && rail.provider !== 'link' && (
               <button type="button" disabled={busy === `f:${rail.provider}`} onClick={() => void run(`f:${rail.provider}`, () => platformAdmin.testTenantPaymentLink(tid, rail.provider))}
                 className="mt-2 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)] disabled:opacity-50">
                 {busy === `f:${rail.provider}` ? '\u2026' : 'Test payment link'}
