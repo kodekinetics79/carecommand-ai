@@ -1,9 +1,10 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
+import type { Prisma } from '../../generated/prisma/client';
 import { z } from 'zod';
 import { platformDb } from '../../lib/platformDb';
 import { env } from '../../config/env';
 import { verifyPassword, encryptSecret, decryptSecret, generatePasswordHash, validatePassword } from '../../lib/security';
-import { generateTotpSecret, verifyTotp, totpAuthUri } from '../../lib/totp';
+import { generateTotpSecret, matchTotpCounter, totpAuthUri } from '../../lib/totp';
 import { signPlatformToken, signPlatformMfaToken, requirePlatformAccess, platformAuditEvent, runPlatformAuditedMutation, attachPlatformActorContext, platformSessionWasLoggedOut, platformSessionIdHash, createPlatformAuditEvent, type PlatformMfaPurpose } from '../../lib/platformAuth';
 import { runWithPlatformDatabaseRequest } from '../../lib/platformContextStore';
 
@@ -21,6 +22,18 @@ import { runWithPlatformDatabaseRequest } from '../../lib/platformContextStore';
 async function operatorMfaRequired(): Promise<boolean> {
   const cfg = await platformDb.platformConfig.findUnique({ where: { id: 'singleton' }, select: { requireOperatorMfa: true } });
   return cfg?.requireOperatorMfa ?? true;
+}
+
+class ReusedTotpCode extends Error {}
+
+// Accepts each TOTP time step once. Runs in the caller's transaction, so a code
+// is only spent if the change it authorises (and its audit event) commits.
+async function consumeOperatorTotpCounter(tx: Prisma.TransactionClient, platformUserId: string, counter: number) {
+  const consumed = await tx.platformUser.updateMany({
+    where: { id: platformUserId, OR: [{ totpLastCounter: null }, { totpLastCounter: { lt: counter } }] },
+    data: { totpLastCounter: counter },
+  });
+  if (consumed.count !== 1) throw new ReusedTotpCode();
 }
 
 const INVALID = 'Invalid email or password.';
@@ -118,14 +131,36 @@ export const platformAuthRoutes: FastifyPluginAsync = async app => {
       throw app.httpErrors.unauthorized('Platform session expired. Please sign in again.');
     }
     attachPlatformActorContext(request, user);
-    const secret = decryptSecret(user.mfaSecretEnc);
-    if (!secret || !verifyTotp(secret, code)) {
-      await platformAuditEvent(request, 'platform.login.failed', { type: 'platformUser', id: user.id }, { reason: 'bad_mfa' });
-      return reply.code(401).send({ error: 'invalid_code', message: 'Invalid authentication code.' });
+    const invalidCode = { error: 'invalid_code', message: 'Invalid authentication code.' };
+    if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+      await platformAuditEvent(request, 'platform.login.failed', { type: 'platformUser', id: user.id }, { reason: 'locked' });
+      return reply.code(401).send(invalidCode);
     }
+    const secret = decryptSecret(user.mfaSecretEnc);
+    const counter = secret ? matchTotpCounter(secret, code) : null;
+    const rejectCode = async () => {
+      await runPlatformAuditedMutation(request, {
+        action: 'platform.login.failed', target: { type: 'platformUser', id: user.id }, metadata: { reason: 'bad_mfa' },
+      }, async tx => {
+        // Incremented in the database so parallel guesses are all counted.
+        const updated = await tx.platformUser.update({ where: { id: user.id }, data: { failedLoginCount: { increment: 1 } } });
+        if (updated.failedLoginCount < env.AUTH_LOCKOUT_THRESHOLD) return updated;
+        return tx.platformUser.update({
+          where: { id: user.id },
+          data: { failedLoginCount: 0, lockedUntil: new Date(Date.now() + env.AUTH_LOCKOUT_DURATION_MINUTES * 60000) },
+        });
+      });
+      return reply.code(401).send(invalidCode);
+    };
+    const rejectReuse = (error: unknown) => {
+      if (error instanceof ReusedTotpCode) return null;
+      throw error;
+    };
+    if (counter === null) return rejectCode();
     if (actor.type === 'platform-mfa' && actor.purpose === 'enrollment') {
       if (user.mfaEnabled) throw app.httpErrors.conflict('MFA is already enabled. Sign in again.');
       const authenticated = await platformDb.$transaction(async tx => {
+        await consumeOperatorTotpCounter(tx, user.id, counter);
         const updated = await tx.platformUser.update({
           where: { id: user.id },
           data: { mfaEnabled: true, failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() },
@@ -133,14 +168,19 @@ export const platformAuthRoutes: FastifyPluginAsync = async app => {
         await createPlatformAuditEvent(tx, request, 'platform.mfa.enabled', { type: 'platformUser', id: user.id }, { enrollment: true });
         await createPlatformAuditEvent(tx, request, 'platform.login.success', { type: 'platformUser', id: user.id }, { mfa: true, enrolled: true });
         return updated;
-      });
+      }).catch(rejectReuse);
+      if (!authenticated) return rejectCode();
       return reply.send({ token: signPlatformToken(app, authenticated), user: publicUser(authenticated) });
     }
     if (actor.type === 'platform-mfa') {
       if (actor.purpose !== 'challenge' || !user.mfaEnabled) throw app.httpErrors.unauthorized('A valid MFA challenge is required.');
       const authenticated = await runPlatformAuditedMutation(request, {
         action: 'platform.login.success', target: { type: 'platformUser', id: user.id }, metadata: { mfa: true },
-      }, tx => tx.platformUser.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() } }));
+      }, async tx => {
+        await consumeOperatorTotpCounter(tx, user.id, counter);
+        return tx.platformUser.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() } });
+      }).catch(rejectReuse);
+      if (!authenticated) return rejectCode();
       return reply.send({ token: signPlatformToken(app, authenticated), user: publicUser(authenticated) });
     }
     throw app.httpErrors.badRequest('MFA verification must use a short-lived challenge token.');
@@ -156,7 +196,7 @@ export const platformAuthRoutes: FastifyPluginAsync = async app => {
     const secret = generateTotpSecret();
     await runPlatformAuditedMutation(request, {
       action: 'platform.mfa.setup.started', target: { type: 'platformUser', id: user.id },
-    }, tx => tx.platformUser.update({ where: { id: user.id }, data: { mfaSecretEnc: encryptSecret(secret), mfaEnabled: false } }));
+    }, tx => tx.platformUser.update({ where: { id: user.id }, data: { mfaSecretEnc: encryptSecret(secret), mfaEnabled: false, totpLastCounter: null } }));
     return { secret, otpauthUri: totpAuthUri(secret, `CareCommand Platform:${user.email}`), enabled: false };
   });
 
@@ -249,14 +289,23 @@ export const platformAuthRoutes: FastifyPluginAsync = async app => {
       return reply.code(400).send({ error: 'invalid_password', message: 'That is not your current password.' });
     }
     const secret = decryptSecret(user.mfaSecretEnc);
-    if (!secret || !verifyTotp(secret, body.code)) {
+    const counter = secret ? matchTotpCounter(secret, body.code) : null;
+    const rejectCode = async () => {
       await platformAuditEvent(request, 'platform.mfa.disable_failed', { type: 'platformUser', id: user.id }, { reason: 'bad_code' });
       return reply.code(400).send({ error: 'invalid_code', message: 'That code did not match. Try the current one from your authenticator.' });
-    }
+    };
+    if (counter === null) return rejectCode();
 
     const updated = await runPlatformAuditedMutation(request, {
       action: 'platform.mfa.disabled', target: { type: 'platformUser', id: user.id }, metadata: { self: true },
-    }, tx => tx.platformUser.update({ where: { id: user.id }, data: { mfaEnabled: false, mfaSecretEnc: null } }));
+    }, async tx => {
+      await consumeOperatorTotpCounter(tx, user.id, counter);
+      return tx.platformUser.update({ where: { id: user.id }, data: { mfaEnabled: false, mfaSecretEnc: null, totpLastCounter: null } });
+    }).catch(error => {
+      if (error instanceof ReusedTotpCode) return null;
+      throw error;
+    });
+    if (!updated) return rejectCode();
     return reply.send({ mfaEnabled: false, user: publicUser(updated) });
   });
 

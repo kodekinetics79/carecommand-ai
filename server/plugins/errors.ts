@@ -68,7 +68,8 @@ export const errorPlugin = fp(async app => {
         statusCode,
       }, request.log);
     } else {
-      request.log.warn({ err: error, statusCode }, 'request failed');
+      // Not the error itself: its message can quote what the caller submitted.
+      request.log.warn({ errorName: handledError.name, errorCode: handledError.code, statusCode }, 'request failed');
     }
 
     return reply.code(statusCode).send({

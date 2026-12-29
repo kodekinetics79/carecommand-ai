@@ -2,9 +2,9 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import { db } from '../../lib/db';
-import { generatePasswordHash, validatePassword } from '../../lib/security';
+import { csvCell, generatePasswordHash, validatePassword } from '../../lib/security';
 import { requireRoles } from '../../plugins/roles';
-import { setUserActiveSafely, setUserPasswordSafely, setUserRoleSafely } from '../../lib/adminSafety';
+import { assertCanGrantRole, setUserActiveSafely, setUserPasswordSafely, setUserRoleSafely } from '../../lib/adminSafety';
 import { autopilotQueue } from '../../workers/queues';
 import {
   buildIntegrationRows,
@@ -462,6 +462,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
     if (body.primaryBranchId && !requestedBranchIds.includes(body.primaryBranchId)) {
       throw app.httpErrors.badRequest('Primary branch must be included in selected branch access');
     }
+    await assertCanGrantRole(request, body.role);
     const passwordHash = await generatePasswordHash(body.password);
     try {
       const result = await runWithTenantContext(request.auth.tenantId, async tx => {
@@ -565,7 +566,9 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       await lockClinicAccessMutation(tx, request.auth.tenantId);
       const existing = await tx.user.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true, role: true } });
       if (!existing) throw app.httpErrors.notFound('User not found');
-      if (clinicScopedRoles.has(existing.role) && requestedBranchIds.length === 0) {
+      // An update has no fallback branch, so an empty list stores `branchId = null`,
+      // which means "every branch". Only the tenant-wide roles may hold that.
+      if (existing.role !== 'OWNER' && existing.role !== 'ADMIN' && requestedBranchIds.length === 0) {
         throw app.httpErrors.badRequest('Select at least one clinic. To remove this user\u2019s access entirely, deactivate the account instead.');
       }
       const validBranches = await tx.branch.findMany({ where: { tenantId: request.auth.tenantId, active: true, id: { in: requestedBranchIds } }, select: { id: true } });
@@ -840,10 +843,6 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
       take: 500,
       include: { actorUser: { select: { displayName: true, email: true, role: true } } },
     });
-    const escapeCsv = (value: unknown) => {
-      const text = value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
-      return `"${text.replaceAll('"', '""')}"`;
-    };
     const rows = [
       ['occurredAt', 'actor', 'role', 'action', 'module', 'resource', 'result', 'details'],
       ...logs.map(event => [
@@ -857,7 +856,7 @@ export const controlPlaneRoutes: FastifyPluginAsync = async app => {
         event.metadata ?? '',
       ]),
     ];
-    const csv = rows.map(row => row.map(escapeCsv).join(',')).join('\n');
+    const csv = rows.map(row => row.map(csvCell).join(',')).join('\n');
     return reply
       .header('content-type', 'text/csv; charset=utf-8')
       .header('content-disposition', 'attachment; filename="control-plane-audit.csv"')

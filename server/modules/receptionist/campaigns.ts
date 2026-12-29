@@ -18,6 +18,7 @@ import { activationBlockers, evaluateCampaignReadiness, type ReadinessResponse }
 import { confirmationChannelStatus } from '../../lib/receptionist/confirmationOutbox';
 import { remediationFor, type RemediationContext } from '../../lib/receptionist/remediation';
 import { hasPermission } from '../../lib/permissions';
+import { assertClinicWritable, assertStudioCampaignAccess, exclusiveBranchCallScope, limitedBranch, servedClinicScope } from './branchScope';
 import { generateSampleTranscripts, mandatoryOpeningDisclosure } from './promptService';
 import { findPlaceholders } from '../../lib/receptionist/placeholders';
 
@@ -370,27 +371,38 @@ export const campaignRoutes: FastifyPluginAsync = async app => {
 
   app.get('/campaigns', { preHandler: receptionistRead }, async request => {
     const query = z.object({ clinicId: uuid.optional() }).parse(request.query);
+    const branch = await limitedBranch(request);
     return db.receptionistCampaign.findMany({
-      where: { tenantId: request.auth.tenantId, ...(query.clinicId ? { clinicId: query.clinicId } : {}) },
+      where: {
+        tenantId: request.auth.tenantId,
+        ...(query.clinicId ? { clinicId: query.clinicId } : {}),
+        ...(branch ? { clinic: { is: servedClinicScope(branch) } } : {}),
+      },
       orderBy: { createdAt: 'asc' },
       include: {
         agent: { select: { id: true, name: true, voice: true } },
         clinic: { select: { id: true, name: true } },
         intakeFields: { orderBy: { sortOrder: 'asc' } },
-        _count: { select: { callLogs: true } },
+        _count: { select: { callLogs: branch ? { where: exclusiveBranchCallScope(branch) } : true } },
       },
     });
   });
 
   app.get('/campaigns/:id', { preHandler: receptionistRead }, async request => {
     const { id } = idParam.parse(request.params);
+    await assertStudioCampaignAccess(request, id, 'read');
     const campaign = await loadCampaign(request.auth.tenantId, id);
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
-    return campaign;
+    const branch = await limitedBranch(request);
+    if (!branch) return campaign;
+    // A shared line also has other branches' locations; those are not shown.
+    const locations = campaign.clinic.locations.filter(location => location.branchId === null || location.branchId === branch);
+    return { ...campaign, clinic: { ...campaign.clinic, locations } };
   });
 
   app.post('/campaigns', { preHandler: writeRoles }, async (request, reply) => {
     const input = campaignCreate.parse(request.body);
+    await assertClinicWritable(request, input.clinicId);
     try {
       const row = await runWithTenantContext(request.auth.tenantId, async tx => {
         await lockReceptionistConfiguration(tx, request.auth.tenantId);
@@ -441,6 +453,7 @@ export const campaignRoutes: FastifyPluginAsync = async app => {
   app.patch('/campaigns/:id', { preHandler: writeRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
     const input = campaignUpdate.parse(request.body);
+    await assertStudioCampaignAccess(request, id, 'write');
     try {
       return await runWithTenantContext(request.auth.tenantId, async tx => {
         await lockReceptionistConfiguration(tx, request.auth.tenantId);
@@ -498,6 +511,7 @@ export const campaignRoutes: FastifyPluginAsync = async app => {
 
   app.delete('/campaigns/:id', { preHandler: writeRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
+    await assertStudioCampaignAccess(request, id, 'write');
     const existing = await db.receptionistCampaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!existing) throw app.httpErrors.notFound('Campaign not found');
     await db.receptionistCampaign.delete({ where: { id } });
@@ -539,6 +553,7 @@ export const campaignLifecycleRoutes: FastifyPluginAsync = async app => {
   // activation will actually do.
   app.get('/campaigns/:id/readiness', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
+    await assertStudioCampaignAccess(request, id, 'read');
     const readiness = await runWithTenantContext(request.auth.tenantId, tx =>
       evaluateCampaignReadiness(tx, { tenantId: request.auth.tenantId, campaignId: id }));
     if (!readiness) throw app.httpErrors.notFound('Campaign not found');
@@ -548,6 +563,7 @@ export const campaignLifecycleRoutes: FastifyPluginAsync = async app => {
   for (const [path, target] of [['activate', 'ACTIVE'], ['pause', 'PAUSED'], ['archive', 'ARCHIVED']] as const) {
     app.post(`/campaigns/:id/${path}`, { preHandler: writeRoles }, async (request, reply) => {
       const { id } = idParam.parse(request.params);
+      await assertStudioCampaignAccess(request, id, 'write');
       try {
         const result = await runWithTenantContext(request.auth.tenantId, async tx => {
           await lockReceptionistConfiguration(tx, request.auth.tenantId);
@@ -572,6 +588,7 @@ export const campaignLifecycleRoutes: FastifyPluginAsync = async app => {
   // that get deployed — so the preview cannot drift from the live call.
   app.get('/campaigns/:id/preview', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
+    await assertStudioCampaignAccess(request, id, 'read');
     const campaign = await loadCampaign(request.auth.tenantId, id);
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
     // C2's assembly: hours, approved knowledge, catalog services and the locale
@@ -660,6 +677,7 @@ export const campaignExportRoutes: FastifyPluginAsync = async app => {
   // ===== Prompt generation + voice line configuration =====================
   app.get('/campaigns/:id/prompt', { preHandler: receptionistRead }, async request => {
     const { id } = idParam.parse(request.params);
+    await assertStudioCampaignAccess(request, id, 'read');
     const campaign = await loadCampaign(request.auth.tenantId, id);
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
     try {
@@ -688,6 +706,7 @@ export const campaignExportRoutes: FastifyPluginAsync = async app => {
 
   const voiceLineConfiguration = async (request: Parameters<typeof receptionistRead>[0]) => {
     const { id } = idParam.parse(request.params);
+    await assertStudioCampaignAccess(request, id, 'read');
     const campaign = await loadCampaign(request.auth.tenantId, id);
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
     try {

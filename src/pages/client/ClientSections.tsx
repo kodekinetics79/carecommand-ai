@@ -11,7 +11,7 @@ import {
   type PortalDashboard, type PortalAppt, type PortalRequest, type PortalIntake,
   type PortalIntakePacket, type PortalIntakeSection,
   type PortalInsurance, type PortalPayment, type PortalEstimate, type PortalPreferences,
-  type PortalBookingProvider, type PortalBookingSlot,
+  type PortalBookingProvider, type PortalBookingSlot, type PortalBookingService,
 } from '../../lib/portalClient';
 import { clinicDateOffset, clinicLocalDateTimeToIso, formatClinicDateTime, formatClinicTime } from '../../lib/portalTime';
 
@@ -28,7 +28,7 @@ function StatPill({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-2xl border border-[var(--b1)] bg-white/70 px-4 py-3 shadow-sm backdrop-blur">
       <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-t3">{label}</p>
-      <p className="mt-1 text-sm font-semibold text-t1 truncate">{value}</p>
+      <p className="mt-1 text-sm font-semibold text-t1 break-words">{value}</p>
     </div>
   );
 }
@@ -80,18 +80,13 @@ export function ClientDashboard() {
   return (
     <div>
       <div className="rounded-[2rem] border border-[var(--b1)] bg-[linear-gradient(135deg,rgba(255,255,255,0.92),rgba(245,247,255,0.88))] p-5 sm:p-6 mb-5 shadow-[0_18px_55px_rgba(15,23,42,0.08)]">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 max-w-2xl">
-            <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-t3">Patient dashboard</p>
-            <h1 className="mt-1 text-2xl sm:text-[2rem] font-black tracking-tight text-t1">Hi {d.displayName.split(' ')[0]}, your care is in one place.</h1>
-            <p className="mt-2 text-[13px] text-t2 leading-relaxed">You can review appointments, request visits, update insurance, and manage reminders in the same portal the clinic configured for your account.</p>
-          </div>
-          <span className="badge badge-blue">Clinic-managed access</span>
+        <div className="max-w-2xl">
+          <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-t3">Patient dashboard</p>
+          <h1 className="mt-1 text-2xl sm:text-[2rem] font-black tracking-tight text-t1">Hi {d.displayName.split(' ')[0]}, your care is in one place.</h1>
+          <p className="mt-2 text-[13px] text-t2 leading-relaxed">Review appointments, request visits, update your insurance and choose your reminders here.</p>
         </div>
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        <div className="mt-4">
           <StatPill label="Clinic" value={`${d.clinicName}${d.branchName ? ` · ${d.branchName}` : ''}`} />
-          <StatPill label="Available actions" value={`${nextSteps.length} shown by the clinic`} />
-          <StatPill label="Action set" value={`${nextSteps.length} next steps available`} />
         </div>
         {nextSteps.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-2">
@@ -103,7 +98,7 @@ export function ClientDashboard() {
                   step.action === 'update_insurance' ? 'insurance' :
                   step.action === 'view_payments' ? 'payments' :
                   step.action === 'acknowledge_estimate' ? 'payments' : 'preferences']}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--b1)] bg-white/80 px-3 py-1.5 text-[12px] font-semibold text-t2 shadow-sm hover:bg-[var(--s2)]"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--b1)] bg-white/80 px-3 text-[12px] font-semibold text-t2 shadow-sm hover:bg-[var(--s2)]"
               >
                 <ChevronRight className="w-3.5 h-3.5" /> {step.label}
               </Link>
@@ -148,18 +143,19 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
   const [date, setDate] = useState(() => clinicDateOffset(0, appt.clinicTimezone, new Date(appt.startsAt)));
   const [slots, setSlots] = useState<PortalBookingSlot[]>([]);
   const [selectedSlot, setSelectedSlot] = useState('');
+  const [slotsUnavailable, setSlotsUnavailable] = useState(false);
 
   useEffect(() => {
     if (mode !== 'reschedule' || !providerId) return;
     let a = true;
     void (async () => {
       try {
-        const data = await portalClient.bookingSlots(providerId, date);
-        if (a) { setSlots(data.slots); setSelectedSlot(data.slots[0]?.startsAt ?? ''); }
-      } catch { if (a) { setSlots([]); setSelectedSlot(''); } }
+        const data = await portalClient.bookingSlots(providerId, date, { serviceCatalogItemId: appt.serviceCatalogItemId, service: appt.service, durationMin });
+        if (a) { setSlotsUnavailable(false); setSlots(data.slots); setSelectedSlot(data.slots[0]?.startsAt ?? ''); }
+      } catch { if (a) { setSlotsUnavailable(true); setSlots([]); setSelectedSlot(''); } }
     })();
     return () => { a = false; };
-  }, [mode, providerId, date]);
+  }, [mode, providerId, date, appt.serviceCatalogItemId, appt.service, durationMin]);
 
   async function doCancel() {
     setBusy(true); setErr(null); setMsg(null);
@@ -207,9 +203,10 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
               <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">New date</span><input className={inp} type="date" value={date} onChange={e => { setSlots([]); setSelectedSlot(''); setDate(e.target.value); }} /></label>
               <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Open slots</span>
                 <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots">
-                  {slots.length === 0 ? <option value="">No open slots on this date</option> : slots.map(s => <option key={s.startsAt} value={s.startsAt}>{formatClinicTime(s.startsAt, appt.clinicTimezone)}</option>)}
+                  {slots.length === 0 ? <option value="">{slotsUnavailable ? 'Times unavailable' : 'No open slots on this date'}</option> : slots.map(s => <option key={s.startsAt} value={s.startsAt}>{formatClinicTime(s.startsAt, appt.clinicTimezone)}</option>)}
                 </select>
               </label>
+              {slotsUnavailable && <p role="alert" className="text-[12px] text-red-v">Online rescheduling is not available for this appointment. Please contact your clinic.</p>}
               <p className="text-[11px] text-t3">Times shown in {appt.clinicTimezone} for {appt.branchName}.</p>
             </>
           ) : <p className="text-[12px] text-t2">This appointment needs clinic review before it can be moved. Submit a request and the front desk will confirm an available time.</p>}
@@ -265,6 +262,8 @@ export function ClientAppointments() {
 export function ClientRequests() {
   const [rows, setRows] = useState<PortalRequest[] | null>(null);
   const [providers, setProviders] = useState<PortalBookingProvider[] | null>(null);
+  const [services, setServices] = useState<PortalBookingService[] | null>(null);
+  const [serviceId, setServiceId] = useState('');
   const [slots, setSlots] = useState<PortalBookingSlot[]>([]);
   const [providerId, setProviderId] = useState('');
   const [bookingDate, setBookingDate] = useState('');
@@ -281,9 +280,10 @@ export function ClientRequests() {
   const [bookingMsgIsError, setBookingMsgIsError] = useState(false);
   const [bookingBusy, setBookingBusy] = useState(false);
   async function load() { setRows(await portalClient.requests()); }
+  const selectedService = services?.find(item => item.id === serviceId);
   async function loadSlots(nextProviderId = providerId, nextDate = bookingDate) {
     if (!nextProviderId || !nextDate) { setSlots([]); setSelectedSlot(''); return; }
-    const data = await portalClient.bookingSlots(nextProviderId, nextDate);
+    const data = await portalClient.bookingSlots(nextProviderId, nextDate, { serviceCatalogItemId: serviceId });
     setSlots(data.slots);
     setSelectedSlot(data.slots[0]?.startsAt ?? '');
   }
@@ -292,10 +292,12 @@ export function ClientRequests() {
     void (async () => {
       setLoadError(null);
       try {
-        const [x, p, dashboard] = await Promise.all([portalClient.requests(), portalClient.bookingProviders(), portalClient.dashboard()]);
+        const [x, p, dashboard, catalog] = await Promise.all([portalClient.requests(), portalClient.bookingProviders(), portalClient.dashboard(), portalClient.bookingServices()]);
         if (a) {
           setRows(x);
           setProviders(p);
+          setServices(catalog);
+          setServiceId(catalog[0]?.id ?? '');
           setClinicContext({ name: dashboard.branchName ?? dashboard.clinicName, timezone: dashboard.clinicTimezone });
           setProviderId(p[0]?.id ?? '');
           if (p[0]) setBookingDate(clinicDateOffset(7, p[0].clinicTimezone));
@@ -309,9 +311,10 @@ export function ClientRequests() {
   useEffect(() => {
     let a = true;
     void (async () => {
-      if (!providerId || !bookingDate) { setSlots([]); setSelectedSlot(''); return; }
+      // Wait for the service list: a clinic that has one rejects a request without a service.
+      if (!providerId || !bookingDate || !services) { setSlots([]); setSelectedSlot(''); return; }
       try {
-        const data = await portalClient.bookingSlots(providerId, bookingDate);
+        const data = await portalClient.bookingSlots(providerId, bookingDate, { serviceCatalogItemId: serviceId });
         if (a) {
           setSlots(data.slots);
           setSelectedSlot(data.slots[0]?.startsAt ?? '');
@@ -321,7 +324,7 @@ export function ClientRequests() {
       }
     })();
     return () => { a = false; };
-  }, [providerId, bookingDate]);
+  }, [providerId, bookingDate, serviceId, services]);
   async function submit() {
     setBusy(true); setMsg(null); setMsgIsError(false);
     const converted = when && clinicTimezone ? clinicLocalDateTimeToIso(when, clinicTimezone) : null;
@@ -336,7 +339,9 @@ export function ClientRequests() {
   async function book() {
     setBookingBusy(true); setBookingMsg(null); setBookingMsgIsError(false);
     try {
-      const appt = await portalClient.bookSlot(providerId, { startsAt: selectedSlot, durationMin: 30, reason: bookingReason.trim(), channel: 'EMAIL' });
+      const appt = await portalClient.bookSlot(providerId, selectedService
+        ? { startsAt: selectedSlot, serviceCatalogItemId: selectedService.id, reason: selectedService.name, channel: 'EMAIL' }
+        : { startsAt: selectedSlot, durationMin: 30, reason: bookingReason.trim(), channel: 'EMAIL' });
       setBookingMsg(`The scheduling system confirmed ${appt.service} for ${formatClinicDateTime(appt.startsAt, appt.clinicTimezone)}.`);
       setBookingReason('');
       await loadSlots(providerId, bookingDate);
@@ -359,10 +364,18 @@ export function ClientRequests() {
           </div>
           <StateBadge state={providers && providers.length > 0 ? 'scheduled' : 'unavailable'} />
         </div>
-        {!providers ? <Skel n={2} /> : providers.length === 0 ? (
+        {!providers || !services ? <Skel n={2} /> : providers.length === 0 ? (
           <p className="text-[12px] text-t3">Online booking is not configured for your clinic yet. Use the request form below.</p>
         ) : (
           <>
+            {services.length > 0 && (
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Service</span>
+                <select className={inp} value={serviceId} onChange={e => { setSlots([]); setSelectedSlot(''); setBookingMsg(null); setServiceId(e.target.value); }} aria-label="Service">
+                  {services.map(item => <option key={item.id} value={item.id}>{item.name} · {item.durationMin} min</option>)}
+                </select>
+              </label>
+            )}
             <div className="grid gap-2.5 sm:grid-cols-2">
               <label className="block space-y-1">
                 <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Provider</span>
@@ -389,13 +402,15 @@ export function ClientRequests() {
               </select>
             </label>
             {selectedProvider && <p className="text-[11px] text-t3">Times shown in {selectedProvider.clinicTimezone} for {selectedProvider.branchName}.</p>}
-            <label className="block space-y-1">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Reason for visit</span>
-              <input className={inp} value={bookingReason} onChange={e => setBookingReason(e.target.value)} placeholder="e.g. Annual physical" />
-            </label>
+            {services.length === 0 && (
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Reason for visit</span>
+                <input className={inp} value={bookingReason} onChange={e => setBookingReason(e.target.value)} placeholder="e.g. Annual physical" />
+              </label>
+            )}
             <button
               type="button"
-              disabled={bookingBusy || !providerId || !selectedSlot || bookingReason.trim().length < 2}
+              disabled={bookingBusy || !providerId || !selectedSlot || (!selectedService && bookingReason.trim().length < 2)}
               onClick={book}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
             >
@@ -701,10 +716,10 @@ export function ClientPayments() {
   if (!payments) return <Skel />;
   return (
     <div>
-      <H icon={CreditCard} title="Payments & estimates" sub="Provider-hosted payment links and recorded status · final cost may differ from an estimate" />
+      <H icon={CreditCard} title="Payments & estimates" sub="Payment links and status · final cost may differ from an estimate" />
       <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4 mb-4">
-        <p className="text-[13px] font-semibold text-t1">Payment policy acknowledgment unavailable</p>
-        <p className="text-[12px] text-t3 mt-0.5">The clinic has not published versioned payment-policy text in this portal. No acknowledgment can be recorded until the exact policy and version are displayed.</p>
+        <p className="text-[13px] font-semibold text-t1">Payment policy</p>
+        <p className="text-[12px] text-t3 mt-0.5">Your clinic has not added its payment policy here, so there is nothing to sign. Ask your clinic if you have questions.</p>
       </div>
       <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Balances</p>
       {payments.length === 0 ? <p className="text-[13px] text-t3">No payment requests are currently shown in this portal.</p> :
@@ -806,18 +821,18 @@ export function ClientPreferences() {
   ];
   return (
     <div>
-      <H icon={Bell} title="Communication preferences" sub="Review recorded contact preferences and add opt-outs" />
+      <H icon={Bell} title="Communication preferences" sub="Choose what you do not want to receive" />
       <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] divide-y divide-[var(--b1)] mb-5">
         {ROWS.map(r => (
           <div key={r.key} className="flex items-center justify-between gap-3 px-4 py-3">
-            <div><p className="text-[13px] font-semibold text-t1">{r.label}</p><p className="text-[11px] text-t3">{r.desc}</p><p className="text-[11px] text-t3 mt-0.5">{prefs[r.statusKey] === 'opted_out' ? 'Opt-out recorded' : prefs[r.statusKey] === 'opted_in' ? 'Prior affirmative preference recorded; live authority is checked separately' : 'No authorization recorded'}</p></div>
+            <div><p className="text-[13px] font-semibold text-t1">{r.label}</p><p className="text-[11px] text-t3">{r.desc}</p><p className="text-[11px] text-t3 mt-0.5">{prefs[r.statusKey] === 'opted_out' ? 'Opt-out recorded' : prefs[r.statusKey] === 'opted_in' ? 'You said yes before. That alone does not allow new messages.' : 'No permission recorded'}</p></div>
             {prefs[r.statusKey] === 'opted_out'
               ? <span className="badge badge-red">Opted out</span>
               : <button type="button" aria-label={`Opt out of ${r.label}`} disabled={busy === r.key} onClick={() => optOut(r.key)} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[12px] font-semibold text-red-v hover:bg-[var(--red-soft)] disabled:opacity-50">{busy === r.key ? 'Recording…' : 'Opt out'}</button>}
           </div>
         ))}
       </div>
-      <p className="text-[11px] text-t3 -mt-3 mb-5">This portal records opt-outs only. Purpose-specific, versioned authorization must be captured through the clinic's approved disclosure workflow.</p>
+      <p className="text-[11px] text-t3 -mt-3 mb-5">You can only turn messages off here. To agree to a new kind of message, ask your clinic.</p>
       <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4 mb-5">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -830,12 +845,12 @@ export function ClientPreferences() {
             </button>
           )}
         </div>
-        <p className="text-[11px] text-t3 mt-2">This portal can record an opt-out only. It cannot grant, restore, or imply permission for outbound calls; the clinic must use a purpose-specific disclosure and consent process.</p>
+        <p className="text-[11px] text-t3 mt-2">You can only turn calls off here. Nothing on this page gives or restores permission to call you; ask your clinic if you want that.</p>
       </div>
       <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Preference and opt-out history</p>
       {history.length === 0 ? <p className="text-[12px] text-t3">No preference or opt-out changes recorded yet.</p> :
         <div className="space-y-1">{history.slice(0, 12).map((h, i) => (
-          <div key={i} className="flex items-center justify-between text-[11px] rounded-lg border border-[var(--b1)] px-3 py-1.5"><span className="text-t2 capitalize">{h.purpose.toLowerCase()} {h.granted ? 'prior preference recorded (not current authority)' : 'opted out'}</span><span className="text-t3">{new Date(h.at).toLocaleDateString()}</span></div>
+          <div key={i} className="flex items-center justify-between text-[11px] rounded-lg border border-[var(--b1)] px-3 py-1.5"><span className="text-t2 capitalize">{h.purpose.toLowerCase()} {h.granted ? 'agreed earlier (may no longer apply)' : 'opted out'}</span><span className="text-t3">{new Date(h.at).toLocaleDateString()}</span></div>
         ))}</div>}
     </div>
   );

@@ -253,7 +253,8 @@ describe('platform authentication enumeration resistance', () => {
     });
     expect(failedResponse.statusCode).toBe(401);
     const afterFailedMfa = await platformDb.platformUser.findUniqueOrThrow({ where: { id: user.id } });
-    expect(afterFailedMfa.failedLoginCount).toBe(3);
+    // A wrong second factor counts toward lockout, like a wrong password.
+    expect(afterFailedMfa.failedLoginCount).toBe(4);
     expect(afterFailedMfa.lockedUntil?.toISOString()).toBe(expiredLock.toISOString());
     expect(afterFailedMfa.lastLoginAt).toBeNull();
 

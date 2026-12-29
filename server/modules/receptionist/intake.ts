@@ -1,11 +1,20 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { validateIntakeFieldConfiguration, type IntakeFieldConfiguration } from './intakeContract';
 import { uuid, idParam, writeRoles, intakeConfigurationError, isActiveIntakeContractError, compileCampaignIntakeContract, lockReceptionistConfiguration, auditReceptionistMutation, FIELD_TYPES } from './shared';
+import { assertStudioCampaignAccess, limitedBranch } from './branchScope';
 
 export const intakeRoutes: FastifyPluginAsync = async app => {
+  /** Intake fields belong to a Studio campaign, and so to its clinic line. */
+  async function assertFieldWritable(request: FastifyRequest, fieldId: string) {
+    if (!(await limitedBranch(request))) return;
+    const field = await db.receptionistIntakeField.findFirst({ where: { id: fieldId, tenantId: request.auth.tenantId }, select: { campaignId: true } });
+    if (!field) throw app.httpErrors.notFound('Intake field not found');
+    await assertStudioCampaignAccess(request, field.campaignId, 'write');
+  }
+
   // ===== Intake fields ====================================================
   const intakeFieldCreate = z.object({
     campaignId: uuid,
@@ -23,6 +32,7 @@ export const intakeRoutes: FastifyPluginAsync = async app => {
 
   app.get('/intake-fields', { preHandler: writeRoles }, async request => {
     const query = z.object({ campaignId: uuid }).parse(request.query);
+    await assertStudioCampaignAccess(request, query.campaignId, 'read');
     return db.receptionistIntakeField.findMany({
       where: { tenantId: request.auth.tenantId, campaignId: query.campaignId },
       orderBy: { sortOrder: 'asc' },
@@ -31,6 +41,7 @@ export const intakeRoutes: FastifyPluginAsync = async app => {
 
   app.post('/intake-fields', { preHandler: writeRoles }, async (request, reply) => {
     const input = intakeFieldCreate.parse(request.body);
+    await assertStudioCampaignAccess(request, input.campaignId, 'write');
     try {
       const row = await runWithTenantContext(request.auth.tenantId, async tx => {
         await lockReceptionistConfiguration(tx, request.auth.tenantId);
@@ -67,6 +78,7 @@ export const intakeRoutes: FastifyPluginAsync = async app => {
   app.patch('/intake-fields/:id', { preHandler: writeRoles }, async request => {
     const { id } = idParam.parse(request.params);
     const input = intakeFieldUpdate.parse(request.body);
+    await assertFieldWritable(request, id);
     try {
       return await runWithTenantContext(request.auth.tenantId, async tx => {
         await lockReceptionistConfiguration(tx, request.auth.tenantId);
@@ -94,6 +106,7 @@ export const intakeRoutes: FastifyPluginAsync = async app => {
 
   app.delete('/intake-fields/:id', { preHandler: writeRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
+    await assertFieldWritable(request, id);
     try {
       await runWithTenantContext(request.auth.tenantId, async tx => {
         await lockReceptionistConfiguration(tx, request.auth.tenantId);
@@ -113,6 +126,7 @@ export const intakeRoutes: FastifyPluginAsync = async app => {
 
   app.post('/intake-fields/reorder', { preHandler: writeRoles }, async request => {
     const input = z.object({ campaignId: uuid, orderedIds: z.array(uuid).max(24) }).strict().parse(request.body);
+    await assertStudioCampaignAccess(request, input.campaignId, 'write');
     try {
       return await runWithTenantContext(request.auth.tenantId, async tx => {
         await lockReceptionistConfiguration(tx, request.auth.tenantId);

@@ -1,6 +1,7 @@
 import { Queue, type ConnectionOptions } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { env } from '../config/env';
+import { redisTls } from '../lib/redisTls';
 import { currentTraceCarrier, type TraceCarrier } from '../lib/traceContext';
 import { createTenantJobEnvelope, tenantJobId, type TenantJobEnvelope } from '../lib/jobEnvelope';
 
@@ -31,6 +32,7 @@ export const redisConnection: ConnectionOptions = redisUrl ? {
   port: Number(redisUrl.port || 6379),
   username: redisUrl.username || undefined,
   password: redisUrl.password || undefined,
+  tls: redisTls(env.REDIS_URL, env.REDIS_TLS),
   maxRetriesPerRequest: null,
   enableReadyCheck: false,
 } : {};

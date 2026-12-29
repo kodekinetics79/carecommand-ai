@@ -1,5 +1,6 @@
 import Redis from 'ioredis';
 import { env } from '../../config/env';
+import { redisTls } from '../redisTls';
 import {
   withRetellRateStoreDeadline,
   type RetellRateRedis,
@@ -96,6 +97,7 @@ export function createRetellRateStoreManager(input: {
 const singleton = createRetellRateStoreManager({
   createClient: () => {
     const client = new Redis(env.REDIS_URL, {
+      tls: redisTls(env.REDIS_URL, env.REDIS_TLS),
       lazyConnect: true,
       enableOfflineQueue: false,
       enableReadyCheck: true,

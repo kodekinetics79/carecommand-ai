@@ -2,7 +2,8 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
-import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
+import { requirePortalFeature, portalAudit } from '../../lib/portalAuth';
+import { requirePortalSession } from './session';
 import { publicView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore } from '../../lib/intake';
 import { computeProviderSlots, findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements } from '../../lib/scheduling';
 import { evaluateDepositForAppointment } from '../../lib/deposits';
@@ -37,14 +38,23 @@ export function insuranceCardState(status: string): 'completed' | 'pending_revie
 }
 function intakeLabel(status: string): string {
   const s = status.toLowerCase();
-  if (s === 'submitted' || s === 'reviewed') return 'completed';
+  if (s === 'submitted' || s === 'approved') return 'completed';
   if (s === 'in_progress') return 'action_required';
   if (s === 'draft') return 'action_required';
   return 'pending_review';
 }
 
+// The percentage has to agree with the status word beside it, in the list and in
+// the opened form. A finished form is 100%. An unfinished one is counted from its
+// sections; the stored score is only written at submit, so it is the fallback
+// for a form that has no sections.
+function intakeProgress(packet: { status: string; readinessScore: number; sections: Array<{ sectionType: string; status: string }> }): number {
+  if (intakeLabel(packet.status) === 'completed') return 100;
+  return packet.sections.length ? readinessScore(packet.sections) : packet.readinessScore;
+}
+
 export const portalRoutes: FastifyPluginAsync = async app => {
-  app.addHook('preHandler', requirePortalAccess());
+  app.addHook('preHandler', requirePortalSession());
   app.addHook('preHandler', requirePortalFeature());
   // A soft-deleted patient must not retain access through an otherwise-valid,
   // unexpired portal JWT.
@@ -100,7 +110,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.get('/appointments', async request => {
     const { tenantId, patientId } = request.portal!;
     const now = new Date();
-    const rows = await db.appointment.findMany({ where: { tenantId, patientId }, orderBy: { startsAt: 'desc' }, take: 50, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerProfileId: true, branch: { select: { name: true, timezone: true } }, providerProfile: { select: { user: { select: { displayName: true } } } } } });
+    const rows = await db.appointment.findMany({ where: { tenantId, patientId }, orderBy: { startsAt: 'desc' }, take: 50, select: { id: true, service: true, serviceCatalogItemId: true, startsAt: true, endsAt: true, status: true, providerProfileId: true, branch: { select: { name: true, timezone: true } }, providerProfile: { select: { user: { select: { displayName: true } } } } } });
     return {
       upcoming: rows.filter(r => r.startsAt >= now && !['CANCELED', 'NO_SHOW'].includes(r.status)).map(safeAppt),
       past: rows.filter(r => r.startsAt < now || ['CANCELED', 'NO_SHOW'].includes(r.status)).slice(0, 20).map(safeAppt),
@@ -112,7 +122,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const a = await db.appointment.findFirst({
       where: { id, tenantId, patientId },
       select: {
-        id: true, service: true, startsAt: true, endsAt: true, status: true, providerProfileId: true,
+        id: true, service: true, serviceCatalogItemId: true, startsAt: true, endsAt: true, status: true, providerProfileId: true,
         branch: { select: { name: true, timezone: true } },
         providerProfile: { select: { user: { select: { displayName: true } } } },
       },
@@ -164,6 +174,14 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     return providers.map(p => ({ id: p.id, name: p.user.displayName, specialty: p.specialty, rating: n(p.rating), reviewCount: p.reviewCount, branchName: p.branch.name, clinicTimezone: p.branch.timezone }));
   });
 
+  // The clinic's service list. When it is not empty, only a listed service can
+  // be booked, so the patient has to choose from it.
+  app.get('/booking/services', async request => {
+    const { tenantId } = request.portal!;
+    const items = await db.serviceCatalogItem.findMany({ where: { tenantId, active: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, defaultDurationMinutes: true } });
+    return items.map(item => ({ id: item.id, name: item.name, durationMin: item.defaultDurationMinutes }));
+  });
+
   async function loadBookableProvider(tenantId: string, patientId: string, providerId: string) {
     const patient = await db.patient.findUnique({ where: { id: patientId }, select: { branchId: true } });
     if (!patient) return null;
@@ -177,7 +195,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const provider = await loadBookableProvider(tenantId, patientId, providerId);
     if (!provider) return reply.code(404).send({ error: 'not_found' });
     const service = await resolveSchedulingService({ tenantId, serviceCatalogItemId, service: serviceName, fallbackDurationMin: durationMin });
-    if (!service) return reply.code(400).send({ error: 'invalid_service' });
+    if (!service) return reply.code(400).send({ error: 'invalid_service', message: 'Choose a service to see open times.' });
     const slots = await computeProviderSlots({ tenantId, providerProfileId: providerId, dateISO: date, durationMin: service.durationMin });
     return { providerId, date, branchName: provider.branch.name, clinicTimezone: provider.branch.timezone, slots: slots.map(s => ({ startsAt: s.startsAt.toISOString(), endsAt: s.endsAt.toISOString() })) };
   });
@@ -355,7 +373,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
           appointmentVersion: appt.version + 1,
           startsAt: body.startsAt,
         });
-        const appointment = await tx.appointment.findUniqueOrThrow({ where: { id }, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerProfileId: true, branch: { select: { name: true, timezone: true } }, providerProfile: { select: { user: { select: { displayName: true } } } } } });
+        const appointment = await tx.appointment.findUniqueOrThrow({ where: { id }, select: { id: true, service: true, serviceCatalogItemId: true, startsAt: true, endsAt: true, status: true, providerProfileId: true, branch: { select: { name: true, timezone: true } }, providerProfile: { select: { user: { select: { displayName: true } } } } } });
         await portalAudit(tenantId, 'portal.appointment.rescheduled', id, request, { startsAt: body.startsAt.toISOString() }, { critical: true, tx });
         return { appointment } as const;
       });
@@ -380,14 +398,14 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.get('/intake', async request => {
     const { tenantId, patientId } = request.portal!;
     const packets = await db.patientIntakePacket.findMany({ where: { tenantId, patientId }, orderBy: { createdAt: 'desc' }, include: { sections: { select: { sectionType: true, status: true } } } });
-    return packets.map(p => ({ id: p.id, status: p.status, label: intakeLabel(p.status), readinessScore: readinessScore(p.sections), createdAt: p.createdAt.toISOString() }));
+    return packets.map(p => ({ id: p.id, status: p.status, label: intakeLabel(p.status), readinessScore: intakeProgress(p), createdAt: p.createdAt.toISOString() }));
   });
   app.get('/intake/:packetId', async (request, reply) => {
     const { packetId } = z.object({ packetId: z.string().uuid() }).parse(request.params);
     const { tenantId, patientId } = request.portal!;
     const packet = await db.patientIntakePacket.findFirst({ where: { id: packetId, tenantId, patientId }, include: { sections: { orderBy: { sectionType: 'asc' } } } });
     if (!packet) return reply.code(404).send({ error: 'not_found' });
-    return publicView(tenantId, packet, packet.sections);
+    return publicView(tenantId, { ...packet, readinessScore: intakeProgress(packet) }, packet.sections);
   });
   app.post('/intake/:packetId/sections', async (request, reply) => {
     const { packetId } = z.object({ packetId: z.string().uuid() }).parse(request.params);
@@ -406,7 +424,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       const code = error instanceof Error ? error.message : '';
       if (code === 'explicit_acceptance_required') throw app.httpErrors.badRequest('Explicit acceptance is required for this acknowledgement');
       if (code === 'acknowledgement_not_approved') throw app.httpErrors.badRequest('The acknowledgement identifier is missing, outdated, or not approved');
-      if (code === 'payment_policy_unavailable') throw app.httpErrors.conflict('Payment-policy acknowledgment is unavailable until the clinic publishes versioned policy text');
+      if (code === 'payment_policy_unavailable') throw app.httpErrors.conflict('Your clinic has not added its payment policy here yet, so there is nothing to sign');
       throw error;
     }
     await emitSectionSubmissionEffects(outcome);
@@ -552,7 +570,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.post('/payment-policy/acknowledge', async (_request, reply) => {
     return reply.code(409).send({
       error: 'payment_policy_unavailable',
-      message: 'Payment-policy acknowledgment is unavailable until the clinic publishes versioned policy text.',
+      message: 'Your clinic has not added its payment policy here yet, so there is nothing to sign.',
     });
   });
 
@@ -562,14 +580,20 @@ export const portalRoutes: FastifyPluginAsync = async app => {
     const p = await db.patient.findUnique({ where: { id: patientId }, select: { firstName: true, lastName: true, email: true, phone: true } });
     return { firstName: p?.firstName ?? '', lastName: p?.lastName ?? '', email: p?.email ?? '', phone: p?.phone ?? '' };
   });
-  app.patch('/profile', async request => {
+  app.patch('/profile', async (request, reply) => {
     const { tenantId, patientId } = request.portal!;
     const body = z.object({ email: z.string().email().trim().optional(), phone: z.string().trim().max(40).optional() }).refine(value => value.email !== undefined || value.phone !== undefined, { message: 'Provide an email or phone update.' }).parse(request.body);
-    await db.$transaction(async tx => {
-      await tx.patient.update({ where: { id: patientId }, data: { email: body.email, phone: body.phone } });
-      await tx.patientPortalAccount.updateMany({ where: { tenantId, patientId }, data: { email: body.email, phone: body.phone } });
-      await portalAudit(tenantId, 'portal.profile.updated', patientId, request, undefined, { critical: true, tx });
-    });
+    // Email and phone are where sign-in codes go, so a portal session must not
+    // be able to repoint them: whoever held it would keep the account. Changes
+    // go through clinic staff, who can check who is asking. The form resubmits
+    // both values, so unchanged ones succeed.
+    const current = await db.patient.findUniqueOrThrow({ where: { id: patientId }, select: { email: true, phone: true } });
+    const emailChanged = body.email !== undefined && body.email.toLowerCase() !== (current.email ?? '').toLowerCase();
+    const phoneChanged = body.phone !== undefined && body.phone !== (current.phone ?? '').trim();
+    if (emailChanged || phoneChanged) {
+      await portalAudit(tenantId, 'portal.profile.contact_change_refused', patientId, request, { email: emailChanged, phone: phoneChanged });
+      return reply.code(409).send({ error: 'contact_change_requires_clinic', message: 'To change your email or phone number, please contact your clinic.' });
+    }
     return { ok: true };
   });
 
@@ -683,6 +707,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
 type PortalSafeAppointment = {
   id: string;
   service: string;
+  serviceCatalogItemId: string | null;
   startsAt: Date;
   endsAt: Date;
   status: string;
@@ -694,6 +719,7 @@ function safeAppt(a: PortalSafeAppointment) {
   return {
     id: a.id,
     service: a.service,
+    serviceCatalogItemId: a.serviceCatalogItemId,
     startsAt: a.startsAt.toISOString(),
     endsAt: a.endsAt.toISOString(),
     status: a.status,

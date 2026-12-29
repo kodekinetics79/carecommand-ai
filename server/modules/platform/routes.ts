@@ -3,8 +3,8 @@ import type { Prisma, PrismaClient } from '../../generated/prisma/client';
 import { z } from 'zod';
 import { platformDb as db, assertPlatformDatabaseRole } from '../../lib/platformDb';
 import { recomputeEntitlements } from '../../lib/entitlements';
-import { generatePasswordHash, validatePassword } from '../../lib/security';
-import { requirePlatformAccess, platformAuditEvent, runPlatformAuditedMutation, PLATFORM_ROLES } from '../../lib/platformAuth';
+import { csvCell, generatePasswordHash, isIpRange, validatePassword } from '../../lib/security';
+import { requirePlatformAccess, platformAuditEvent, runPlatformAuditedMutation, ownOpenSupportSession, PLATFORM_ROLES } from '../../lib/platformAuth';
 import { platformProvisionTenant, PlatformProvisionError } from '../../lib/platformTenantProvisioning';
 import { autopilotQueue } from '../../workers/queues';
 import { env } from '../../config/env';
@@ -473,10 +473,8 @@ export const platformRoutes: FastifyPluginAsync = async app => {
     const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
     if (!tenant) return reply.code(404).send({ error: 'not_found', message: 'Tenant not found' });
 
-    const session = await db.supportAccessSession.findFirst({
-      where: { tenantId, endedAt: null, expiresAt: { gt: new Date() } },
-      orderBy: { startedAt: 'desc' },
-    });
+    const where = ownOpenSupportSession(request.platformUser, tenantId);
+    const session = where && await db.supportAccessSession.findFirst({ where, orderBy: { startedAt: 'desc' } });
     if (!session) {
       return reply.code(403).send({
         error: 'support_session_required',
@@ -934,7 +932,7 @@ export const platformRoutes: FastifyPluginAsync = async app => {
   });
   app.patch('/tenants/:tenantId/security', { preHandler: tenantManage }, async request => {
     const { tenantId } = z.object({ tenantId: uuid }).parse(request.params);
-    const body = z.object({ forceMfa: z.boolean().optional(), passwordExpiryDays: z.number().int().min(0).max(3650).nullable().optional(), sessionTimeoutMinutes: z.number().int().min(5).max(1440).optional(), failedLoginLockout: z.boolean().optional(), ipAllowlist: z.array(z.string().trim().max(64)).max(50).optional(), reason: reasonSchema }).parse(request.body);
+    const body = z.object({ forceMfa: z.boolean().optional(), passwordExpiryDays: z.number().int().min(0).max(3650).nullable().optional(), sessionTimeoutMinutes: z.number().int().min(5).max(1440).optional(), failedLoginLockout: z.boolean().optional(), ipAllowlist: z.array(z.string().trim().max(64).refine(isIpRange, 'Enter an IP address or CIDR range.')).max(50).optional(), reason: reasonSchema }).parse(request.body);
     await runPlatformAuditedMutation(request, (s: Awaited<ReturnType<typeof ensureSecurity>>) => ({
       action: 'security.policy.updated', target: { type: 'tenant', id: tenantId, tenantId }, metadata: { reason: body.reason, forceMfa: s.requireMfa, sessionTimeoutMinutes: s.sessionTimeoutMinutes },
     }), async tx => {
@@ -1344,9 +1342,8 @@ export const platformRoutes: FastifyPluginAsync = async app => {
   app.get('/audit/export.csv', async (request, reply) => {
     const q = z.object({ tenantId: uuid.optional(), action: z.string().max(80).optional(), limit: z.coerce.number().int().min(1).max(5000).default(1000) }).parse(request.query);
     const rows = await db.platformAuditEvent.findMany({ where: { tenantId: q.tenantId, action: q.action ? { contains: q.action } : undefined }, orderBy: { createdAt: 'desc' }, take: q.limit });
-    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const header = 'createdAt,action,targetType,targetId,tenantId,metadata';
-    const lines = rows.map(r => [r.createdAt.toISOString(), r.action, r.targetType, r.targetId ?? '', r.tenantId ?? '', JSON.stringify(r.metadata ?? {})].map(esc).join(','));
+    const lines = rows.map(r => [r.createdAt.toISOString(), r.action, r.targetType, r.targetId ?? '', r.tenantId ?? '', JSON.stringify(r.metadata ?? {})].map(csvCell).join(','));
     await platformAuditEvent(request, 'audit.exported', { type: 'platform', id: 'audit' }, { count: rows.length });
     reply.header('Content-Type', 'text/csv').header('Content-Disposition', 'attachment; filename="platform-audit.csv"');
     return [header, ...lines].join('\n');

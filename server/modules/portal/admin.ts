@@ -75,8 +75,10 @@ export const portalAdminRoutes: FastifyPluginAsync = async app => {
       if (claimed.count !== 1) throw app.httpErrors.conflict('Request was already resolved by another reviewer');
       const portalAccount = await tx.patientPortalAccount.upsert({
         where: { tenantId_patientId: { tenantId, patientId } },
-        create: { tenantId, patientId, email: patient.email ?? req.email, phone: patient.phone ?? req.phone, status: 'invited' },
-        update: { email: patient.email ?? req.email, phone: patient.phone ?? req.phone },
+        // Only the patient record's own contacts. The requester's are unverified
+        // claims, and the sign-in code goes to whatever is stored here.
+        create: { tenantId, patientId, email: patient.email, phone: patient.phone, status: 'invited' },
+        update: { email: patient.email, phone: patient.phone },
       });
       if (portalAccount.status === 'disabled') throw app.httpErrors.conflict('The patient portal account is disabled and requires separate review');
       if (!portalAccount.email && !portalAccount.phone) throw app.httpErrors.unprocessableEntity('A verified delivery destination is required before portal access can be granted');

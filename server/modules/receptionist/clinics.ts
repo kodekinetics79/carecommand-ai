@@ -10,6 +10,8 @@ import { countryDefaultLanguage, isSupportedAgentLanguage, isSupportedCountry } 
 import { loadHoursSource, bundleHoursConfigured } from '../../lib/receptionist/hoursSource';
 import { resolveApprovedLocalePack } from '../../lib/receptionist/localePacks/resolve';
 import { transferReadiness } from '../../lib/receptionist/transferReadiness';
+import { assertBranchAccess } from '../../lib/scope';
+import { assertClinicVisible, assertClinicWritable, limitedBranch, servedClinicScope } from './branchScope';
 import { uuid, idParam, writeRoles, receptionistRead, e164Phone, optionalE164Phone, iso2Country, languageTag, isActiveIntakeContractError, isReceptionistDestinationConflict, lockReceptionistConfiguration, auditReceptionistMutation } from './shared';
 
 /** The location timezone is always the branch timezone; it is never stored. */
@@ -118,14 +120,17 @@ export const clinicRoutes: FastifyPluginAsync = async app => {
   }
 
   app.get('/clinics', { preHandler: receptionistRead }, async request => {
+    const branch = await limitedBranch(request);
     const rows = await db.receptionistClinic.findMany({
-      where: {
-        tenantId: request.auth.tenantId,
-        ...(request.auth.branchId ? { locations: { some: { branchId: request.auth.branchId } } } : {}),
-      },
+      where: { tenantId: request.auth.tenantId, ...servedClinicScope(branch) },
       orderBy: { createdAt: 'asc' },
       include: {
-        locations: { orderBy: { createdAt: 'asc' }, include: { branch: { select: { timezone: true, name: true } } } },
+        // A shared line also has other branches' locations; those are not shown.
+        locations: {
+          where: branch ? { OR: [{ branchId: branch }, { branchId: null }] } : {},
+          orderBy: { createdAt: 'asc' },
+          include: { branch: { select: { timezone: true, name: true } } },
+        },
         agents: { orderBy: { createdAt: 'asc' } },
         _count: { select: { campaigns: true } },
       },
@@ -181,6 +186,7 @@ export const clinicRoutes: FastifyPluginAsync = async app => {
     const { id } = idParam.parse(request.params);
     const { expectedUpdatedAt, ...input } = clinicUpdate.parse(request.body);
     const changed = { hours: false, timezone: false, phone: false, inboundNumber: false };
+    await assertClinicWritable(request, id);
     try {
       const updated = await runWithTenantContext(request.auth.tenantId, async tx => {
         await lockReceptionistConfiguration(tx, request.auth.tenantId);
@@ -251,6 +257,7 @@ export const clinicRoutes: FastifyPluginAsync = async app => {
 
   app.delete('/clinics/:id', { preHandler: writeRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
+    await assertClinicWritable(request, id);
     await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       const existing = await tx.receptionistClinic.findFirst({ where: { id, tenantId: request.auth.tenantId } });
@@ -273,8 +280,9 @@ export const clinicRoutes: FastifyPluginAsync = async app => {
 
   // ===== Locations ========================================================
   app.get('/scheduling-branches', { preHandler: receptionistRead }, async request => {
+    const branch = await limitedBranch(request);
     return db.branch.findMany({
-      where: { tenantId: request.auth.tenantId },
+      where: { tenantId: request.auth.tenantId, ...(branch ? { id: branch } : {}) },
       orderBy: { name: 'asc' },
       select: { id: true, name: true, location: true, timezone: true, active: true },
     });
@@ -296,8 +304,13 @@ export const clinicRoutes: FastifyPluginAsync = async app => {
 
   app.get('/locations', { preHandler: receptionistRead }, async request => {
     const query = z.object({ clinicId: uuid.optional() }).parse(request.query);
+    const branch = await limitedBranch(request);
     const rows = await db.receptionistLocation.findMany({
-      where: { tenantId: request.auth.tenantId, ...(query.clinicId ? { clinicId: query.clinicId } : {}) },
+      where: {
+        tenantId: request.auth.tenantId,
+        ...(query.clinicId ? { clinicId: query.clinicId } : {}),
+        ...(branch ? { OR: [{ branchId: branch }, { branchId: null }], clinic: { is: servedClinicScope(branch) } } : {}),
+      },
       orderBy: { createdAt: 'asc' },
       include: { branch: { select: { timezone: true, name: true } }, clinic: { select: { timezone: true } } },
     });
@@ -309,6 +322,10 @@ export const clinicRoutes: FastifyPluginAsync = async app => {
       throw app.httpErrors.badRequest('location_timezone_derived: a location uses its scheduling branch timezone and cannot set its own.');
     }
     const input = locationCreate.parse(request.body);
+    if (await limitedBranch(request)) {
+      assertBranchAccess(request, input.branchId);
+      await assertClinicVisible(request, input.clinicId);
+    }
     try {
       const row = await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
@@ -338,10 +355,12 @@ export const clinicRoutes: FastifyPluginAsync = async app => {
       throw app.httpErrors.badRequest('location_timezone_derived: a location uses its scheduling branch timezone and cannot set its own.');
     }
     const input = locationUpdate.parse(request.body);
+    const branch = await limitedBranch(request);
+    if (branch && input.branchId !== undefined) assertBranchAccess(request, input.branchId);
     try {
       return await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
-      const existing = await tx.receptionistLocation.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      const existing = await tx.receptionistLocation.findFirst({ where: { id, tenantId: request.auth.tenantId, ...(branch ? { branchId: branch } : {}) } });
       if (!existing) throw app.httpErrors.notFound('Location not found');
       const merged = { ...existing, ...input };
       if (merged.active) {
@@ -374,10 +393,11 @@ export const clinicRoutes: FastifyPluginAsync = async app => {
 
   app.delete('/locations/:id', { preHandler: writeRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
+    const branch = await limitedBranch(request);
     try {
       await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
-      const existing = await tx.receptionistLocation.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      const existing = await tx.receptionistLocation.findFirst({ where: { id, tenantId: request.auth.tenantId, ...(branch ? { branchId: branch } : {}) } });
       if (!existing) throw app.httpErrors.notFound('Location not found');
       const campaign = await tx.receptionistCampaign.findFirst({ where: { tenantId: request.auth.tenantId, eligibleLocationIds: { has: id } }, select: { id: true } });
       if (campaign) throw app.httpErrors.conflict('Remove this location from receptionist campaigns before deleting it.');

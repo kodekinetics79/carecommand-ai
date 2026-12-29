@@ -6,6 +6,7 @@ import { audit } from '../../lib/audit';
 import { requireRoles } from '../../plugins/roles';
 import { requireFeature } from '../../lib/entitlements';
 import { assertBranchAccess, branchScope } from '../../lib/scope';
+import { limitedBranch } from '../receptionist/branchScope';
 import { decryptSecret } from '../../lib/security';
 import { verifyWebhookSignature, normalizeWebhook, readingDedupeKey, isPlausibleNormalizedReading } from '../../lib/connectedCare/deviceAdapters';
 import { resolveRule, evaluateSeverity, weightBaselines, severityRank } from '../../lib/monitoring';
@@ -217,6 +218,9 @@ export const connectedCareRoutes: FastifyPluginAsync = async app => {
 
   // Sync logs
   app.get('/sync-logs', async request => {
+    // A sync log records a provider delivery for the whole tenant and names no
+    // branch, so there is nothing to narrow it by.
+    if (await limitedBranch(request)) throw app.httpErrors.forbidden('Device sync logs require tenant-wide administrator access');
     const q = z.object({ providerKey: z.string().optional(), limit: z.coerce.number().min(1).max(200).default(50) }).parse(request.query);
     const rows = await db.deviceProviderSyncLog.findMany({ where: { tenantId: request.auth.tenantId, ...(q.providerKey ? { providerKey: q.providerKey } : {}) }, orderBy: { createdAt: 'desc' }, take: q.limit, select: { id: true, providerKind: true, providerKey: true, direction: true, event: true, status: true, httpStatus: true, signatureValid: true, readingsIngested: true, alertsCreated: true, message: true, createdAt: true } });
     await audit(request, { action: 'connectedcare.sync_log.list_read', resource: 'deviceProviderSyncLog', metadata: { count: rows.length, providerKey: q.providerKey ?? null } });

@@ -13,6 +13,7 @@ import {
 } from '../../lib/receptionist/knowledge';
 import { Prisma } from '../../generated/prisma/client';
 import { idParam, writeRoles, receptionistRead, lockReceptionistConfiguration, auditReceptionistMutation } from './shared';
+import { assertClinicVisible, assertClinicWritable } from './branchScope';
 
 // ===========================================================================
 // Clinic knowledge: a draft anyone with receptionist:manage can edit, and an
@@ -63,6 +64,7 @@ export const knowledgeRoutes: FastifyPluginAsync = async app => {
   app.get('/clinics/:id/knowledge', { preHandler: receptionistRead }, async request => {
     const { id } = idParam.parse(request.params);
     await assertClinic(request.auth.tenantId, id);
+    await assertClinicVisible(request, id);
     const row = await db.receptionistClinicKnowledge.findFirst({ where: { tenantId: request.auth.tenantId, clinicId: id }, select: selection });
     return view(row, id);
   });
@@ -71,6 +73,7 @@ export const knowledgeRoutes: FastifyPluginAsync = async app => {
     const { id } = idParam.parse(request.params);
     const input = z.object({ expectedRevision: z.number().int().min(0), draft: knowledgeDocumentSchema }).strict().parse(request.body);
     await assertClinic(request.auth.tenantId, id);
+    await assertClinicWritable(request, id);
     const result = await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       const existing = await tx.receptionistClinicKnowledge.findFirst({ where: { tenantId: request.auth.tenantId, clinicId: id }, select: { id: true, draftRevision: true } });
@@ -107,6 +110,7 @@ export const knowledgeRoutes: FastifyPluginAsync = async app => {
     const { id } = idParam.parse(request.params);
     const input = z.object({ expectedRevision: z.number().int().min(1) }).strict().parse(request.body);
     await assertClinic(request.auth.tenantId, id);
+    await assertClinicWritable(request, id);
     const result = await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       const existing = await tx.receptionistClinicKnowledge.findFirst({ where: { tenantId: request.auth.tenantId, clinicId: id }, select: { id: true, draft: true, draftRevision: true } });

@@ -17,6 +17,7 @@ import {
 import { tenantFacingVoices, voicesCatalogSection } from '../../lib/receptionist/catalogVoices';
 import { configurationReference, VOICE } from '../../../src/lib/receptionistVocabulary';
 import { uuid, idParam, writeRoles, callArtifactRead } from './shared';
+import { assertClinicVisible, assertStudioCampaignAccess, limitedBranch, servedClinicScope } from './branchScope';
 
 // ===========================================================================
 // Deployment, provider status and the voice catalogue.
@@ -135,6 +136,7 @@ export const deploymentRoutes: FastifyPluginAsync = async app => {
     const { deploymentMode } = z.object({
       deploymentMode: z.enum(['INBOUND', 'OUTBOUND_ONLY']).default('INBOUND'),
     }).parse(request.body ?? {});
+    await assertStudioCampaignAccess(request, id, 'write');
     const outcome = await deployCampaignToRetell({
       tenantId: request.auth.tenantId,
       campaignId: id,
@@ -172,6 +174,7 @@ export const deploymentRoutes: FastifyPluginAsync = async app => {
   // answers it (contract §13 cuts the history view for the pilot).
   app.get('/campaigns/:id/deployments/latest', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
+    await assertStudioCampaignAccess(request, id, 'read');
     const campaign = await db.receptionistCampaign.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true } });
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
     const row = await db.receptionistAgentDeployment.findFirst({
@@ -187,6 +190,7 @@ export const deploymentRoutes: FastifyPluginAsync = async app => {
   app.get('/campaigns/:id/deployment-diff', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
     const query = z.object({ deploymentMode: z.enum(['INBOUND', 'OUTBOUND_ONLY']).optional() }).parse(request.query);
+    await assertStudioCampaignAccess(request, id, 'read');
     const campaign = await loadCampaignGraph(db, request.auth.tenantId, id);
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
     const deployment = await db.receptionistAgentDeployment.findFirst({
@@ -248,6 +252,9 @@ export const deploymentRoutes: FastifyPluginAsync = async app => {
       blockers.push({ code, severity: 'blocking', title: remediation.title, action: remediation.action, fixHref: null, scope: 'server' });
     }
 
+    const branch = await limitedBranch(request);
+    if (query.clinicId) await assertClinicVisible(request, query.clinicId);
+    if (query.campaignId) await assertStudioCampaignAccess(request, query.campaignId, 'read');
     const campaign = query.campaignId
       ? await db.receptionistCampaign.findFirst({
         where: { id: query.campaignId, tenantId: request.auth.tenantId },
@@ -259,6 +266,7 @@ export const deploymentRoutes: FastifyPluginAsync = async app => {
         where: {
           tenantId: request.auth.tenantId,
           active: true,
+          ...(branch ? { clinic: { is: servedClinicScope(branch) } } : {}),
           ...(query.clinicId ? { clinicId: query.clinicId } : campaign ? { clinicId: campaign.clinicId } : {}),
         },
         orderBy: [{ providerVerifiedAt: 'desc' }, { createdAt: 'asc' }],

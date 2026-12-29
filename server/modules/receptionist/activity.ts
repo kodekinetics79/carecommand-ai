@@ -20,6 +20,10 @@ import {
 } from '../../lib/receptionist/frontDeskTask';
 import { assertBranchAccess } from '../../lib/scope';
 import { auditReceptionistMutation } from './shared';
+import {
+  appointmentRequestScope, assertClinicVisible, callTargetScope, confirmationScope, exclusiveBranchCallScope,
+  limitedBranch, optOutScope, outboundCampaignScope, servedClinicScope,
+} from './branchScope';
 
 const LIVE_TASK_STATUS = ['OPEN', 'IN_PROGRESS'] as const;
 const PENDING_REQUEST_STATUS = ['PENDING_REVIEW', 'MISSING_INFO'] as const;
@@ -128,6 +132,7 @@ export const activityRoutes: FastifyPluginAsync = async app => {
     const rows = await db.appointmentRequest.findMany({
       where: {
         tenantId: request.auth.tenantId,
+        ...appointmentRequestScope(await limitedBranch(request)),
         status: { in: query.status ?? [...PENDING_REQUEST_STATUS] },
         ...(query.clinicId ? { callLog: { clinicId: query.clinicId } } : {}),
         ...(query.campaignId ? { campaignId: query.campaignId } : {}),
@@ -173,7 +178,7 @@ export const activityRoutes: FastifyPluginAsync = async app => {
   app.get('/appointment-requests/:id', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
     const row = await db.appointmentRequest.findFirst({
-      where: { id, tenantId: request.auth.tenantId },
+      where: { id, tenantId: request.auth.tenantId, ...appointmentRequestScope(await limitedBranch(request)) },
       include: {
         callLog: { select: { id: true, callerName: true, callerPhone: true, direction: true, startedAt: true, endedAt: true, clinicId: true, outcome: true } },
         bookedAppointment: {
@@ -221,8 +226,9 @@ export const activityRoutes: FastifyPluginAsync = async app => {
       status: z.literal('REJECTED'),
       outcomeReason: z.string().trim().min(5).max(1000),
     }).strict().parse(request.body);
+    const requestScope = appointmentRequestScope(await limitedBranch(request));
     return runWithTenantContext(request.auth.tenantId, async tx => {
-      const existing = await tx.appointmentRequest.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true, status: true } });
+      const existing = await tx.appointmentRequest.findFirst({ where: { id, tenantId: request.auth.tenantId, ...requestScope }, select: { id: true, status: true } });
       if (!existing) throw app.httpErrors.notFound('Appointment request not found');
       if (!(PENDING_REQUEST_STATUS as readonly string[]).includes(existing.status)) {
         throw app.httpErrors.conflict('This request has already been resolved.');
@@ -272,13 +278,14 @@ export const activityRoutes: FastifyPluginAsync = async app => {
     });
     if (!service) throw app.httpErrors.badRequest('Select an active service before booking');
     const policy = await getSchedulingPolicy(request.auth.tenantId);
+    const requestScope = appointmentRequestScope(await limitedBranch(request));
 
     let outcome: Awaited<ReturnType<typeof runWithTenantContext>>;
     try {
       outcome = await runWithTenantContext(request.auth.tenantId, async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-appointment-request:${request.auth.tenantId}:${id}`})::bigint)`;
         const existing = await tx.appointmentRequest.findFirst({
-          where: { id, tenantId: request.auth.tenantId },
+          where: { id, tenantId: request.auth.tenantId, ...requestScope },
           include: { callLog: { select: { id: true, retellCallId: true } } },
         });
         if (!existing) return { kind: 'not_found' as const };
@@ -506,8 +513,9 @@ export const activityRoutes: FastifyPluginAsync = async app => {
   // still be live. Explicitly resolved signal/task evidence removes the row.
   app.get('/outbound-campaigns/:id/reconciliations', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
+    const branch = await limitedBranch(request);
     const campaign = await db.receptionistOutboundCampaign.findFirst({
-      where: { id, tenantId: request.auth.tenantId }, select: { id: true },
+      where: { id, tenantId: request.auth.tenantId, ...outboundCampaignScope(branch) }, select: { id: true },
     });
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
     const reconciliationSignalTypes = [
@@ -576,6 +584,7 @@ export const activityRoutes: FastifyPluginAsync = async app => {
       where: {
         tenantId: request.auth.tenantId, outboundCampaignId: id,
         id: { in: candidateCallLogIds },
+        ...(branch ? { OR: [{ targetId: null }, { target: { is: callTargetScope(branch) } }] } : {}),
       },
       orderBy: { createdAt: 'desc' },
       select: { id: true, retellCallId: true, targetId: true, outcome: true, createdAt: true },
@@ -632,11 +641,12 @@ export const activityRoutes: FastifyPluginAsync = async app => {
       outcomeReason: z.string().trim().min(5).max(1000),
       acknowledgeRequestDifferences: z.literal(true),
     }).strict().parse(request.body);
+    const requestScope = appointmentRequestScope(await limitedBranch(request));
 
     return runWithTenantContext(request.auth.tenantId, async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-request-reconcile:${request.auth.tenantId}:${id}`})::bigint)`;
       const existing = await tx.appointmentRequest.findFirst({
-        where: { id, tenantId: request.auth.tenantId },
+        where: { id, tenantId: request.auth.tenantId, ...requestScope },
         include: { callLog: { select: { retellCallId: true } } },
       });
       if (!existing) throw app.httpErrors.notFound('Request not found');
@@ -682,6 +692,7 @@ export const activityRoutes: FastifyPluginAsync = async app => {
         },
       });
       if (!appointment) throw app.httpErrors.badRequest('Select an active canonical appointment.');
+      assertBranchAccess(request, appointment.branchId);
       if (!appointment.providerProfileId || !appointment.providerProfile?.user.displayName) {
         throw app.httpErrors.conflict('The appointment has no canonical provider and cannot reconcile this request.');
       }
@@ -768,7 +779,10 @@ export const activityRoutes: FastifyPluginAsync = async app => {
   app.get('/confirmation-deliveries', { preHandler: callArtifactRead }, async request => {
     const query = z.object({ limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
     const rows = await db.notificationEvent.findMany({
-      where: { tenantId: request.auth.tenantId, source: 'receptionist.appointment_confirmation' },
+      where: {
+        tenantId: request.auth.tenantId, source: 'receptionist.appointment_confirmation',
+        ...confirmationScope(await limitedBranch(request)),
+      },
       orderBy: { createdAt: 'desc' },
       take: query.limit,
       select: {
@@ -812,22 +826,9 @@ export const activityRoutes: FastifyPluginAsync = async app => {
     limit: z.coerce.number().int().min(1).max(100).default(50),
   });
 
-  // A receptionist clinic can serve more than one physical branch. The call
-  // log does not yet carry immutable per-call location attribution, so a
-  // `locations.some(branchId)` filter is not sufficient: it would return every
-  // call on a shared line to users assigned to either branch. Until call-level
-  // attribution exists, fail closed and expose a line in branch scope only
-  // when every configured location belongs to that branch. Tenant-wide reads
-  // remain available to users whose authorization is tenant-wide.
-  function exclusiveBranchCallScope(branchId: string): Prisma.ReceptionistCallLogWhereInput {
-    return {
-      AND: [
-        { clinic: { locations: { some: { branchId } } } },
-        { clinic: { locations: { every: { branchId } } } },
-      ],
-    };
-  }
-
+  // A receptionist clinic can serve more than one physical branch, and the call
+  // log carries no per-call location, so branch scope fails closed: see
+  // `exclusiveBranchCallScope`.
   function callLogWhere(tenantId: string, query: z.infer<typeof callLogQuery>) {
     return {
       tenantId,
@@ -921,6 +922,10 @@ export const activityRoutes: FastifyPluginAsync = async app => {
     if (parsed.branchId) assertBranchAccess(request, parsed.branchId);
     const query = { ...parsed, branchId: request.auth.branchId ?? parsed.branchId };
     const where = callLogWhere(request.auth.tenantId, query);
+    const branch = await limitedBranch(request);
+    // A branch a tenant-wide user asked for narrows by source line; the caller's
+    // own restriction uses the request's attribution, matching the queue.
+    const requestedBranchId = request.auth.branchId ? undefined : parsed.branchId;
     const [unreviewed, openHandoffs, inbound, outbound, booked, pendingRequests] = await Promise.all([
       db.receptionistCallLog.count({ where: { ...where, reviewStatus: 'UNREVIEWED' } }),
       db.receptionistCallLog.count({ where: { ...where, staffTasks: { some: { status: { in: [...LIVE_TASK_STATUS] } } } } }),
@@ -931,10 +936,11 @@ export const activityRoutes: FastifyPluginAsync = async app => {
         where: {
           tenantId: request.auth.tenantId,
           status: { in: [...PENDING_REQUEST_STATUS] },
-          ...(query.clinicId || query.branchId ? {
+          ...appointmentRequestScope(branch),
+          ...(query.clinicId || requestedBranchId ? {
             callLog: {
               ...(query.clinicId ? { clinicId: query.clinicId } : {}),
-              ...(query.branchId ? exclusiveBranchCallScope(query.branchId) : {}),
+              ...(requestedBranchId ? exclusiveBranchCallScope(requestedBranchId) : {}),
             },
           } : {}),
         },
@@ -1220,15 +1226,30 @@ export const activityRoutes: FastifyPluginAsync = async app => {
   }).strict();
 
   app.get('/opt-outs', { preHandler: callArtifactRead }, async request => {
-    return db.receptionistOptOut.findMany({
-      where: { tenantId: request.auth.tenantId, revokedAt: null },
+    const branch = await limitedBranch(request);
+    const rows = await db.receptionistOptOut.findMany({
+      where: { tenantId: request.auth.tenantId, revokedAt: null, ...optOutScope(branch) },
       orderBy: { createdAt: 'desc' },
       take: 200,
+      include: { clinic: { select: { locations: { select: { branchId: true } } } } },
+    });
+    return rows.map(({ clinic, ...row }) => {
+      const ownLine = !branch
+        || Boolean(clinic?.locations.length && clinic.locations.every(location => location.branchId === branch));
+      // A suppression that is not tied to this branch's own line still has to be
+      // visible, but the contact behind it may be another branch's patient.
+      return ownLine ? row : {
+        ...row,
+        contactPhone: maskDestination(row.contactPhone),
+        contactEmail: maskDestination(row.contactEmail),
+        reason: null,
+      };
     });
   });
 
   app.post('/opt-outs', { preHandler: writeRoles }, async (request, reply) => {
     const input = optOutCreate.parse(request.body);
+    if (input.clinicId) await assertClinicVisible(request, input.clinicId);
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockDncDestinationFence(tx, request.auth.tenantId, [input.contactPhone, input.contactEmail]);
       if (input.clinicId && !(await tx.receptionistClinic.findFirst({ where: { id: input.clinicId, tenantId: request.auth.tenantId }, select: { id: true } }))) {
@@ -1255,8 +1276,9 @@ export const activityRoutes: FastifyPluginAsync = async app => {
   app.delete('/opt-outs/:id', { preHandler: [ownerAdminRoles, writeRoles] }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
     const input = optOutRevocation.parse(request.body);
+    const scope = optOutScope(await limitedBranch(request));
     await runWithTenantContext(request.auth.tenantId, async tx => {
-      const existing = await tx.receptionistOptOut.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+      const existing = await tx.receptionistOptOut.findFirst({ where: { id, tenantId: request.auth.tenantId, ...scope } });
       if (!existing) throw app.httpErrors.notFound('Opt-out not found');
       await lockDncDestinationFence(tx, request.auth.tenantId, [existing.contactPhone, existing.contactEmail]);
       const revokedAt = new Date();
@@ -1294,9 +1316,11 @@ export const activityRoutes: FastifyPluginAsync = async app => {
       direction: z.enum(['inbound', 'outbound']).optional(),
     }).parse(request.query);
 
+    const branch = await limitedBranch(request);
+    const clinicScope = servedClinicScope(branch);
     const clinic = query.clinicId
-      ? await db.receptionistClinic.findFirst({ where: { id: query.clinicId, tenantId }, select: { id: true, timezone: true } })
-      : await db.receptionistClinic.findFirst({ where: { tenantId }, orderBy: { createdAt: 'asc' }, select: { id: true, timezone: true } });
+      ? await db.receptionistClinic.findFirst({ where: { id: query.clinicId, tenantId, ...clinicScope }, select: { id: true, timezone: true } })
+      : await db.receptionistClinic.findFirst({ where: { tenantId, ...clinicScope }, orderBy: { createdAt: 'asc' }, select: { id: true, timezone: true } });
     if (query.clinicId && !clinic) throw app.httpErrors.notFound('Clinic not found');
     const timezone = clinic?.timezone ?? 'UTC';
     const range = query.period === 'custom' && (query.from || query.to)
@@ -1305,6 +1329,7 @@ export const activityRoutes: FastifyPluginAsync = async app => {
 
     const callScope = {
       tenantId,
+      ...(branch ? exclusiveBranchCallScope(branch) : {}),
       ...(query.clinicId ? { clinicId: query.clinicId } : {}),
       ...(query.direction ? { direction: query.direction } : {}),
       createdAt: { gte: range.from, lte: range.to },
@@ -1335,14 +1360,17 @@ export const activityRoutes: FastifyPluginAsync = async app => {
           ] } } },
         ],
       } }),
-      db.receptionistOptOut.count({ where: { tenantId, revokedAt: null, ...(query.clinicId ? { clinicId: query.clinicId } : {}) } }),
+      db.receptionistOptOut.count({ where: { tenantId, revokedAt: null, ...optOutScope(branch), ...(query.clinicId ? { clinicId: query.clinicId } : {}) } }),
       db.appointmentRequest.count({ where: {
-        tenantId, status: { in: [...PENDING_REQUEST_STATUS] },
+        tenantId, status: { in: [...PENDING_REQUEST_STATUS] }, ...appointmentRequestScope(branch),
         ...(query.clinicId ? { callLog: { clinicId: query.clinicId } } : {}),
       } }),
       db.receptionistCallLog.count({ where: { ...callScope, staffTasks: { some: { status: { in: [...LIVE_TASK_STATUS] } } } } }),
-      db.receptionistCampaign.count({ where: { tenantId, status: 'ACTIVE', ...(query.clinicId ? { clinicId: query.clinicId } : {}) } }),
-      db.receptionistClinic.count({ where: { tenantId } }),
+      db.receptionistCampaign.count({ where: {
+        tenantId, status: 'ACTIVE', ...(query.clinicId ? { clinicId: query.clinicId } : {}),
+        ...(branch ? { clinic: { is: clinicScope } } : {}),
+      } }),
+      db.receptionistClinic.count({ where: { tenantId, ...clinicScope } }),
       db.staffTask.findMany({
         where: {
           tenantId,
@@ -1350,6 +1378,7 @@ export const activityRoutes: FastifyPluginAsync = async app => {
           AND: [
             { metadata: { path: ['workflow'], equals: RECEPTIONIST_TASK_WORKFLOW } },
             { OR: [{ metadata: { path: ['kind'], equals: 'message' } }, { metadata: { path: ['kind'], equals: 'human_handoff' } }] },
+            ...(branch ? [{ OR: [{ branchId: branch }, { branchId: null, callLog: { is: exclusiveBranchCallScope(branch) } }] }] : []),
           ],
         },
         select: { acknowledgedAt: true, dueAt: true },
@@ -1361,14 +1390,8 @@ export const activityRoutes: FastifyPluginAsync = async app => {
     let afterHoursPct: number | null = null;
     let afterHoursBasis = 'unavailable_no_hours';
     if (outsideHoursSupported && inboundTotal > 0) {
-      const rows = await db.$queryRaw<Array<{ count: bigint }>>`
-        SELECT count(*) AS count FROM "ReceptionistCallLog"
-        WHERE "tenantId" = ${tenantId}::uuid AND "direction" = 'inbound'
-          AND "createdAt" >= ${range.from} AND "createdAt" <= ${range.to}
-          AND "outsideHours" IS TRUE
-          ${query.clinicId ? Prisma.sql`AND "clinicId" = ${query.clinicId}::uuid` : Prisma.empty}
-      `;
-      afterHoursPct = Number(rows[0]?.count ?? 0) / inboundTotal;
+      const outsideHoursCalls = await db.receptionistCallLog.count({ where: { ...inboundScope, outsideHours: true } });
+      afterHoursPct = outsideHoursCalls / inboundTotal;
       afterHoursBasis = 'stamped_outside_hours';
     }
 
