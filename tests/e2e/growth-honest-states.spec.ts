@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { test, expect, type Page } from '@playwright/test';
-import { clickNavDestination, signIn } from './roleAccess';
+import { arriveWithoutLink, clickNavDestination, signIn } from './roleAccess';
 import { createGrowthTenant, fixtureDb as db, GROWTH_PASSWORD, type GrowthTenant } from './growthFixture';
 
 // ===========================================================================
@@ -27,6 +27,8 @@ import { createGrowthTenant, fixtureDb as db, GROWTH_PASSWORD, type GrowthTenant
 
 interface SurfaceContract {
   path: '/crm' | '/campaigns' | '/reviews' | '/clinic-radar';
+  /** The sidebar does not offer this screen yet, so the test arrives by URL. */
+  unlisted?: true;
   /** Every data request this surface issues for its own subject matter. */
   held: RegExp;
   /** The subset to answer 500 in the failure phase. */
@@ -51,6 +53,7 @@ const SURFACES: SurfaceContract[] = [
   },
   {
     path: '/clinic-radar',
+    unlisted: true,
     held: /\/v1\/(competitors\/radar|reputation)/,
     failed: url => url.includes('/v1/competitors/radar') || url.includes('/v1/reputation'),
   },
@@ -104,7 +107,8 @@ test.describe('growth surfaces render only honest states', () => {
         return route.continue();
       });
 
-      await clickNavDestination(page, surface.path);
+      if (surface.unlisted) await arriveWithoutLink(page, surface.path);
+      else await clickNavDestination(page, surface.path);
       await expect(page).toHaveURL(surface.path);
       const main = workspaceMain(page);
 
