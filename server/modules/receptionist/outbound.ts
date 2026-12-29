@@ -43,6 +43,10 @@ import {
   maskProviderId,
 } from '../../lib/receptionist/liveCallUat';
 import { promptText } from '../../lib/receptionist/promptSafety';
+import {
+  appointmentRequestScope, assertOutboundCampaignAccess, assertOutboundPlacement, callTargetScope,
+  exclusiveBranchCallScope, limitedBranch, outboundCampaignScope,
+} from './branchScope';
 
 const uuid = z.string().uuid();
 const idParam = z.object({ id: uuid });
@@ -795,22 +799,31 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
 
   app.get('/outbound-campaigns', async request => {
     const query = z.object({ clinicId: uuid.optional() }).parse(request.query);
+    const branch = await limitedBranch(request);
     return db.receptionistOutboundCampaign.findMany({
-      where: { tenantId: request.auth.tenantId, ...(query.clinicId ? { clinicId: query.clinicId } : {}) },
+      where: { tenantId: request.auth.tenantId, ...(query.clinicId ? { clinicId: query.clinicId } : {}), ...outboundCampaignScope(branch) },
       orderBy: { createdAt: 'desc' },
-      include: { _count: { select: { targets: true, callLogs: true } } },
+      include: { _count: { select: {
+        targets: branch ? { where: callTargetScope(branch) } : true,
+        callLogs: branch ? { where: exclusiveBranchCallScope(branch) } : true,
+      } } },
     });
   });
 
   app.get('/outbound-campaigns/:id', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
-    const row = await db.receptionistOutboundCampaign.findFirst({ where: { id, tenantId: request.auth.tenantId }, include: { targets: { orderBy: { createdAt: 'asc' } } } });
+    const branch = await limitedBranch(request);
+    const row = await db.receptionistOutboundCampaign.findFirst({
+      where: { id, tenantId: request.auth.tenantId, ...outboundCampaignScope(branch) },
+      include: { targets: { where: callTargetScope(branch), orderBy: { createdAt: 'asc' } } },
+    });
     if (!row) throw app.httpErrors.notFound('Campaign not found');
     return row;
   });
 
   app.post('/outbound-campaigns', { preHandler: writeRoles }, async (request, reply) => {
     const input = campaignCreate.parse(request.body);
+    await assertOutboundPlacement(request, input.clinicId, input.defaultBranchId);
     try {
       const row = await runWithTenantContext(request.auth.tenantId, async tx => {
         await lockOutboundConfiguration(tx, request.auth.tenantId);
@@ -846,6 +859,15 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   app.patch('/outbound-campaigns/:id', { preHandler: writeRoles }, async request => {
     const { id } = idParam.parse(request.params);
     const input = campaignUpdate.parse(request.body);
+    const branch = await limitedBranch(request);
+    if (branch) {
+      const current = await db.receptionistOutboundCampaign.findFirst({
+        where: { id, tenantId: request.auth.tenantId, ...outboundCampaignScope(branch) },
+        select: { clinicId: true, defaultBranchId: true },
+      });
+      if (!current) throw app.httpErrors.notFound('Campaign not found');
+      await assertOutboundPlacement(request, current.clinicId, input.defaultBranchId === undefined ? current.defaultBranchId : input.defaultBranchId);
+    }
     try {
       return await runWithTenantContext(request.auth.tenantId, async tx => {
         await lockOutboundConfiguration(tx, request.auth.tenantId);
@@ -922,6 +944,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       approvalConfirmed: z.literal(true),
       status: z.enum(['SCHEDULED', 'RUNNING']),
     }).strict().parse(request.body);
+    await assertOutboundCampaignAccess(request, id);
     try {
       return await runWithTenantContext(request.auth.tenantId, async tx => {
         await lockOutboundConfiguration(tx, request.auth.tenantId);
@@ -975,8 +998,9 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   app.get('/outbound-target-candidates', { preHandler: callArtifactRead }, async request => {
     const { q, campaignId } = z.object({ campaignId: uuid, q: z.string().trim().max(120).optional() }).parse(request.query);
     const query = q?.trim();
+    const branch = await limitedBranch(request);
     const campaign = await db.receptionistOutboundCampaign.findFirst({
-      where: { id: campaignId, tenantId: request.auth.tenantId },
+      where: { id: campaignId, tenantId: request.auth.tenantId, ...outboundCampaignScope(branch) },
       select: { purpose: true, policyVersion: true, legalBasis: true },
     });
     if (!campaign) throw app.httpErrors.notFound('Outbound campaign not found');
@@ -987,6 +1011,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       tx.patient.findMany({
         where: {
           tenantId: request.auth.tenantId, deletedAt: null, phone: { not: null },
+          ...(branch ? { branchId: branch } : {}),
           ...(query ? { OR: [
             { firstName: { contains: query, mode: 'insensitive' } },
             { lastName: { contains: query, mode: 'insensitive' } },
@@ -1000,6 +1025,8 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       tx.lead.findMany({
         where: {
           tenantId: request.auth.tenantId, phone: { not: null },
+          // A lead with no patient belongs to no branch yet.
+          ...(branch ? { patient: { is: { branchId: branch } } } : {}),
           ...(query ? { OR: [{ name: { contains: query, mode: 'insensitive' } }, { phone: { contains: query } }] } : {}),
         },
         select: { id: true, name: true, phone: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }], take: 50,
@@ -1016,6 +1043,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
         where: {
           tenantId: request.auth.tenantId,
           patientId: { in: patients.map(patient => patient.id) },
+          ...(branch ? { branchId: branch } : {}),
           deletedAt: null,
           startsAt: { gt: new Date() },
           status: { in: [...VOICE_MUTABLE_STATUSES] },
@@ -1095,15 +1123,16 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   app.get('/outbound-campaigns/:id/targets', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
     const tenantId = request.auth.tenantId;
+    const branch = await limitedBranch(request);
     return runWithTenantContext(tenantId, async tx => {
       const campaign = await tx.receptionistOutboundCampaign.findFirst({
-        where: { id, tenantId },
+        where: { id, tenantId, ...outboundCampaignScope(branch) },
         select: { purpose: true, legalBasis: true, policyVersion: true },
       });
       // Preserve the existing non-disclosure contract: a foreign or unknown
       // campaign has the same empty target-list response.
       if (!campaign) return [];
-      const rows = await tx.receptionistCallTarget.findMany({ where: { tenantId, campaignId: id }, orderBy: { createdAt: 'asc' } });
+      const rows = await tx.receptionistCallTarget.findMany({ where: { tenantId, campaignId: id, ...callTargetScope(branch) }, orderBy: { createdAt: 'asc' } });
       const requiresImmutableConsent = campaign.legalBasis === 'EXPLICIT_CONSENT' || campaign.purpose === 'PATIENT_REACTIVATION';
       return Promise.all(rows.map(async row => {
         const targetIdentity = { patientId: row.patientId, leadId: row.leadId };
@@ -1155,19 +1184,21 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   app.get('/outbound-campaigns/:id/confirmations', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
     const tenantId = request.auth.tenantId;
-    const campaign = await db.receptionistOutboundCampaign.findFirst({ where: { id, tenantId }, select: { id: true } });
+    const branch = await limitedBranch(request);
+    const campaign = await db.receptionistOutboundCampaign.findFirst({ where: { id, tenantId, ...outboundCampaignScope(branch) }, select: { id: true } });
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
+    const targetWhere = { tenantId, campaignId: id, ...callTargetScope(branch) };
 
     // A soft-deleted appointment is not something the clinic can act on, so it
     // counts in neither the numerator nor the denominator.
     return runWithTenantContext(tenantId, async tx => {
       const confirmedTarget = { is: { deletedAt: null, patientConfirmedAt: { not: null } } } as const;
       const [targets, targetsWithAppointment, patientConfirmed, confirmedRows] = await Promise.all([
-        tx.receptionistCallTarget.count({ where: { tenantId, campaignId: id } }),
-        tx.receptionistCallTarget.count({ where: { tenantId, campaignId: id, appointment: { is: { deletedAt: null } } } }),
-        tx.receptionistCallTarget.count({ where: { tenantId, campaignId: id, appointment: confirmedTarget } }),
+        tx.receptionistCallTarget.count({ where: targetWhere }),
+        tx.receptionistCallTarget.count({ where: { ...targetWhere, appointment: { is: { deletedAt: null } } } }),
+        tx.receptionistCallTarget.count({ where: { ...targetWhere, appointment: confirmedTarget } }),
         tx.receptionistCallTarget.findMany({
-          where: { tenantId, campaignId: id, appointment: confirmedTarget },
+          where: { ...targetWhere, appointment: confirmedTarget },
           select: { appointment: { select: { patientConfirmedCallLogId: true } } },
         }),
       ]);
@@ -1212,7 +1243,8 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
         appointmentId: uuid.optional(),
       })).min(1).max(500),
     }).parse(request.body);
-    const campaign = await db.receptionistOutboundCampaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+    const branch = await limitedBranch(request);
+    const campaign = await db.receptionistOutboundCampaign.findFirst({ where: { id, tenantId: request.auth.tenantId, ...outboundCampaignScope(branch) } });
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
     const normalized = await runWithTenantContext(request.auth.tenantId, async tx => {
       const rows: Array<(typeof body.targets)[number] & { phone: string }> = [];
@@ -1221,11 +1253,11 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
         if (Boolean(target.patientId) === Boolean(target.leadId)) throw new Error('target_exact_identity_required');
         const identity = target.patientId
           ? await tx.patient.findFirst({
-              where: { id: target.patientId, tenantId: request.auth.tenantId, deletedAt: null },
+              where: { id: target.patientId, tenantId: request.auth.tenantId, deletedAt: null, ...(branch ? { branchId: branch } : {}) },
               select: { phone: true, firstName: true, lastName: true, email: true },
             }).then(patient => patient ? { ...patient } : null)
           : await tx.lead.findFirst({
-              where: { id: target.leadId!, tenantId: request.auth.tenantId, deletedAt: null },
+              where: { id: target.leadId!, tenantId: request.auth.tenantId, deletedAt: null, ...(branch ? { patient: { is: { branchId: branch } } } : {}) },
               select: { phone: true, name: true, email: true },
             }).then(lead => {
               if (!lead) return null;
@@ -1249,6 +1281,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
               tenantId: request.auth.tenantId,
               patientId: target.patientId,
               deletedAt: null,
+              ...(branch ? { branchId: branch } : {}),
             },
             select: { startsAt: true, status: true },
           });
@@ -1311,6 +1344,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       acknowledgeAuthorizedSyntheticRecipient: z.literal(true),
       acknowledgeSyntheticConsentEvidence: z.boolean().default(false),
     }).strict().parse(request.body ?? {});
+    await assertOutboundCampaignAccess(request, id);
     const liveTest = liveCallUatStatus(new Date(), request.auth.tenantId);
     const destination = liveCallUatDestination(request.auth.tenantId);
     if (!liveTest.active || !destination || !liveTest.executionId) {
@@ -1450,8 +1484,9 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
 
   app.delete('/outbound-campaigns/:campaignId/targets/:id', { preHandler: writeRoles }, async (request, reply) => {
     const params = z.object({ campaignId: uuid, id: uuid }).parse(request.params);
+    await assertOutboundCampaignAccess(request, params.campaignId);
     const target = await db.receptionistCallTarget.findFirst({
-      where: { id: params.id, tenantId: request.auth.tenantId, campaignId: params.campaignId },
+      where: { id: params.id, tenantId: request.auth.tenantId, campaignId: params.campaignId, ...callTargetScope(await limitedBranch(request)) },
     });
     if (!target) throw app.httpErrors.notFound('Target not found');
     await db.receptionistCallTarget.delete({ where: { id: params.id } });
@@ -1468,6 +1503,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   app.post('/outbound-campaigns/:id/launch-attempts', { preHandler: writeRoles }, async request => {
     const { id } = idParam.parse(request.params);
     const { token } = z.object({ token: uuid }).strict().parse(request.body);
+    await assertOutboundCampaignAccess(request, id);
     const campaign = await db.receptionistOutboundCampaign.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true } });
     if (!campaign) throw app.httpErrors.notFound('Campaign not found');
     const key = `${request.auth.tenantId}:${id}:${token}`;
@@ -1484,6 +1520,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
 
   app.post('/outbound-campaigns/:id/launch-attempts/:token/verify-clear', { preHandler: writeRoles }, async request => {
     const { id, token } = z.object({ id: uuid, token: uuid }).parse(request.params);
+    await assertOutboundCampaignAccess(request, id);
     const key = `${request.auth.tenantId}:${id}:${token}`;
     return runWithTenantContext(request.auth.tenantId, async tx => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`receptionist-client-attempt:${key}`}::text, 0))::text AS locked`;
@@ -1579,8 +1616,9 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       clientAttemptToken: uuid.optional(),
     }).parse(request.body);
 
+    const branch = await limitedBranch(request);
     const campaign = await db.receptionistOutboundCampaign.findFirst({
-      where: { id, tenantId: request.auth.tenantId },
+      where: { id, tenantId: request.auth.tenantId, ...outboundCampaignScope(branch) },
       include: {
         clinic: { select: { id: true, name: true, complianceDisclosure: true, timezone: true, country: true, defaultLanguage: true, humanFallbackNumber: true } },
         agent: true,
@@ -1635,7 +1673,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
     // Bind the provider payload to the stored target and reject a body that
     // tries to substitute another person or destination.
     const target = body.targetId
-      ? await db.receptionistCallTarget.findFirst({ where: { id: body.targetId, tenantId: request.auth.tenantId, campaignId: campaign.id } })
+      ? await db.receptionistCallTarget.findFirst({ where: { id: body.targetId, tenantId: request.auth.tenantId, campaignId: campaign.id, ...callTargetScope(branch) } })
       : null;
     if (body.targetId && !target) throw app.httpErrors.notFound('Target not found for this campaign');
     const canonicalDialDestination = toE164(body.phone ?? target?.phone ?? '');
@@ -2970,6 +3008,7 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   // successful business outcome from a technically ended provider call.
   app.post('/outbound-campaigns/:campaignId/call-logs/:id/provider-sync', { preHandler: writeRoles }, async (request, reply) => {
     const params = z.object({ campaignId: uuid, id: uuid }).parse(request.params);
+    await assertOutboundCampaignAccess(request, params.campaignId);
     const localCall = await db.receptionistCallLog.findFirst({
       where: {
         id: params.id,
@@ -3219,7 +3258,18 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
 
   app.get('/outbound-campaigns/:id/call-logs', { preHandler: callArtifactRead }, async request => {
     const { id } = idParam.parse(request.params);
-    const rows = await db.receptionistCallLog.findMany({ where: { tenantId: request.auth.tenantId, outboundCampaignId: id }, orderBy: { createdAt: 'desc' }, take: 100 });
+    await assertOutboundCampaignAccess(request, id);
+    const branch = await limitedBranch(request);
+    const rows = await db.receptionistCallLog.findMany({
+      where: {
+        tenantId: request.auth.tenantId, outboundCampaignId: id,
+        ...(branch ? { AND: [
+          exclusiveBranchCallScope(branch),
+          { OR: [{ targetId: null }, { target: { is: callTargetScope(branch) } }] },
+        ] } : {}),
+      },
+      orderBy: { createdAt: 'desc' }, take: 100,
+    });
     const canReadRecordings = await hasReceptionistPermission(request, RECEPTIONIST_PERMISSIONS.RECORDINGS_READ);
     await audit(request, {
       action: 'receptionistCallLog.outboundListRead',
@@ -3244,7 +3294,10 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
   app.get('/booking-requests', { preHandler: callArtifactRead }, async request => {
     const query = z.object({ status: z.enum(['PENDING_REVIEW', 'BOOKED', 'REJECTED', 'MISSING_INFO', 'DUPLICATE']).optional() }).parse(request.query);
     return db.appointmentRequest.findMany({
-      where: { tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}) },
+      where: {
+        tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}),
+        ...appointmentRequestScope(await limitedBranch(request)),
+      },
       orderBy: { createdAt: 'desc' },
       take: 200,
       include: {
@@ -3267,8 +3320,9 @@ export const outboundRoutes: FastifyPluginAsync = async app => {
       status: z.literal('REJECTED'),
       outcomeReason: z.string().trim().min(1).max(1000).optional(),
     }).strict().parse(request.body);
+    const requestScope = appointmentRequestScope(await limitedBranch(request));
     const source = await db.appointmentRequest.findFirst({
-      where: { id, tenantId: request.auth.tenantId },
+      where: { id, tenantId: request.auth.tenantId, ...requestScope },
       select: { callLogId: true, callLog: { select: { retellCallId: true } } },
     });
     if (!source) throw app.httpErrors.notFound('Request not found');

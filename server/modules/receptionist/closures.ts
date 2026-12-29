@@ -1,10 +1,11 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
 import { runWithTenantContext } from '../../lib/tenantContext';
 import { recordWorkflowEvent } from '../../lib/intelligence';
 import { promptText } from '../../lib/receptionist/promptSafety';
 import { CATALOG_LIMITS } from '../../lib/receptionist/catalog';
+import { assertClinicVisible, assertClinicWritable, limitedBranch } from './branchScope';
 import { idParam, uuid, writeRoles, receptionistRead, isoDate, lockReceptionistConfiguration, auditReceptionistMutation } from './shared';
 
 // ===========================================================================
@@ -67,15 +68,40 @@ export const closureRoutes: FastifyPluginAsync = async app => {
     if (!clinic) throw app.httpErrors.notFound('Clinic not found');
   }
 
+  // A branch user may change closures on a line wholly theirs, or closures
+  // limited to their own location on a shared line.
+  async function assertClosureWritable(request: FastifyRequest, clinicId: string, locationIds: Array<string | null>) {
+    const branch = await limitedBranch(request);
+    if (!branch) return;
+    await assertClinicVisible(request, clinicId);
+    const wanted = new Set(locationIds);
+    if (!wanted.has(null)) {
+      const own = await db.receptionistLocation.count({
+        where: { tenantId: request.auth.tenantId, clinicId, branchId: branch, id: { in: [...wanted] as string[] } },
+      });
+      if (own === wanted.size) return;
+    }
+    await assertClinicWritable(request, clinicId);
+  }
+
+  async function findClosure(tenantId: string, closureId: string) {
+    const closure = await db.receptionistClosure.findFirst({ where: { id: closureId, tenantId }, select: { clinicId: true, locationId: true } });
+    if (!closure) throw app.httpErrors.notFound('Closure not found');
+    return closure;
+  }
+
   app.get('/clinics/:id/closures', { preHandler: receptionistRead }, async request => {
     const { id } = idParam.parse(request.params);
     const query = z.object({ from: isoDate.optional(), to: isoDate.optional() }).parse(request.query);
     await assertClinic(request.auth.tenantId, id);
+    await assertClinicVisible(request, id);
+    const branch = await limitedBranch(request);
     const rows = await db.receptionistClosure.findMany({
       where: {
         tenantId: request.auth.tenantId, clinicId: id,
         ...(query.from ? { endsOn: { gte: new Date(query.from) } } : {}),
         ...(query.to ? { startsOn: { lte: new Date(query.to) } } : {}),
+        ...(branch ? { OR: [{ locationId: null }, { location: { is: { OR: [{ branchId: branch }, { branchId: null }] } } }] } : {}),
       },
       orderBy: [{ startsOn: 'asc' }, { id: 'asc' }],
       select: selection,
@@ -89,6 +115,7 @@ export const closureRoutes: FastifyPluginAsync = async app => {
     const invalidRange = rangeIssue(input.startsOn, input.endsOn);
     if (invalidRange) throw app.httpErrors.badRequest(invalidRange);
     await assertClinic(request.auth.tenantId, id);
+    await assertClosureWritable(request, id, [input.locationId ?? null]);
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       if (input.locationId) {
@@ -121,6 +148,10 @@ export const closureRoutes: FastifyPluginAsync = async app => {
   app.patch('/closures/:id', { preHandler: writeRoles }, async request => {
     const { id } = idParam.parse(request.params);
     const input = closurePatchBody.parse(request.body);
+    if (await limitedBranch(request)) {
+      const current = await findClosure(request.auth.tenantId, id);
+      await assertClosureWritable(request, current.clinicId, [current.locationId, input.locationId === undefined ? current.locationId : input.locationId]);
+    }
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       const existing = await tx.receptionistClosure.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: selection });
@@ -156,6 +187,10 @@ export const closureRoutes: FastifyPluginAsync = async app => {
 
   app.delete('/closures/:id', { preHandler: writeRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
+    if (await limitedBranch(request)) {
+      const current = await findClosure(request.auth.tenantId, id);
+      await assertClosureWritable(request, current.clinicId, [current.locationId]);
+    }
     const clinicId = await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       const existing = await tx.receptionistClosure.findFirst({ where: { id, tenantId: request.auth.tenantId }, select: { id: true, clinicId: true } });
