@@ -238,6 +238,45 @@ describe('receptionist reads are limited to the caller\'s branch', () => {
     expect((await call(frontA, 'GET', `/outbound-target-candidates?campaignId=${ids.outboundB}`)).status).toBe(404);
   });
 
+  it('a branch patient\'s appointment at another branch cannot be listed or attached to a call', async () => {
+    const elsewhere = await db.appointment.create({ data: {
+      tenantId, branchId: ids.branchB!, patientId: ids.patientA!, providerProfileId: ids.providerB!, service: 'Elsewhere Cardiology',
+      startsAt: new Date('2030-02-02T15:00:00.000Z'), endsAt: new Date('2030-02-02T15:30:00.000Z'), status: 'CONFIRMED', channel: 'CALL',
+    } });
+    try {
+      const url = `/outbound-target-candidates?campaignId=${ids.outboundA}`;
+      expect((await call(admin, 'GET', url)).text).toContain('Elsewhere Cardiology');
+      const limited = await call(frontA, 'GET', url);
+      expect(limited.text).toContain(ids.appointmentA);
+      expect(limited.text).not.toContain('Elsewhere Cardiology');
+      expect(limited.text).not.toContain(elsewhere.id);
+
+      const campaignId = ids.outboundShared!;
+      const added = await call(managerA, 'POST', `/outbound-campaigns/${campaignId}/targets`, { targets: [{ patientId: ids.patientA, appointmentId: elsewhere.id }] });
+      expect(added.status, added.text).toBe(409);
+      expect(await db.receptionistCallTarget.count({ where: { tenantId, appointmentId: elsewhere.id } })).toBe(0);
+    } finally {
+      await db.receptionistCallTarget.deleteMany({ where: { tenantId, appointmentId: elsewhere.id } });
+      await db.appointment.delete({ where: { id: elsewhere.id } });
+    }
+  });
+
+  it('GET confirmations does not count another branch\'s recipient inside a visible campaign', async () => {
+    const campaignId = ids.outboundShared!;
+    const bravo = await db.receptionistCallTarget.findFirstOrThrow({ where: { tenantId, campaignId, patientId: ids.patientB! } });
+    const { version } = await db.appointment.findUniqueOrThrow({ where: { id: ids.appointmentB! } });
+    await db.appointment.update({ where: { id: ids.appointmentB! }, data: { patientConfirmedAt: new Date(), patientConfirmationSource: 'receptionist_call', patientConfirmedAppointmentVersion: version } });
+    await db.receptionistCallTarget.update({ where: { id: bravo.id }, data: { appointmentId: ids.appointmentB! } });
+    try {
+      const counts = async (actor: Actor) => (await call(actor, 'GET', `/outbound-campaigns/${campaignId}/confirmations`)).json();
+      expect(await counts(admin)).toMatchObject({ targets: 1, targetsWithAppointment: 1, patientConfirmed: 1 });
+      expect(await counts(managerA)).toMatchObject({ targets: 0, targetsWithAppointment: 0, patientConfirmed: 0 });
+    } finally {
+      await db.receptionistCallTarget.update({ where: { id: bravo.id }, data: { appointmentId: null } });
+      await db.appointment.update({ where: { id: ids.appointmentB! }, data: { patientConfirmedAt: null, patientConfirmationSource: null, patientConfirmedAppointmentVersion: null } });
+    }
+  });
+
   it('GET /outbound-campaigns/:id/targets', async () => {
     const own = await call(managerA, 'GET', `/outbound-campaigns/${ids.outboundA}/targets`);
     expect(own.json()).toHaveLength(1);
