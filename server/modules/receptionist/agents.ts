@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
 import { runWithTenantContext } from '../../lib/tenantContext';
@@ -7,6 +7,7 @@ import { Prisma, type ReceptionistAgent } from '../../generated/prisma/client';
 import { uuid, idParam, writeRoles, callArtifactRead, isProviderDeploymentConflict, isClinicNameConflict, lockReceptionistConfiguration, auditReceptionistMutation, PROVIDER_DEPLOYMENT_CONFLICT_MESSAGE } from './shared';
 import { verifyAgentProvider, type VerifyActor } from '../../lib/receptionist/agentVerification';
 import { remediationFor } from '../../lib/receptionist/remediation';
+import { assertClinicWritable, limitedBranch, servedClinicScope } from './branchScope';
 
 const providerAgentIdInput = z.string().trim().regex(/^[A-Za-z0-9_-]{1,128}$/).optional().nullable();
 
@@ -30,10 +31,23 @@ export const agentRoutes: FastifyPluginAsync = async app => {
   });
   const agentUpdate = agentCreate.partial().omit({ clinicId: true });
 
+  /** An agent answers its clinic line, so changing it needs that whole line. */
+  async function assertAgentWritable(request: FastifyRequest, agentId: string) {
+    if (!(await limitedBranch(request))) return;
+    const agent = await db.receptionistAgent.findFirst({ where: { id: agentId, tenantId: request.auth.tenantId }, select: { clinicId: true } });
+    if (!agent) throw app.httpErrors.notFound('Agent not found');
+    await assertClinicWritable(request, agent.clinicId, 'Agent not found');
+  }
+
   app.get('/agents', { preHandler: callArtifactRead }, async request => {
     const query = z.object({ clinicId: uuid.optional() }).parse(request.query);
+    const branch = await limitedBranch(request);
     const rows = await db.receptionistAgent.findMany({
-      where: { tenantId: request.auth.tenantId, ...(query.clinicId ? { clinicId: query.clinicId } : {}) },
+      where: {
+        tenantId: request.auth.tenantId,
+        ...(query.clinicId ? { clinicId: query.clinicId } : {}),
+        ...(branch ? { clinic: { is: servedClinicScope(branch) } } : {}),
+      },
       orderBy: { createdAt: 'asc' },
     });
     // Surface a verified provider that disagrees with the local copy rather
@@ -51,6 +65,7 @@ export const agentRoutes: FastifyPluginAsync = async app => {
 
   app.post('/agents', { preHandler: writeRoles }, async (request, reply) => {
     const input = agentCreate.parse(request.body);
+    await assertClinicWritable(request, input.clinicId);
     const row = await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       const clinic = await tx.receptionistClinic.findFirst({ where: { id: input.clinicId, tenantId: request.auth.tenantId, active: true }, select: { id: true } });
@@ -73,6 +88,7 @@ export const agentRoutes: FastifyPluginAsync = async app => {
   app.patch('/agents/:id', { preHandler: writeRoles }, async request => {
     const { id } = idParam.parse(request.params);
     const input = agentUpdate.parse(request.body);
+    await assertAgentWritable(request, id);
     try {
       return await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
@@ -173,6 +189,7 @@ export const agentRoutes: FastifyPluginAsync = async app => {
     config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
   }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
+    await assertAgentWritable(request, id);
     // Every non-2xx this route produces carries `{ code, message, agent }` so
     // Studio can show the real cause next to the durable attempt state (C1 /
     // M20). The agent row is also spread at the top level, because callers
@@ -231,6 +248,7 @@ export const agentRoutes: FastifyPluginAsync = async app => {
   // where the provider is the source of truth and Studio is the copy.
   app.post('/agents/:id/adopt-provider-values', { preHandler: writeRoles }, async request => {
     const { id } = idParam.parse(request.params);
+    await assertAgentWritable(request, id);
     return runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       const agent = await tx.receptionistAgent.findFirst({ where: { id, tenantId: request.auth.tenantId } });
@@ -255,6 +273,7 @@ export const agentRoutes: FastifyPluginAsync = async app => {
 
   app.delete('/agents/:id', { preHandler: writeRoles }, async (request, reply) => {
     const { id } = idParam.parse(request.params);
+    await assertAgentWritable(request, id);
     await runWithTenantContext(request.auth.tenantId, async tx => {
       await lockReceptionistConfiguration(tx, request.auth.tenantId);
       const existing = await tx.receptionistAgent.findFirst({ where: { id, tenantId: request.auth.tenantId } });
