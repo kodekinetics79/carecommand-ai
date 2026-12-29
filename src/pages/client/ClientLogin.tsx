@@ -1,20 +1,30 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useEffect, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { Loader2, Mail, Building2, KeyRound } from 'lucide-react';
 import Logo from '../../components/ui/Logo';
 import { portalClient, setPortalToken } from '../../lib/portalClient';
 
 export default function ClientLogin() {
   const navigate = useNavigate();
+  const location = useLocation();
+  // The clinic's own link names the clinic; the emailed one also carries the code.
+  const [searchParams] = useSearchParams();
+  const linkClinic = searchParams.get('clinic');
+  const [linkToken] = useState(() => new URLSearchParams(location.hash.slice(1)).get('token') ?? '');
   const defaultClinicSlug = import.meta.env.VITE_DEFAULT_CLINIC_SLUG ?? (import.meta.env.DEV ? 'harley-street-medical' : '');
-  const [step, setStep] = useState<'request' | 'verify'>('request');
+  const [step, setStep] = useState<'request' | 'verify' | 'link'>(linkToken ? 'link' : 'request');
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
-  const [clinicSlug, setClinicSlug] = useState(defaultClinicSlug);
+  const [clinicSlug, setClinicSlug] = useState(linkClinic ?? defaultClinicSlug);
   const [email, setEmail] = useState('');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Take the code out of the address bar and history once it has been read.
+  useEffect(() => {
+    if (location.hash) navigate({ search: location.search }, { replace: true });
+  }, [location.hash, location.search, navigate]);
 
   async function request() {
     setBusy(true); setError(null); setMsg(null);
@@ -28,9 +38,11 @@ export default function ClientLogin() {
     } catch (e) { setError(e instanceof Error ? e.message : 'The sign-in link could not be requested. Check the clinic and email, then try again.'); }
     finally { setBusy(false); }
   }
-  async function verify() {
+  // Runs on a tap only: opening the link must not use the code, or a mail
+  // scanner would use it first.
+  async function verify(code = token.trim()) {
     setBusy(true); setError(null);
-    try { const r = await portalClient.verify(token.trim()); setPortalToken(r.token); navigate('/client'); }
+    try { const r = await portalClient.verify(code); setPortalToken(r.token); navigate('/client'); }
     catch (e) { setError(e instanceof Error ? e.message : 'Invalid or expired link'); }
     finally { setBusy(false); }
   }
@@ -50,24 +62,27 @@ export default function ClientLogin() {
           </div>
 
           <div className="glass-card p-7 shadow-[0_24px_70px_rgba(15,23,42,0.12)]">
-            <div className="mb-4 rounded-2xl border border-[var(--b1)] bg-[linear-gradient(135deg,var(--s2),var(--s1))] px-4 py-3">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Pilot access</p>
-            <p className="mt-1 text-[12px] text-t2 leading-relaxed">
-              Use the exact clinic slug your team was provisioned with, then request a sign-in link for the email the clinic has on file.
-            </p>
-          </div>
-          <h1 className="text-lg font-bold text-t1">{step === 'verify' ? 'Enter your link code' : mode === 'signup' ? 'Create your account' : 'Sign in'}</h1>
-          <p className="text-[13px] text-t3 mt-1">{step === 'verify' ? 'Paste the code from your sign-in link.' : mode === 'signup' ? 'Enter the email your clinic has on file. We’ll send a one-time code to confirm it’s you.' : 'We’ll send a one-time sign-in link to the email on file.'}</p>
+          <h1 className="text-lg font-bold text-t1">{step === 'verify' ? 'Enter your link code' : step === 'request' && mode === 'signup' ? 'Create your account' : 'Sign in'}</h1>
+          <p className="text-[13px] text-t3 mt-1">{step === 'link' ? 'Tap the button to finish signing in.' : step === 'verify' ? 'Open the link we sent you, or enter the code from that message.' : mode === 'signup' ? 'Enter the email your clinic has on file. We’ll send a one-time code to confirm it’s you.' : 'We’ll send a one-time sign-in link to the email on file.'}</p>
 
           {error && <div role="alert" aria-live="assertive" className="mt-4 rounded-xl bg-red-soft border border-[rgba(220,38,38,0.18)] px-3.5 py-2.5 text-[13px] text-red-v">{error}</div>}
           {msg && step === 'verify' && <div role="status" aria-live="polite" className="mt-4 rounded-xl bg-[var(--blue-soft)] border border-[var(--b1)] px-3.5 py-2.5 text-[12px] text-blue-v">{msg}</div>}
 
-          {step === 'request' ? (
+          {step === 'link' ? (
             <div className="mt-5 space-y-3">
-              <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Clinic</span>
-                <div className={field}><Building2 className="w-4 h-4 text-t3" /><input className={input} value={clinicSlug} onChange={e => setClinicSlug(e.target.value)} placeholder="clinic-slug" autoComplete="off" /></div>
-                <p className="text-[11px] text-t3">Use the exact slug from your clinic provisioning handoff.</p>
-              </label>
+              <button type="button" disabled={busy} onClick={() => verify(linkToken)} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
+                {busy ? <Loader2 className="inline w-4 h-4 animate-spin" /> : 'Sign in'}
+              </button>
+              {error && <button type="button" onClick={() => { setStep('request'); setError(null); }} className="w-full min-h-11 text-center text-xs font-semibold text-t3 hover:text-t1 transition">Send a new link</button>}
+            </div>
+          ) : step === 'request' ? (
+            <div className="mt-5 space-y-3">
+              {!linkClinic && (
+                <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Clinic</span>
+                  <div className={field}><Building2 className="w-4 h-4 text-t3" /><input className={input} value={clinicSlug} onChange={e => setClinicSlug(e.target.value)} autoComplete="off" autoCapitalize="none" /></div>
+                  <p className="text-[11px] text-t3">The clinic code from your clinic’s sign-in link or message.</p>
+                </label>
+              )}
               <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Email</span>
                 <div className={field}><Mail className="w-4 h-4 text-t3" /><input className={input} type="email" value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => e.key === 'Enter' && email && request()} placeholder="you@email.com" autoComplete="email" /></div></label>
               <button type="button" disabled={busy || !email.trim() || !clinicSlug.trim()} onClick={request} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
@@ -81,7 +96,7 @@ export default function ClientLogin() {
             <div className="mt-5 space-y-3">
               <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Sign-in code</span>
                 <div className={field}><KeyRound className="w-4 h-4 text-t3" /><input className={input} value={token} onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token && verify()} placeholder="paste your code" autoFocus /></div></label>
-              <button type="button" disabled={busy || !token.trim()} onClick={verify} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
+              <button type="button" disabled={busy || !token.trim()} onClick={() => verify()} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
                 {busy ? <Loader2 className="inline w-4 h-4 animate-spin" /> : 'Verify and sign in'}
               </button>
               <button type="button" onClick={() => { setStep('request'); setToken(''); setError(null); }} className="w-full text-center text-xs font-semibold text-t3 hover:text-t1 transition">Use a different email</button>

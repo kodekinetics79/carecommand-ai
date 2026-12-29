@@ -254,12 +254,12 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
     const p = request.portal!;
     const [patient, tenant] = await Promise.all([
       db.patient.findFirst({ where: { id: p.patientId, tenantId: p.tenantId, deletedAt: null }, select: { firstName: true, lastName: true } }),
-      db.tenant.findUnique({ where: { id: p.tenantId }, select: { name: true } }),
+      db.tenant.findUnique({ where: { id: p.tenantId }, select: { name: true, slug: true } }),
     ]);
     if (!patient) return app.httpErrors.unauthorized('This portal account is no longer active.');
     // The CSRF token is how a reloaded page gets it back; other sites cannot read this response.
     reply.header('cache-control', 'no-store');
-    return { displayName: `${patient.firstName} ${patient.lastName}`.trim() || 'Patient', email: p.email, clinicName: tenant?.name ?? 'Your clinic', csrfToken: csrfTokenFor(p.sessionIdHash) };
+    return { displayName: `${patient.firstName} ${patient.lastName}`.trim() || 'Patient', email: p.email, clinicName: tenant?.name ?? 'Your clinic', clinicSlug: tenant?.slug ?? null, csrfToken: csrfTokenFor(p.sessionIdHash) };
   });
 
   // --- Logout: revoke the server-side session before acknowledging --------

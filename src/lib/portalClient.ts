@@ -87,7 +87,7 @@ export const portalClient = {
   requestLink: (clinicSlug: string, email: string) => pf<{ status: string; message: string; devToken?: string; devNote?: string }>('/v1/portal/auth/request-link', { method: 'POST', auth: false, body: JSON.stringify({ clinicSlug, email }) }),
   signup: (clinicSlug: string, email: string) => pf<{ status: string; message: string; devToken?: string; devNote?: string }>('/v1/portal/auth/signup', { method: 'POST', auth: false, body: JSON.stringify({ clinicSlug, email }) }),
   verify: (token: string) => pf<{ token: string; csrfToken?: string; displayName: string }>('/v1/portal/auth/verify', { method: 'POST', auth: false, body: JSON.stringify({ token }) }).then(keepCsrf),
-  me: () => pf<{ displayName: string; email: string | null; clinicName: string; csrfToken?: string }>('/v1/portal/auth/me').then(keepCsrf),
+  me: () => pf<{ displayName: string; email: string | null; clinicName: string; clinicSlug?: string | null; csrfToken?: string }>('/v1/portal/auth/me').then(keepCsrf),
   logout: async () => {
     try { return await pf<{ loggedOut: boolean }>('/v1/portal/auth/logout', { method: 'POST' }); }
     finally { setPortalToken(null); }

@@ -18,7 +18,7 @@ const NAV = [
 
 export default function ClientLayout() {
   const navigate = useNavigate();
-  const [me, setMe] = useState<{ displayName: string; clinicName: string } | null>(null);
+  const [me, setMe] = useState<{ displayName: string; clinicName: string; clinicSlug?: string | null } | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -31,7 +31,7 @@ export default function ClientLayout() {
     return () => { active = false; };
   }, [navigate]);
 
-  async function logout() { try { await portalClient.logout(); } catch { /* ignore */ } setPortalToken(null); navigate('/client/login'); }
+  async function logout() { try { await portalClient.logout(); } catch { /* ignore */ } setPortalToken(null); navigate(me?.clinicSlug ? `/client/login?clinic=${encodeURIComponent(me.clinicSlug)}` : '/client/login'); }
 
   if (loading) return <div className="min-h-screen grid place-items-center bg-[radial-gradient(circle_at_top,_rgba(99,102,241,0.12),_transparent_34%),linear-gradient(180deg,var(--bg),var(--s2))]"><Loader2 className="w-6 h-6 animate-spin text-indigo" /></div>;
 

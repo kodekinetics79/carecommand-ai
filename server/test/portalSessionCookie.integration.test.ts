@@ -82,7 +82,7 @@ describe('patient portal cookie session', () => {
 
     const me = await app.inject({ method: 'GET', url: '/v1/portal/auth/me', headers: { cookie: session.cookie } });
     expect(me.statusCode, me.body).toBe(200);
-    expect(me.json()).toMatchObject({ displayName: 'Pat Roe', csrfToken: session.csrf });
+    expect(me.json()).toMatchObject({ displayName: 'Pat Roe', csrfToken: session.csrf, clinicSlug: expect.stringMatching(/^ck-/) });
     expect(me.headers['cache-control']).toContain('no-store');
 
     const dashboard = await app.inject({ method: 'GET', url: '/v1/portal/dashboard', headers: { cookie: session.cookie } });
