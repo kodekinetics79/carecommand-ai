@@ -86,7 +86,16 @@ export async function runTenantComplianceJob(operation: ComplianceJobName, tenan
       // around the network call; each database operation remains RLS-scoped.
       await runInTenantContext(
         { tenantId, actorId: 'worker:receptionist-artifact-retention-purge', actorRole: 'WORKER', source: 'worker' },
-        async () => { await purgeDueReceptionistArtifacts(); },
+        async () => {
+          // Expired artifacts are deleted unless a dry run is asked for; any other set
+          // value counts as asking, so a typo never deletes. The dataRetentionDays cap
+          // reaches further and is irreversible, so it needs its own opt-in.
+          const mode = process.env.RECEPTIONIST_RETENTION_PURGE_MODE;
+          const dryRun = Boolean(mode) && mode !== 'enforce';
+          const applyDataRetentionCap = process.env.RECEPTIONIST_RETENTION_CAP_MODE === 'enforce';
+          const result = await purgeDueReceptionistArtifacts({ dryRun, applyDataRetentionCap });
+          if (result.wouldPurge) console.info({ tenantId, ...result }, '[compliance-job] receptionist retention purge');
+        },
       );
       break;
   }

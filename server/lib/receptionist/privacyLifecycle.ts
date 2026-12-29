@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { db } from '../db';
+import { getTenantContext } from '../tenantContextStore';
 import { deleteCallData } from '../retell';
 import type { Prisma } from '../../generated/prisma/client';
 
@@ -178,62 +179,119 @@ export async function ingestCallArtifacts(input: {
   });
 }
 
-export async function purgeDueReceptionistArtifacts(options: { now?: Date; limit?: number } = {}) {
+/**
+ * Purge one tenant's call artifacts that are past retention and not on hold.
+ *
+ * An artifact is due when its own expiry has passed. `applyDataRetentionCap`
+ * also makes it due once the call is older than the tenant's
+ * `dataRetentionDays` (which catches artifacts that never got an expiry date);
+ * it is off unless asked for, because the deletion cannot be undone. `dryRun`
+ * only counts what is due. A run works through batches of `limit` calls, up to
+ * `maxBatches`; `moreDue` says the ceiling was reached with work left over.
+ */
+export async function purgeDueReceptionistArtifacts(options: { now?: Date; limit?: number; maxBatches?: number; dryRun?: boolean; applyDataRetentionCap?: boolean } = {}) {
   const now = options.now ?? new Date();
   const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
-  const calls = await db.receptionistCallLog.findMany({
-    where: {
-      OR: [
-        { recordingUrl: { not: null }, recordingRetentionExpiresAt: { lte: now } },
-        { transcriptSummary: { not: null }, transcriptRetentionExpiresAt: { lte: now } },
-      ],
-    },
+  const maxBatches = Math.max(1, options.maxBatches ?? 50);
+  const tenantId = getTenantContext()?.tenantId;
+  if (!tenantId) throw new Error('receptionist_purge_requires_tenant_context');
+
+  const policy = options.applyDataRetentionCap
+    ? await db.tenantSecurityPolicy.findUnique({ where: { tenantId }, select: { dataRetentionDays: true } })
+    : null;
+  const oldestKept = policy ? new Date(now.getTime() - policy.dataRetentionDays * 86_400_000) : null;
+  const ceiling = oldestKept ? [{ createdAt: { lte: oldestKept } }] : [];
+  // Holds are excluded in the query, not after it, so held calls can never fill
+  // the batch and starve everything queued behind them.
+  const unheld = (type: 'RECORDING' | 'TRANSCRIPT') => ({ none: { status: 'ACTIVE' as const, OR: [{ scope: null }, { scope: type }] } });
+  const recordingDue: Prisma.ReceptionistCallLogWhereInput = {
+    tenantId,
+    recordingUrl: { not: null },
+    OR: [{ recordingRetentionExpiresAt: { lte: now } }, ...ceiling],
+    legalHolds: unheld('RECORDING'),
+  };
+  const transcriptDue: Prisma.ReceptionistCallLogWhereInput = {
+    tenantId,
+    transcriptSummary: { not: null },
+    OR: [{ transcriptRetentionExpiresAt: { lte: now } }, ...ceiling],
+    legalHolds: unheld('TRANSCRIPT'),
+  };
+  // Calls already handled this run are excluded, so one that stays due can
+  // neither repeat nor stop the loop from ending.
+  const seen: string[] = [];
+  const nextBatch = () => db.receptionistCallLog.findMany({
+    where: { OR: [recordingDue, transcriptDue], id: { notIn: seen } },
     orderBy: { updatedAt: 'asc' },
     take: limit,
   });
+  let calls = await nextBatch();
+  if (options.dryRun) {
+    // Counted over everything due, not just the first batch.
+    const wouldPurge = await db.receptionistCallLog.count({ where: recordingDue })
+      + await db.receptionistCallLog.count({ where: transcriptDue });
+    return { dryRun: true, scanned: calls.length, wouldPurge, localPurges: 0, vendorConfirmed: 0 };
+  }
+
+  const expired = (createdAt: Date, expiresAt: Date | null) =>
+    Boolean(expiresAt && expiresAt <= now) || Boolean(oldestKept && createdAt <= oldestKept);
   let localPurges = 0;
   let vendorConfirmed = 0;
-  for (const candidate of calls) {
-    const holds = await db.receptionistCallLegalHold.findMany({
-      where: { tenantId: candidate.tenantId, callLogId: candidate.id, status: 'ACTIVE' },
-      select: { scope: true },
-    });
-    const held = (type: 'RECORDING' | 'TRANSCRIPT') => holds.some(hold => hold.scope === null || hold.scope === type);
-    const purgeRecording = Boolean(candidate.recordingUrl && candidate.recordingRetentionExpiresAt && candidate.recordingRetentionExpiresAt <= now && !held('RECORDING'));
-    const purgeTranscript = Boolean(candidate.transcriptSummary && candidate.transcriptRetentionExpiresAt && candidate.transcriptRetentionExpiresAt <= now && !held('TRANSCRIPT'));
-    if (!purgeRecording && !purgeTranscript) continue;
-
-    await db.$transaction(async tx => {
-      if (purgeRecording) {
-        await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType: 'RECORDING', action: 'PURGE_REQUESTED' } });
-        await tx.receptionistCallLog.update({ where: { id: candidate.id }, data: { recordingUrl: null, recordingPurgedAt: now } });
-        await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType: 'RECORDING', action: 'PURGED' } });
-        localPurges += 1;
-      }
-      if (purgeTranscript) {
-        await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType: 'TRANSCRIPT', action: 'PURGE_REQUESTED' } });
-        await tx.receptionistCallLog.update({ where: { id: candidate.id }, data: { transcriptSummary: null, transcriptPurgedAt: now } });
-        await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType: 'TRANSCRIPT', action: 'PURGED' } });
-        localPurges += 1;
-      }
-    });
-
-    // Retell deletes the whole call, not one artifact. Request vendor deletion
-    // only when no unexpired or held local artifact remains.
-    const remaining = await db.receptionistCallLog.findUnique({ where: { id: candidate.id }, select: { recordingUrl: true, transcriptSummary: true } });
-    if (!remaining?.recordingUrl && !remaining?.transcriptSummary && candidate.retellCallId && holds.length === 0) {
-      const types = [purgeRecording ? 'RECORDING' : null, purgeTranscript ? 'TRANSCRIPT' : null].filter(Boolean) as Array<'RECORDING' | 'TRANSCRIPT'>;
-      for (const artifactType of types) await db.receptionistArtifactLifecycleEvent.create({ data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType, action: 'VENDOR_DELETE_REQUESTED', provider: 'retell' } });
-      const result = await deleteCallData(candidate.retellCallId);
-      const action = result.ok && result.applied ? 'VENDOR_DELETE_CONFIRMED' : 'VENDOR_DELETE_FAILED';
-      for (const artifactType of types) await db.receptionistArtifactLifecycleEvent.create({
-        data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType, action, provider: 'retell', errorCode: action === 'VENDOR_DELETE_FAILED' ? (result.ok ? 'mock_not_applied' : result.error) : undefined },
+  for (let batch = 0; calls.length && batch < maxBatches; batch += 1) {
+    for (const candidate of calls) {
+      const { purgeRecording, purgeTranscript } = await db.$transaction(async tx => {
+        // Same lock the legal-hold route takes: a hold either lands before this
+        // read or waits until the purge has committed.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-call-lifecycle:${tenantId}:${candidate.retellCallId ?? candidate.id}`})::bigint)`;
+        const holds = await tx.receptionistCallLegalHold.findMany({
+          where: { tenantId, callLogId: candidate.id, status: 'ACTIVE' },
+          select: { scope: true },
+        });
+        const held = (type: 'RECORDING' | 'TRANSCRIPT') => holds.some(hold => hold.scope === null || hold.scope === type);
+        const purgeRecording = Boolean(candidate.recordingUrl) && expired(candidate.createdAt, candidate.recordingRetentionExpiresAt) && !held('RECORDING');
+        const purgeTranscript = Boolean(candidate.transcriptSummary) && expired(candidate.createdAt, candidate.transcriptRetentionExpiresAt) && !held('TRANSCRIPT');
+        if (purgeRecording) {
+          await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId, callLogId: candidate.id, artifactType: 'RECORDING', action: 'PURGE_REQUESTED' } });
+          await tx.receptionistCallLog.update({ where: { id: candidate.id }, data: { recordingUrl: null, recordingPurgedAt: now } });
+          await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId, callLogId: candidate.id, artifactType: 'RECORDING', action: 'PURGED' } });
+        }
+        if (purgeTranscript) {
+          await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId, callLogId: candidate.id, artifactType: 'TRANSCRIPT', action: 'PURGE_REQUESTED' } });
+          await tx.receptionistCallLog.update({ where: { id: candidate.id }, data: { transcriptSummary: null, transcriptPurgedAt: now } });
+          await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId, callLogId: candidate.id, artifactType: 'TRANSCRIPT', action: 'PURGED' } });
+        }
+        return { purgeRecording, purgeTranscript };
       });
-      if (action === 'VENDOR_DELETE_CONFIRMED') {
-        await db.receptionistCallLog.update({ where: { id: candidate.id }, data: { vendorDeletionConfirmedAt: now } });
-        vendorConfirmed += 1;
+      if (!purgeRecording && !purgeTranscript) continue;
+      localPurges += Number(purgeRecording) + Number(purgeTranscript);
+
+      // Retell deletes the whole call, not one artifact. Request vendor deletion
+      // only when no unexpired or held local artifact remains.
+      const remaining = await db.receptionistCallLog.findUnique({ where: { id: candidate.id }, select: { recordingUrl: true, transcriptSummary: true } });
+      if (!remaining?.recordingUrl && !remaining?.transcriptSummary && candidate.retellCallId) {
+        const types = [purgeRecording ? 'RECORDING' : null, purgeTranscript ? 'TRANSCRIPT' : null].filter(Boolean) as Array<'RECORDING' | 'TRANSCRIPT'>;
+        // The hold check and the durable "vendor delete requested" marker commit
+        // together under the hold route's lock. A hold placed later is told the
+        // deletion already started instead of looking as if it stopped it.
+        const committed = await db.$transaction(async tx => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`receptionist-call-lifecycle:${tenantId}:${candidate.retellCallId}`})::bigint)`;
+          if (await tx.receptionistCallLegalHold.count({ where: { tenantId, callLogId: candidate.id, status: 'ACTIVE' } })) return false;
+          for (const artifactType of types) await tx.receptionistArtifactLifecycleEvent.create({ data: { tenantId, callLogId: candidate.id, artifactType, action: 'VENDOR_DELETE_REQUESTED', provider: 'retell' } });
+          return true;
+        });
+        if (!committed) continue;
+        const result = await deleteCallData(candidate.retellCallId);
+        const action = result.ok && result.applied ? 'VENDOR_DELETE_CONFIRMED' : 'VENDOR_DELETE_FAILED';
+        for (const artifactType of types) await db.receptionistArtifactLifecycleEvent.create({
+          data: { tenantId: candidate.tenantId, callLogId: candidate.id, artifactType, action, provider: 'retell', errorCode: action === 'VENDOR_DELETE_FAILED' ? (result.ok ? 'mock_not_applied' : result.error) : undefined },
+        });
+        if (action === 'VENDOR_DELETE_CONFIRMED') {
+          await db.receptionistCallLog.update({ where: { id: candidate.id }, data: { vendorDeletionConfirmedAt: now } });
+          vendorConfirmed += 1;
+        }
       }
     }
+    seen.push(...calls.map(call => call.id));
+    calls = await nextBatch();
   }
-  return { scanned: calls.length, localPurges, vendorConfirmed };
+  return { dryRun: false, scanned: seen.length, wouldPurge: localPurges, localPurges, vendorConfirmed, moreDue: calls.length > 0 };
 }

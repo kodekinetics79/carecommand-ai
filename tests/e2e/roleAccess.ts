@@ -267,6 +267,9 @@ export async function readNavDestinations(page: Page): Promise<string[]> {
 export async function clickNavDestination(page: Page, href: string): Promise<void> {
   const openNavigation = page.getByRole('button', { name: 'Open navigation' });
   if (await openNavigation.isVisible()) await openNavigation.click();
+  // isVisible() does not wait, so sampling while the sidebar is still its
+  // skeleton would skip opening the drawer that holds the link.
+  await expect(page.locator('#staff-navigation nav .skeleton')).toHaveCount(0);
   const link = page.locator(`#staff-navigation nav a[href="${href}"]`).first();
   if (!(await link.isVisible())) {
     const capabilities = page.locator('#staff-navigation details.sidebar-capabilities');
