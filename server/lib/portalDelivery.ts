@@ -2,6 +2,7 @@ import { appendFile } from 'node:fs/promises';
 
 import { env } from '../config/env';
 import { sendMessage, type SendResult } from './commsProvider';
+import { db } from './db';
 
 export interface PortalTokenDelivery {
   tenantId: string;
@@ -11,6 +12,25 @@ export interface PortalTokenDelivery {
   email?: string | null;
   phone?: string | null;
   purpose: 'request-link' | 'signup' | 'staff-approval';
+}
+
+// The clinic's name and, when the public app address is known, a link that
+// signs the patient in. The token rides in the URL fragment, which is never sent
+// to a server or written to an access log.
+async function signInMessage(tenantId: string, token: string): Promise<{ subject: string; body: string }> {
+  // A lookup failure must not stop someone signing in.
+  const clinic = await db.tenant.findUnique({ where: { id: tenantId }, select: { name: true, slug: true } }).catch(() => null);
+  const name = clinic?.name.replace(/\s+/g, ' ').trim() || 'your clinic';
+  const link = clinic && env.PUBLIC_APP_URL
+    ? `${new URL('/client/login', env.PUBLIC_APP_URL)}?clinic=${encodeURIComponent(clinic.slug)}#token=${encodeURIComponent(token)}`
+    : null;
+  return {
+    subject: `Sign in to ${name}`,
+    body: [
+      link ? `Sign in to ${name}:\n${link}\n\nOr enter this code: ${token}` : `Sign in to ${name}.\n\nEnter this code: ${token}`,
+      'This expires in 15 minutes and works once. Do not forward or share it.',
+    ].join('\n\n'),
+  };
 }
 
 /** Deliver a raw portal token only through an explicit test sink or provider. */
@@ -37,11 +57,12 @@ export async function deliverPortalToken(input: PortalTokenDelivery): Promise<Se
     return { ok: false, status: 'setup_required', mode: 'setup_required', failureReason: 'portal_destination_missing' };
   }
   try {
+    const { subject, body } = await signInMessage(input.tenantId, input.token);
     return await sendMessage(
       channel,
       destination,
-      'Your CareCommand patient portal sign-in code',
-      `Your one-time CareCommand sign-in code is: ${input.token}\n\nIt expires in 15 minutes. Do not share this code.`,
+      subject,
+      body,
       `portal-${input.purpose}-${input.accountId}`,
       { tenantId: input.tenantId, patientId: input.patientId },
     );
