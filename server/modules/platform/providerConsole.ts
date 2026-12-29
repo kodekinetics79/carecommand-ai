@@ -9,7 +9,7 @@ import { runWithPlatformDatabaseRequest } from '../../lib/platformContextStore';
 import { requirePlatformAccess, platformAuditEvent } from '../../lib/platformAuth';
 import { paymentProviderStatus } from '../../lib/deposits';
 import { eligibilityProviderStatus } from '../../lib/insuranceIntelligence';
-import { createPaymentProvider, createInsuranceProvider, type PaymentRequestContext } from '../revenue-protection';
+import { createPaymentProvider, type PaymentRequestContext } from '../revenue-protection';
 import {
   buildIntegrationRows,
   buildInsuranceRails,
@@ -222,54 +222,30 @@ export const platformProviderConsoleRoutes: FastifyPluginAsync = async app => {
 
   app.post('/tenants/:tenantId/insurance-rails/:provider/test-eligibility', { preHandler: consoleAct }, async (request, reply) => {
     const { tenantId, provider } = z.object({ tenantId: uuid, provider: z.enum(insuranceProviders) }).parse(request.params);
-    const { payer, patient, branchId } = await asTenant(request, tenantId, async () => {
+    const { payer, branchId } = await asTenant(request, tenantId, async () => {
       const payers = await db.insurancePayer.findMany({ where: { tenantId, active: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], take: 20 });
-      const chosenPayer = payers.find(item => item.sourceProvider === provider) ?? payers[0] ?? null;
-      const firstPatient = await db.patient.findFirst({ where: { tenantId }, orderBy: { createdAt: 'asc' }, select: { id: true, branchId: true } });
       return {
-        payer: chosenPayer,
-        patient: firstPatient,
-        branchId: firstPatient?.branchId ?? (await db.branch.findFirst({ where: { tenantId }, select: { id: true } }))?.id ?? null,
+        payer: payers.find(item => item.sourceProvider === provider) ?? payers[0] ?? null,
+        branchId: (await db.branch.findFirst({ where: { tenantId }, select: { id: true } }))?.id ?? null,
       };
     });
 
-    // Honesty gate: only a genuinely configured, credentialed eligibility
-    // provider can make a REAL payer call. Never claim 'covered' from a
-    // synthesized response.
+    // A real eligibility call sends a patient's identity to a payer. The console
+    // has no patient it may use for a test and must not invent one, so it never
+    // makes the call.
     const status = eligibilityProviderStatus();
     const canRunReal = status.provider === provider && status.configured && !status.mock;
-
-    if (!canRunReal) {
-      const simulated = status.provider === provider && status.mock;
-      const outcomeStatus = simulated ? 'simulated' : 'not_configured';
-      const note = simulated
+    const simulated = status.provider === provider && status.mock;
+    const outcomeStatus = canRunReal ? 'needs_patient' : simulated ? 'simulated' : 'not_configured';
+    const providerMode = canRunReal ? (env.STEDI_TEST_MODE ? 'sandbox' : 'live') : simulated ? 'mock' : 'unconfigured';
+    const note = canRunReal
+      ? `A ${provider} eligibility test needs a real patient, so nothing was sent and the key was not checked. Run an eligibility check from a patient record.`
+      : simulated
         ? `${provider} is in mock/demo mode — this is a simulated eligibility check, not a real payer (271) response.`
         : `${provider} is not configured. Configure it (sandbox available) to run a real eligibility check.`;
-      await recordRun(request, { tenantId, branchId, provider, providerMode: simulated ? 'mock' : 'unconfigured', operation: 'test-eligibility', status: outcomeStatus, requestSummary: { provider, patientId: patient?.id ?? null, payerId: payer?.id ?? null }, responseSummary: { status: outcomeStatus, note } });
-      await platformAuditEvent(request, 'tenant.insuranceRail.tested', { type: 'insuranceRail', id: provider, tenantId }, { status: outcomeStatus });
-      return reply.send({ provider, providerName: payer?.sourceProvider ?? provider, status: outcomeStatus, configured: false, coverageStatus: null, note, message: note });
-    }
-
-    const providerImpl = createInsuranceProvider();
-    try {
-      const outcome = await asTenant(request, tenantId, () => providerImpl.runEligibilityCheck({
-        tenantId,
-        branchId: branchId ?? '',
-        payer: payer ? { id: payer.id, name: payer.name, tradingPartnerServiceId: payer.tradingPartnerServiceId, sourceProvider: payer.sourceProvider } : undefined,
-      }));
-      await recordRun(request, { tenantId, branchId, provider, providerMode: outcome.providerMode, operation: 'test-eligibility', status: 'success', requestSummary: { provider, patientId: patient?.id ?? null, payerId: payer?.id ?? null }, responseSummary: { coverageStatus: outcome.coverageStatus, coverageActive: outcome.coverageActive, providerMode: outcome.providerMode } });
-      await platformAuditEvent(request, 'tenant.insuranceRail.tested', { type: 'insuranceRail', id: provider, tenantId }, { status: 'success', coverageStatus: outcome.coverageStatus, mode: outcome.providerMode });
-      return reply.send({
-        provider, providerName: outcome.providerName, providerMode: outcome.providerMode,
-        modeLabel: formatMode(outcome.providerMode, true), status: 'success', configured: true,
-        coverageStatus: outcome.coverageStatus, coverageActive: outcome.coverageActive,
-        message: 'Live eligibility check completed.',
-      });
-    } catch (error) {
-      await recordRun(request, { tenantId, branchId, provider, providerMode: status.provider === 'stedi' ? (env.STEDI_TEST_MODE ? 'sandbox' : 'live') : 'live', operation: 'test-eligibility', status: 'error', requestSummary: { provider, patientId: patient?.id ?? null, payerId: payer?.id ?? null }, errorMessage: (error as Error).message?.slice(0, 500) ?? 'Eligibility call failed' });
-      await platformAuditEvent(request, 'tenant.insuranceRail.tested', { type: 'insuranceRail', id: provider, tenantId }, { status: 'error' });
-      return reply.code(502).send({ provider, providerName: provider, status: 'error', configured: true, coverageStatus: null, message: 'Live eligibility provider call failed.' });
-    }
+    await recordRun(request, { tenantId, branchId, provider, providerMode, operation: 'test-eligibility', status: outcomeStatus, requestSummary: { provider, patientId: null, payerId: payer?.id ?? null }, responseSummary: { status: outcomeStatus, note } });
+    await platformAuditEvent(request, 'tenant.insuranceRail.tested', { type: 'insuranceRail', id: provider, tenantId }, { status: outcomeStatus });
+    return reply.send({ provider, providerName: payer?.sourceProvider ?? provider, status: outcomeStatus, configured: canRunReal, coverageStatus: null, note, message: note });
   });
 
   app.post('/tenants/:tenantId/finance-rails/:provider/test-payment-link', { preHandler: consoleAct }, async (request, reply) => {

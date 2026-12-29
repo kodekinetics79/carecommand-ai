@@ -23,10 +23,12 @@ const { env } = await import('../config/env');
 const { encryptSecret } = await import('../lib/security');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { recomputeEntitlements } = await import('../lib/entitlements');
+const { signPlatformToken } = await import('../lib/platformAuth');
 const { StediEligibilityProvider, StripePaymentProvider } = await import('../modules/revenue-protection');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
+const createdOperatorIds: string[] = [];
 const original = {
   INSURANCE_PROVIDER: env.INSURANCE_PROVIDER,
   STEDI_API_KEY: env.STEDI_API_KEY,
@@ -45,6 +47,7 @@ afterEach(() => {
 
 afterAll(async () => {
   for (const id of createdTenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
+  for (const id of createdOperatorIds) await db.platformUser.delete({ where: { id } }).catch(() => {});
   await app.close();
   await db.$disconnect();
 });
@@ -216,7 +219,7 @@ describe('Stedi clinic values and direct callers', () => {
     expect(body.encounter).toEqual({ serviceTypeCodes: ['98'] });
   });
 
-  it('a caller with no patient (platform test button) gets an error, not an invented patient', async () => {
+  it('a caller with no patient gets an error, not an invented patient', async () => {
     goLive();
     const clinic = await makeClinic();
     const fetchMock = stubFetch(PAYER_RESPONSE);
@@ -236,5 +239,38 @@ describe('Stedi clinic values and direct callers', () => {
 
     expect(response.json()).toMatchObject({ status: 'setup_required' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Platform console
+// ---------------------------------------------------------------------------
+describe('platform console Stedi test button', () => {
+  it('reports that it needs a patient and sends nothing for a live clinic', async () => {
+    const clinic = await makeClinic();
+    const operatorId = randomUUID();
+    await db.platformUser.create({
+      data: {
+        id: operatorId, email: `op-${operatorId.slice(0, 8)}@vpm.test`, name: 'Operator',
+        passwordHash: 'unused', role: 'PLATFORM_ADMIN', status: 'active',
+      },
+    });
+    createdOperatorIds.push(operatorId);
+    goLive();
+    const fetchMock = stubFetch({ benefitsInformation: [{ code: '1' }] });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/v1/platform/tenants/${clinic.id}/insurance-rails/stedi/test-eligibility`,
+      headers: { authorization: `Bearer ${signPlatformToken(app, { id: operatorId, role: 'PLATFORM_ADMIN' })}` },
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ status: 'needs_patient', configured: true, coverageStatus: null });
+    expect(response.json().message).toMatch(/nothing was sent/i);
+    const run = await db.integrationRunLog.findFirstOrThrow({ where: { tenantId: clinic.id, operation: 'test-eligibility' } });
+    expect(run.status).toBe('needs_patient');
+    expect(run.requestSummary).toMatchObject({ patientId: null });
   });
 });
