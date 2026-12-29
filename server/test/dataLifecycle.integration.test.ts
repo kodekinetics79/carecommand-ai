@@ -102,10 +102,31 @@ describe('retention purge', () => {
     await db.receptionistCallLegalHold.create({ data: { tenantId: t.id, callLogId: held.id, reason: 'Litigation', authority: 'counsel' } });
     const free = await call(t.id, expired());
 
-    await purge(t.id, { limit: 1 });
+    await purge(t.id, { limit: 1, maxBatches: 1 });
 
     expect(await reload(free.id)).toMatchObject({ recordingUrl: null, transcriptSummary: null });
     expect(await reload(held.id)).toMatchObject({ transcriptSummary: 'sensitive summary' });
+  }, 60_000);
+
+  it('works through everything due in one run, not just the first batch', async () => {
+    const t = await makeTenant();
+    const rows = [await call(t.id, expired()), await call(t.id, expired()), await call(t.id, expired())];
+
+    const result = await purge(t.id, { limit: 1 });
+
+    expect(result).toMatchObject({ scanned: 3, localPurges: 6, moreDue: false });
+    for (const row of rows) expect(await reload(row.id)).toMatchObject({ recordingUrl: null, transcriptSummary: null });
+  }, 60_000);
+
+  it('stops at the per-run batch ceiling and says more is due', async () => {
+    const t = await makeTenant();
+    await call(t.id, expired());
+    await call(t.id, expired());
+
+    const result = await purge(t.id, { limit: 1, maxBatches: 1 });
+
+    expect(result).toMatchObject({ scanned: 1, localPurges: 2, moreDue: true });
+    expect(await db.receptionistCallLog.count({ where: { tenantId: t.id, recordingUrl: { not: null } } })).toBe(1);
   }, 60_000);
 });
 
