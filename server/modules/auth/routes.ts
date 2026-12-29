@@ -704,7 +704,7 @@ export const authRoutes: FastifyPluginAsync = async app => {
 
     // Local/test keeps the existing one-time echo for deterministic automated
     // coverage. Production never returns or logs the raw credential.
-    if (env.NODE_ENV === 'test' || env.E2E_TEST_MODE) {
+    if (env.NODE_ENV === 'test' || (env.E2E_TEST_MODE && env.NODE_ENV !== 'production')) {
       request.log.info({ userId: user.id }, 'password reset token issued (dev-only echo)');
       return finish({ ...generic, devToken: rawToken });
     }

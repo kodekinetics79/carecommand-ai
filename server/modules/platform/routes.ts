@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { platformDb as db, assertPlatformDatabaseRole } from '../../lib/platformDb';
 import { recomputeEntitlements } from '../../lib/entitlements';
 import { csvCell, generatePasswordHash, isIpRange, validatePassword } from '../../lib/security';
-import { requirePlatformAccess, platformAuditEvent, runPlatformAuditedMutation, PLATFORM_ROLES } from '../../lib/platformAuth';
+import { requirePlatformAccess, platformAuditEvent, runPlatformAuditedMutation, ownOpenSupportSession, PLATFORM_ROLES } from '../../lib/platformAuth';
 import { platformProvisionTenant, PlatformProvisionError } from '../../lib/platformTenantProvisioning';
 import { autopilotQueue } from '../../workers/queues';
 import { env } from '../../config/env';
@@ -473,10 +473,8 @@ export const platformRoutes: FastifyPluginAsync = async app => {
     const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
     if (!tenant) return reply.code(404).send({ error: 'not_found', message: 'Tenant not found' });
 
-    const session = await db.supportAccessSession.findFirst({
-      where: { tenantId, endedAt: null, expiresAt: { gt: new Date() } },
-      orderBy: { startedAt: 'desc' },
-    });
+    const where = ownOpenSupportSession(request.platformUser, tenantId);
+    const session = where && await db.supportAccessSession.findFirst({ where, orderBy: { startedAt: 'desc' } });
     if (!session) {
       return reply.code(403).send({
         error: 'support_session_required',
