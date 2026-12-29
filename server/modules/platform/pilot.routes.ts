@@ -4,6 +4,7 @@ import { db } from '../../lib/db';
 import { buildPilotChecklist, createPilotShareToken } from '../../lib/pilotStatus';
 import { platformAuditEvent, requirePlatformAccess } from '../../lib/platformAuth';
 import { enterTenantContext, type TenantTxClient } from '../../lib/tenantContext';
+import { idempotentRejection, withIdempotentOperation } from '../../lib/idempotentOperation';
 import {
   analyzePilotImport,
   buildPreviewSample,
@@ -183,37 +184,58 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
   app.post('/tenants/:tenantId/pilot-import/presets', async (request, reply) => {
     const { tenantId } = z.object({ tenantId: uuid }).parse(request.params);
     const body = presetBodySchema.parse(request.body);
-    const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
-    if (!tenant) return reply.code(404).send({ error: 'not_found', message: 'Tenant not found' });
-    const mapping = body.mapping ?? {};
-    if (body.isDefault) {
-      await db.pilotImportPreset.updateMany({ where: { tenantId, entityType: body.entityType, isDefault: true }, data: { isDefault: false } });
-    }
-    const preset = await db.pilotImportPreset.upsert({
-      where: { tenantId_entityType_name: { tenantId, entityType: body.entityType, name: body.name } },
-      update: { mapping, isDefault: body.isDefault },
-      create: { tenantId, entityType: body.entityType, name: body.name, mapping, isDefault: body.isDefault },
-    });
-    await platformAuditEvent(request, 'pilot.import.preset.saved', { type: 'tenant', id: tenantId, tenantId }, { entityType: body.entityType, name: body.name, isDefault: body.isDefault });
-    return reply.code(201).send({
-      id: preset.id,
-      tenantId: preset.tenantId,
-      entityType: preset.entityType as PilotEntityType,
-      name: preset.name,
-      isDefault: preset.isDefault,
-      mapping: preset.mapping,
-      createdAt: preset.createdAt.toISOString(),
-      updatedAt: preset.updatedAt.toISOString(),
-    });
+    return withIdempotentOperation(
+      { request, reply, namespace: 'pilot', operation: 'import.preset.save', tenantId, payload: body },
+      async ctx => {
+        const saved = await ctx.commit(async tx => {
+          const mapping = body.mapping ?? {};
+          // Demoting the current default and installing this one are one edit: a
+          // half-applied swap leaves the workspace with no default mapping at all.
+          if (body.isDefault) {
+            await tx.pilotImportPreset.updateMany({ where: { tenantId, entityType: body.entityType, isDefault: true }, data: { isDefault: false } });
+          }
+          const preset = await tx.pilotImportPreset.upsert({
+            where: { tenantId_entityType_name: { tenantId, entityType: body.entityType, name: body.name } },
+            update: { mapping, isDefault: body.isDefault },
+            create: { tenantId, entityType: body.entityType, name: body.name, mapping, isDefault: body.isDefault },
+          });
+          return {
+            status: 201,
+            body: {
+              id: preset.id,
+              tenantId: preset.tenantId,
+              entityType: preset.entityType as PilotEntityType,
+              name: preset.name,
+              isDefault: preset.isDefault,
+              mapping: preset.mapping,
+              createdAt: preset.createdAt.toISOString(),
+              updatedAt: preset.updatedAt.toISOString(),
+            },
+          };
+        });
+        // Outcome evidence, so it stays after the commit: a replay does no work
+        // and correctly records nothing.
+        await platformAuditEvent(request, 'pilot.import.preset.saved', { type: 'tenant', id: tenantId, tenantId }, { entityType: body.entityType, name: body.name, isDefault: body.isDefault });
+        return saved;
+      },
+    );
   });
 
   app.delete('/tenants/:tenantId/pilot-import/presets/:presetId', async (request, reply) => {
     const { tenantId, presetId } = z.object({ tenantId: uuid, presetId: uuid }).parse(request.params);
-    const preset = await db.pilotImportPreset.findFirst({ where: { id: presetId, tenantId }, select: { id: true, entityType: true, name: true } });
-    if (!preset) return reply.code(404).send({ error: 'not_found', message: 'Preset not found' });
-    await db.pilotImportPreset.delete({ where: { id: presetId } });
-    await platformAuditEvent(request, 'pilot.import.preset.deleted', { type: 'tenant', id: tenantId, tenantId }, { entityType: preset.entityType, name: preset.name });
-    return reply.code(204).send();
+    return withIdempotentOperation(
+      { request, reply, namespace: 'pilot', operation: `import.preset.delete.${presetId}`, tenantId, payload: {} },
+      async ctx => {
+        const preset = await db.pilotImportPreset.findFirst({ where: { id: presetId, tenantId }, select: { id: true, entityType: true, name: true } });
+        if (!preset) return idempotentRejection(404, { error: 'not_found', message: 'Preset not found' });
+        const removed = await ctx.commit(async tx => {
+          await tx.pilotImportPreset.delete({ where: { id: presetId } });
+          return { status: 204, body: null };
+        });
+        await platformAuditEvent(request, 'pilot.import.preset.deleted', { type: 'tenant', id: tenantId, tenantId }, { entityType: preset.entityType, name: preset.name });
+        return removed;
+      },
+    );
   });
 
   app.get('/tenants/:tenantId/pilot-status-links', async (request, reply) => {
@@ -230,7 +252,12 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
       active: row.expiresAt.getTime() > Date.now(),
-      url: `${process.env.PUBLIC_APP_URL ?? ''}/pilot/${row.id}`,
+      // A pilot share resolves by token hash, and only the hash is stored, so no
+      // URL can be rebuilt from a listed row. The id-based link this used to
+      // return never resolved for anyone. Say so instead of handing out a link
+      // that 404s: the plaintext token is shown once, at creation.
+      url: null,
+      publicUrlAvailable: false,
     }));
   });
 
@@ -239,28 +266,64 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
     const body = shareBodySchema.parse(request.body);
     const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { id: true, name: true, slug: true } });
     if (!tenant) return reply.code(404).send({ error: 'not_found', message: 'Tenant not found' });
-    const { token, hash } = createPilotShareToken();
-    const expiresAt = new Date(Date.now() + body.expiresInDays * 86400000);
-    const row = await db.pilotStatusShare.create({
-      data: {
-        tenantId,
-        tokenHash: hash,
-        label: body.label?.trim() || null,
-        expiresAt,
-        createdById: request.platformUser?.legacy ? null : request.platformUser?.id,
+    return withIdempotentOperation(
+      { request, reply, namespace: 'pilot', operation: 'status_link.create', tenantId, payload: body },
+      async ctx => {
+        // Intent, before the work and in the past-conditional, matching the
+        // import route. Minting a share link hands out a bearer credential for a
+        // clinic's readiness page; the request to do so is worth recording even
+        // if the write then fails. A retry inherits this event rather than
+        // claiming a second operator asked.
+        await ctx.recordIntent(() => platformAuditEvent(
+          request,
+          'pilot.status_link.created.requested',
+          { type: 'tenant', id: tenantId, tenantId },
+          { label: body.label?.trim() || null, expiresInDays: body.expiresInDays },
+        ));
+        return ctx.commit(async tx => {
+          const { token, hash } = createPilotShareToken();
+          const row = await tx.pilotStatusShare.create({
+            data: {
+              tenantId,
+              tokenHash: hash,
+              label: body.label?.trim() || null,
+              expiresAt: new Date(Date.now() + body.expiresInDays * 86400000),
+              createdById: request.platformUser?.legacy ? null : request.platformUser?.id,
+            },
+          });
+          // Outcome evidence on the tenant plane, in the same transaction as the
+          // link itself. The platform plane can only say a link was asked for;
+          // this is the record that one now exists and that the clinic's
+          // readiness page is reachable by whoever holds the token.
+          await tx.auditEvent.create({
+            data: {
+              tenantId,
+              actorUserId: null,
+              action: 'pilot.status_link.created',
+              resource: 'pilotStatusShare',
+              resourceId: row.id,
+              requestId: request.id,
+              ipAddress: request.ip,
+              userAgent: request.headers['user-agent'],
+              metadata: { label: row.label, expiresAt: row.expiresAt.toISOString() },
+            },
+          });
+          return {
+            status: 201,
+            body: {
+              id: row.id,
+              tenantId: row.tenantId,
+              label: row.label,
+              expiresAt: row.expiresAt.toISOString(),
+              token,
+              url: `${process.env.PUBLIC_APP_URL ?? ''}/pilot/${token}`,
+              clinicName: tenant.name,
+              clinicSlug: tenant.slug,
+            },
+          };
+        });
       },
-    });
-    await platformAuditEvent(request, 'pilot.status_link.created', { type: 'tenant', id: tenantId, tenantId }, { label: row.label, expiresAt: row.expiresAt.toISOString() });
-    return reply.code(201).send({
-      id: row.id,
-      tenantId: row.tenantId,
-      label: row.label,
-      expiresAt: row.expiresAt.toISOString(),
-      token,
-      url: `${process.env.PUBLIC_APP_URL ?? ''}/pilot/${token}`,
-      clinicName: tenant.name,
-      clinicSlug: tenant.slug,
-    });
+    );
   });
 
   app.post('/tenants/:tenantId/pilot-import/:entityType/preview', async request => {
@@ -296,156 +359,181 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
   app.post('/tenants/:tenantId/pilot-import/:entityType/commit', async (request, reply) => {
     const { tenantId, entityType } = z.object({ tenantId: uuid, entityType: entityTypeSchema }).parse(request.params);
     const body = importBodySchema.parse(request.body);
-    const preset = await loadPresetMapping(tenantId, entityType);
-    const mapping = { ...preset.mapping, ...body.mapping };
-    const analysis = analyzePilotImport(entityType, body.csvText, mapping);
-    const validRows = analysis.rows.filter(row => !rowHasFatalIssues(row));
-    if (validRows.length === 0) return reply.code(400).send({ error: 'no_valid_rows', message: 'No rows are ready to import.' });
+    // entityType is part of the operation identity: one key reused across
+    // patients and appointments names two different imports, not a replay.
+    return withIdempotentOperation(
+      { request, reply, namespace: 'pilot', operation: `import.commit.${entityType}`, tenantId, payload: body },
+      async ctx => {
+        // Resolved here, INSIDE the operation, so it is reached only when work is
+        // actually about to happen. The active preset is server state the caller did
+        // not choose and an operator can edit it between an import and its replay;
+        // reading it before the replay check would make a stored receipt depend on a
+        // mapping that has since changed.
+        const preset = await loadPresetMapping(tenantId, entityType);
+        const mapping = { ...preset.mapping, ...body.mapping };
+        const analysis = analyzePilotImport(entityType, body.csvText, mapping);
+        const validRows = analysis.rows.filter(row => !rowHasFatalIssues(row));
+        // Refused before anything is claimed, so the key stays free for the corrected file.
+        if (validRows.length === 0) return idempotentRejection(400, { error: 'no_valid_rows', message: 'No rows are ready to import.' });
 
-    // Durable intent on the platform plane, recorded BEFORE the work and in the
-    // past-conditional: ".requested", not ".committed". The platform plane sits
-    // on a different connection from the tenant transaction below, so it cannot
-    // be atomic with it — a plane that cannot guarantee the outcome must not
-    // assert one. The route previously wrote "pilot.import.committed" here after
-    // the fact, which claimed an import that a later rollback could erase. The
-    // outcome is recorded on the tenant plane, inside the same transaction as
-    // the rows. Same order the public pilot-share route uses.
-    await platformAuditEvent(
-      request,
-      'pilot.import.committed.requested',
-      { type: 'tenant', id: tenantId, tenantId },
-      { entityType, totalRows: analysis.summary.total, validRows: validRows.length },
-    );
+        // Durable intent on the platform plane, recorded BEFORE the work and in the
+        // past-conditional: ".requested", not ".committed". The platform plane sits
+        // on a different connection from the tenant transaction below, so it cannot
+        // be atomic with it — a plane that cannot guarantee the outcome must not
+        // assert one. The route previously wrote "pilot.import.committed" here after
+        // the fact, which claimed an import that a later rollback could erase. The
+        // outcome is recorded on the tenant plane, inside the same transaction as
+        // the rows. Same order the public pilot-share route uses.
+        //
+        // Recorded once per idempotency key, not once per attempt: the event
+        // survives a rolled-back import because it is on another connection, so a
+        // retry that inherits the failed attempt's claim must inherit its intent too
+        // rather than report that a second import was asked for.
+        await ctx.recordIntent(() => platformAuditEvent(
+          request,
+          'pilot.import.committed.requested',
+          { type: 'tenant', id: tenantId, tenantId },
+          { entityType, totalRows: analysis.summary.total, validRows: validRows.length },
+        ));
 
-    // One transaction for the whole commit, tenant audit evidence included.
-    // A pilot import carries a customer's real clinic data: applying it in
-    // pieces leaves a half-populated workspace nobody can reconcile against the
-    // source file, and evidence written separately can survive rows that were
-    // rolled back — or describe rows that never landed. Both go in together or
-    // neither does. Generous timeout: the CSV ceiling is 2MB of rows.
-    const results = await db.$transaction(async tx => {
-      const tally = { created: 0, updated: 0, skipped: 0, warnings: analysis.summary.warnings };
+        // One transaction for the whole commit, tenant audit evidence included.
+        // A pilot import carries a customer's real clinic data: applying it in
+        // pieces leaves a half-populated workspace nobody can reconcile against the
+        // source file, and evidence written separately can survive rows that were
+        // rolled back — or describe rows that never landed. Both go in together or
+        // neither does. Generous timeout: the CSV ceiling is 2MB of rows.
+        return ctx.commit(async tx => {
+          const tally = { created: 0, updated: 0, skipped: 0, warnings: analysis.summary.warnings };
 
-      for (const row of validRows) {
-        if (entityType === 'patients') {
-          const branch = await loadOrCreateBranch(tx, tenantId, row.values.branchName);
-          const firstName = row.values.firstName?.trim();
-          const lastName = row.values.lastName?.trim();
-          if (!firstName || !lastName) { tally.skipped++; continue; }
-          const email = row.values.email?.trim() || null;
-          const phone = row.values.phone?.trim() || null;
-          const lifecycleStage = safeEnumValue(row.values.lifecycleStage, patientLifecycleStages, 'NEW') as never;
-          const tags = row.values.tags ? row.values.tags.split(/[;,|]/).map(v => v.trim()).filter(Boolean) : [];
-          const externalRef = row.values.externalRef?.trim() || null;
-          const existing = externalRef ? await tx.patient.findUnique({ where: { tenantId_externalRef: { tenantId, externalRef } } }) : null;
-          if (existing) {
-            await tx.patient.update({
-              where: { id: existing.id },
-              data: { branchId: branch.id, firstName, lastName, ...(email ? { email } : {}), ...(phone ? { phone } : {}), lifecycleStage, tags },
-            });
-            tally.updated++;
-          } else {
-            await tx.patient.create({ data: { tenantId, branchId: branch.id, firstName, lastName, ...(externalRef ? { externalRef } : {}), ...(email ? { email } : {}), ...(phone ? { phone } : {}), lifecycleStage, tags } });
-            tally.created++;
+          for (const row of validRows) {
+            if (entityType === 'patients') {
+              const branch = await loadOrCreateBranch(tx, tenantId, row.values.branchName);
+              const firstName = row.values.firstName?.trim();
+              const lastName = row.values.lastName?.trim();
+              if (!firstName || !lastName) { tally.skipped++; continue; }
+              const email = row.values.email?.trim() || null;
+              const phone = row.values.phone?.trim() || null;
+              const lifecycleStage = safeEnumValue(row.values.lifecycleStage, patientLifecycleStages, 'NEW') as never;
+              const tags = row.values.tags ? row.values.tags.split(/[;,|]/).map(v => v.trim()).filter(Boolean) : [];
+              const externalRef = row.values.externalRef?.trim() || null;
+              const existing = externalRef ? await tx.patient.findUnique({ where: { tenantId_externalRef: { tenantId, externalRef } } }) : null;
+              if (existing) {
+                await tx.patient.update({
+                  where: { id: existing.id },
+                  data: { branchId: branch.id, firstName, lastName, ...(email ? { email } : {}), ...(phone ? { phone } : {}), lifecycleStage, tags },
+                });
+                tally.updated++;
+              } else {
+                await tx.patient.create({ data: { tenantId, branchId: branch.id, firstName, lastName, ...(externalRef ? { externalRef } : {}), ...(email ? { email } : {}), ...(phone ? { phone } : {}), lifecycleStage, tags } });
+                tally.created++;
+              }
+              continue;
+            }
+
+            if (entityType === 'appointments') {
+              const patientRef = row.values.patientExternalRef?.trim();
+              const service = row.values.service?.trim();
+              const startsAt = row.values.startsAt ? new Date(row.values.startsAt) : null;
+              const endsAt = row.values.endsAt ? new Date(row.values.endsAt) : null;
+              if (!patientRef || !service || !startsAt || !endsAt) { tally.skipped++; continue; }
+              const patient = await tx.patient.findUnique({ where: { tenantId_externalRef: { tenantId, externalRef: patientRef } }, select: { id: true, branchId: true } });
+              if (!patient) { tally.skipped++; continue; }
+              const branch = await loadOrCreateBranch(tx, tenantId, row.values.branchName);
+              const status = safeEnumValue(row.values.status, appointmentStatuses, 'CONFIRMED') as never;
+              const channel = safeEnumValue(row.values.channel, appointmentChannels, 'EMAIL') as never;
+              const value = safeNumberValue(row.values.value, 0);
+              const providerRef = row.values.providerRef?.trim() || null;
+              const notes = row.values.notes?.trim() || null;
+              const existing = await tx.appointment.findFirst({ where: { tenantId, patientId: patient.id, startsAt, service } });
+              if (existing) {
+                await tx.appointment.update({
+                  where: { id: existing.id },
+                  data: { branchId: branch.id, endsAt, status, channel, value, ...(providerRef ? { providerRef } : { providerRef: null }), ...(notes ? { notes } : { notes: null }) },
+                });
+                tally.updated++;
+              } else {
+                await tx.appointment.create({
+                  data: { tenantId, branchId: branch.id, patientId: patient.id, service, startsAt, endsAt, status, channel, value, ...(providerRef ? { providerRef } : {}), ...(notes ? { notes } : {}) },
+                });
+                tally.created++;
+              }
+              continue;
+            }
+
+            if (entityType === 'insurance') {
+              const patientRef = row.values.patientExternalRef?.trim();
+              const planName = row.values.planName?.trim();
+              const memberId = row.values.memberId?.trim();
+              if (!patientRef || !planName || !memberId) { tally.skipped++; continue; }
+              const patient = await tx.patient.findUnique({ where: { tenantId_externalRef: { tenantId, externalRef: patientRef } }, select: { id: true, branchId: true } });
+              if (!patient) { tally.skipped++; continue; }
+              const branch = await loadOrCreateBranch(tx, tenantId, row.values.branchName);
+              const payerName = row.values.payerName?.trim() || 'Imported Payer';
+              const payer = await tx.insurancePayer.upsert({
+                where: { tenantId_name: { tenantId, name: payerName } },
+                create: { tenantId, name: payerName, active: true, sourceProvider: 'import' },
+                update: { active: true },
+              });
+              const verificationStatus = row.values.verificationStatus?.trim() || 'pending';
+              const subscriberName = row.values.subscriberName?.trim() || null;
+              const relationship = row.values.relationship?.trim() || null;
+              const groupNumber = row.values.groupNumber?.trim() || null;
+              const payerReference = row.values.payerReference?.trim() || null;
+              const active = safeBoolValue(row.values.active, true);
+              const existing = await tx.patientInsurancePolicy.findFirst({ where: { tenantId, patientId: patient.id, memberId, planName }, orderBy: { updatedAt: 'desc' } });
+              if (existing) {
+                await tx.patientInsurancePolicy.update({
+                  where: { id: existing.id },
+                  data: { branchId: branch.id, payerId: payer.id, verificationStatus, active, ...(subscriberName ? { subscriberName } : {}), ...(relationship ? { relationship } : {}), ...(groupNumber ? { groupNumber } : {}), ...(payerReference ? { payerReference } : {}) },
+                });
+                tally.updated++;
+              } else {
+                await tx.patientInsurancePolicy.create({
+                  data: { tenantId, branchId: branch.id, patientId: patient.id, payerId: payer.id, planName, memberId, verificationStatus, active, ...(subscriberName ? { subscriberName } : {}), ...(relationship ? { relationship } : {}), ...(groupNumber ? { groupNumber } : {}), ...(payerReference ? { payerReference } : {}) },
+                });
+                tally.created++;
+              }
+              continue;
+            }
           }
-          continue;
-        }
 
-        if (entityType === 'appointments') {
-          const patientRef = row.values.patientExternalRef?.trim();
-          const service = row.values.service?.trim();
-          const startsAt = row.values.startsAt ? new Date(row.values.startsAt) : null;
-          const endsAt = row.values.endsAt ? new Date(row.values.endsAt) : null;
-          if (!patientRef || !service || !startsAt || !endsAt) { tally.skipped++; continue; }
-          const patient = await tx.patient.findUnique({ where: { tenantId_externalRef: { tenantId, externalRef: patientRef } }, select: { id: true, branchId: true } });
-          if (!patient) { tally.skipped++; continue; }
-          const branch = await loadOrCreateBranch(tx, tenantId, row.values.branchName);
-          const status = safeEnumValue(row.values.status, appointmentStatuses, 'CONFIRMED') as never;
-          const channel = safeEnumValue(row.values.channel, appointmentChannels, 'EMAIL') as never;
-          const value = safeNumberValue(row.values.value, 0);
-          const providerRef = row.values.providerRef?.trim() || null;
-          const notes = row.values.notes?.trim() || null;
-          const existing = await tx.appointment.findFirst({ where: { tenantId, patientId: patient.id, startsAt, service } });
-          if (existing) {
-            await tx.appointment.update({
-              where: { id: existing.id },
-              data: { branchId: branch.id, endsAt, status, channel, value, ...(providerRef ? { providerRef } : { providerRef: null }), ...(notes ? { notes } : { notes: null }) },
-            });
-            tally.updated++;
-          } else {
-            await tx.appointment.create({
-              data: { tenantId, branchId: branch.id, patientId: patient.id, service, startsAt, endsAt, status, channel, value, ...(providerRef ? { providerRef } : {}), ...(notes ? { notes } : {}) },
-            });
-            tally.created++;
-          }
-          continue;
-        }
 
-        if (entityType === 'insurance') {
-          const patientRef = row.values.patientExternalRef?.trim();
-          const planName = row.values.planName?.trim();
-          const memberId = row.values.memberId?.trim();
-          if (!patientRef || !planName || !memberId) { tally.skipped++; continue; }
-          const patient = await tx.patient.findUnique({ where: { tenantId_externalRef: { tenantId, externalRef: patientRef } }, select: { id: true, branchId: true } });
-          if (!patient) { tally.skipped++; continue; }
-          const branch = await loadOrCreateBranch(tx, tenantId, row.values.branchName);
-          const payerName = row.values.payerName?.trim() || 'Imported Payer';
-          const payer = await tx.insurancePayer.upsert({
-            where: { tenantId_name: { tenantId, name: payerName } },
-            create: { tenantId, name: payerName, active: true, sourceProvider: 'import' },
-            update: { active: true },
+          // Tenant-plane evidence, written on the same connection as the rows it
+          // describes. actorUserId stays null because the importer is a platform
+          // operator, not a member of this workspace — AuditEvent.actorUserId only
+          // references tenant Users. Who acted is recorded on the platform plane by
+          // the intent event above.
+          await tx.auditEvent.create({
+            data: {
+              tenantId,
+              actorUserId: null,
+              action: 'pilot.import.committed',
+              resource: 'pilotImport',
+              resourceId: tenantId,
+              requestId: request.id,
+              ipAddress: request.ip,
+              userAgent: request.headers['user-agent'],
+              metadata: { entityType, summary: tally, totalRows: analysis.summary.total, validRows: validRows.length },
+            },
           });
-          const verificationStatus = row.values.verificationStatus?.trim() || 'pending';
-          const subscriberName = row.values.subscriberName?.trim() || null;
-          const relationship = row.values.relationship?.trim() || null;
-          const groupNumber = row.values.groupNumber?.trim() || null;
-          const payerReference = row.values.payerReference?.trim() || null;
-          const active = safeBoolValue(row.values.active, true);
-          const existing = await tx.patientInsurancePolicy.findFirst({ where: { tenantId, patientId: patient.id, memberId, planName }, orderBy: { updatedAt: 'desc' } });
-          if (existing) {
-            await tx.patientInsurancePolicy.update({
-              where: { id: existing.id },
-              data: { branchId: branch.id, payerId: payer.id, verificationStatus, active, ...(subscriberName ? { subscriberName } : {}), ...(relationship ? { relationship } : {}), ...(groupNumber ? { groupNumber } : {}), ...(payerReference ? { payerReference } : {}) },
-            });
-            tally.updated++;
-          } else {
-            await tx.patientInsurancePolicy.create({
-              data: { tenantId, branchId: branch.id, patientId: patient.id, payerId: payer.id, planName, memberId, verificationStatus, active, ...(subscriberName ? { subscriberName } : {}), ...(relationship ? { relationship } : {}), ...(groupNumber ? { groupNumber } : {}), ...(payerReference ? { payerReference } : {}) },
-            });
-            tally.created++;
-          }
-          continue;
-        }
-      }
 
-
-      // Tenant-plane evidence, written on the same connection as the rows it
-      // describes. actorUserId stays null because the importer is a platform
-      // operator, not a member of this workspace — AuditEvent.actorUserId only
-      // references tenant Users. Who acted is recorded on the platform plane by
-      // platformAuditEvent below.
-      await tx.auditEvent.create({
-        data: {
-          tenantId,
-          actorUserId: null,
-          action: 'pilot.import.committed',
-          resource: 'pilotImport',
-          resourceId: tenantId,
-          requestId: request.id,
-          ipAddress: request.ip,
-          userAgent: request.headers['user-agent'],
-          metadata: { entityType, summary: tally, totalRows: analysis.summary.total, validRows: validRows.length },
-        },
-      });
-
-      return tally;
-    }, { timeout: 120_000, maxWait: 15_000 });
-
-    return {
-      entityType,
-      preset: preset.preset ? { id: preset.preset.id, name: preset.preset.name, isDefault: preset.preset.isDefault } : null,
-      summary: { ...results, total: analysis.summary.total, validRows: validRows.length, invalidRows: analysis.summary.invalid },
-      preview: analysis.rows.slice(0, 10).map(row => ({ index: row.index, status: row.status, issues: row.issues, sample: buildPreviewSample(row) })),
-    };
+          // The receipt used to echo the first ten rows with a six-field `sample`
+          // taken straight from the customer's CSV — for patients that is the MRN,
+          // name, email and phone of an identified person. Nothing rendered it, and
+          // a receipt is now retained so it can be replayed, so echoing it here
+          // would write a patient roster into the replay store for the life of the
+          // claim. The preview ROUTE still returns those rows, where they are
+          // transient and are the whole point.
+          return {
+            status: 200,
+            body: {
+              entityType,
+              preset: preset.preset ? { id: preset.preset.id, name: preset.preset.name, isDefault: preset.preset.isDefault } : null,
+              summary: { ...tally, total: analysis.summary.total, validRows: validRows.length, invalidRows: analysis.summary.invalid },
+            },
+          };
+        }, { timeout: 120_000, maxWait: 15_000 });
+      },
+    );
   });
 };

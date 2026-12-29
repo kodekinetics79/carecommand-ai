@@ -12,6 +12,7 @@ import { assertSchedulerTick, validateTenantJobEnvelope } from '../lib/jobEnvelo
 import { resolveActiveJobTenantIds } from '../lib/jobTenantResolver';
 import { runWithJobTenantContext } from '../lib/tenantContext';
 import { dispatchDueAppointmentConfirmations } from '../lib/receptionist/confirmationOutbox';
+import { purgeExpiredIdempotencyKeys } from '../lib/idempotentOperation';
 import {
   runReadinessRecalc,
   runEvidenceExpiry,
@@ -32,6 +33,7 @@ const COMPLIANCE_SCHEDULERS: Record<ComplianceJobName, string> = {
   'vendor-review-reminder': 'compliance-vendor-review',
   'security-scan-placeholder': 'compliance-security-scan',
   'receptionist-confirmation-dispatch': 'receptionist-confirmation-dispatch',
+  'idempotency-retention-sweep': 'idempotency-retention-sweep',
 };
 
 function isComplianceJobName(name: string): name is ComplianceJobName {
@@ -55,6 +57,18 @@ export async function runTenantComplianceJob(operation: ComplianceJobName, tenan
         'worker:receptionist-confirmation',
       );
       break;
+    case 'idempotency-retention-sweep': {
+      // Bounded retention for stored idempotent responses. Runs in a tenant
+      // context so RLS scopes the delete; claims with no expiresAt belong to the
+      // older duplicate-suppression writers and are left alone.
+      const purged = await runWithJobTenantContext(
+        tenantId,
+        tx => purgeExpiredIdempotencyKeys(tx, tenantId),
+        'worker:idempotency-retention',
+      );
+      if (purged > 0) console.info({ tenantId, purged }, 'expired idempotency claims purged');
+      break;
+    }
   }
 }
 

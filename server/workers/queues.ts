@@ -111,7 +111,8 @@ export type ComplianceJobName =
   | 'access-review-reminder'
   | 'vendor-review-reminder'
   | 'security-scan-placeholder'
-  | 'receptionist-confirmation-dispatch';
+  | 'receptionist-confirmation-dispatch'
+  | 'idempotency-retention-sweep';
 
 export type ScheduledTickData = { _otel?: TraceCarrier };
 export type ScheduledQueueData = ScheduledTickData | TenantJobEnvelope;
@@ -141,6 +142,11 @@ const COMPLIANCE_SCHEDULES: Array<{ id: string; name: ComplianceJobName; pattern
   { id: 'compliance-vendor-review', name: 'vendor-review-reminder', pattern: '0 4 1 * *' },     // monthly 1st 04:00
   { id: 'compliance-security-scan', name: 'security-scan-placeholder', pattern: '45 2 * * *' }, // daily 02:45 (no-op unless data supplied)
   { id: 'receptionist-confirmation-dispatch', name: 'receptionist-confirmation-dispatch', pattern: '* * * * *' }, // every minute
+  // A stored idempotent response is retained only so a repeat of the same
+  // request can be answered; past its window it is data nobody is owed. Some of
+  // those bodies carry a share link's plaintext token, so this is a retention
+  // control, not housekeeping.
+  { id: 'idempotency-retention-sweep', name: 'idempotency-retention-sweep', pattern: '20 3 * * *' },            // daily 03:20
 ];
 
 export async function registerComplianceSchedules() {

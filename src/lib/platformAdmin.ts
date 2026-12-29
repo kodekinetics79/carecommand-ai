@@ -116,7 +116,6 @@ export interface PilotImportCommit {
   entityType: PilotEntityType;
   preset?: { id: string; name: string; isDefault: boolean } | null;
   summary: { created: number; updated: number; skipped: number; warnings: number; total: number; validRows: number; invalidRows: number };
-  preview: PilotImportPreviewRow[];
 }
 
 export interface SystemHealth { api: string; database: string; redis: string; dbLatencyMs: number | null; responseMs: number; checkedAt: string }
