@@ -1,7 +1,8 @@
 import { db } from './db';
 import { env } from '../config/env';
-import { channelStatus, maskDestination, type CommChannel } from './campaigns';
+import { channelStatus, isSuppressed, maskDestination, type CommChannel } from './campaigns';
 import { sendMessage, type SendResult } from './commsProvider';
+import { campaignQuietHoursGate } from './campaignQuietHours';
 import { emitBusinessEvent } from './intelligence';
 import {
   appendChannelSafetyFooter, buildCampaignDispatchSnapshot, campaignRecipientFirstName,
@@ -37,7 +38,7 @@ import {
 // check below carries the branch scope and fails closed if it changed.
 // ===========================================================================
 
-export interface DispatchSummary { total: number; accepted: number; deliveryUnknown: number; suppressed: number; skipped: number; setupRequired: number; queued: number; failed: number; authorityBlocked: number; atomicBoundaryBlocked: number; activationBlockers: LiveDispatchBlocker[] }
+export interface DispatchSummary { total: number; accepted: number; deliveryUnknown: number; suppressed: number; skipped: number; setupRequired: number; queued: number; failed: number; authorityBlocked: number; atomicBoundaryBlocked: number; activationBlockers: LiveDispatchBlocker[]; quietHours: number }
 
 function renderBody(template: string | null, name: string, clinicName: string): { subject: string; body: string } {
   const firstName = campaignRecipientFirstName(name);
@@ -76,7 +77,8 @@ export async function dispatchCampaign(tenantId: string, campaignId: string, opt
   const submissionMode: CampaignSubmissionMode = status.mock && env.NODE_ENV !== 'production' ? 'mock_dev' : 'live';
   const fenced = isFencedCampaignChannel(channel);
 
-  const s: DispatchSummary = { total: candidates.length, accepted: 0, deliveryUnknown: 0, suppressed: 0, skipped: 0, setupRequired: 0, queued: 0, failed: 0, authorityBlocked: 0, atomicBoundaryBlocked: 0, activationBlockers: [] };
+  const s: DispatchSummary = { total: candidates.length, accepted: 0, deliveryUnknown: 0, suppressed: 0, skipped: 0, setupRequired: 0, queued: 0, failed: 0, authorityBlocked: 0, atomicBoundaryBlocked: 0, activationBlockers: [], quietHours: 0 };
+  const isQuiet = await campaignQuietHoursGate(tenantId, campaign);
   const activationBlockers = new Set<LiveDispatchBlocker>();
 
   for (const cand of candidates) {
@@ -103,6 +105,12 @@ export async function dispatchCampaign(tenantId: string, campaignId: string, opt
       // Identical to sendMessage's first line: an unconfigured provider is
       // reported truthfully and nothing is claimed or submitted.
       deliveryStatus = 'setup_required';
+    } else if (await isQuiet(cand) && !(await isSuppressed(tenantId, { patientId: cand.patientId, leadId: cand.leadId, destination: contact }, channel))) {
+      // An opted-out recipient falls through and is recorded as suppressed at
+      // any hour. Everyone else is held, not submitted; the scheduler picks them up
+      // once their window opens.
+      deliveryStatus = 'queued';
+      failureReason = 'quiet_hours';
     } else if (fenced) {
       const fenceKey = campaignSubmissionFenceKey(tenantId, campaignId, campaignRecipientIdentity(cand), channel);
       const intent = await claimCampaignProviderIntent({
@@ -224,6 +232,7 @@ export async function dispatchCampaign(tenantId: string, campaignId: string, opt
     else if (deliveryStatus === 'skipped') s.skipped++;
     else if (deliveryStatus === 'setup_required') s.setupRequired++;
     else if (deliveryStatus === 'failed') s.failed++;
+    else if (failureReason === 'quiet_hours') s.quietHours++;
     else s.queued++;
 
     // One PHI-safe BusinessEvent per recipient (ids/status only — no destination).
@@ -236,7 +245,7 @@ export async function dispatchCampaign(tenantId: string, campaignId: string, opt
   s.activationBlockers = [...activationBlockers];
   const newStatus = s.authorityBlocked > 0 || s.atomicBoundaryBlocked > 0
     ? 'APPROVAL_REQUIRED'
-    : s.accepted > 0 || s.deliveryUnknown > 0 ? 'ACTIVE' : 'SCHEDULED';
+    : s.quietHours === 0 && (s.accepted > 0 || s.deliveryUnknown > 0) ? 'ACTIVE' : 'SCHEDULED';
   await db.campaign.update({ where: { id: campaignId }, data: { status: newStatus as never, audienceSize: candidates.length, sent: s.accepted } });
   return { ...s, channel, provider: status };
 }

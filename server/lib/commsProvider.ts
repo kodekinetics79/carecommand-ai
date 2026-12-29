@@ -4,7 +4,7 @@ import { providerConfig, providerConfigured } from './providerCredentials';
 import { db } from './db';
 import {
   channelStatus, hasAffirmativeNonVoiceOutreachAuthority, isSuppressed,
-  toE164, isValidE164, isValidEmail, type CommChannel,
+  toE164, isValidE164, isValidEmail, emailAdapter, type CommChannel,
 } from './campaigns';
 import { claimCampaignProviderSubmission, type CampaignSubmissionTicket } from './campaignIntegrity';
 
@@ -12,7 +12,8 @@ import { claimCampaignProviderSubmission, type CampaignSubmissionTicket } from '
 // Real communications send abstraction. Dependency-free (raw HTTP, matching the
 // Stripe/Stedi/Retell pattern). A message is marked "sent" ONLY when the
 // provider call succeeds (or in an explicit dev mock). Never fakes delivery.
-//   - sms / whatsapp: real Twilio Messages API (Basic auth).
+//   - sms: real Twilio Messages API (Basic auth).
+//   - whatsapp: refused until templates and `whatsapp:` addressing exist.
 //   - email: authenticated TLS SMTP or an HTTP email API (e.g. SendGrid).
 //   - voice: pending (reuses Retell config for status; campaign voice not wired).
 //
@@ -167,7 +168,7 @@ async function sendEmailSmtp(to: string, subject: string, body: string, idempote
 
 async function sendEmail(to: string, subject: string, body: string, idempotencyKey?: string, timeoutMs = 8000): Promise<SendResult> {
   const { values } = providerConfig('email');
-  return values.provider?.toLowerCase() === 'smtp'
+  return emailAdapter(values) === 'smtp'
     ? sendEmailSmtp(to, subject, body, idempotencyKey, timeoutMs)
     : sendEmailHttp(to, subject, body, idempotencyKey, timeoutMs);
 }
@@ -197,7 +198,7 @@ export async function sendAuthenticationEmail(to: string, subject: string, body:
 // tenant + recipient identity used by the consent/suppression gate below.
 export async function sendMessage(channel: CommChannel, destination: string, subject: string, body: string, idempotencyKey: string, context: SendContext): Promise<SendResult> {
   const status = channelStatus(channel);
-  if (status.setupRequired) return { ok: false, status: 'setup_required', mode: 'setup_required' };
+  if (status.setupRequired && channel !== 'whatsapp') return { ok: false, status: 'setup_required', mode: 'setup_required' };
 
   // ---- Shared suppression gate (runs for EVERY path, incl. the dev mock) ----
   // Honors CommunicationConsent / CampaignSuppression / ConsentEvent (patient or
@@ -210,13 +211,15 @@ export async function sendMessage(channel: CommChannel, destination: string, sub
     return { ok: false, status: 'suppressed', mode: 'suppressed', failureReason: 'suppressed_or_opted_out' };
   }
 
+  if (channel === 'whatsapp') return { ok: false, status: 'failed', mode: 'setup_required', failureReason: 'whatsapp_not_available' };
+
   // Dev/test mock delivery stays available for synthetic pilots. A real
   // non-voice campaign boundary is stricter: it requires exact versioned
   // authority AND a durable submission claim that linearizes the consent /
   // opt-out decision with the provider hand-off. A caller that arrives without
   // that fence still fails closed here, so no unfenced path can go live.
   const syntheticMock = status.mock && env.NODE_ENV !== 'production';
-  if (context.regulatedOutreach && !syntheticMock && (channel === 'sms' || channel === 'email' || channel === 'whatsapp')) {
+  if (context.regulatedOutreach && !syntheticMock && (channel === 'sms' || channel === 'email')) {
     const authorized = await hasAffirmativeNonVoiceOutreachAuthority(
       context.tenantId,
       { patientId: context.patientId, leadId: context.leadId },
@@ -360,7 +363,7 @@ async function sendToConfiguredProvider(
     return { ok: true, status: 'sent', providerMessageId: `mock_${idempotencyKey.slice(0, 40)}`, mode: 'mock_dev' };
   }
 
-  if (channel === 'sms' || channel === 'whatsapp') {
+  if (channel === 'sms') {
     // E.164 destination gate — never dial the provider with a malformed number.
     const to = toE164(destination);
     if (!isValidE164(to)) return { ok: false, status: 'failed', mode: 'live', failureReason: 'invalid_destination' };

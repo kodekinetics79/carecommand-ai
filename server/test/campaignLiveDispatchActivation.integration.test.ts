@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DAYTIME_ZONE } from './helpers/daytimeZone';
 
 vi.mock('../workers/queues', () => ({
   redisConnection: {},
@@ -62,7 +63,7 @@ async function makeTenant() {
   const id = randomUUID();
   tenantIds.push(id);
   await db.tenant.create({ data: { id, name: `activation-${id.slice(0, 6)}`, slug: `activation-${id.slice(0, 8)}` } });
-  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main clinic', location: 'Test' } });
+  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main clinic', location: 'Test', timezone: DAYTIME_ZONE } });
   for (const featureKey of ['campaign_automation', 'patient_crm']) {
     await db.tenantFeatureEntitlement.create({ data: { tenantId: id, featureKey, enabled: true, source: 'test' } });
   }
@@ -255,7 +256,7 @@ describe('live campaign dispatch activation endpoint', () => {
     const res = await app.inject({ method: 'GET', url: '/v1/crm/live-dispatch-activation', headers: headers(tenant, 'OWNER') });
     expect(res.statusCode).toBe(200);
     expect(res.json().fenceVersion).toBe(LIVE_DISPATCH_FENCE_VERSION);
-    expect(res.json().eligibleChannels).toEqual(['sms', 'email', 'whatsapp']);
+    expect(res.json().eligibleChannels).toEqual(['sms', 'email']);
     expect(res.json().channels.every((c: { liveDispatchActivated: boolean }) => c.liveDispatchActivated === false)).toBe(true);
 
     const auditor = await app.inject({ method: 'GET', url: '/v1/crm/live-dispatch-activation', headers: headers(tenant, 'AUDITOR') });

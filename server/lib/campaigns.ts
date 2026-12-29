@@ -242,8 +242,16 @@ function channelField(channel: CommChannel): 'phone' | 'email' {
 // --- Provider configuration status (truthful; never fakes a send) ----------
 export interface ChannelStatus { channel: CommChannel; provider: string; configured: boolean; mock: boolean; setupRequired: boolean; missing: string[] }
 
+/** The one rule for which email sender runs, shared by readiness and sending. */
+export function emailAdapter(values: Record<string, string>): string {
+  return values.provider?.toLowerCase() || (values.smtpHost ? 'smtp' : 'generic');
+}
+
 export function channelStatus(channel: CommChannel): ChannelStatus {
-  if (channel === 'sms' || channel === 'whatsapp') {
+  // WhatsApp needs approved templates and the `whatsapp:` address form. Until
+  // both exist it is never ready, so nothing can be sent as a plain SMS.
+  if (channel === 'whatsapp') return { channel, provider: 'twilio', configured: false, mock: false, setupRequired: true, missing: [] };
+  if (channel === 'sms') {
     const { values } = providerConfig('sms');
     const missing = [
       ['accountSid', 'TWILIO_ACCOUNT_SID'],
@@ -257,7 +265,7 @@ export function channelStatus(channel: CommChannel): ChannelStatus {
     const { values } = providerConfig('email');
     const missing = providerMissingFields('email', values);
     const configured = missing.length === 0;
-    const smtp = values.provider?.toLowerCase() === 'smtp';
+    const smtp = emailAdapter(values) === 'smtp';
     return { channel, provider: smtp ? 'smtp' : 'http-email', configured, mock: (values.apiUrl ?? '').startsWith('mock'), setupRequired: !configured, missing };
   }
   // voice reuses the Retell receptionist configuration.
@@ -273,9 +281,9 @@ export function providerModeFor(channel: CommChannel): ProviderMode {
   const s = channelStatus(channel);
   if (!s.configured) return 'unconfigured';
   if (s.mock && env.NODE_ENV !== 'production') return 'mock_dev';
-  // SMS/WhatsApp and email have real provider senders wired; voice campaign
+  // SMS and email have real provider senders wired; voice campaign
   // sending is not wired (Retell is receptionist-only).
-  if (channel === 'sms' || channel === 'whatsapp') return 'live_supported';
+  if (channel === 'sms') return 'live_supported';
   if (channel === 'email') return 'live_supported';
   return 'configured_pending_provider';
 }
@@ -305,7 +313,7 @@ export const CAMPAIGN_CHANNELS: readonly CommChannel[] = ['sms', 'email', 'voice
 export const LIVE_DISPATCH_FENCE_VERSION = 'campaign-submission-claim.v1';
 
 /** Channels a live regulated campaign message can be submitted on at all. */
-export const LIVE_DISPATCH_CHANNELS: readonly CommChannel[] = ['sms', 'email', 'whatsapp'];
+export const LIVE_DISPATCH_CHANNELS: readonly CommChannel[] = ['sms', 'email'];
 
 export type LiveDispatchBlocker =
   | 'fence_not_implemented'

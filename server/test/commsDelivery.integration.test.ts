@@ -4,6 +4,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { DAYTIME_ZONE } from './helpers/daytimeZone';
 
 // Function/DB-level suite (no HTTP app): it exercises the comms + campaign
 // libraries directly against real Postgres. This keeps it independent of the
@@ -75,7 +76,7 @@ async function makeTenant() {
   const id = randomUUID();
   tenantIds.push(id);
   await db.tenant.create({ data: { id, name: `comm-${id.slice(0, 6)}`, slug: `comm-${id.slice(0, 8)}` } });
-  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'Main St', active: true } });
+  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'Main St', timezone: DAYTIME_ZONE, active: true } });
   return { id, branchId: branch.id };
 }
 

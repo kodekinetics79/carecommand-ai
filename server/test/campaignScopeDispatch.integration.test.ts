@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DAYTIME_ZONE } from './helpers/daytimeZone';
 
 // ===========================================================================
 // Campaign branch scope.
@@ -64,8 +65,8 @@ async function makeTenant(): Promise<TenantFixture> {
     await db.tenantFeatureEntitlement.create({ data: { tenantId: id, featureKey, enabled: true, source: 'test' } });
   }
   const [branchA, branchB] = await Promise.all([
-    db.branch.create({ data: { tenantId: id, name: 'Clinic A', location: 'A' } }),
-    db.branch.create({ data: { tenantId: id, name: 'Clinic B', location: 'B' } }),
+    db.branch.create({ data: { tenantId: id, name: 'Clinic A', location: 'A', timezone: DAYTIME_ZONE } }),
+    db.branch.create({ data: { tenantId: id, name: 'Clinic B', location: 'B', timezone: DAYTIME_ZONE } }),
   ]);
   const admin = await db.user.create({
     data: { tenantId: id, role: 'ADMIN', active: true, email: `admin-${id.slice(0, 8)}@scope.test`, displayName: 'Admin' },

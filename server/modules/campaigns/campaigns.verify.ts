@@ -17,7 +17,7 @@ const { PrismaClient } = await import('../../generated/prisma/client');
 const { buildApp } = await import('../../app');
 const { env } = await import('../../config/env');
 const { recomputeEntitlements } = await import('../../lib/entitlements');
-const { runScheduledCampaigns, isWithinQuietHours } = await import('../../modules/campaigns/jobs');
+const { runScheduledCampaigns } = await import('../../modules/campaigns/jobs');
 const { createHmac } = await import('node:crypto');
 
 const ownerDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL }) });
@@ -260,7 +260,7 @@ async function main() {
   await runScheduledCampaigns(new Date());
   const deliv2 = await ownerDb.campaignDelivery.count({ where: { tenantId: tA.id, campaignId: schedCamp.id } });
   const schedAudit = await ownerDb.auditEvent.findFirst({ where: { tenantId: tA.id, action: 'campaign.scheduled_run', resourceId: schedCamp.id } });
-  check('A9. scheduler dispatches due approved campaign once (idempotent + audited)', run1.dispatched >= 1 && afterRun?.status === 'ACTIVE' && deliv1 === deliv2 && !!schedAudit && isWithinQuietHours({ start: '00:00', end: '23:59' }, new Date()) === true);
+  check('A9. scheduler dispatches due approved campaign once (idempotent + audited)', run1.dispatched >= 1 && afterRun?.status === 'ACTIVE' && deliv1 === deliv2 && !!schedAudit);
   (env as any).TWILIO_ACCOUNT_SID = savedSid; (env as any).TWILIO_AUTH_TOKEN = savedTok; (env as any).TWILIO_FROM_NUMBER = savedFrom;
 
   // A10) Real open-slot detection from appointment gaps (non-zero, deterministic).
