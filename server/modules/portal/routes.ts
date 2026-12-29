@@ -38,10 +38,19 @@ export function insuranceCardState(status: string): 'completed' | 'pending_revie
 }
 function intakeLabel(status: string): string {
   const s = status.toLowerCase();
-  if (s === 'submitted' || s === 'reviewed') return 'completed';
+  if (s === 'submitted' || s === 'approved') return 'completed';
   if (s === 'in_progress') return 'action_required';
   if (s === 'draft') return 'action_required';
   return 'pending_review';
+}
+
+// The percentage has to agree with the status word beside it, in the list and in
+// the opened form. A finished form is 100%. An unfinished one is counted from its
+// sections; the stored score is only written at submit, so it is the fallback
+// for a form that has no sections.
+function intakeProgress(packet: { status: string; readinessScore: number; sections: Array<{ sectionType: string; status: string }> }): number {
+  if (intakeLabel(packet.status) === 'completed') return 100;
+  return packet.sections.length ? readinessScore(packet.sections) : packet.readinessScore;
 }
 
 export const portalRoutes: FastifyPluginAsync = async app => {
@@ -389,14 +398,14 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.get('/intake', async request => {
     const { tenantId, patientId } = request.portal!;
     const packets = await db.patientIntakePacket.findMany({ where: { tenantId, patientId }, orderBy: { createdAt: 'desc' }, include: { sections: { select: { sectionType: true, status: true } } } });
-    return packets.map(p => ({ id: p.id, status: p.status, label: intakeLabel(p.status), readinessScore: readinessScore(p.sections), createdAt: p.createdAt.toISOString() }));
+    return packets.map(p => ({ id: p.id, status: p.status, label: intakeLabel(p.status), readinessScore: intakeProgress(p), createdAt: p.createdAt.toISOString() }));
   });
   app.get('/intake/:packetId', async (request, reply) => {
     const { packetId } = z.object({ packetId: z.string().uuid() }).parse(request.params);
     const { tenantId, patientId } = request.portal!;
     const packet = await db.patientIntakePacket.findFirst({ where: { id: packetId, tenantId, patientId }, include: { sections: { orderBy: { sectionType: 'asc' } } } });
     if (!packet) return reply.code(404).send({ error: 'not_found' });
-    return publicView(tenantId, packet, packet.sections);
+    return publicView(tenantId, { ...packet, readinessScore: intakeProgress(packet) }, packet.sections);
   });
   app.post('/intake/:packetId/sections', async (request, reply) => {
     const { packetId } = z.object({ packetId: z.string().uuid() }).parse(request.params);
