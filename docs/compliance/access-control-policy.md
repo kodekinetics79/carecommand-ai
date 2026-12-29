@@ -57,7 +57,7 @@ Rules:
 ## 5. CareCommand platform staff
 
 - Platform accounts are separate from clinic accounts.
-- Any access to a clinic's data needs a support session that records the reason and expires. *(Today: required only to view a clinic's staff list. Other platform changes, including patient record imports, do not require one.)*
+- Any access to a clinic's data needs a support session that records the reason and expires. *(Today: required to import or read a clinic's pilot data and to view its staff list, though any open session for that clinic will do, including a colleague's. Other platform changes to a clinic do not require one.)*
 - The static platform token stays disabled in production. *(Today: refused in production unless a setting turns it on.)*
 - The Security Officer reviews platform activity every month.
 

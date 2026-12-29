@@ -47,7 +47,7 @@ As of 28 December 2026.
 
 ## Engineering findings that need an owner
 
-These came up while writing the pack and are not assigned to any open workstream as far as this pack could tell.
+These came up while writing the pack and are open on `main`. The Stripe and eligibility code fixes are reported as taken up by engineering; no pull request for them had been seen on 28 December 2026.
 
 | Finding | Where | Why it matters |
 | --- | --- | --- |
@@ -56,4 +56,4 @@ These came up while writing the pack and are not assigned to any open workstream
 | Failed voice-vendor deletions are not retried; calls with nothing stored locally are never deleted at the vendor | `server/lib/receptionist/privacyLifecycle.ts` | Data outlives its retention period. Check against PR #83 |
 | No route to export and destroy a departing clinic's data; offboarding is only a plan | Platform routes | The BAA's return-or-destroy clause cannot be met |
 | SendGrid adapter usable for patient email | `server/lib/commsProvider.ts` | Not a covered service |
-| Platform staff can import and overwrite patient records without a support session | `server/modules/platform/pilot.routes.ts` | Unrecorded reason for access to patient data |
+| Any open support session for a clinic lets another platform administrator use it, and most platform changes to a clinic need none | `server/modules/platform/pilot.routes.ts`, `server/modules/platform/routes.ts` | Access to patient data is not tied to a person's own recorded reason |
