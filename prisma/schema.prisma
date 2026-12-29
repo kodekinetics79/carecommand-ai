@@ -2031,8 +2031,25 @@ model IdempotencyKey {
   resultId  String?
   createdAt DateTime @default(now())
 
+  // Replay state for idempotent HTTP operations (server/lib/idempotentOperation.ts).
+  // Every column is nullable because the original claim-guard writers — campaign
+  // delivery webhooks and receptionist live tools — only ever set scope/key/resultId
+  // and must keep working untouched.
+  requestFingerprint String?
+  intentRecordedAt   DateTime?
+  inFlightUntil      DateTime?
+  responseStatus     Int?
+  // Caller-visible response bytes, replayed verbatim on a repeat of the same
+  // request. A stored body echoes the operation's own output, so a pilot import
+  // receipt or a share-link receipt is sensitive; expiresAt and the
+  // idempotency-retention-sweep job bound how long it is kept.
+  responseBody       String?   @db.Text
+  completedAt        DateTime?
+  expiresAt          DateTime?
+
   @@unique([scope, key])
   @@index([tenantId, scope])
+  @@index([expiresAt])
 }
 
 // ===========================================================================
