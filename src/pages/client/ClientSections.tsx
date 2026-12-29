@@ -28,7 +28,7 @@ function StatPill({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-2xl border border-[var(--b1)] bg-white/70 px-4 py-3 shadow-sm backdrop-blur">
       <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-t3">{label}</p>
-      <p className="mt-1 text-sm font-semibold text-t1 truncate">{value}</p>
+      <p className="mt-1 text-sm font-semibold text-t1 break-words">{value}</p>
     </div>
   );
 }
@@ -80,18 +80,13 @@ export function ClientDashboard() {
   return (
     <div>
       <div className="rounded-[2rem] border border-[var(--b1)] bg-[linear-gradient(135deg,rgba(255,255,255,0.92),rgba(245,247,255,0.88))] p-5 sm:p-6 mb-5 shadow-[0_18px_55px_rgba(15,23,42,0.08)]">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 max-w-2xl">
-            <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-t3">Patient dashboard</p>
-            <h1 className="mt-1 text-2xl sm:text-[2rem] font-black tracking-tight text-t1">Hi {d.displayName.split(' ')[0]}, your care is in one place.</h1>
-            <p className="mt-2 text-[13px] text-t2 leading-relaxed">You can review appointments, request visits, update insurance, and manage reminders in the same portal the clinic configured for your account.</p>
-          </div>
-          <span className="badge badge-blue">Clinic-managed access</span>
+        <div className="max-w-2xl">
+          <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-t3">Patient dashboard</p>
+          <h1 className="mt-1 text-2xl sm:text-[2rem] font-black tracking-tight text-t1">Hi {d.displayName.split(' ')[0]}, your care is in one place.</h1>
+          <p className="mt-2 text-[13px] text-t2 leading-relaxed">Review appointments, request visits, update your insurance and choose your reminders here.</p>
         </div>
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        <div className="mt-4">
           <StatPill label="Clinic" value={`${d.clinicName}${d.branchName ? ` · ${d.branchName}` : ''}`} />
-          <StatPill label="Available actions" value={`${nextSteps.length} shown by the clinic`} />
-          <StatPill label="Action set" value={`${nextSteps.length} next steps available`} />
         </div>
         {nextSteps.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-2">
@@ -103,7 +98,7 @@ export function ClientDashboard() {
                   step.action === 'update_insurance' ? 'insurance' :
                   step.action === 'view_payments' ? 'payments' :
                   step.action === 'acknowledge_estimate' ? 'payments' : 'preferences']}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--b1)] bg-white/80 px-3 py-1.5 text-[12px] font-semibold text-t2 shadow-sm hover:bg-[var(--s2)]"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--b1)] bg-white/80 px-3 text-[12px] font-semibold text-t2 shadow-sm hover:bg-[var(--s2)]"
               >
                 <ChevronRight className="w-3.5 h-3.5" /> {step.label}
               </Link>
@@ -721,10 +716,10 @@ export function ClientPayments() {
   if (!payments) return <Skel />;
   return (
     <div>
-      <H icon={CreditCard} title="Payments & estimates" sub="Provider-hosted payment links and recorded status · final cost may differ from an estimate" />
+      <H icon={CreditCard} title="Payments & estimates" sub="Payment links and status · final cost may differ from an estimate" />
       <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4 mb-4">
-        <p className="text-[13px] font-semibold text-t1">Payment policy acknowledgment unavailable</p>
-        <p className="text-[12px] text-t3 mt-0.5">The clinic has not published versioned payment-policy text in this portal. No acknowledgment can be recorded until the exact policy and version are displayed.</p>
+        <p className="text-[13px] font-semibold text-t1">Payment policy</p>
+        <p className="text-[12px] text-t3 mt-0.5">Your clinic has not added its payment policy here, so there is nothing to sign. Ask your clinic if you have questions.</p>
       </div>
       <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Balances</p>
       {payments.length === 0 ? <p className="text-[13px] text-t3">No payment requests are currently shown in this portal.</p> :
@@ -826,18 +821,18 @@ export function ClientPreferences() {
   ];
   return (
     <div>
-      <H icon={Bell} title="Communication preferences" sub="Review recorded contact preferences and add opt-outs" />
+      <H icon={Bell} title="Communication preferences" sub="Choose what you do not want to receive" />
       <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] divide-y divide-[var(--b1)] mb-5">
         {ROWS.map(r => (
           <div key={r.key} className="flex items-center justify-between gap-3 px-4 py-3">
-            <div><p className="text-[13px] font-semibold text-t1">{r.label}</p><p className="text-[11px] text-t3">{r.desc}</p><p className="text-[11px] text-t3 mt-0.5">{prefs[r.statusKey] === 'opted_out' ? 'Opt-out recorded' : prefs[r.statusKey] === 'opted_in' ? 'Prior affirmative preference recorded; live authority is checked separately' : 'No authorization recorded'}</p></div>
+            <div><p className="text-[13px] font-semibold text-t1">{r.label}</p><p className="text-[11px] text-t3">{r.desc}</p><p className="text-[11px] text-t3 mt-0.5">{prefs[r.statusKey] === 'opted_out' ? 'Opt-out recorded' : prefs[r.statusKey] === 'opted_in' ? 'You said yes before. That alone does not allow new messages.' : 'No permission recorded'}</p></div>
             {prefs[r.statusKey] === 'opted_out'
               ? <span className="badge badge-red">Opted out</span>
               : <button type="button" aria-label={`Opt out of ${r.label}`} disabled={busy === r.key} onClick={() => optOut(r.key)} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[12px] font-semibold text-red-v hover:bg-[var(--red-soft)] disabled:opacity-50">{busy === r.key ? 'Recording…' : 'Opt out'}</button>}
           </div>
         ))}
       </div>
-      <p className="text-[11px] text-t3 -mt-3 mb-5">This portal records opt-outs only. Purpose-specific, versioned authorization must be captured through the clinic's approved disclosure workflow.</p>
+      <p className="text-[11px] text-t3 -mt-3 mb-5">You can only turn messages off here. To agree to a new kind of message, ask your clinic.</p>
       <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4 mb-5">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -850,12 +845,12 @@ export function ClientPreferences() {
             </button>
           )}
         </div>
-        <p className="text-[11px] text-t3 mt-2">This portal can record an opt-out only. It cannot grant, restore, or imply permission for outbound calls; the clinic must use a purpose-specific disclosure and consent process.</p>
+        <p className="text-[11px] text-t3 mt-2">You can only turn calls off here. Nothing on this page gives or restores permission to call you; ask your clinic if you want that.</p>
       </div>
       <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Preference and opt-out history</p>
       {history.length === 0 ? <p className="text-[12px] text-t3">No preference or opt-out changes recorded yet.</p> :
         <div className="space-y-1">{history.slice(0, 12).map((h, i) => (
-          <div key={i} className="flex items-center justify-between text-[11px] rounded-lg border border-[var(--b1)] px-3 py-1.5"><span className="text-t2 capitalize">{h.purpose.toLowerCase()} {h.granted ? 'prior preference recorded (not current authority)' : 'opted out'}</span><span className="text-t3">{new Date(h.at).toLocaleDateString()}</span></div>
+          <div key={i} className="flex items-center justify-between text-[11px] rounded-lg border border-[var(--b1)] px-3 py-1.5"><span className="text-t2 capitalize">{h.purpose.toLowerCase()} {h.granted ? 'agreed earlier (may no longer apply)' : 'opted out'}</span><span className="text-t3">{new Date(h.at).toLocaleDateString()}</span></div>
         ))}</div>}
     </div>
   );

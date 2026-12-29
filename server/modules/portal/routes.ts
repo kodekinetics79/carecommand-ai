@@ -424,7 +424,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
       const code = error instanceof Error ? error.message : '';
       if (code === 'explicit_acceptance_required') throw app.httpErrors.badRequest('Explicit acceptance is required for this acknowledgement');
       if (code === 'acknowledgement_not_approved') throw app.httpErrors.badRequest('The acknowledgement identifier is missing, outdated, or not approved');
-      if (code === 'payment_policy_unavailable') throw app.httpErrors.conflict('Payment-policy acknowledgment is unavailable until the clinic publishes versioned policy text');
+      if (code === 'payment_policy_unavailable') throw app.httpErrors.conflict('Your clinic has not added its payment policy here yet, so there is nothing to sign');
       throw error;
     }
     await emitSectionSubmissionEffects(outcome);
@@ -570,7 +570,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.post('/payment-policy/acknowledge', async (_request, reply) => {
     return reply.code(409).send({
       error: 'payment_policy_unavailable',
-      message: 'Payment-policy acknowledgment is unavailable until the clinic publishes versioned policy text.',
+      message: 'Your clinic has not added its payment policy here yet, so there is nothing to sign.',
     });
   });
 
