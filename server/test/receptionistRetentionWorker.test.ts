@@ -36,15 +36,32 @@ describe('receptionist artifact retention worker', () => {
     expect(purge).toHaveBeenCalledOnce();
   });
 
+  // Unset keeps main's behaviour: expired artifacts are deleted. A set but
+  // unrecognised value is read as a dry run, so a typo never deletes.
   it.each([
-    [undefined, true],
-    ['', true],
-    ['ENFORCE ', true],
+    [undefined, false],
+    ['', false],
     ['enforce', false],
-  ])('deletes only when RECEPTIONIST_RETENTION_PURGE_MODE is exactly "enforce" (%j)', async (mode, dryRun) => {
+    ['dry-run', true],
+    ['dryrun', true],
+  ])('is a dry run only when RECEPTIONIST_RETENTION_PURGE_MODE opts in (%j)', async (mode, dryRun) => {
     vi.stubEnv('RECEPTIONIST_RETENTION_PURGE_MODE', mode);
+    vi.stubEnv('RECEPTIONIST_RETENTION_CAP_MODE', undefined);
     await runTenantComplianceJob('receptionist-artifact-retention-purge', '00000000-0000-4000-8000-000000000006');
-    expect(purge).toHaveBeenCalledWith({ dryRun });
+    expect(purge).toHaveBeenCalledWith({ dryRun, applyDataRetentionCap: false });
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    [undefined, false],
+    ['true', false],
+    ['ENFORCE ', false],
+    ['enforce', true],
+  ])('applies the dataRetentionDays cap only when RECEPTIONIST_RETENTION_CAP_MODE is exactly "enforce" (%j)', async (cap, applyDataRetentionCap) => {
+    vi.stubEnv('RECEPTIONIST_RETENTION_PURGE_MODE', undefined);
+    vi.stubEnv('RECEPTIONIST_RETENTION_CAP_MODE', cap);
+    await runTenantComplianceJob('receptionist-artifact-retention-purge', '00000000-0000-4000-8000-000000000006');
+    expect(purge).toHaveBeenCalledWith({ dryRun: false, applyDataRetentionCap });
     vi.unstubAllEnvs();
   });
 

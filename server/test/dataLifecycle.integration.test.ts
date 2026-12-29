@@ -84,7 +84,12 @@ describe('retention purge', () => {
     const noExpiry = await call(t.id, { createdAt: daysAgo(40) });
     const young = await call(t.id, { createdAt: daysAgo(10) });
 
+    // Off by default: the cap deletes irreversibly, so only own expiry counts.
     await purge(t.id);
+    expect(await reload(laterExpiry.id)).toMatchObject({ transcriptSummary: 'sensitive summary' });
+    expect(await reload(noExpiry.id)).toMatchObject({ transcriptSummary: 'sensitive summary' });
+
+    await purge(t.id, { applyDataRetentionCap: true });
 
     expect(await reload(laterExpiry.id)).toMatchObject({ recordingUrl: null, transcriptSummary: null });
     expect(await reload(noExpiry.id)).toMatchObject({ recordingUrl: null, transcriptSummary: null });

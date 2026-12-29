@@ -182,17 +182,21 @@ export async function ingestCallArtifacts(input: {
 /**
  * Purge one tenant's call artifacts that are past retention and not on hold.
  *
- * An artifact is due when its own expiry has passed, or when the call is older
- * than the tenant's `dataRetentionDays` ceiling (which also catches artifacts
- * that never got an expiry date). `dryRun` only counts what is due.
+ * An artifact is due when its own expiry has passed. `applyDataRetentionCap`
+ * also makes it due once the call is older than the tenant's
+ * `dataRetentionDays` (which catches artifacts that never got an expiry date);
+ * it is off unless asked for, because the deletion cannot be undone. `dryRun`
+ * only counts what is due.
  */
-export async function purgeDueReceptionistArtifacts(options: { now?: Date; limit?: number; dryRun?: boolean } = {}) {
+export async function purgeDueReceptionistArtifacts(options: { now?: Date; limit?: number; dryRun?: boolean; applyDataRetentionCap?: boolean } = {}) {
   const now = options.now ?? new Date();
   const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
   const tenantId = getTenantContext()?.tenantId;
   if (!tenantId) throw new Error('receptionist_purge_requires_tenant_context');
 
-  const policy = await db.tenantSecurityPolicy.findUnique({ where: { tenantId }, select: { dataRetentionDays: true } });
+  const policy = options.applyDataRetentionCap
+    ? await db.tenantSecurityPolicy.findUnique({ where: { tenantId }, select: { dataRetentionDays: true } })
+    : null;
   const oldestKept = policy ? new Date(now.getTime() - policy.dataRetentionDays * 86_400_000) : null;
   const ceiling = oldestKept ? [{ createdAt: { lte: oldestKept } }] : [];
   // Holds are excluded in the query, not after it, so held calls can never fill

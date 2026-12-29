@@ -87,9 +87,13 @@ export async function runTenantComplianceJob(operation: ComplianceJobName, tenan
       await runInTenantContext(
         { tenantId, actorId: 'worker:receptionist-artifact-retention-purge', actorRole: 'WORKER', source: 'worker' },
         async () => {
-          // Deleting is opt-in: anything but exactly "enforce" only reports.
-          const dryRun = process.env.RECEPTIONIST_RETENTION_PURGE_MODE !== 'enforce';
-          const result = await purgeDueReceptionistArtifacts({ dryRun });
+          // Expired artifacts are deleted unless a dry run is asked for; any other set
+          // value counts as asking, so a typo never deletes. The dataRetentionDays cap
+          // reaches further and is irreversible, so it needs its own opt-in.
+          const mode = process.env.RECEPTIONIST_RETENTION_PURGE_MODE;
+          const dryRun = Boolean(mode) && mode !== 'enforce';
+          const applyDataRetentionCap = process.env.RECEPTIONIST_RETENTION_CAP_MODE === 'enforce';
+          const result = await purgeDueReceptionistArtifacts({ dryRun, applyDataRetentionCap });
           if (result.wouldPurge) console.info({ tenantId, ...result }, '[compliance-job] receptionist retention purge');
         },
       );
