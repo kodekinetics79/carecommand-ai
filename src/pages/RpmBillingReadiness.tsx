@@ -8,6 +8,7 @@ import ConfirmationModal from '../components/workflow/ConfirmationModal';
 import ReviewSessionModal from '../components/connectedCare/ReviewSessionModal';
 import { useResource } from '../hooks/useResource';
 import { apiRequest } from '../lib/api';
+import { useSession } from '../hooks/useSession';
 
 interface Requirement { key: string; label: string; met: boolean }
 interface CandidateCode {
@@ -52,6 +53,8 @@ export default function RpmBillingReadiness() {
   const navigate = useNavigate();
   const { state, reload } = useResource<ReadinessPage>('/v1/connected-care/rpm-readiness');
   const [busy, setBusy] = useState<string | null>(null);
+  const { user } = useSession();
+  const canAttest = user?.role === 'PROVIDER';
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingSignoff, setPendingSignoff] = useState<ReadinessRow | null>(null);
   const [reviewing, setReviewing] = useState<ReadinessRow | null>(null);
@@ -127,7 +130,7 @@ export default function RpmBillingReadiness() {
                   {billableCount} of {page.total} with supportable codes
                 </span>
                 {page.hasMore && (
-                  <span className="text-[11px] text-t3">Showing {page.items.length} of {page.total} — refine by branch to see the rest.</span>
+                  <span className="text-[11px] text-t3">Showing {page.items.length} of {page.total} patients.</span>
                 )}
               </div>
 
@@ -216,7 +219,7 @@ export default function RpmBillingReadiness() {
                     >
                       <Timer className="w-3 h-3" /> Log review session
                     </button>
-                    <button
+                    {canAttest && <button
                       type="button"
                       disabled={busy === `${r.patientId}-signoff` || !!r.providerSignoffAt || r.status === 'MISSING_REQUIREMENTS'}
                       title={r.status === 'MISSING_REQUIREMENTS' ? 'Attestation opens once every requirement is recorded' : undefined}
@@ -224,7 +227,8 @@ export default function RpmBillingReadiness() {
                       className="inline-flex items-center gap-1 rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
                     >
                       {busy === `${r.patientId}-signoff` ? <Loader2 className="w-3 h-3 animate-spin" /> : <PenLine className="w-3 h-3" />} Review and attest
-                    </button>
+                    </button>}
+                    {!canAttest && !r.providerSignoffAt && <span className="text-[11px] text-t3">A provider signs the attestation.</span>}
                     {r.status === 'MISSING_REQUIREMENTS' && (
                       <span className="text-[11px] text-t3">
                         Attestation opens once all {r.requirements.length} requirements are recorded — {r.requirements.filter(x => !x.met).length} remaining.

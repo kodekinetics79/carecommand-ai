@@ -5,6 +5,7 @@ import type { ElementType } from 'react';
 import BentoCard from '../components/ui/BentoCard';
 import EmptyStatePremium from '../components/ui/EmptyStatePremium';
 import { apiRequest } from '../lib/api';
+import { useSession } from '../hooks/useSession';
 
 interface SyncLog {
   id: string; providerKind: string; providerKey: string; direction: string; event: string; status: string;
@@ -25,6 +26,9 @@ export default function DeviceSyncLogs() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<SyncLogDetail | null>(null);
+  const { user } = useSession();
+  // The server only releases raw payloads to clinic-wide owners and admins.
+  const canViewRaw = ['OWNER', 'ADMIN'].includes(user?.role ?? '') && !user?.branchId;
 
   const load = useCallback(async () => {
     try { setRows(await apiRequest<SyncLog[]>('/v1/connected-care/sync-logs')); setError(null); }
@@ -42,14 +46,14 @@ export default function DeviceSyncLogs() {
   return (
     <div className="space-y-4 pb-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[13px] text-t3">Every inbound provider event — webhooks, syncs, and health checks — is logged here.</p>
+        <p className="text-[13px] text-t3">Every inbound provider webhook is logged here.</p>
         <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] bg-white px-3 py-1.5 text-[13px] font-semibold text-t1 hover:bg-[var(--s2)] transition"><RefreshCw className="w-3.5 h-3.5 text-t3" /> Refresh</button>
       </div>
       {error && <div className="rounded-xl border border-[var(--b1)] bg-[var(--amber-soft)] p-3 text-[13px] text-amber-v">{error}</div>}
 
-      <BentoCard title="Provider Sync Logs" subtitle="Inbound event log · click a row to view the raw payload">
+      <BentoCard title="Provider Sync Logs" subtitle={canViewRaw ? 'Inbound event log · click a row to view the raw payload' : 'Inbound event log'}>
         {loading ? <div className="space-y-2">{Array.from({ length: 5 }).map((_, i) => <div key={i} className="skeleton-line h-11 rounded-lg" />)}</div>
-          : rows.length === 0 ? <EmptyStatePremium icon={<FileJson className="w-5 h-5" />} title="No sync events yet" description="Inbound provider webhooks and syncs will appear here once a provider sends data." />
+          : rows.length === 0 ? <EmptyStatePremium icon={<FileJson className="w-5 h-5" />} title="No sync events yet" description="Inbound provider webhooks will appear here once a provider sends data." />
           : (
             <div className="overflow-x-auto rounded-xl border border-[var(--b1)]">
               <table className="w-full border-collapse text-left">
@@ -59,7 +63,7 @@ export default function DeviceSyncLogs() {
                     const meta = STATUS_META[r.status] ?? STATUS_META.error;
                     const SIcon = meta.icon;
                     return (
-                      <tr key={r.id} onClick={() => viewRaw(r.id)} tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') viewRaw(r.id); }} className="cursor-pointer hover:bg-[var(--s2)] focus-visible:bg-[var(--s2)] outline-none transition-colors">
+                      <tr key={r.id} onClick={canViewRaw ? () => viewRaw(r.id) : undefined} tabIndex={canViewRaw ? 0 : undefined} onKeyDown={canViewRaw ? e => { if (e.key === 'Enter') viewRaw(r.id); } : undefined} className={`${canViewRaw ? 'cursor-pointer' : ''} hover:bg-[var(--s2)] focus-visible:bg-[var(--s2)] outline-none transition-colors`}>
                         <td className="px-4 py-2 text-[12px] font-semibold text-t1 capitalize whitespace-nowrap">{r.providerKey}</td>
                         <td className="px-4 py-2 text-[12px] text-t2 whitespace-nowrap">{r.event}</td>
                         <td className="px-4 py-2 whitespace-nowrap"><span className={`badge ${meta.cls} inline-flex items-center gap-1`}><SIcon className="w-3 h-3" />{r.status}</span></td>
@@ -67,7 +71,7 @@ export default function DeviceSyncLogs() {
                         <td className="px-4 py-2 text-right text-[12px] text-t1 tabular-nums">{r.readingsIngested}</td>
                         <td className="px-4 py-2 text-right text-[12px] text-t1 tabular-nums">{r.alertsCreated}</td>
                         <td className="px-4 py-2 text-[12px] text-t3 whitespace-nowrap">{fmt(r.createdAt)}</td>
-                        <td className="px-4 py-2 text-right"><FileJson className="w-4 h-4 text-t3 inline" /></td>
+                        <td className="px-4 py-2 text-right">{canViewRaw && <FileJson className="w-4 h-4 text-t3 inline" />}</td>
                       </tr>
                     );
                   })}

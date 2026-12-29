@@ -5,6 +5,7 @@ import BentoCard from '../components/ui/BentoCard';
 import PageHeader from '../components/ui/PageHeader';
 import ResourceSection from '../components/ui/ResourceSection';
 import ConsentModal from '../components/connectedCare/ConsentModal';
+import ConfirmationModal from '../components/workflow/ConfirmationModal';
 import { useResource } from '../hooks/useResource';
 import { apiRequest } from '../lib/api';
 import { crmService, type CrmPatient } from '../lib/crmService';
@@ -30,6 +31,7 @@ const loadPage = async (): Promise<Page> => {
 export default function PatientEnrollments() {
   const navigate = useNavigate();
   const { user } = useSession();
+  const [ending, setEnding] = useState<Enrollment | null>(null);
   const canManage = Boolean(user && ['OWNER', 'ADMIN', 'MANAGER'].includes(user.role));
   const { state, reload } = useResource<Page>(loadPage);
   const [busy, setBusy] = useState<string | null>(null);
@@ -256,7 +258,7 @@ export default function PatientEnrollments() {
                             </button>
                           )}
                           {canManage && e.status !== 'ended' && (
-                            <button type="button" disabled={busy === e.id} onClick={() => void setStatus(e, 'ended')}
+                            <button type="button" disabled={busy === e.id} onClick={() => setEnding(e)}
                               aria-label={`End enrolment for ${e.patientName}`} title="End enrolment"
                               className="inline-flex items-center gap-1 rounded-lg border border-[var(--b1)] px-2 py-1 text-[11px] font-semibold text-t2 hover:text-red-v hover:border-red-v/30 disabled:opacity-50">
                               <Square className="w-3 h-3" /> End
@@ -272,6 +274,17 @@ export default function PatientEnrollments() {
           )}
         </ResourceSection>
       </BentoCard>
+
+      {ending && (
+        <ConfirmationModal
+          title={`End enrolment for ${ending.patientName}?`}
+          message="Monitoring stops for this patient. Readings, including alerts, are no longer ingested."
+          confirmLabel="End enrolment"
+          tone="red"
+          onConfirm={async () => { await setStatus(ending, 'ended'); }}
+          onClose={() => setEnding(null)}
+        />
+      )}
 
       {consentFor && (
         <ConsentModal

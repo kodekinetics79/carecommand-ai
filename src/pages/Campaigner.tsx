@@ -711,7 +711,7 @@ function CampaignDetail({ campaign, canManage, onChanged, onDeleted }: { campaig
         {voiceUnavailable && <p role="alert" className="rounded-lg border border-amber-v/30 bg-amber-v/5 px-3 py-2 text-[11px] font-semibold text-amber-v">Voice marketing is unavailable. Edit this legacy campaign and choose SMS, email, or WhatsApp; no voice launch action is exposed.</p>}
         <div className="flex flex-wrap gap-2">
           {actions.includes('generate_draft') && (
-            <button type="button" disabled={busy} onClick={() => run(async () => { const d = await crmApi.generateDraft(campaign.id); setDraft(d); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><Sparkles className="w-3.5 h-3.5" /> Generate draft (rule-based)</button>
+            <button type="button" disabled={busy} onClick={() => run(async () => { setEditing(false); const d = await crmApi.generateDraft(campaign.id); setDraft(d); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><Sparkles className="w-3.5 h-3.5" /> Generate draft (rule-based)</button>
           )}
           {actions.includes('approve') && !voiceUnavailable && (
             <button type="button" disabled={busy} onClick={() => void prepareConfirmation('approve')} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3.5 h-3.5" /> Review and approve</button>
@@ -740,7 +740,7 @@ function CampaignDetail({ campaign, canManage, onChanged, onDeleted }: { campaig
           </div>
         )}
         {editing && (
-          <CampaignEditForm campaign={campaign} onSaved={() => { setEditing(false); setNotice('Changes saved.'); onChanged(); }} onError={setError} />
+          <CampaignEditForm campaign={campaign} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); setNotice('Changes saved.'); onChanged(); }} onError={setError} />
         )}
         {draft && (
           <div className="rounded-lg border border-amber-v/30 bg-amber-v/5 p-2.5 text-[11px] text-t2 space-y-1">
@@ -862,7 +862,7 @@ function CampaignOutcomes({ loaded, error, detail, onRetry }: {
   );
 }
 
-function CampaignEditForm({ campaign, onSaved, onError }: { campaign: Campaign; onSaved: () => void; onError: (msg: string | null) => void }) {
+function CampaignEditForm({ campaign, onClose, onSaved, onError }: { campaign: Campaign; onClose: () => void; onSaved: () => void; onError: (msg: string | null) => void }) {
   const [name, setName] = useState(campaign.name);
   const [subject, setSubject] = useState(campaign.messageSubject ?? '');
   const [template, setTemplate] = useState(campaign.messageTemplate ?? '');
@@ -879,10 +879,11 @@ function CampaignEditForm({ campaign, onSaved, onError }: { campaign: Campaign; 
     try {
       await crmApi.updateCampaign(campaign.id, {
         name: name.trim(),
-        messageSubject: subject.trim() || undefined,
-        messageTemplate: template.trim() || undefined,
+        // null clears a value; omitting it would leave the old one in place.
+        messageSubject: subject.trim() || null,
+        messageTemplate: template.trim() || null,
         channel,
-        scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : undefined,
+        scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : null,
       });
       onSaved();
     } catch (e) {
@@ -915,7 +916,7 @@ function CampaignEditForm({ campaign, onSaved, onError }: { campaign: Campaign; 
       </label>
       <div className="flex gap-2">
         <button type="button" disabled={saving || name.trim().length < 2 || channel === 'voice'} onClick={save} title={channel === 'voice' ? 'Choose SMS, email, or WhatsApp before saving.' : undefined} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save changes</button>
-        <button type="button" onClick={() => onSaved()} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)]"><X className="w-3.5 h-3.5" /> Close</button>
+        <button type="button" onClick={onClose} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)]"><X className="w-3.5 h-3.5" /> Close</button>
       </div>
     </div>
   );

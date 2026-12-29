@@ -58,6 +58,7 @@ export default function IntakeQueue() {
   const reload = useCallback(async () => {
     try {
       const rows = tab === 'queue' ? await intakeApi.queue() : await intakeApi.listPackets();
+      setError(null);
       setPackets(rows);
       setSelectedId(prev => (prev && rows.some(r => r.intakePacketId === prev) ? prev : rows[0]?.intakePacketId ?? ''));
     } catch (e) {
@@ -74,6 +75,7 @@ export default function IntakeQueue() {
       try {
         const rows = tab === 'queue' ? await intakeApi.queue() : await intakeApi.listPackets();
         if (!active) return;
+        setError(null);
         setPackets(rows);
         setSelectedId(prev => (prev && rows.some(r => r.intakePacketId === prev) ? prev : rows[0]?.intakePacketId ?? ''));
       } catch (e) {
@@ -290,10 +292,11 @@ function PacketDetail({ id, onChanged, canWrite }: { id: string; onChanged: () =
           {link && (
             <button type="button" onClick={async () => {
               try { await navigator.clipboard.writeText(link); setCopied(true); setNotice('Patient link copied to clipboard.'); setTimeout(() => setCopied(false), 1500); }
-              catch { setCopied(false); setError('Clipboard access is unavailable. Copy the link from the browser address field or try again after granting clipboard access.'); }
+              catch { setCopied(false); setError('Clipboard access is unavailable. Select the link shown here and copy it.'); }
             }} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)]">{copied ? <Check className="w-3.5 h-3.5 text-emerald-v" /> : <Copy className="w-3.5 h-3.5" />} {copied ? 'Copied' : 'Copy patient link'}</button>
           )}
         </div>
+        {link && <input readOnly value={link} aria-label="Patient intake link" onFocus={e => e.target.select()} className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-2.5 py-1.5 text-[11px] text-t2" />}
       </div>
 
       <div className="cc-card p-5">

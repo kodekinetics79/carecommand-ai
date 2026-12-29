@@ -24,8 +24,10 @@ export function useCrudResource<T extends { id: string }>(path: string) {
     try {
       await run();
       reload();
+      return true;
     } catch (err) {
       setActionFailure(describeFailure(err));
+      return false;
     } finally {
       setBusy(false);
     }

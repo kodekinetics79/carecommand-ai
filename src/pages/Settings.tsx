@@ -18,6 +18,7 @@ import { useCrudResource } from '../hooks/useCrudResource';
 import { usePreferences, CURRENCIES, LANGUAGES } from '../lib/preferences';
 import { formatCurrency } from '../utils/formatters';
 import { hasPermission } from '../lib/access';
+import ConfirmationModal from '../components/workflow/ConfirmationModal';
 
 /* ------------------------------------------------------------------ types */
 interface Branch { id: string; name: string; location: string; active?: boolean }
@@ -536,10 +537,13 @@ function RolesSection() {
   const roles = useCrudResource<RoleDef>('/v1/settings/roles');
   const [show, setShow] = useState(false);
   const [form, setForm] = useState({ name: '', description: '' });
+  const [missing, setMissing] = useState(false);
+  const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
 
   async function add() {
-    if (!form.name.trim() || !form.description.trim()) return;
-    await roles.create({ name: form.name.trim(), description: form.description.trim(), accent: 'blue' });
+    if (!form.name.trim() || !form.description.trim()) { setMissing(true); return; }
+    setMissing(false);
+    if (!await roles.create({ name: form.name.trim(), description: form.description.trim(), accent: 'blue' })) return;
     setForm({ name: '', description: '' });
     setShow(false);
   }
@@ -564,7 +568,7 @@ function RolesSection() {
                 <span className={`text-[10px] font-bold px-2 py-1 rounded-lg shrink-0 ${accentBadge[r.accent] ?? 'badge badge-blue'}`}>{r.name}</span>
                 <p className="flex-1 min-w-0 text-[11px] text-t2">{r.description}</p>
                 <span className="text-[10px] text-t3 shrink-0">{r.userCount} users</span>
-                <button type="button" disabled={roles.busy} onClick={() => roles.remove(r.id)} className="text-t3 hover:text-red-v opacity-0 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40 shrink-0" aria-label="Delete role"><Trash2 className="w-3.5 h-3.5" /></button>
+                <button type="button" disabled={roles.busy} onClick={() => setDeleting({ id: r.id, name: r.name })} className="text-t3 hover:text-red-v opacity-0 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-40 shrink-0" aria-label="Delete role"><Trash2 className="w-3.5 h-3.5" /></button>
               </div>
             ))}
           </div>
@@ -577,6 +581,7 @@ function RolesSection() {
         <div className="mt-3 p-3 rounded-xl border border-[var(--b2)] bg-[var(--s2)] space-y-2">
           <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} aria-label="Role name" placeholder="Role name" className={inputClass} />
           <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} aria-label="Role description" placeholder="Role description" className={inputClass} />
+          {missing && <p role="alert" className="text-[11px] text-red-v">Enter a role name and a description.</p>}
           <div className="flex gap-2">
             <button type="button" disabled={roles.busy} onClick={add} className="flex-1 py-2 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">Add role</button>
             <button type="button" onClick={() => setShow(false)} className="px-3 py-2 rounded-lg border border-[var(--b1)] text-t2 text-xs font-semibold hover:bg-[var(--s3)]">Cancel</button>
@@ -585,6 +590,16 @@ function RolesSection() {
       ) : (
         <button type="button" onClick={() => setShow(true)} className="mt-3 w-full py-2 border border-dashed border-[var(--b2)] rounded-xl text-xs font-semibold text-t3 hover:text-indigo hover:bg-[var(--s3)] inline-flex items-center justify-center gap-1"><Plus className="w-3.5 h-3.5" /> Add role</button>
       ))}
+      {deleting && (
+        <ConfirmationModal
+          title={`Delete ${deleting.name}?`}
+          message="This removes the custom role and its permission settings."
+          confirmLabel="Delete role"
+          tone="red"
+          onConfirm={async () => { await roles.remove(deleting.id); }}
+          onClose={() => setDeleting(null)}
+        />
+      )}
     </BentoCard>
   );
 }
@@ -594,10 +609,13 @@ function NotificationsSection() {
   const templates = useCrudResource<Template>('/v1/settings/notification-templates');
   const [show, setShow] = useState(false);
   const [form, setForm] = useState({ name: '', channel: '' });
+  const [missing, setMissing] = useState(false);
+  const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
 
   async function add() {
-    if (!form.name.trim() || !form.channel.trim()) return;
-    await templates.create({ name: form.name.trim(), channel: form.channel.trim(), status: 'ACTIVE' });
+    if (!form.name.trim() || !form.channel.trim()) { setMissing(true); return; }
+    setMissing(false);
+    if (!await templates.create({ name: form.name.trim(), channel: form.channel.trim(), status: 'ACTIVE' })) return;
     setForm({ name: '', channel: '' });
     setShow(false);
   }
@@ -626,7 +644,7 @@ function NotificationsSection() {
                 <div className="flex items-center gap-2 shrink-0">
                   <span className={t.status === 'ACTIVE' ? 'badge badge-emerald' : 'badge badge-blue'}>{t.status.toLowerCase()}</span>
                   <button type="button" disabled={templates.busy} onClick={() => templates.update(t.id, { status: t.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE' })} className="text-[10px] font-semibold text-indigo hover:text-blue-v disabled:opacity-40">{t.status === 'ACTIVE' ? 'Pause' : 'Activate'}</button>
-                  <button type="button" disabled={templates.busy} onClick={() => templates.remove(t.id)} className="text-t3 hover:text-red-v disabled:opacity-40" aria-label="Delete template"><Trash2 className="w-3.5 h-3.5" /></button>
+                  <button type="button" disabled={templates.busy} onClick={() => setDeleting({ id: t.id, name: t.name })} className="text-t3 hover:text-red-v disabled:opacity-40" aria-label="Delete template"><Trash2 className="w-3.5 h-3.5" /></button>
                 </div>
               </div>
             ))}
@@ -638,6 +656,7 @@ function NotificationsSection() {
         <div className="mt-3 p-3 rounded-xl border border-[var(--b2)] bg-[var(--s2)] space-y-2">
           <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} aria-label="Template name" placeholder="Template name" className={inputClass} />
           <input value={form.channel} onChange={e => setForm(f => ({ ...f, channel: e.target.value }))} aria-label="Message channel" placeholder="Channel (for example, SMS)" className={inputClass} />
+          {missing && <p role="alert" className="text-[11px] text-red-v">Enter a template name and a channel.</p>}
           <div className="flex gap-2">
             <button type="button" disabled={templates.busy} onClick={add} className="flex-1 py-2 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">Add template</button>
             <button type="button" onClick={() => setShow(false)} className="px-3 py-2 rounded-lg border border-[var(--b1)] text-t2 text-xs font-semibold hover:bg-[var(--s3)]">Cancel</button>
@@ -646,6 +665,16 @@ function NotificationsSection() {
       ) : (
         <button type="button" onClick={() => setShow(true)} className="mt-3 w-full py-2 border border-dashed border-[var(--b2)] rounded-xl text-xs font-semibold text-t3 hover:text-indigo hover:bg-[var(--s3)] inline-flex items-center justify-center gap-1"><Plus className="w-3.5 h-3.5" /> Add template</button>
       ))}
+      {deleting && (
+        <ConfirmationModal
+          title={`Delete ${deleting.name}?`}
+          message="This removes the message template."
+          confirmLabel="Delete template"
+          tone="red"
+          onConfirm={async () => { await templates.remove(deleting.id); }}
+          onClose={() => setDeleting(null)}
+        />
+      )}
     </BentoCard>
   );
 }

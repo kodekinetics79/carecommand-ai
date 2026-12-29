@@ -151,7 +151,7 @@ export default function Inventory() {
             <div className="space-y-3">
               {!loadError && supplyRecommendations.length === 0 && <p className="text-xs text-t3">No stock or expiry alerts are recorded.</p>}
               {supplyRecommendations.map((rec) => (
-                <div key={rec.id} className="p-3.5 rounded-xl border border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)] transition-all">
+                <div key={rec.id} className="p-3.5 rounded-xl border border-[var(--b1)]">
                   <div className="flex items-start justify-between gap-2 mb-1.5">
                     <p className="text-xs font-bold text-t1 leading-tight">{rec.name} needs attention</p>
                     <span className={`badge shrink-0 ${rec.status === 'critical' ? 'badge-red' : 'badge-amber'}`}>{statusConfig[rec.status]?.label ?? rec.status}</span>
@@ -170,7 +170,7 @@ export default function Inventory() {
                 const catValue = catItems.reduce((s, i) => s + i.currentStock * i.unitCost, 0);
                 const hasIssue = catItems.some(i => i.status !== 'ok');
                 return (
-                  <div key={cat} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
+                  <div key={cat} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[var(--b1)]">
                     <div className="flex items-center gap-2">
                       {hasIssue && <AlertCircle className="w-3 h-3 text-amber-v shrink-0" />}
                       <p className="text-xs font-semibold text-t1">{cat}</p>

@@ -194,7 +194,7 @@ describe('KnowledgePanel — bookable by voice (service catalog rows)', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit voice settings' }));
     fireEvent.change(screen.getByLabelText(/How the agent describes it/), { target: { value: 'a routine hygiene appointment' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Bookable by voice' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Bookable by voice' }));
     fireEvent.click(screen.getByRole('button', { name: /Save voice settings/ }));
 
     await waitFor(() => expect(patched).not.toBeNull());

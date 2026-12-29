@@ -94,7 +94,7 @@ export default function AIReceptionist() {
   const canOpenStudio = hasPermission(user, 'receptionist:manage');
   const [activeChannel, setActiveChannel] = useState('all');
   const [selectedId, setSelectedId] = useState<string>('');
-  const [replyText, setReplyText] = useState('');
+  const [replyDraft, setReplyDraft] = useState<{ id: string; text: string } | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sendNotice, setSendNotice] = useState<string | null>(null);
@@ -125,9 +125,6 @@ export default function AIReceptionist() {
   const callLogError = callLogErrorPath === callLogPath ? callLogRequestError : null;
   const loadError = error || callLogError;
   const recordsReady = conversationsLoadedPath === conversationPath && callLogsLoadedPath === callLogPath && !loadError;
-  const effectiveSelectedId = selectedId || conversationRecords[0]?.id || '';
-  const selectedConv = conversationRecords.find(item => item.id === effectiveSelectedId) ?? conversationRecords[0];
-  const replyPreview = buildReplyDraft(selectedConv);
 
   const channelTabs = useMemo(() => {
     const channels = ['all', 'call', 'whatsapp', 'sms', 'email'];
@@ -145,6 +142,9 @@ export default function AIReceptionist() {
   const filtered = activeChannel === 'all'
     ? conversationRecords.filter(item => item.channel !== 'call')
     : activeChannel === 'call' ? [] : conversationRecords.filter(item => item.channel === activeChannel);
+  // The review pane only ever shows a conversation listed in the open tab.
+  const selectedConv = filtered.find(item => item.id === selectedId) ?? filtered[0];
+  const replyText = replyDraft && replyDraft.id === selectedConv?.id ? replyDraft.text : buildReplyDraft(selectedConv);
   const reviewedCallCount = receptionistCallLogs.filter(call => call.reviewStatus === 'REVIEWED' || call.reviewStatus === 'SIGNED_OFF').length;
   const avgCallSeconds = receptionistCallLogs.length
     ? Math.round(receptionistCallLogs.reduce((sum, call) => sum + call.durationSeconds, 0) / receptionistCallLogs.length)
@@ -155,8 +155,8 @@ export default function AIReceptionist() {
 
   async function sendReply(status: 'replied' | 'escalated' = 'replied') {
     if (!selectedConv) return;
-    const message = replyText.trim() || replyPreview;
-    if (!message.trim()) return;
+    const message = replyText.trim();
+    if (!message) return;
     if (status === 'replied' && !selectedConv.replyReadiness.ready) {
       setSendError(`Submission is disabled: ${humanizeToken(selectedConv.replyReadiness.readinessReason).toLowerCase()}.`);
       return;
@@ -171,7 +171,7 @@ export default function AIReceptionist() {
     try {
       const result = await apiRequest<ConversationReplyResult>(`/v1/conversations/${selectedConv.id}/reply`, {
         method: 'POST',
-        body: JSON.stringify({ message: message.trim(), status, ...(status === 'replied' ? { clientAttemptKey } : {}) }),
+        body: JSON.stringify({ message, status, ...(status === 'replied' ? { clientAttemptKey } : {}) }),
       });
       const deliveryStatus = result.deliveryStatus.toLowerCase();
       setSendNotice(status === 'escalated'
@@ -186,7 +186,7 @@ export default function AIReceptionist() {
             ? 'The provider accepted the reply request. Delivery is not confirmed.'
             : result.message);
       await reload();
-      setReplyText('');
+      setReplyDraft(null);
       if (deliveryStatus !== 'submission_result_unknown') setClientAttemptKey('');
     } catch (error) {
       setSendError(error instanceof Error ? error.message : 'Failed to send reply');
@@ -304,7 +304,6 @@ export default function AIReceptionist() {
                     type="button"
                     onClick={() => {
                       setSelectedId(conv.id);
-                      setReplyText('');
                       setSendNotice(null);
                       setSendError(null);
                       setClientAttemptKey('');
@@ -443,10 +442,9 @@ export default function AIReceptionist() {
                 {canReply ? <div className="space-y-1.5">
                   <p className="text-[10px] font-bold text-t3 uppercase tracking-widest">Rule-based draft · staff review required</p>
                   <textarea
-                    key={selectedConv?.id ?? 'none'}
-                    defaultValue={replyPreview}
+                    value={replyText}
                     onChange={event => {
-                      setReplyText(event.target.value);
+                      setReplyDraft({ id: selectedConv.id, text: event.target.value });
                       setClientAttemptKey('');
                     }}
                     rows={4}
@@ -459,7 +457,7 @@ export default function AIReceptionist() {
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      disabled={isSending || !selectedConv.replyReadiness.ready}
+                      disabled={isSending || !replyText.trim() || !selectedConv.replyReadiness.ready}
                       onClick={() => {
                         setClientAttemptKey(crypto.randomUUID());
                         setConfirmReplyOpen(true);
@@ -470,7 +468,7 @@ export default function AIReceptionist() {
                     </button>
                     <button
                       type="button"
-                      disabled={isSending}
+                      disabled={isSending || !replyText.trim()}
                       onClick={() => sendReply('escalated')}
                       className="flex items-center justify-center gap-1.5 py-2 rounded-xl border border-dashed border-[var(--b2)] text-xs font-semibold text-red-v hover:bg-[var(--red-soft)] transition-colors disabled:opacity-60"
                     >

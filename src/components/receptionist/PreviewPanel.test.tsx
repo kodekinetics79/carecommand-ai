@@ -77,13 +77,12 @@ describe('PreviewPanel — what the receptionist will actually say', () => {
     expect(alert).toHaveTextContent('known_default');
   });
 
-  it('offers the web call as unavailable rather than pretending it works', async () => {
+  it('shows no web call control while web calls do not exist', async () => {
     respond = () => Promise.resolve(preview());
     render(<PreviewPanel campaignId="camp-1" />);
 
-    const button = await screen.findByRole('button', { name: /Talk to your receptionist/ });
-    expect(button).toBeDisabled();
-    expect(button).toHaveAttribute('title', expect.stringContaining('after pilot hardening'));
+    await screen.findByText(/Previewing/);
+    expect(screen.queryByRole('button', { name: /Talk to your receptionist/ })).not.toBeInTheDocument();
   });
 
   it('names a failed load instead of rendering an empty preview', async () => {

@@ -96,6 +96,8 @@ export default function InsuranceEligibility() {
   const [reconciliationFilter, setReconciliationFilter] = useState<'unresolved' | 'in_flight' | 'manual_pending' | 'reconciled' | 'terminal' | 'all'>('unresolved');
   const [evidenceExecutionId, setEvidenceExecutionId] = useState<string | null>(null);
   const [evidence, setEvidence] = useState(emptyEvidence);
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const [queueBusy, setQueueBusy] = useState<string | null>(null);
 
   const loadHistory = useCallback(async () => {
     try { setHistory(await apiRequest<HistoryRow[]>('/v1/insurance/eligibility/history')); } catch { /* non-fatal */ }
@@ -178,35 +180,39 @@ export default function InsuranceEligibility() {
   }
 
   async function claimReconciliation(row: ReconciliationRow) {
-    setError(null);
+    setQueueError(null); setQueueBusy(row.id);
     try {
       await apiRequest(`/v1/insurance/eligibility/executions/${row.id}/claim`, { method: 'POST', body: JSON.stringify({ expectedGeneration: row.reconciliationGeneration }) });
       await loadReconciliations();
-    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to claim reconciliation'); }
+    } catch (e) { setQueueError(e instanceof Error ? e.message : 'Unable to claim reconciliation'); }
+    finally { setQueueBusy(null); }
   }
 
   async function resolveWithoutCoverage(row: ReconciliationRow, resolution: 'confirmed_not_submitted' | 'confirmed_failed') {
     const reason = window.prompt('Record the payer verification reason (minimum 8 characters):');
     if (!reason) return;
+    setQueueError(null); setQueueBusy(row.id);
     try {
       await apiRequest(`/v1/insurance/eligibility/executions/${row.id}/reconcile`, { method: 'POST', body: JSON.stringify({ resolution, expectedGeneration: row.reconciliationGeneration, reason }) });
       await loadReconciliations();
-    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to resolve reconciliation'); }
+    } catch (e) { setQueueError(e instanceof Error ? e.message : 'Unable to resolve reconciliation'); }
+    finally { setQueueBusy(null); }
   }
 
   async function submitManualEvidence(row: ReconciliationRow) {
+    setQueueError(null); setQueueBusy(row.id);
     try {
       const nullableNumber = (value: string) => value.trim() === '' ? null : Number(value);
       await apiRequest(`/v1/insurance/eligibility/executions/${row.id}/reconcile`, {
         method: 'POST',
         body: JSON.stringify({
           resolution: 'confirmed_succeeded', expectedGeneration: row.reconciliationGeneration,
-          reason: evidence.notes || 'Verified against payer evidence',
+          reason: evidence.notes.trim().length >= 8 ? evidence.notes.trim() : 'Verified against payer evidence',
           evidence: {
             outcome: evidence.outcome, source: evidence.source, reference: evidence.reference,
-            verifiedAt: evidence.verifiedAt, effectiveFrom: evidence.effectiveFrom || null, expiresAt: evidence.expiresAt || null,
+            verifiedAt: new Date(evidence.verifiedAt).toISOString(), effectiveFrom: evidence.effectiveFrom || null, expiresAt: evidence.expiresAt || null,
             copay: nullableNumber(evidence.copay), deductibleRemaining: nullableNumber(evidence.deductibleRemaining), coinsurance: nullableNumber(evidence.coinsurance),
-            notes: evidence.notes || undefined,
+            notes: evidence.notes.trim().length >= 3 ? evidence.notes.trim() : undefined,
             attestation: {
               patientMatches: evidence.patientMatches, policyMatches: evidence.policyMatches,
               payerMatches: evidence.payerMatches, serviceAndDateMatch: evidence.serviceAndDateMatch,
@@ -217,7 +223,8 @@ export default function InsuranceEligibility() {
       setEvidenceExecutionId(null);
       setEvidence(emptyEvidence());
       await Promise.all([loadReconciliations(), loadHistory()]);
-    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to record payer evidence'); }
+    } catch (e) { setQueueError(e instanceof Error ? e.message : 'Unable to record payer evidence'); }
+    finally { setQueueBusy(null); }
   }
 
   return (
@@ -255,7 +262,7 @@ export default function InsuranceEligibility() {
                 <p className="font-semibold">No active insurance policy on file for this patient.</p>
                 <p className="text-t2 text-[11px] leading-relaxed">
                   CareCommand verifies point-in-time eligibility against a recorded patient policy with an active payer.
-                  Please add a policy under <strong>Patients → Insurance</strong>, or test with a patient who has active coverage (e.g. <strong>Sophie Laurent</strong>).
+                  Please add a policy under <strong>Patients → Insurance</strong>.
                 </p>
               </div>
             )}
@@ -359,6 +366,7 @@ export default function InsuranceEligibility() {
           <button type="button" onClick={() => void loadReconciliations()} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-indigo">Reload from server</button>
         </div>
         <p className="mb-3 rounded-lg bg-[var(--amber-soft)] px-3 py-2 text-[11px] text-amber-v">Do not submit a new payer request for these rows. Verify the existing attempt with the payer, then record only the evidence actually returned. Eligibility is not a payment guarantee.</p>
+        {queueError && <p role="alert" className="mb-3 rounded-lg bg-[var(--red-soft)] px-3 py-2 text-[12px] font-semibold text-red-v">{queueError}</p>}
         {reconciliations.length === 0 ? <p className="py-4 text-center text-xs text-t3">No reconciliation work matches this filter.</p> : (
           <div className="space-y-2">
             {reconciliations.map(row => (
@@ -396,10 +404,10 @@ export default function InsuranceEligibility() {
                 )}
                 {row.canReconcile && row.status === 'MANUAL_EVIDENCE_PENDING' && (
                   <div className="mt-3 flex flex-wrap gap-2">
-                    {!row.reconciliationTask?.assignedToId ? <button type="button" onClick={() => void claimReconciliation(row)} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white">Claim task</button> : <>
+                    {!row.reconciliationTask?.assignedToId ? <button type="button" disabled={queueBusy === row.id} onClick={() => void claimReconciliation(row)} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white">{queueBusy === row.id ? 'Claiming…' : 'Claim task'}</button> : <>
                       <button type="button" onClick={() => { setEvidence(emptyEvidence()); setEvidenceExecutionId(row.id); }} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white">Record payer evidence</button>
-                      <button type="button" onClick={() => void resolveWithoutCoverage(row, 'confirmed_not_submitted')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold">Not submitted</button>
-                      <button type="button" onClick={() => void resolveWithoutCoverage(row, 'confirmed_failed')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-red-v">Confirmed failed</button>
+                      <button type="button" disabled={queueBusy === row.id} onClick={() => void resolveWithoutCoverage(row, 'confirmed_not_submitted')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold">Not submitted</button>
+                      <button type="button" disabled={queueBusy === row.id} onClick={() => void resolveWithoutCoverage(row, 'confirmed_failed')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-red-v">Confirmed failed</button>
                     </>}
                   </div>
                 )}
@@ -424,7 +432,7 @@ export default function InsuranceEligibility() {
                         ['serviceAndDateMatch', 'Service and date of service match this request'],
                       ] as const).map(([key, label]) => <label key={key} className="flex items-center gap-2 text-[11px] text-t2"><input type="checkbox" checked={evidence[key]} onChange={event => setEvidence(value => ({ ...value, [key]: event.target.checked }))} />{label}</label>)}
                     </fieldset>
-                    <div className="sm:col-span-2 flex gap-2"><button type="button" disabled={!evidence.reference || !evidence.verifiedAt || !evidence.patientMatches || !evidence.policyMatches || !evidence.payerMatches || !evidence.serviceAndDateMatch} onClick={() => void submitManualEvidence(row)} className="rounded-lg bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Attest matches and save</button><button type="button" onClick={() => setEvidenceExecutionId(null)} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs">Cancel</button></div>
+                    <div className="sm:col-span-2 flex gap-2"><button type="button" disabled={queueBusy === row.id || !evidence.reference || !evidence.verifiedAt || !evidence.patientMatches || !evidence.policyMatches || !evidence.payerMatches || !evidence.serviceAndDateMatch} onClick={() => void submitManualEvidence(row)} className="rounded-lg bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">{queueBusy === row.id ? 'Saving…' : 'Attest matches and save'}</button><button type="button" onClick={() => setEvidenceExecutionId(null)} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs">Cancel</button></div>
                   </div>
                 )}
               </div>

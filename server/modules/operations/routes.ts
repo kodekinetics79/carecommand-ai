@@ -253,12 +253,14 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       status: z.string().min(2).max(40).optional(),
       ownerApprovalRequired: z.boolean().optional(),
       actualRevenue: z.coerce.number().min(0).optional(),
+      reason: z.string().trim().max(500).optional(),
     }).parse(request.body);
+    const { reason, ...data } = input;
     const existing = await db.opportunity.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!existing) throw app.httpErrors.notFound('Opportunity not found');
     if (existing.branchId) assertBranchAccess(request, existing.branchId);
-    const row = await db.opportunity.update({ where: { id }, data: input });
-    await audit(request, { action: 'opportunity.updated', resource: 'opportunity', resourceId: id, metadata: input });
+    const row = await db.opportunity.update({ where: { id }, data });
+    await audit(request, { action: 'opportunity.updated', resource: 'opportunity', resourceId: id, metadata: { ...data, ...(reason ? { reason } : {}) } });
     return row;
   });
 

@@ -5,7 +5,7 @@ describe('AI Front Desk authorization and evidence content', () => {
   it('requires server readiness and uses an accessible in-app submission confirmation', () => {
     const page = readFileSync('src/pages/AIReceptionist.tsx', 'utf8');
 
-    expect(page).toContain('disabled={isSending || !selectedConv.replyReadiness.ready}');
+    expect(page).toContain('disabled={isSending || !replyText.trim() || !selectedConv.replyReadiness.ready}');
     expect(page).toContain('The server rechecks suppression at submission.');
     expect(page).toContain('Provider acceptance does not confirm delivery');
     expect(page).toContain('<ConfirmationModal');

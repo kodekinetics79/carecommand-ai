@@ -11,7 +11,7 @@ import {
   type PortalDashboard, type PortalAppt, type PortalRequest, type PortalIntake,
   type PortalIntakePacket, type PortalIntakeSection,
   type PortalInsurance, type PortalPayment, type PortalEstimate, type PortalPreferences,
-  type PortalBookingProvider, type PortalBookingSlot,
+  type PortalBookingProvider, type PortalBookingService, type PortalBookingSlot,
 } from '../../lib/portalClient';
 import { clinicDateOffset, clinicLocalDateTimeToIso, formatClinicDateTime, formatClinicTime } from '../../lib/portalTime';
 
@@ -154,12 +154,12 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
     let a = true;
     void (async () => {
       try {
-        const data = await portalClient.bookingSlots(providerId, date);
-        if (a) { setSlots(data.slots); setSelectedSlot(data.slots[0]?.startsAt ?? ''); }
-      } catch { if (a) { setSlots([]); setSelectedSlot(''); } }
+        const data = await portalClient.bookingSlots(providerId, date, { serviceCatalogItemId: appt.serviceCatalogItemId, service: appt.service, durationMin });
+        if (a) { setSlots(data.slots); setSelectedSlot(data.slots[0]?.startsAt ?? ''); setErr(null); }
+      } catch { if (a) { setSlots([]); setSelectedSlot(''); setErr('Times for this visit cannot be shown here. Please ask the clinic to move it.'); } }
     })();
     return () => { a = false; };
-  }, [mode, providerId, date]);
+  }, [mode, providerId, date, appt.serviceCatalogItemId, appt.service, durationMin]);
 
   async function doCancel() {
     setBusy(true); setErr(null); setMsg(null);
@@ -170,8 +170,9 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
     const startsAt = providerId ? selectedSlot : '';
     if (!startsAt) { setErr('Please choose a new time.'); return; }
     setBusy(true); setErr(null); setMsg(null);
-    try { await portalClient.rescheduleAppointment(appt.id, { startsAt, durationMin }); setMsg('Appointment updated.'); await onChanged(); }
-    catch (e) { setErr(e instanceof Error ? e.message : 'Could not reschedule'); setBusy(false); }
+    try { await portalClient.rescheduleAppointment(appt.id, { startsAt, durationMin }); setMode('idle'); setMsg('Appointment updated.'); await onChanged(); }
+    catch (e) { setErr(e instanceof Error ? e.message : 'Could not reschedule'); }
+    finally { setBusy(false); }
   }
 
   const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
@@ -273,6 +274,11 @@ export function ClientRequests() {
   const clinicTimezone = selectedProvider?.clinicTimezone ?? clinicContext?.timezone;
   const [selectedSlot, setSelectedSlot] = useState('');
   const [bookingReason, setBookingReason] = useState('');
+  // A clinic with a service list only accepts services from it; one without
+  // takes a free-text reason. null = still loading.
+  const [services, setServices] = useState<PortalBookingService[] | null>(null);
+  const [serviceId, setServiceId] = useState('');
+  const chosenService = services?.find(item => item.id === serviceId);
   const [service, setService] = useState(''); const [when, setWhen] = useState(''); const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<string | null>(null);
   const [msgIsError, setMsgIsError] = useState(false);
@@ -283,7 +289,7 @@ export function ClientRequests() {
   async function load() { setRows(await portalClient.requests()); }
   async function loadSlots(nextProviderId = providerId, nextDate = bookingDate) {
     if (!nextProviderId || !nextDate) { setSlots([]); setSelectedSlot(''); return; }
-    const data = await portalClient.bookingSlots(nextProviderId, nextDate);
+    const data = await portalClient.bookingSlots(nextProviderId, nextDate, { serviceCatalogItemId: serviceId });
     setSlots(data.slots);
     setSelectedSlot(data.slots[0]?.startsAt ?? '');
   }
@@ -292,8 +298,10 @@ export function ClientRequests() {
     void (async () => {
       setLoadError(null);
       try {
-        const [x, p, dashboard] = await Promise.all([portalClient.requests(), portalClient.bookingProviders(), portalClient.dashboard()]);
+        const [x, p, dashboard, offered] = await Promise.all([portalClient.requests(), portalClient.bookingProviders(), portalClient.dashboard(), portalClient.bookingServices()]);
         if (a) {
+          setServices(offered);
+          setServiceId(offered[0]?.id ?? '');
           setRows(x);
           setProviders(p);
           setClinicContext({ name: dashboard.branchName ?? dashboard.clinicName, timezone: dashboard.clinicTimezone });
@@ -309,9 +317,9 @@ export function ClientRequests() {
   useEffect(() => {
     let a = true;
     void (async () => {
-      if (!providerId || !bookingDate) { setSlots([]); setSelectedSlot(''); return; }
+      if (!services || !providerId || !bookingDate) { setSlots([]); setSelectedSlot(''); return; }
       try {
-        const data = await portalClient.bookingSlots(providerId, bookingDate);
+        const data = await portalClient.bookingSlots(providerId, bookingDate, { serviceCatalogItemId: serviceId });
         if (a) {
           setSlots(data.slots);
           setSelectedSlot(data.slots[0]?.startsAt ?? '');
@@ -321,7 +329,7 @@ export function ClientRequests() {
       }
     })();
     return () => { a = false; };
-  }, [providerId, bookingDate]);
+  }, [providerId, bookingDate, serviceId, services]);
   async function submit() {
     setBusy(true); setMsg(null); setMsgIsError(false);
     const converted = when && clinicTimezone ? clinicLocalDateTimeToIso(when, clinicTimezone) : null;
@@ -336,7 +344,7 @@ export function ClientRequests() {
   async function book() {
     setBookingBusy(true); setBookingMsg(null); setBookingMsgIsError(false);
     try {
-      const appt = await portalClient.bookSlot(providerId, { startsAt: selectedSlot, durationMin: 30, reason: bookingReason.trim(), channel: 'EMAIL' });
+      const appt = await portalClient.bookSlot(providerId, { startsAt: selectedSlot, durationMin: 30, reason: chosenService?.name ?? bookingReason.trim(), serviceCatalogItemId: chosenService?.id, channel: 'EMAIL' });
       setBookingMsg(`The scheduling system confirmed ${appt.service} for ${formatClinicDateTime(appt.startsAt, appt.clinicTimezone)}.`);
       setBookingReason('');
       await loadSlots(providerId, bookingDate);
@@ -380,6 +388,14 @@ export function ClientRequests() {
                 <input className={inp} type="date" value={bookingDate} onChange={e => { setSlots([]); setSelectedSlot(''); setBookingDate(e.target.value); }} />
               </label>
             </div>
+            {services && services.length > 0 && (
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Service</span>
+                <select className={inp} value={serviceId} onChange={e => { setSlots([]); setSelectedSlot(''); setServiceId(e.target.value); }} aria-label="Service">
+                  {services.map(item => <option key={item.id} value={item.id}>{item.name} ({item.durationMin} min)</option>)}
+                </select>
+              </label>
+            )}
             <label className="block space-y-1">
               <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Open slots</span>
               <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots">
@@ -389,13 +405,15 @@ export function ClientRequests() {
               </select>
             </label>
             {selectedProvider && <p className="text-[11px] text-t3">Times shown in {selectedProvider.clinicTimezone} for {selectedProvider.branchName}.</p>}
-            <label className="block space-y-1">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Reason for visit</span>
-              <input className={inp} value={bookingReason} onChange={e => setBookingReason(e.target.value)} placeholder="e.g. Annual physical" />
-            </label>
+            {services && services.length === 0 && (
+              <label className="block space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Reason for visit</span>
+                <input className={inp} value={bookingReason} onChange={e => setBookingReason(e.target.value)} placeholder="e.g. Annual physical" />
+              </label>
+            )}
             <button
               type="button"
-              disabled={bookingBusy || !providerId || !selectedSlot || bookingReason.trim().length < 2}
+              disabled={bookingBusy || !providerId || !selectedSlot || (!chosenService && bookingReason.trim().length < 2)}
               onClick={book}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
             >
@@ -467,6 +485,7 @@ function IntakePacketDetail({ packetId, onClose }: { packetId: string; onClose: 
   const [err, setErr] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   async function load() {
     try { setPacket(await portalClient.intakePacket(packetId)); }
     catch (e) { setErr(e instanceof Error ? e.message : 'Could not load this form'); }
@@ -482,9 +501,9 @@ function IntakePacketDetail({ packetId, onClose }: { packetId: string; onClose: 
   if (!packet) return <Skel n={3} />;
   const submitted = ['submitted', 'needs_review', 'approved', 'reviewed'].includes(packet.status);
   async function submitPacket() {
-    setSubmitting(true); setMsg(null);
+    setSubmitting(true); setMsg(null); setSubmitError(null);
     try { await portalClient.submitIntakePacket(packetId); await load(); setMsg('Submitted — your clinic will review it.'); }
-    catch (e) { setMsg(e instanceof Error ? e.message : 'Could not submit'); } finally { setSubmitting(false); }
+    catch (e) { setSubmitError(e instanceof Error ? e.message : 'Could not submit'); } finally { setSubmitting(false); }
   }
   return (
     <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
@@ -498,7 +517,8 @@ function IntakePacketDetail({ packetId, onClose }: { packetId: string; onClose: 
       {!submitted ? (
         <div className="mt-4 flex items-center gap-3">
           <button type="button" disabled={submitting} onClick={submitPacket} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Submit for review</button>
-          {msg && <span className="text-[12px] text-emerald-v">{msg}</span>}
+          {msg && <span role="status" className="text-[12px] text-emerald-v">{msg}</span>}
+          {submitError && <span role="alert" className="text-[12px] text-red-v">{submitError}</span>}
         </div>
       ) : <p className="mt-4 text-[12px] text-emerald-v flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4" /> {msg ?? 'This form has been submitted for review.'}</p>}
     </div>
@@ -681,6 +701,7 @@ export function ClientPayments() {
   const [payments, setPayments] = useState<PortalPayment[] | null>(null);
   const [estimates, setEstimates] = useState<PortalEstimate[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [ackError, setAckError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   async function load() { const [p, e] = await Promise.all([portalClient.payments(), portalClient.estimates()]); setPayments(p); setEstimates(e); }
   useEffect(() => {
@@ -696,7 +717,7 @@ export function ClientPayments() {
     })();
     return () => { a = false; };
   }, []);
-  async function ackEstimate(id: string) { setBusy(id); try { await portalClient.acknowledgeEstimate(id); await load(); } finally { setBusy(null); } }
+  async function ackEstimate(id: string) { setBusy(id); setAckError(null); try { await portalClient.acknowledgeEstimate(id); await load(); } catch (e) { setAckError(e instanceof Error ? e.message : 'Could not record your acknowledgement. Try again.'); } finally { setBusy(null); } }
   if (loadError) return <LoadError title="Payments unavailable" message={loadError} />;
   if (!payments) return <Skel />;
   return (
@@ -721,6 +742,7 @@ export function ClientPayments() {
           </div>
         ))}</div>}
       <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mt-5 mb-2">Cost estimates</p>
+      {ackError && <p role="alert" className="text-[12px] text-red-v mb-2">{ackError}</p>}
       {estimates.length === 0 ? <p className="text-[13px] text-t3">No estimates available.</p> :
         <div className="space-y-2">{estimates.map(e => (
           <div key={e.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5">
@@ -756,7 +778,9 @@ export function ClientProfile() {
     return () => { a = false; };
   }, []);
   if (loadError) return <LoadError title="Profile unavailable" message={loadError} />;
-  async function save() { setBusy(true); setMsg(null); setMsgIsError(false); try { await portalClient.saveProfile({ email: email.trim() || undefined, phone: phone.trim() || undefined }); setMsg('Contact details saved.'); } catch (e) { setMsgIsError(true); setMsg(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); } }
+  async function save() {
+    if (p && ((p.email && !email.trim()) || (p.phone && !phone.trim()))) { setMsgIsError(true); setMsg('To remove an email or phone number, please ask the clinic.'); return; }
+    setBusy(true); setMsg(null); setMsgIsError(false); try { await portalClient.saveProfile({ email: email.trim() || undefined, phone: phone.trim() || undefined }); setMsg('Contact details saved.'); } catch (e) { setMsgIsError(true); setMsg(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); } }
   const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
   if (!p) return <Skel n={2} />;
   return (
@@ -777,6 +801,7 @@ export function ClientPreferences() {
   const [prefs, setPrefs] = useState<PortalPreferences | null>(null);
   const [history, setHistory] = useState<Array<{ purpose: string; granted: boolean; at: string }>>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [optOutError, setOptOutError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   async function load() { const [p, h] = await Promise.all([portalClient.preferences(), portalClient.consents()]); setPrefs(p); setHistory(h); }
   useEffect(() => {
@@ -794,8 +819,9 @@ export function ClientPreferences() {
   }, []);
   type TogglePreference = 'email' | 'sms' | 'whatsapp' | 'marketing';
   type AuthorizationStatusKey = 'emailAuthorizationStatus' | 'smsAuthorizationStatus' | 'whatsappAuthorizationStatus' | 'marketingAuthorizationStatus';
-  async function optOut(key: TogglePreference) { if (!prefs) return; setBusy(key); try { await portalClient.savePreferences({ [key]: false }); await load(); } finally { setBusy(null); } }
-  async function optOutVoice() { setBusy('voice'); try { await portalClient.savePreferences({ voice: false }); await load(); } finally { setBusy(null); } }
+  async function record(id: string, change: Partial<PortalPreferences>) { setBusy(id); setOptOutError(null); try { await portalClient.savePreferences(change); await load(); } catch (e) { setOptOutError(e instanceof Error ? e.message : 'Your opt-out was not recorded. Try again.'); } finally { setBusy(null); } }
+  async function optOut(key: TogglePreference) { if (!prefs) return; await record(key, { [key]: false }); }
+  async function optOutVoice() { await record('voice', { voice: false }); }
   if (loadError) return <LoadError title="Preferences unavailable" message={loadError} />;
   if (!prefs) return <Skel n={2} />;
   const ROWS: Array<{ key: TogglePreference; statusKey: AuthorizationStatusKey; label: string; desc: string }> = [
@@ -807,6 +833,7 @@ export function ClientPreferences() {
   return (
     <div>
       <H icon={Bell} title="Communication preferences" sub="Review recorded contact preferences and add opt-outs" />
+      {optOutError && <p role="alert" className="text-[12px] text-red-v mb-2">{optOutError}</p>}
       <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] divide-y divide-[var(--b1)] mb-5">
         {ROWS.map(r => (
           <div key={r.key} className="flex items-center justify-between gap-3 px-4 py-3">

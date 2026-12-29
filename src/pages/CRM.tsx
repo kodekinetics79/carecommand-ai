@@ -22,6 +22,7 @@ import {
   crmService, PATIENT_PAGE_SIZE,
   type CommandMetrics, type CrmLead, type CrmPatient, type CrmPipeline, type CtaId, type SegmentPreview,
 } from '../lib/crmService';
+import type { CampaignHandoff } from '../lib/crm';
 
 type TabKey = 'command' | 'pipeline' | 'intelligence' | 'segments' | 'automation';
 type PatientSortKey = 'name' | 'value' | 'churn';
@@ -51,6 +52,8 @@ export default function CRM() {
   const [patientsLoading, setPatientsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [patientSearch, setPatientSearch] = useState('');
+  const [patientsError, setPatientsError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; failed?: boolean; busy?: boolean } | null>(null);
   const [sort, setSort] = useState<{ key: PatientSortKey; dir: 'asc' | 'desc' }>({ key: 'churn', dir: 'desc' });
 
   // Drawers / modals
@@ -92,8 +95,9 @@ export default function CRM() {
       if (signal.cancelled) return;
       setPatients(page.patients);
       setPatientsTruncated(page.truncated);
+      setPatientsError(null);
     } catch {
-      if (!signal.cancelled) setLoadError(LOAD_ERROR);
+      if (!signal.cancelled) setPatientsError('The patient list did not load. Change the search to try again.');
     } finally {
       if (!signal.cancelled) setPatientsLoading(false);
     }
@@ -127,9 +131,23 @@ export default function CRM() {
       navigate('/receptionist-studio?tab=outbound', { state: { source: 'CRM', leadId: lead.id, contextLabel: lead.name } });
       return;
     }
-    if (cta === 'mark_retained') { await crmService.setStage(lead.id, 'retained'); await reload(); return; }
+    if (cta === 'mark_retained') {
+      if (notice?.busy) return;
+      setNotice({ text: `Marking ${lead.name} as retained…`, busy: true });
+      try {
+        await crmService.setStage(lead.id, 'retained');
+        await reload();
+        setNotice({ text: `${lead.name} marked as retained.` });
+      } catch (e) {
+        setNotice({ text: e instanceof Error ? e.message : `Could not mark ${lead.name} as retained.`, failed: true });
+      }
+      return;
+    }
     if (cta === 'mark_lost') { setReasonModal(lead); return; }
-    if (cta === 'launch_winback' || cta === 'recover_lost') { navigate('/campaigner'); return; }
+    if (cta === 'launch_winback' || cta === 'recover_lost') {
+      navigate('/campaigns', { state: { goal: 'winback', source: 'CRM', contextLabel: lead.name } satisfies CampaignHandoff });
+      return;
+    }
     // Communication CTAs use the live consent/suppression-checked send route.
     setCommsModal({ lead, cta });
   }
@@ -154,10 +172,14 @@ export default function CRM() {
       {/* Slim toolbar — the topbar breadcrumb carries the page title. */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[13px] text-t3">Patient growth, retention &amp; revenue recovery</p>
-        {canManageCampaigns && <button type="button" onClick={() => navigate('/campaigner')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
+        {canManageCampaigns && <button type="button" onClick={() => navigate('/campaigns')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
           <Sparkles className="w-4 h-4" /> Create Campaign Draft
         </button>}
       </div>
+
+      {notice && (
+        <p role={notice.failed ? 'alert' : 'status'} className={`rounded-lg border px-3 py-2 text-xs font-semibold ${notice.failed ? 'border-red-soft bg-red-soft text-red-v' : 'border-[var(--b1)] bg-[var(--indigo-soft)] text-indigo'}`}>{notice.text}</p>
+      )}
 
       <div className="overflow-x-auto">
         <ModuleTabs
@@ -246,8 +268,9 @@ export default function CRM() {
                 Showing the first {PATIENT_PAGE_SIZE} matching records. Sorting reorders these {PATIENT_PAGE_SIZE} only — narrow the search to see the rest.
               </p>
             )}
+            {patientsError && <p role="alert" className="mb-2 rounded-lg border border-red-soft bg-red-soft px-3 py-2 text-[11px] font-semibold text-red-v">{patientsError}</p>}
             {patientsLoading ? <div className="space-y-2" aria-label="Loading patients">{Array.from({ length: 5 }).map((_, i) => <div key={i} className="skeleton-line h-12 rounded-lg" />)}</div>
-              : patientsSorted.length === 0 ? (patientSearch
+              : patientsSorted.length === 0 ? (patientsError ? null : patientSearch
                 ? <EmptyStatePremium icon={<Users className="w-5 h-5" />} title="No patients found" description={`No patient in this workspace matches “${patientSearch}”. Try a shorter search, or part of a phone number or email.`} />
                 : <EmptyStatePremium icon={<Users className="w-5 h-5" />} title="No patient records yet" description="The patient list loaded and this workspace has no patient records. They appear here as patients are created from a booking, an intake form, or an import." />)
               : <div className="overflow-x-auto rounded-xl border border-[var(--b1)]">
@@ -295,7 +318,7 @@ export default function CRM() {
               ? segments.segments.length === 0
                 ? <EmptyStatePremium icon={<Layers3 className="w-5 h-5" />} title="No patient groups configured" description="The segment list loaded and this workspace has no candidate groups set up, so there is nothing to count patients against yet." />
                 : <EmptyStatePremium icon={<Layers3 className="w-5 h-5" />} title="No patient matches a group yet" description={`All ${segments.segments.length} configured group${segments.segments.length === 1 ? '' : 's'} came back with no matching patient in this workspace. A group fills up as patients pass its inactivity window or their recorded churn risk rises.`} />
-              : <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{activeSegments.map(s => <SmartSegmentCard key={s.key} segment={s} recoverablePercent={segments.policy.recoverableLtvPercent} canCreateCampaign={canManageCampaigns} onCreateCampaign={() => navigate('/campaigner')} />)}</div>}
+              : <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{activeSegments.map(s => <SmartSegmentCard key={s.key} segment={s} recoverablePercent={segments.policy.recoverableLtvPercent} canCreateCampaign={canManageCampaigns} onCreateCampaign={() => navigate('/campaigns', { state: { source: 'CRM segment', contextLabel: s.label } satisfies CampaignHandoff })} />)}</div>}
           </div>
         )}
 
@@ -308,7 +331,7 @@ export default function CRM() {
 
       {/* Drawers */}
       {scoreLead && <LeadScoreExplanationDrawer lead={scoreLead} onClose={() => setScoreLead(null)} />}
-      {profile && <PatientGrowthDrawer lead={profile.lead} patient={profile.patient} canCreateCampaign={canManageCampaigns} onClose={() => setProfile(null)} onNavigate={(r) => { setProfile(null); navigate(r); }} />}
+      {profile && <PatientGrowthDrawer lead={profile.lead} patient={profile.patient} canCreateCampaign={canManageCampaigns} onClose={() => setProfile(null)} onNavigate={(r, state) => { setProfile(null); navigate(r, state ? { state } : undefined); }} />}
 
       {/* Modals */}
       {reasonModal && (
@@ -320,7 +343,10 @@ export default function CRM() {
       {commsModal && (
         <ConfirmationModal title={CTA_LABEL[commsModal.cta] ?? 'Send communication'} message={`Send ${CTA_LABEL[commsModal.cta]?.toLowerCase() ?? 'a message'} to ${commsModal.lead.name}? The consent badges on this record are stored history, not authorization. Before anything leaves, the server re-checks current consent and suppression evidence and blocks the send if this person is not eligible to be contacted.`} confirmLabel="Verify & request send" tone="indigo"
           onClose={() => setCommsModal(null)}
-          onConfirm={async () => { await crmService.sendComms(commsModal.lead.id, commsModal.cta); }}
+          onConfirm={async () => {
+            const result = await crmService.sendComms(commsModal.lead.id, commsModal.cta);
+            setNotice({ text: result.message ?? `Message request for ${commsModal.lead.name} submitted. Delivery is not confirmed.` });
+          }}
         />
       )}
     </div>

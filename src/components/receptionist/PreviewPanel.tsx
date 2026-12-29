@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { Bot, PhoneIncoming, PhoneOutgoing, Sparkles, Wrench, ShieldAlert, Loader2, Mic } from 'lucide-react';
+import { Bot, PhoneIncoming, PhoneOutgoing, Sparkles, Wrench, ShieldAlert, Loader2 } from 'lucide-react';
 import { deploymentApi, type PreviewResponse, type PreviewTurn } from '../../lib/receptionistDeployment';
 import { useResource } from '../../hooks/useResource';
 import { CopyButton } from './shared';
@@ -60,20 +60,9 @@ export function PreviewPanel({ campaignId }: { campaignId: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-t3">
-          Previewing <span className="font-semibold text-t1">{result.agent.name}</span> · {result.agent.voice} · {result.agent.language}
-        </p>
-        <button
-          type="button"
-          disabled
-          aria-disabled="true"
-          title="Web calls arrive after pilot hardening — place a real test call from a staff phone instead."
-          className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t3 opacity-60"
-        >
-          <Mic className="h-3.5 w-3.5" aria-hidden="true" /> Talk to your receptionist
-        </button>
-      </div>
+      <p className="text-xs text-t3">
+        Previewing <span className="font-semibold text-t1">{result.agent.name}</span> · {result.agent.voice} · {result.agent.language}
+      </p>
 
       {(result.agent.placeholder || placeholders.length > 0) && (
         <div role="alert" className="cc-card space-y-1.5 border-l-4 border-l-amber-v p-4">

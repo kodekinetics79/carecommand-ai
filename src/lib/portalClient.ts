@@ -37,11 +37,13 @@ export interface PortalAppt {
   status: string;
   providerProfileId: string | null;
   providerName: string | null;
+  serviceCatalogItemId: string | null;
   branchName: string;
   clinicTimezone: string;
 }
 export interface PortalRequest { id: string; service: string | null; requestedDateTime: string | null; status: string; createdAt: string; branchName: string; clinicTimezone: string }
 export interface PortalBookingProvider { id: string; name: string; specialty: string | null; rating: number; reviewCount: number; branchName: string; clinicTimezone: string }
+export interface PortalBookingService { id: string; name: string; durationMin: number }
 export interface PortalBookingSlot { startsAt: string; endsAt: string }
 export interface PortalIntake { id: string; status: string; label: string; readinessScore: number; createdAt: string }
 export interface PortalIntakeSection {
@@ -83,8 +85,15 @@ export const portalClient = {
   cancelAppointment: (id: string, reason?: string) => pf<{ id: string; status: string; deduped?: boolean; deposit?: { needsManualRefund: boolean } }>(`/v1/portal/appointments/${id}/cancel`, { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) }),
   rescheduleAppointment: (id: string, body: { startsAt: string; durationMin?: number }) => pf<PortalAppt>(`/v1/portal/appointments/${id}/reschedule`, { method: 'POST', body: JSON.stringify(body) }),
   bookingProviders: () => pf<PortalBookingProvider[]>('/v1/portal/booking/providers'),
-  bookingSlots: (providerId: string, date: string) => pf<{ providerId: string; date: string; branchName: string; clinicTimezone: string; slots: PortalBookingSlot[] }>(`/v1/portal/booking/providers/${providerId}/slots?date=${encodeURIComponent(date)}`),
-  bookSlot: (providerId: string, body: { startsAt: string; durationMin?: number; reason: string; channel?: 'WHATSAPP' | 'SMS' | 'EMAIL' | 'PUSH' | 'CALL' | 'VIDEO' }) =>
+  bookingServices: () => pf<PortalBookingService[]>('/v1/portal/booking/services'),
+  bookingSlots: (providerId: string, date: string, service: { serviceCatalogItemId?: string | null; service?: string; durationMin?: number } = {}) => {
+    const query = new URLSearchParams({ date });
+    if (service.serviceCatalogItemId) query.set('serviceCatalogItemId', service.serviceCatalogItemId);
+    else if (service.service) query.set('service', service.service);
+    if (service.durationMin) query.set('durationMin', String(service.durationMin));
+    return pf<{ providerId: string; date: string; branchName: string; clinicTimezone: string; slots: PortalBookingSlot[] }>(`/v1/portal/booking/providers/${providerId}/slots?${query}`);
+  },
+  bookSlot: (providerId: string, body: { startsAt: string; durationMin?: number; reason: string; serviceCatalogItemId?: string; channel?: 'WHATSAPP' | 'SMS' | 'EMAIL' | 'PUSH' | 'CALL' | 'VIDEO' }) =>
     pf<PortalAppt>(`/v1/portal/booking/providers/${providerId}/book`, { method: 'POST', body: JSON.stringify(body) }),
   requests: () => pf<PortalRequest[]>('/v1/portal/appointment-requests'),
   createRequest: (body: { service: string; requestedDateTime?: string; notes?: string }) => pf<{ id: string; status: string; deduped: boolean }>('/v1/portal/appointment-requests', { method: 'POST', body: JSON.stringify(body) }),

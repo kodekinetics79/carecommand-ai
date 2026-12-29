@@ -312,7 +312,7 @@ export async function createPaymentRequest(input: { patientId?: string; appointm
   });
 }
 
-export async function createPaymentLink(input: { patientId?: string; appointmentId?: string; branchId?: string; amount: number; reason: string; depositRuleId?: string; dueAt?: string; createDepositRequirement?: boolean }) {
+export async function createPaymentLink(input: { patientId?: string; appointmentId?: string; branchId?: string; amount: number; reason: string; depositRuleId?: string; dueAt?: string; createDepositRequirement?: boolean; depositRequirementId?: string }) {
   return apiRequest<PaymentRequest>('/v1/revenue-protection/payment-link', {
     method: 'POST',
     body: JSON.stringify(input),

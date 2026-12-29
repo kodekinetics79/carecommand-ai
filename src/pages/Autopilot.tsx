@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
+import { useSession } from '../hooks/useSession';
+import { canOpenPath } from '../lib/access';
 import {
   Activity, AlertTriangle, ArrowRight, Bot, CheckCircle2, Clock3,
   FileCheck2, Inbox, RefreshCw, ShieldCheck, Sparkles, Users,
@@ -99,12 +101,12 @@ const loadTrail = async (signal: AbortSignal): Promise<ApiApproval[]> => {
     fetchList<ApiApproval>('/v1/autopilot/approvals?status=APPROVED', signal),
   ]);
   return [...executedRows, ...approvedRows]
-    .sort((a, b) => (b.reviewedAt ?? '').localeCompare(a.reviewedAt ?? ''))
-    .slice(0, 6);
+    .sort((a, b) => (b.reviewedAt ?? '').localeCompare(a.reviewedAt ?? ''));
 };
 
 export default function Autopilot() {
   const navigate = useNavigate();
+  const { user } = useSession();
   const playbooks = useResource<ApiPlaybook[]>(loadPlaybooks);
   const approvals = useResource<ApiApproval[]>(loadPending);
   const activity = useResource<ApiApproval[]>(loadTrail);
@@ -279,7 +281,7 @@ export default function Autopilot() {
           loading={<div className="skeleton-line h-24 rounded-2xl" />}
           isEmpty={() => false}
         >
-          {rows => <StatCard title="Recorded decisions" value={rows.length} subtitle="Most recent approved or executed" icon={<Activity className="w-4 h-4" />} accent="blue" />}
+          {rows => <StatCard title="Recorded decisions" value={rows.length} subtitle="Approved or executed" icon={<Activity className="w-4 h-4" />} accent="blue" />}
         </ResourceSection>
       </div>
 
@@ -438,7 +440,7 @@ export default function Autopilot() {
             >
               {rows => (
                 <div className="space-y-3">
-                  {rows.map(item => {
+                  {rows.slice(0, 6).map(item => {
                     const kind = item.payload.kind ?? 'success';
                     return (
                       <div key={item.id} className="flex items-start gap-2.5">
@@ -456,9 +458,9 @@ export default function Autopilot() {
                 </div>
               )}
             </ResourceSection>
-            <button type="button" onClick={() => navigate('/control-plane')} className="mt-4 flex w-full items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--b2)] py-2 text-xs font-semibold text-indigo hover:bg-[var(--s3)]">
+            {canOpenPath(user, '/control-plane') && <button type="button" onClick={() => navigate('/control-plane')} className="mt-4 flex w-full items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--b2)] py-2 text-xs font-semibold text-indigo hover:bg-[var(--s3)]">
               View full audit log <ArrowRight className="w-3 h-3" />
-            </button>
+            </button>}
           </BentoCard>
 
           <div className="rounded-2xl border border-[var(--amber-soft)] bg-[var(--amber-soft)] p-4">

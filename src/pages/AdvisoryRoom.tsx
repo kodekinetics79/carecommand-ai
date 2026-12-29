@@ -79,6 +79,7 @@ export default function AdvisoryRoom() {
     const nextQuestion = (questionOverride ?? question).trim();
     if (!nextQuestion) return;
     setAskLoading(true);
+    setBriefError(null);
     try {
       const response = await askAdvisory(nextQuestion, advisorType, selectedClinicId === 'all' ? undefined : selectedClinicId);
       setActiveAnswer(response);

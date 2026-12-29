@@ -265,6 +265,8 @@ export async function readNavDestinations(page: Page): Promise<string[]> {
 
 /** Follow a sidebar entry the way a signed-in user does, drawer and all. */
 export async function clickNavDestination(page: Page, href: string): Promise<void> {
+  // The sidebar loads its grants separately from the page; wait, or the menu below reads as absent.
+  await expect(page.locator('#staff-navigation nav .skeleton')).toHaveCount(0);
   const openNavigation = page.getByRole('button', { name: 'Open navigation' });
   if (await openNavigation.isVisible()) await openNavigation.click();
   const link = page.locator(`#staff-navigation nav a[href="${href}"]`).first();

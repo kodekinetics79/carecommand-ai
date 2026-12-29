@@ -115,16 +115,16 @@ describe('CampaignPanel', () => {
 
     await waitFor(() => expect(screen.getByText('No SMS provider is configured for this workspace.')).toBeInTheDocument());
     expect(screen.getByText('unconfigured')).toBeInTheDocument();
-    const sms = screen.getByRole('button', { name: /SMS confirmation/ }).parentElement;
+    const sms = screen.getByRole('switch', { name: /SMS confirmation/ }).parentElement;
     expect(sms).toHaveAttribute('aria-disabled', 'true');
 
     // Clicking a disabled channel must not turn it on.
-    fireEvent.click(screen.getByRole('button', { name: /SMS confirmation/ }));
+    fireEvent.click(screen.getByRole('switch', { name: /SMS confirmation/ }));
     expect(screen.queryByRole('button', { name: /Save changes/ })).toBeDisabled();
 
     // The live channel stays usable.
     expect(screen.getByText('Sending through the configured email provider.')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Email confirmation/ }));
+    fireEvent.click(screen.getByRole('switch', { name: /Email confirmation/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Save changes/ })).toBeEnabled());
   });
 
@@ -133,7 +133,7 @@ describe('CampaignPanel', () => {
     renderPanel(campaign({ smsConfirmation: true }));
 
     await waitFor(() => expect(screen.getByText('No SMS provider is configured for this workspace.')).toBeInTheDocument());
-    const smsButton = screen.getByRole('button', { name: /SMS confirmation/ });
+    const smsButton = screen.getByRole('switch', { name: /SMS confirmation/ });
     expect(smsButton.parentElement).not.toHaveAttribute('aria-disabled');
 
     fireEvent.click(smsButton);

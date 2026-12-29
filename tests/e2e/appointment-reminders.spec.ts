@@ -50,10 +50,10 @@ test('books with a Text reminder and shows production setup truth at 390px', asy
     const dialog = page.getByRole('dialog', { name: 'Book appointment' });
     await expect(page.getByLabel('Search patients')).toBeFocused();
     await expect(page.getByRole('radio', { name: 'None' })).toBeChecked();
-    await page.getByLabel('Patient', { exact: true }).selectOption({ label: 'Avery Reminder' });
+    await page.getByLabel('Patient', { exact: true }).selectOption({ label: 'Avery Reminder (+15555550123)' });
     await page.getByLabel('Service', { exact: true }).fill('Annual wellness visit');
     await page.getByLabel('Provider', { exact: true }).selectOption(provider.id);
-    const slotsPanel = page.getByText('Open slots', { exact: true }).locator('..');
+    const slotsPanel = page.getByText('Available slots', { exact: true }).locator('../..');
     await slotsPanel.getByRole('button').first().click();
     await page.getByRole('radio', { name: 'Text' }).check();
     await dialog.getByRole('button', { name: 'Book appointment' }).click();

@@ -71,6 +71,12 @@ function RefreshButton({ onClick }: { onClick: () => void }) {
   );
 }
 
+const errorText = (e: unknown) => (e instanceof Error ? e.message : 'That change was not saved');
+
+function SaveError({ message }: { message: string | null }) {
+  return message ? <p role="alert" className="text-xs text-red-v">{message}</p> : null;
+}
+
 // A small truthful integration badge for report cards / status rows.
 function IntegrationBadge({ integrated, status }: { integrated?: boolean; status?: string }) {
   if (integrated === false) return <span className="badge badge-red">{status ? status.replace(/_/g, ' ') : 'not integrated'}</span>;
@@ -250,7 +256,7 @@ function OverviewSection() {
               <div className="cc-card p-5 space-y-3">
                 <h3 className="text-sm font-bold text-t1">Posture (truthful status)</h3>
                 <StatusRow label="MFA adoption">
-                  <span className="badge badge-red">{data.mfaStatus.enforced ? 'enforced' : 'not enforced'}</span>
+                  <span className={`badge ${data.mfaStatus.enforced ? 'badge-emerald' : 'badge-red'}`}>{data.mfaStatus.enforced ? 'enforced' : 'not enforced'}</span>
                   <span className="text-[11px] text-t3">{data.mfaStatus.note}</span>
                 </StatusRow>
                 <StatusRow label="Backup verification">
@@ -344,7 +350,7 @@ function ControlsSection({ canWrite }: { canWrite: boolean }) {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <p className="text-xs text-t3">Grouped by framework and category. {canWrite ? 'Update status, owner, notes, and review date.' : 'Read-only view.'}</p>
+        <p className="text-xs text-t3">Grouped by framework and category. {canWrite ? 'Update status and notes. Saving records today as the review date.' : 'Read-only view.'}</p>
         <RefreshButton onClick={reload} />
       </div>
       <StateBlock loading={loading} error={error} empty={(data?.length ?? 0) === 0}>
@@ -368,14 +374,16 @@ function ControlRow({ control, canWrite, onSaved }: { control: Control; canWrite
   const [status, setStatus] = useState<ControlStatus>(control.status);
   const [notes, setNotes] = useState(control.notes ?? '');
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
   async function save() {
-    setBusy(true);
+    setBusy(true); setErr(null);
     try {
       await api.updateControl(control.id, { status, notes, lastReviewedAt: new Date().toISOString() });
       setEditing(false);
       onSaved();
-    } finally { setBusy(false); }
+    } catch (e) { setErr(errorText(e)); }
+    finally { setBusy(false); }
   }
 
   return (
@@ -397,6 +405,7 @@ function ControlRow({ control, canWrite, onSaved }: { control: Control; canWrite
           <button type="button" onClick={() => setEditing(true)} className="shrink-0 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s3)]">Edit</button>
         )}
       </div>
+      {editing && <div className="mt-2"><SaveError message={err} /></div>}
       {editing && (
         <div className="mt-2 grid gap-2 md:grid-cols-[200px_1fr_auto] items-end rounded-xl border border-dashed border-[var(--b2)] p-3">
           <Field label="Status">
@@ -422,6 +431,15 @@ function EvidenceSection({ canWrite }: { canWrite: boolean }) {
   const [adding, setAdding] = useState(false);
   const [versionsFor, setVersionsFor] = useState<string | null>(null);
   const [deleteEvidenceId, setDeleteEvidenceId] = useState<string | null>(null);
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  async function review(id: string, reviewStatus: 'APPROVED' | 'REJECTED') {
+    setReviewingId(id); setReviewError(null);
+    try { await api.updateEvidence(id, { reviewStatus }); reload(); }
+    catch (e) { setReviewError(errorText(e)); }
+    finally { setReviewingId(null); }
+  }
 
   return (
     <div className="space-y-4">
@@ -435,6 +453,8 @@ function EvidenceSection({ canWrite }: { canWrite: boolean }) {
       </div>
 
       {adding && canWrite && <EvidenceForm onClose={() => setAdding(false)} onSaved={() => { setAdding(false); reload(); }} />}
+
+      <SaveError message={reviewError} />
 
       <StateBlock loading={loading} error={error} empty={(data?.length ?? 0) === 0}>
         <div className="space-y-2">
@@ -458,6 +478,14 @@ function EvidenceSection({ canWrite }: { canWrite: boolean }) {
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button type="button" onClick={() => setVersionsFor(versionsFor === ev.id ? null : ev.id)} className="rounded-lg border border-[var(--b1)] px-2 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)] inline-flex items-center gap-1"><History className="w-3 h-3" /> Versions</button>
+                  {canWrite && !ev.deletedAt && ev.reviewStatus !== 'APPROVED' && (
+                    <button type="button" disabled={reviewingId === ev.id} onClick={() => void review(ev.id, 'APPROVED')}
+                      className="rounded-lg border border-[var(--b1)] px-2 py-1 text-[11px] font-semibold text-emerald-v hover:bg-[var(--emerald-soft)] disabled:opacity-40">Approve</button>
+                  )}
+                  {canWrite && !ev.deletedAt && ev.reviewStatus !== 'REJECTED' && (
+                    <button type="button" disabled={reviewingId === ev.id} onClick={() => void review(ev.id, 'REJECTED')}
+                      className="rounded-lg border border-[var(--b1)] px-2 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)] disabled:opacity-40">Reject</button>
+                  )}
                   {canWrite && !ev.deletedAt && (
                     <button type="button" onClick={() => setDeleteEvidenceId(ev.id)}
                       className="rounded-lg border border-[var(--b1)] px-2 py-1 text-[11px] font-semibold text-red-v hover:bg-[var(--red-soft)] inline-flex items-center gap-1"><Trash2 className="w-3 h-3" /> Soft delete</button>
@@ -490,11 +518,13 @@ function EvidenceForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
   const [sourceType, setSourceType] = useState('manual');
   const [expiresAt, setExpiresAt] = useState('');
   const [auditorNotes, setAuditorNotes] = useState('');
+  const [controlId, setControlId] = useState('');
+  const controls = useAsync(useCallback(() => api.listControls(), []));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   async function save() {
-    if (title.trim().length < 2) { setErr('Title is required'); return; }
+    if (title.trim().length < 2) { setErr('Title needs at least 2 characters.'); return; }
     setBusy(true); setErr(null);
     try {
       await api.createEvidence({
@@ -504,6 +534,7 @@ function EvidenceForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
         sourceType,
         expiresAt: expiresAt || undefined,
         auditorNotes: auditorNotes.trim() || undefined,
+        controlIds: controlId ? [controlId] : [],
       });
       onSaved();
     } catch (e) { setErr(e instanceof Error ? e.message : 'Failed to save'); }
@@ -515,6 +546,12 @@ function EvidenceForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
       <h3 className="text-sm font-bold text-t1">New evidence (metadata only)</h3>
       <div className="grid gap-3 md:grid-cols-2">
         <Field label="Title" required><TextInput value={title} onChange={e => setTitle(e.target.value)} /></Field>
+        <Field label="Control this supports" hint={controls.error ? 'Controls could not be loaded.' : undefined}>
+          <Select value={controlId} onChange={e => setControlId(e.target.value)}>
+            <option value="">Not linked</option>
+            {(controls.data ?? []).map(c => <option key={c.id} value={c.id}>{c.framework.name}: {c.title}</option>)}
+          </Select>
+        </Field>
         <Field label="Source type"><TextInput value={sourceType} onChange={e => setSourceType(e.target.value)} /></Field>
         <Field label="External evidence link" hint="No file is stored by the app."><TextInput value={externalUrl} onChange={e => setExternalUrl(e.target.value)} placeholder="https://…" /></Field>
         <Field label="Content hash" hint="e.g. SHA-256 of the source artifact."><TextInput value={contentHash} onChange={e => setContentHash(e.target.value)} /></Field>
@@ -587,10 +624,14 @@ function RisksSection({ canWrite }: { canWrite: boolean }) {
 
 function RiskStatusControl({ risk, onSaved }: { risk: Risk; onSaved: () => void }) {
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   return (
-    <Select aria-label="Risk status" title="Risk status" value={risk.status} disabled={busy} onChange={async e => { setBusy(true); try { await api.updateRisk(risk.id, { status: e.target.value }); onSaved(); } finally { setBusy(false); } }} className="w-36 shrink-0">
-      {['OPEN', 'MITIGATING', 'ACCEPTED', 'CLOSED'].map(s => <option key={s} value={s}>{s.toLowerCase()}</option>)}
-    </Select>
+    <div className="shrink-0 text-right">
+      <Select aria-label="Risk status" title="Risk status" value={risk.status} disabled={busy} onChange={async e => { setBusy(true); setErr(null); try { await api.updateRisk(risk.id, { status: e.target.value }); onSaved(); } catch (error) { setErr(errorText(error)); } finally { setBusy(false); } }} className="w-36">
+        {['OPEN', 'MITIGATING', 'ACCEPTED', 'CLOSED'].map(s => <option key={s} value={s}>{s.toLowerCase()}</option>)}
+      </Select>
+      <SaveError message={err} />
+    </div>
   );
 }
 
@@ -602,10 +643,14 @@ function RiskForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => vo
   const [score, setScore] = useState(40);
   const [mitigationPlan, setMitigation] = useState('');
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   async function save() {
-    if (title.trim().length < 2) return;
-    setBusy(true);
-    try { await api.createRisk({ title: title.trim(), categoryKey, likelihood, impact, score, mitigationPlan: mitigationPlan.trim() || undefined }); onSaved(); }
+    if (title.trim().length < 2) { setErr('Title needs at least 2 characters.'); return; }
+    if (categoryKey.trim().length < 2) { setErr('Category needs at least 2 characters.'); return; }
+    if (!Number.isInteger(score) || score < 0 || score > 100) { setErr('Score must be a whole number from 0 to 100.'); return; }
+    setBusy(true); setErr(null);
+    try { await api.createRisk({ title: title.trim(), categoryKey: categoryKey.trim(), likelihood, impact, score, mitigationPlan: mitigationPlan.trim() || undefined }); onSaved(); }
+    catch (e) { setErr(errorText(e)); }
     finally { setBusy(false); }
   }
   return (
@@ -616,9 +661,10 @@ function RiskForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => vo
         <Field label="Category"><TextInput value={categoryKey} onChange={e => setCategoryKey(e.target.value)} /></Field>
         <Field label="Likelihood"><Select value={likelihood} onChange={e => setLikelihood(e.target.value)}>{['low', 'medium', 'high'].map(o => <option key={o}>{o}</option>)}</Select></Field>
         <Field label="Impact"><Select value={impact} onChange={e => setImpact(e.target.value)}>{['low', 'medium', 'high'].map(o => <option key={o}>{o}</option>)}</Select></Field>
-        <Field label="Score (0-100)"><TextInput type="number" value={score} onChange={e => setScore(Number(e.target.value))} /></Field>
+        <Field label="Score (0-100)"><TextInput type="number" min={0} max={100} value={score} onChange={e => setScore(Number(e.target.value))} /></Field>
         <Field label="Mitigation plan"><TextInput value={mitigationPlan} onChange={e => setMitigation(e.target.value)} /></Field>
       </div>
+      <SaveError message={err} />
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Cancel</button>
         <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
@@ -667,10 +713,12 @@ function VendorForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
   const [baaStatus, setBaa] = useState('unknown');
   const [riskTier, setTier] = useState('medium');
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   async function save() {
-    if (vendorName.trim().length < 2) return;
-    setBusy(true);
+    if (vendorName.trim().length < 2) { setErr('Vendor name needs at least 2 characters.'); return; }
+    setBusy(true); setErr(null);
     try { await api.createVendor({ vendorName: vendorName.trim(), category: category.trim() || undefined, dataAccessLevel: dataAccessLevel.trim() || undefined, baaStatus, riskTier }); onSaved(); }
+    catch (e) { setErr(errorText(e)); }
     finally { setBusy(false); }
   }
   return (
@@ -683,6 +731,7 @@ function VendorForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
         <Field label="BAA status"><Select value={baaStatus} onChange={e => setBaa(e.target.value)}>{['unknown', 'not_required', 'pending', 'signed'].map(o => <option key={o}>{o}</option>)}</Select></Field>
         <Field label="Risk tier"><Select value={riskTier} onChange={e => setTier(e.target.value)}>{['low', 'medium', 'high'].map(o => <option key={o}>{o}</option>)}</Select></Field>
       </div>
+      <SaveError message={err} />
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Cancel</button>
         <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
@@ -716,13 +765,30 @@ function IncidentsSection({ canWrite }: { canWrite: boolean }) {
                 {i.summary && <p className="text-[10px] text-t3 mt-0.5">{i.summary}</p>}
               </div>
               {canWrite && i.status !== 'resolved' && (
-                <button type="button" onClick={async () => { await api.updateIncident(i.id, { status: 'resolved', resolvedAt: new Date().toISOString() }); reload(); }}
-                  className="shrink-0 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-emerald-v hover:bg-[var(--emerald-soft)]">Mark resolved</button>
+                <ResolveButton id={i.id} onSaved={reload} />
               )}
             </div>
           ))}
         </div>
       </StateBlock>
+    </div>
+  );
+}
+
+function ResolveButton({ id, onSaved }: { id: string; onSaved: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  async function resolve() {
+    setBusy(true); setErr(null);
+    try { await api.updateIncident(id, { status: 'resolved', resolvedAt: new Date().toISOString() }); onSaved(); }
+    catch (e) { setErr(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="shrink-0 text-right">
+      <button type="button" disabled={busy} onClick={() => void resolve()}
+        className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-emerald-v hover:bg-[var(--emerald-soft)] disabled:opacity-40">{busy ? 'Saving…' : 'Mark resolved'}</button>
+      <SaveError message={err} />
     </div>
   );
 }
@@ -733,10 +799,12 @@ function IncidentForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
   const [summary, setSummary] = useState('');
   const [affectedScope, setScope] = useState('');
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   async function save() {
-    if (title.trim().length < 2) return;
-    setBusy(true);
+    if (title.trim().length < 2) { setErr('Title needs at least 2 characters.'); return; }
+    setBusy(true); setErr(null);
     try { await api.createIncident({ title: title.trim(), severity, summary: summary.trim() || undefined, affectedScope: affectedScope.trim() || undefined }); onSaved(); }
+    catch (e) { setErr(errorText(e)); }
     finally { setBusy(false); }
   }
   return (
@@ -748,6 +816,7 @@ function IncidentForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
         <Field label="Affected scope"><TextInput value={affectedScope} onChange={e => setScope(e.target.value)} /></Field>
         <Field label="Summary"><TextInput value={summary} onChange={e => setSummary(e.target.value)} /></Field>
       </div>
+      <SaveError message={err} />
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Cancel</button>
         <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
@@ -797,14 +866,21 @@ function SecurityPolicySection({ canWrite }: { canWrite: boolean }) {
   const current = draft ?? data;
   const set = <K extends keyof SecurityPolicy>(key: K, value: SecurityPolicy[K]) => setDraft({ ...(current as SecurityPolicy), [key]: value });
 
+  const [err, setErr] = useState<string | null>(null);
+
   async function save() {
     if (!draft) return;
-    setBusy(true);
+    const bad = (n: number, min: number, max: number) => !Number.isInteger(n) || n < min || n > max;
+    if (draft.passwordExpiryDays !== null && bad(draft.passwordExpiryDays, 1, 3650)) { setErr('Password expiry must be 1 to 3650 days, or blank.'); return; }
+    if (bad(draft.sessionTimeoutMinutes, 1, 1440)) { setErr('Access-token lifetime must be 1 to 1440 minutes.'); return; }
+    if (bad(draft.dataRetentionDays, 1, 36500)) { setErr('Data retention must be 1 to 36500 days.'); return; }
+    setBusy(true); setErr(null);
     try {
       await api.updateSecurityPolicy(draft);
       setDraft(null);
       reload();
-    } finally { setBusy(false); }
+    } catch (e) { setErr(errorText(e)); }
+    finally { setBusy(false); }
   }
 
   return (
@@ -814,18 +890,19 @@ function SecurityPolicySection({ canWrite }: { canWrite: boolean }) {
           <div className="cc-card p-5 space-y-4">
             {current.requireMfa && <Note tone="info">MFA is enforced. Users without verified TOTP enrollment must complete setup on their next sign-in; enrolled users must pass the MFA challenge.</Note>}
             <div className="grid gap-4 md:grid-cols-2">
-              <Toggle checked={current.requireMfa} onChange={v => canWrite && set('requireMfa', v)} label="Require MFA" />
-              <Toggle checked={current.failedLoginLockout} onChange={v => canWrite && set('failedLoginLockout', v)} label="Failed-login lockout" />
-              <Field label="Password expiry (days, blank = none)"><TextInput type="number" disabled={!canWrite} value={current.passwordExpiryDays ?? ''} onChange={e => set('passwordExpiryDays', e.target.value ? Number(e.target.value) : null)} /></Field>
-              <Field label="Access-token lifetime (minutes; refresh remains separately bounded)"><TextInput type="number" disabled={!canWrite} value={current.sessionTimeoutMinutes} onChange={e => set('sessionTimeoutMinutes', Number(e.target.value))} /></Field>
-              <Field label="Data retention (days)"><TextInput type="number" disabled={!canWrite} value={current.dataRetentionDays} onChange={e => set('dataRetentionDays', Number(e.target.value))} /></Field>
+              <Toggle checked={current.requireMfa} disabled={!canWrite} onChange={v => set('requireMfa', v)} label="Require MFA" />
+              <Toggle checked={current.failedLoginLockout} disabled={!canWrite} onChange={v => set('failedLoginLockout', v)} label="Failed-login lockout" />
+              <Field label="Password expiry (days, blank = none)"><TextInput type="number" min={1} max={3650} disabled={!canWrite} value={current.passwordExpiryDays ?? ''} onChange={e => set('passwordExpiryDays', e.target.value ? Number(e.target.value) : null)} /></Field>
+              <Field label="Access-token lifetime (minutes; refresh remains separately bounded)"><TextInput type="number" min={1} max={1440} disabled={!canWrite} value={current.sessionTimeoutMinutes} onChange={e => set('sessionTimeoutMinutes', Number(e.target.value))} /></Field>
+              <Field label="Data retention (days)"><TextInput type="number" min={1} max={36500} disabled={!canWrite} value={current.dataRetentionDays} onChange={e => set('dataRetentionDays', Number(e.target.value))} /></Field>
               <Field label="Backup frequency"><TextInput disabled={!canWrite} value={current.backupFrequency} onChange={e => set('backupFrequency', e.target.value)} /></Field>
               <Field label="Evidence review frequency"><TextInput disabled={!canWrite} value={current.evidenceReviewFrequency} onChange={e => set('evidenceReviewFrequency', e.target.value)} /></Field>
               <Field label="Planned IP restrictions (record only; not enforced)"><TextInput disabled={!canWrite} value={current.allowedIpRanges.join(', ')} onChange={e => set('allowedIpRanges', e.target.value.split(',').map(s => s.trim()).filter(Boolean))} /></Field>
             </div>
+            <SaveError message={err} />
             {canWrite && (
               <div className="flex justify-end gap-2">
-                {draft && <button type="button" onClick={() => setDraft(null)} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Reset</button>}
+                {draft && <button type="button" onClick={() => { setDraft(null); setErr(null); }} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Reset</button>}
                 <button type="button" disabled={!draft || busy} onClick={save} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save policy</button>
               </div>
             )}

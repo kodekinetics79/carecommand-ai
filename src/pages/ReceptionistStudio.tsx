@@ -88,6 +88,9 @@ export default function ReceptionistStudio() {
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Separate from `error`: the campaign effect clears that one, and a failed
+  // clinic list must not read as "no clinics".
+  const [clinicsError, setClinicsError] = useState<string | null>(null);
   const [createDialog, setCreateDialog] = useState<'clinic' | 'campaign' | null>(null);
 
   const activeClinic = clinics.find(c => c.id === activeClinicId) ?? null;
@@ -134,7 +137,7 @@ export default function ReceptionistStudio() {
         await loadClinics();
         if (active) await loadOverview();
       } catch (e) {
-        if (active) setError(e instanceof Error ? e.message : 'Failed to load');
+        if (active) setClinicsError(e instanceof Error ? e.message : 'Failed to load');
       } finally {
         if (active) setLoading(false);
       }
@@ -331,7 +334,9 @@ export default function ReceptionistStudio() {
         </div>
       )}
 
-      {clinics.length === 0 ? (
+      {clinicsError ? (
+        <LoadFailureNotice what="Your clinics" message={clinicsError} onRetry={() => { void loadClinics().then(() => { setClinicsError(null); return loadOverview(); }).catch(cause => setClinicsError(describeFailure(cause).message)); }} />
+      ) : clinics.length === 0 ? (
         <div className="cc-card p-10 text-center">
           <Bot className="w-8 h-8 text-t3 mx-auto mb-3" />
           <p className="text-sm font-semibold text-t1 mb-1">No clinics configured yet</p>

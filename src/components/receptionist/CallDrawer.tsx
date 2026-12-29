@@ -1,3 +1,4 @@
+import { Link } from 'react-router';
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -333,13 +334,14 @@ export function CallDrawer({ callId, timezone, onClose }: {
                 <span>Review status: </span>
                 <span className="font-semibold text-t1">{formatEnumLabel(call.reviewStatus ?? 'UNREVIEWED')}</span>
               </div>
-              <a
-                href={`/receptionist-studio?tab=activity&callId=${call.id}`}
+              <Link
+                to={`/receptionist-studio?tab=activity&clinicId=${encodeURIComponent(call.clinicId)}&callId=${encodeURIComponent(call.id)}`}
+                onClick={onClose}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--indigo)] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--indigo)]"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
                 Open the full review in Studio
-              </a>
+              </Link>
             </div>
           </footer>
         )}

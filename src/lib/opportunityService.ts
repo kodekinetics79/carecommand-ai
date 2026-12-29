@@ -43,7 +43,7 @@ const costFromEffort = (e: Effort): Band => e === 'high' ? 'high' : e === 'mediu
 const impactFromCat = (cat: string): Band => ['inactive-patients', 'no-show', 'reputation'].includes(cat) ? 'high' : ['front-desk', 'scheduling'].includes(cat) ? 'medium' : 'low';
 const complianceFromCat = (cat: string): Band => ['inactive-patients', 'reputation', 'insurance'].includes(cat) ? 'medium' : 'low';
 const approvalState = (required: boolean, status: string): ApprovalState =>
-  required ? 'pending_approval' : ['running', 'active', 'recovering'].includes(status) ? 'approved' : 'not_required';
+  required ? 'pending_approval' : ['approved', 'running', 'active', 'recovering'].includes(status) ? 'approved' : 'not_required';
 
 function mapOpportunity(o: Record<string, unknown>): Opportunity {
   const category = String(o.category ?? 'revenue');
@@ -117,8 +117,8 @@ export const opportunityService = {
     return { opportunity: mapOpportunity(row), message: null, taskCreated: null };
   },
   // [LIVE] dismiss/snooze map to status; reason is sent for the audit metadata.
-  async setStatus(id: string, status: string): Promise<Opportunity> {
-    const row = await apiRequest<Record<string, unknown>>(`/v1/opportunities/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+  async setStatus(id: string, status: string, reason?: string): Promise<Opportunity> {
+    const row = await apiRequest<Record<string, unknown>>(`/v1/opportunities/${id}`, { method: 'PATCH', body: JSON.stringify({ status, reason }) });
     return mapOpportunity(row);
   },
 };

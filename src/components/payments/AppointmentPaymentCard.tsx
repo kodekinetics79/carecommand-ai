@@ -50,6 +50,8 @@ export default function AppointmentPaymentCard({ appointmentId, currency = 'USD'
         setNotice(res.message);
       } else if (res.status === 'not_required') {
         setNotice(res.message);
+      } else if (res.status === 'link_creation_in_progress') {
+        setNotice('The link is still being created. Try again in a moment.');
       } else if (res.status === 'link_created') {
         setView(res.payment);
         setNotice(res.reused ? 'Existing payment link reused.' : `Payment link created${res.mode ? ` (${res.mode})` : ''}.`);
@@ -68,6 +70,7 @@ export default function AppointmentPaymentCard({ appointmentId, currency = 'USD'
     try {
       const res = await paymentsApi.evaluateDeposit(appointmentId);
       setView(res.payment);
+      if (!res.evaluation.applied) setNotice('No deposit rule applies to this appointment.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to evaluate deposit');
     } finally {
@@ -141,7 +144,7 @@ export default function AppointmentPaymentCard({ appointmentId, currency = 'USD'
         {(actions.includes('generate_link') || actions.includes('resend_link')) && (
           <button type="button" disabled={busy} onClick={generateLink} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
-            {actions.includes('resend_link') ? 'Resend link' : 'Generate payment link'}
+            {actions.includes('resend_link') ? 'Get link' : 'Generate payment link'}
           </button>
         )}
         {view.paymentUrl && (actions.includes('copy_link') || view.status === 'link_created') && (

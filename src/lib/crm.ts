@@ -297,7 +297,7 @@ export const crmApi = {
   launch: (id: string, previewFingerprint: string, force = false) => apiRequest<LaunchResult>(`${base}/campaigns/${id}/launch`, { method: 'POST', body: JSON.stringify({ force, previewFingerprint, confirmExactAudienceTemplateProvider: true }) }),
   pause: (id: string) => apiRequest<Campaign>(`${base}/campaigns/${id}/pause`, { method: 'POST' }),
   cancel: (id: string) => apiRequest<Campaign>(`${base}/campaigns/${id}/cancel`, { method: 'POST' }),
-  updateCampaign: (id: string, body: { name?: string; messageSubject?: string; messageTemplate?: string; channel?: CommChannel; scheduledAt?: string }) =>
+  updateCampaign: (id: string, body: { name?: string; messageSubject?: string | null; messageTemplate?: string | null; channel?: CommChannel; scheduledAt?: string | null }) =>
     apiRequest<Campaign>(`${base}/campaigns/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   archiveCampaign: (id: string) => apiRequest<Campaign>(`${base}/campaigns/${id}`, { method: 'DELETE' }),
   listDeliveries: (id: string) => apiRequest<CampaignDelivery[]>(`${base}/campaigns/${id}/deliveries`),

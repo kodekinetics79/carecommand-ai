@@ -44,13 +44,14 @@ const patientInput = z.object({
 // Edit is a partial correction: every field optional, but at least one required
 // so an empty PATCH is a 400 rather than a silent no-op. branchId is intentionally
 // not editable here (moving a patient across branches is a separate operation).
+// null clears a stored contact detail or birthdate; omitted leaves it as it is.
 const patientUpdateInput = z.object({
   externalRef: z.string().trim().min(1).max(120).optional(),
   firstName: z.string().trim().min(1).max(80).optional(),
   lastName: z.string().trim().min(1).max(80).optional(),
-  dateOfBirth: z.coerce.date().refine(v => v <= new Date(), { message: 'dateOfBirth cannot be in the future' }).optional(),
-  email: z.string().email().trim().toLowerCase().optional(),
-  phone: z.string().trim().max(40).optional(),
+  dateOfBirth: z.coerce.date().refine(v => v <= new Date(), { message: 'dateOfBirth cannot be in the future' }).nullable().optional(),
+  email: z.string().email().trim().toLowerCase().nullable().optional(),
+  phone: z.string().trim().max(40).nullable().optional(),
   lifecycleStage: z.enum(['NEW', 'ACTIVE', 'AT_RISK', 'INACTIVE', 'LOST', 'RETAINED']).optional(),
   tags: z.array(z.string().trim().min(1).max(40)).max(30).optional(),
 }).refine(input => Object.keys(input).length > 0, {
@@ -325,7 +326,7 @@ export const patientRoutes: FastifyPluginAsync = async app => {
   app.patch('/:id', { preHandler: canWritePatients }, async request => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const parsed = patientUpdateInput.parse(request.body);
-    const input = { ...parsed, ...(parsed.phone !== undefined ? { phone: `${parsed.phone.trim().startsWith('+') ? '+' : ''}${parsed.phone.replace(/\D/g, '')}` } : {}) };
+    const input = { ...parsed, ...(typeof parsed.phone === 'string' ? { phone: `${parsed.phone.trim().startsWith('+') ? '+' : ''}${parsed.phone.replace(/\D/g, '')}` } : {}) };
     const patient = await runWithTenantContext(request.auth.tenantId, tx => tx.patient.findFirst({
       where: { id, tenantId: request.auth.tenantId, deletedAt: null, ...branchScope(request) },
     }));

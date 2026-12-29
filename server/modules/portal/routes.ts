@@ -100,7 +100,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   app.get('/appointments', async request => {
     const { tenantId, patientId } = request.portal!;
     const now = new Date();
-    const rows = await db.appointment.findMany({ where: { tenantId, patientId }, orderBy: { startsAt: 'desc' }, take: 50, select: { id: true, service: true, startsAt: true, endsAt: true, status: true, providerProfileId: true, branch: { select: { name: true, timezone: true } }, providerProfile: { select: { user: { select: { displayName: true } } } } } });
+    const rows = await db.appointment.findMany({ where: { tenantId, patientId }, orderBy: { startsAt: 'desc' }, take: 50, select: { id: true, service: true, serviceCatalogItemId: true, startsAt: true, endsAt: true, status: true, providerProfileId: true, branch: { select: { name: true, timezone: true } }, providerProfile: { select: { user: { select: { displayName: true } } } } } });
     return {
       upcoming: rows.filter(r => r.startsAt >= now && !['CANCELED', 'NO_SHOW'].includes(r.status)).map(safeAppt),
       past: rows.filter(r => r.startsAt < now || ['CANCELED', 'NO_SHOW'].includes(r.status)).slice(0, 20).map(safeAppt),
@@ -149,6 +149,17 @@ export const portalRoutes: FastifyPluginAsync = async app => {
   // conflict-safe in a transaction, and gated by the tenant's SchedulingPolicy
   // (self-book toggle, horizon/notice, pre-visit requirements). Distinct from
   // request-mode above.
+
+  // The services a patient can book. An empty list means the clinic keeps no
+  // catalogue, so the portal asks for a free-text reason instead.
+  app.get('/booking/services', async request => {
+    const rows = await db.serviceCatalogItem.findMany({
+      where: { tenantId: request.portal!.tenantId, active: true },
+      select: { id: true, name: true, defaultDurationMinutes: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    return rows.map(row => ({ id: row.id, name: row.name, durationMin: row.defaultDurationMinutes }));
+  });
 
   app.get('/booking/providers', async request => {
     const { tenantId, patientId } = request.portal!;
@@ -683,6 +694,7 @@ export const portalRoutes: FastifyPluginAsync = async app => {
 type PortalSafeAppointment = {
   id: string;
   service: string;
+  serviceCatalogItemId?: string | null;
   startsAt: Date;
   endsAt: Date;
   status: string;
@@ -694,6 +706,7 @@ function safeAppt(a: PortalSafeAppointment) {
   return {
     id: a.id,
     service: a.service,
+    serviceCatalogItemId: a.serviceCatalogItemId ?? null,
     startsAt: a.startsAt.toISOString(),
     endsAt: a.endsAt.toISOString(),
     status: a.status,

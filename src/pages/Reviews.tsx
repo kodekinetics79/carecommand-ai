@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
+import type { CampaignHandoff } from '../lib/crm';
 import { Star, CheckCircle2, Sparkles, TrendingUp, MessageSquare, ShieldCheck, BellRing, Inbox } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
@@ -203,7 +204,7 @@ export default function Reviews() {
               : (receivedReputation?.summary.unresolvedCases ?? 0) > 0 ? 'amber' : 'emerald'
         }
         actions={
-          <button type="button" onClick={() => navigate('/campaigner')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
+          <button type="button" onClick={() => navigate('/campaigns', { state: { goal: 'reviews', source: 'Reviews' } satisfies CampaignHandoff })} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
             <Sparkles className="w-4 h-4" /> Review campaign setup
           </button>
         }
@@ -307,7 +308,7 @@ export default function Reviews() {
                 icon: <Inbox className="w-5 h-5" />,
                 title: 'No reviews recorded yet',
                 description: 'The review feed loaded and this workspace has no stored reviews yet. A governed request campaign is how you start asking patients for them.',
-                cta: { label: 'Review campaign setup', onClick: () => navigate('/campaigner') },
+                cta: { label: 'Review campaign setup', onClick: () => navigate('/campaigns', { state: { goal: 'reviews', source: 'Reviews' } satisfies CampaignHandoff }) },
               }}
             >
               {rows => {
@@ -325,7 +326,7 @@ export default function Reviews() {
                     const prefilled = !r.responded && !!r.storedResponse;
                     const rating = r.rating;
                     return (
-                    <div key={r.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
+                    <div key={r.id} className={`p-4 rounded-2xl border ${
                       r.sentiment === 'negative' ? 'border-[var(--b2)] bg-[var(--red-soft)]' : 'border-[var(--b1)]'
                     }`}>
                       <div className="flex items-start justify-between gap-3 mb-2">
@@ -476,7 +477,7 @@ export default function Reviews() {
                 icon: <BellRing className="w-5 h-5" />,
                 title: 'No review requests recorded',
                 description: 'The reputation feed loaded and no review request has been recorded for this clinic yet. A governed campaign is how you send the first one.',
-                cta: { label: 'Review campaign setup', onClick: () => navigate('/campaigner') },
+                cta: { label: 'Review campaign setup', onClick: () => navigate('/campaigns', { state: { goal: 'reviews', source: 'Reviews' } satisfies CampaignHandoff }) },
               }}
             >
               {data => (
@@ -575,7 +576,7 @@ export default function Reviews() {
                     const rated = reviewRows.filter((r): r is ReviewRow & { rating: number } => r.branchId === b.id && r.rating != null);
                     const avg = rated.length > 0 ? rated.reduce((s, r) => s + r.rating, 0) / rated.length : null;
                     return (
-                      <div key={b.id} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
+                      <div key={b.id} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--b1)]">
                         <div>
                           <p className="text-xs font-bold text-t1">{b.name.split(' ')[0]}</p>
                           <p className="text-[10px] text-t3">{rated.length} rated review{rated.length === 1 ? '' : 's'}</p>

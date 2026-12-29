@@ -13,6 +13,7 @@ import {
   type PlatformSettings, type PlatformSettingPreset, type UsageLimitRow, type TenantProviderConsole,
 } from '../lib/platformAdmin';
 import PlatformPilot from './PlatformPilot';
+import ConfirmationModal from '../components/workflow/ConfirmationModal';
 
 type Overview = { tenants: number; activeTenants: number; suspendedTenants: number; pendingRequests: number; platformUsers: number };
 
@@ -48,7 +49,9 @@ export default function PlatformConsole() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
   const [section, setSection] = useState<SectionId>('overview');
-  const [drawerTenant, setDrawerTenant] = useState<TenantSummary | null>(null);
+  const [drawerTenant, setDrawerTenant] = useState<{ tenant: TenantSummary; tab: DrawerTab } | null>(null);
+  // Bumped when the drawer closes so the tenant lists show what changed in it.
+  const [version, setVersion] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -74,7 +77,12 @@ export default function PlatformConsole() {
   const initials = (me?.name ?? 'OP').split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase();
   const groups = Array.from(new Set(SECTIONS.map(s => s.group)));
   const active = SECTIONS.find(s => s.id === section)!;
-  const openTenant = (t: TenantSummary) => setDrawerTenant(t);
+  const openOn = (tab: DrawerTab) => (tenant: TenantSummary) => setDrawerTenant({ tenant, tab });
+  const closeDrawer = () => {
+    setDrawerTenant(null);
+    setVersion(v => v + 1);
+    void platformAdmin.overview().then(setOverview).catch(() => {});
+  };
 
   return (
     <div className="min-h-screen bg-[var(--bg)] flex">
@@ -133,18 +141,18 @@ export default function PlatformConsole() {
 
         <div className="max-w-6xl mx-auto px-6 py-6 space-y-6 animate-fade-up">
           {section === 'overview' && <OverviewSection overview={overview} onGo={setSection} />}
-          {section === 'tenants' && <TenantsTab canManage={canManage} onOpenTenant={openTenant} />}
+          {section === 'tenants' && <TenantsTab canManage={canManage} version={version} onOpenTenant={openOn('overview')} />}
           {section === 'pilot' && <PlatformPilot />}
           {section === 'requests' && <RequestsTab />}
           {section === 'plans' && <PlansSection canManage={canManage} />}
-          {section === 'entitlements' && <TenantPicker title="Feature entitlements" subtitle={`Open a tenant to toggle any of the ${Object.keys(FEATURE_LABELS).length} premium features (platform override)`} hint="features" onOpenTenant={openTenant} />}
+          {section === 'entitlements' && <TenantPicker title="Feature entitlements" subtitle={`Open a tenant to toggle any of the ${Object.keys(FEATURE_LABELS).length} premium features (platform override)`} hint="features" version={version} onOpenTenant={openOn('entitlements')} />}
           {section === 'operators' && <UsersTab canManage={canManage} />}
           {section === 'health' && <SystemStatus expanded />}
           {section === 'audit' && <AuditTab />}
-          {section === 'billing' && <TenantPicker title="Billing & Invoices" subtitle="Open a tenant → Billing tab to view MRR/ARR, set cycle, payment status, extend trial" hint="billing" onOpenTenant={openTenant} />}
-          {section === 'ai_usage' && <TenantPicker title="AI Usage & Limits" subtitle="Open a tenant → AI Controls for credits, model tier, overage, and the emergency kill switch" hint="ai usage" onOpenTenant={openTenant} />}
-          {section === 'device_usage' && <TenantPicker title="Device Usage" subtitle="Open a tenant → Usage & Limits to manage the device cap and other limits" hint="devices" onOpenTenant={openTenant} />}
-          {section === 'security' && <TenantPicker title="Security & Access" subtitle="Open a tenant → Security for MFA policy, access-token lifetime, planned IP restrictions, and session revocation" hint="security" onOpenTenant={openTenant} />}
+          {section === 'billing' && <TenantPicker title="Billing & Invoices" subtitle="Open a tenant → Billing tab to view MRR/ARR, set cycle, payment status, extend trial" hint="billing" version={version} onOpenTenant={openOn('billing')} />}
+          {section === 'ai_usage' && <TenantPicker title="AI Usage & Limits" subtitle="Open a tenant → AI Controls for credits, model tier, overage, and the emergency kill switch" hint="ai usage" version={version} onOpenTenant={openOn('ai')} />}
+          {section === 'device_usage' && <TenantPicker title="Device Usage" subtitle="Open a tenant → Usage & Limits to manage the device cap and other limits" hint="devices" version={version} onOpenTenant={openOn('usage')} />}
+          {section === 'security' && <TenantPicker title="Security & Access" subtitle="Open a tenant → Security for MFA policy, access-token lifetime, planned IP restrictions, and session revocation" hint="security" version={version} onOpenTenant={openOn('security')} />}
           {section === 'integrations' && <IntegrationsSection canManage={canManage} />}
           {section === 'announcements' && <AnnouncementsSection canManage={canManage} />}
           {section === 'settings' && <PlatformSettingsSection canManage={canManage} />}
@@ -152,7 +160,7 @@ export default function PlatformConsole() {
         </div>
       </div>
 
-      {drawerTenant && <TenantDrawer tenant={drawerTenant} canManage={canManage} onClose={() => setDrawerTenant(null)} />}
+      {drawerTenant && <TenantDrawer tenant={drawerTenant.tenant} initialTab={drawerTenant.tab} canManage={canManage} onClose={closeDrawer} />}
     </div>
   );
 }
@@ -259,14 +267,14 @@ function PlansSection({ canManage }: { canManage: boolean }) {
   );
 }
 
-function TenantPicker({ title, subtitle, hint, onOpenTenant }: { title: string; subtitle: string; hint: string; onOpenTenant: (t: TenantSummary) => void }) {
+function TenantPicker({ title, subtitle, hint, version, onOpenTenant }: { title: string; subtitle: string; hint: string; version: number; onOpenTenant: (t: TenantSummary) => void }) {
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
     try { setTenants(await platformAdmin.tenants()); setError(null); }
     catch (e) { setError(e instanceof Error ? e.message : 'Tenants could not be loaded'); }
   }, []);
-  useEffect(() => { void (async () => { await load(); })(); }, [load]);
+  useEffect(() => { void (async () => { await load(); })(); }, [load, version]);
   return (
     <Panel title={title} subtitle={subtitle}>
       {error ? <LoadFailure message={error} onRetry={() => void load()} />
@@ -293,13 +301,16 @@ function IntegrationsSection({ canManage }: { canManage: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [ints, health] = await Promise.all([platformAdmin.integrations(), platformAdmin.providerHealth().catch(() => null)]);
-    setRows(ints); if (health) setFailedJobs(health.failedJobs);
+    try {
+      const [ints, health] = await Promise.all([platformAdmin.integrations(), platformAdmin.providerHealth().catch(() => null)]);
+      setRows(ints); if (health) setFailedJobs(health.failedJobs); setLoadError(null);
+    } catch (e) { setLoadError(e instanceof Error ? e.message : 'Integrations could not be loaded'); }
   }, []);
-  useEffect(() => { let a = true; void (async () => { try { const [ints, health] = await Promise.all([platformAdmin.integrations(), platformAdmin.providerHealth().catch(() => null)]); if (!a) return; setRows(ints); if (health) setFailedJobs(health.failedJobs); } catch { /* ignore */ } })(); return () => { a = false; }; }, []);
-  async function retry() { setBusy(true); setMsg(null); try { const r = await platformAdmin.retryJobs(); setMsg(`Retried ${r.retried} failed job(s).`); await load(); } catch (e) { setMsg(e instanceof Error ? e.message : 'Retry failed'); } finally { setBusy(false); } }
+  useEffect(() => { void (async () => { await load(); })(); }, [load]);
+  async function retry() { setBusy(true); setMsg(null); try { const r = await platformAdmin.retryJobs(); setMsg({ ok: true, text: `Retried ${r.retried} failed job(s).` }); await load(); } catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Retry failed' }); } finally { setBusy(false); } }
   const configured = rows?.filter(p => p.status === 'connected').length ?? 0;
   return (
     <Panel title="Integrations & provider health" subtitle={rows ? `${configured}/${rows.length} providers have a connected status in platform records` : 'Provider credential management and background-job health'}
@@ -310,7 +321,8 @@ function IntegrationsSection({ canManage }: { canManage: boolean }) {
         </div>
       }>
       {adding && canManage && <AddServiceForm onCancel={() => setAdding(false)} onCreated={async () => { setAdding(false); await load(); }} />}
-      {!rows ? <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div> : (
+      {loadError ? <LoadFailure message={loadError} onRetry={() => void load()} />
+        : !rows ? <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div> : (
         <div className="space-y-2">
           {rows.map(p => (
             <div key={p.key} className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] overflow-hidden">
@@ -343,7 +355,7 @@ function IntegrationsSection({ canManage }: { canManage: boolean }) {
             <span className="text-[12px] text-t2">Failed background jobs: <span className="font-bold text-t1">{failedJobs < 0 ? 'queue unavailable' : failedJobs}</span></span>
             <button type="button" disabled={busy || failedJobs <= 0} onClick={retry} title={failedJobs <= 0 ? 'No failed jobs to retry' : 'Retry failed jobs'} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s1)] disabled:opacity-50"><RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> Retry failed jobs</button>
           </div>
-          {msg && <p className="text-[11px] text-emerald-v">{msg}</p>}
+          {msg && <p className={`text-[11px] ${msg.ok ? 'text-emerald-v' : 'text-red-v'}`}>{msg.text}</p>}
           <p className="text-[11px] text-t3">This console displays masked credential previews returned by the server. Deployment owners must separately verify encryption-key custody, rotation, and provider configuration. Server environment variables may act as a fallback when no saved credential is configured.</p>
         </div>
       )}
@@ -362,7 +374,8 @@ function IntegrationForm({ provider, onChanged }: { provider: IntegrationView; o
     catch (e) { setErr(e instanceof Error ? e.message : 'Save failed'); } finally { setBusy(null); }
   }
   async function test() { setBusy('test'); setErr(null); setResult(null); try { const r = await platformAdmin.testIntegration(provider.key); setResult({ status: r.status, detail: r.detail }); await onChanged(); } catch (e) { setErr(e instanceof Error ? e.message : 'Test failed'); } finally { setBusy(null); } }
-  async function disconnect() { setBusy('disc'); setErr(null); try { await platformAdmin.disconnectIntegration(provider.key); await onChanged(); } catch (e) { setErr(e instanceof Error ? e.message : 'Failed'); } finally { setBusy(null); } }
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  async function disconnect() { await platformAdmin.disconnectIntegration(provider.key); await onChanged(); }
   const field = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
   return (
     <div className="border-t border-[var(--b1)] bg-[var(--s1)] p-3 space-y-2.5">
@@ -390,8 +403,18 @@ function IntegrationForm({ provider, onChanged }: { provider: IntegrationView; o
         <button type="button" disabled={busy !== null || Object.values(vals).every(v => !v.trim())} onClick={save} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === 'save' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />} Save credentials</button>
         <button type="button" disabled={busy !== null} onClick={test} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50">{busy === 'test' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wifi className="w-3.5 h-3.5" />} Test connection</button>
         {provider.isCustom && <AddFieldButton serviceKey={provider.key} onChanged={onChanged} />}
-        {(provider.source === 'db' || provider.isCustom) && <button type="button" disabled={busy !== null} onClick={disconnect} className="inline-flex items-center gap-1.5 rounded-lg border border-[rgba(220,38,38,0.25)] px-3 py-1.5 text-[11px] font-semibold text-red-v hover:bg-red-soft disabled:opacity-50">{busy === 'disc' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Ban className="w-3.5 h-3.5" />} {provider.isCustom ? 'Delete service' : 'Disconnect'}</button>}
+        {(provider.source === 'db' || provider.isCustom) && <button type="button" disabled={busy !== null} onClick={() => setConfirmDisconnect(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[rgba(220,38,38,0.25)] px-3 py-1.5 text-[11px] font-semibold text-red-v hover:bg-red-soft disabled:opacity-50"><Ban className="w-3.5 h-3.5" /> {provider.isCustom ? 'Delete service' : 'Disconnect'}</button>}
       </div>
+      {confirmDisconnect && (
+        <ConfirmationModal
+          title={provider.isCustom ? `Delete ${provider.label}?` : `Disconnect ${provider.label}?`}
+          message={provider.isCustom ? 'This removes the service and its saved credentials.' : 'This removes the saved credentials. Anything that depends on them stops working until they are entered again.'}
+          confirmLabel={provider.isCustom ? 'Delete service' : 'Disconnect'}
+          tone="red"
+          onConfirm={disconnect}
+          onClose={() => setConfirmDisconnect(false)}
+        />
+      )}
     </div>
   );
 }
@@ -400,7 +423,8 @@ function AddFieldButton({ serviceKey, onChanged }: { serviceKey: string; onChang
   const [open, setOpen] = useState(false);
   const [label, setLabel] = useState(''); const [secret, setSecret] = useState(false); const [required, setRequired] = useState(true);
   const [busy, setBusy] = useState(false);
-  async function add() { setBusy(true); try { await platformAdmin.addIntegrationField(serviceKey, { label: label.trim(), secret, required }); setLabel(''); setOpen(false); await onChanged(); } finally { setBusy(false); } }
+  const [err, setErr] = useState<string | null>(null);
+  async function add() { setBusy(true); setErr(null); try { await platformAdmin.addIntegrationField(serviceKey, { label: label.trim(), secret, required }); setLabel(''); setOpen(false); await onChanged(); } catch (e) { setErr(e instanceof Error ? e.message : 'The field was not added'); } finally { setBusy(false); } }
   if (!open) return <button type="button" onClick={() => setOpen(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)]"><Plus className="w-3.5 h-3.5" /> Add configuration</button>;
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
@@ -409,6 +433,7 @@ function AddFieldButton({ serviceKey, onChanged }: { serviceKey: string; onChang
       <label className="text-[10px] text-t2 flex items-center gap-1"><input type="checkbox" checked={required} onChange={e => setRequired(e.target.checked)} /> required</label>
       <button type="button" disabled={busy || label.trim().length < 1} onClick={add} className="rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50">{busy ? '…' : 'Add'}</button>
       <button type="button" onClick={() => setOpen(false)} className="text-[11px] text-t3">cancel</button>
+      {err && <p role="alert" className="w-full text-[11px] text-red-v">{err}</p>}
     </div>
   );
 }
@@ -466,7 +491,9 @@ function AnnouncementsSection({ canManage }: { canManage: boolean }) {
     catch (e) { setLoadError(e instanceof Error ? e.message : 'Announcements could not be loaded'); }
   }, []);
   useEffect(() => { void (async () => { await load(); })(); }, [load]);
-  async function create() { setBusy(true); try { await platformAdmin.createAnnouncement({ title: title.trim(), body: body.trim(), severity }); setTitle(''); setBody(''); setCreating(false); await load(); } finally { setBusy(false); } }
+  const [actionError, setActionError] = useState<string | null>(null);
+  async function create() { setBusy(true); setActionError(null); try { await platformAdmin.createAnnouncement({ title: title.trim(), body: body.trim(), severity }); setTitle(''); setBody(''); setCreating(false); await load(); } catch (e) { setActionError(e instanceof Error ? e.message : 'The announcement was not posted'); } finally { setBusy(false); } }
+  async function toggle(id: string, next: boolean) { setActionError(null); try { await platformAdmin.toggleAnnouncement(id, next); await load(); } catch (e) { setActionError(e instanceof Error ? e.message : 'The announcement was not updated'); } }
   const sevBadge = (s: string) => s === 'critical' ? 'badge-red' : s === 'warning' ? 'badge-amber' : 'badge-blue';
   return (
     <Panel title="Announcements" subtitle="Operator + tenant-facing platform notices"
@@ -481,6 +508,7 @@ function AnnouncementsSection({ canManage }: { canManage: boolean }) {
           </div>
         </div>
       )}
+      {actionError && <p role="alert" className="mb-3 text-xs text-red-v">{actionError}</p>}
       {loadError ? <LoadFailure message={loadError} onRetry={() => void load()} />
         : rows.length === 0 ? <EmptyState icon={Megaphone} text="No announcements yet." /> : (
         <div className="space-y-2">
@@ -490,7 +518,7 @@ function AnnouncementsSection({ canManage }: { canManage: boolean }) {
                 <p className="text-sm font-semibold text-t1">{a.title}</p>
                 <div className="flex items-center gap-1.5">
                   <span className={`badge ${sevBadge(a.severity)}`}>{a.severity}</span>
-                  {canManage && <button type="button" onClick={async () => { await platformAdmin.toggleAnnouncement(a.id, !a.active); await load(); }} className={`badge ${a.active ? 'badge-emerald' : 'badge-blue'} cursor-pointer`}>{a.active ? 'active' : 'archived'}</button>}
+                  {canManage && <button type="button" onClick={() => void toggle(a.id, !a.active)} className={`badge ${a.active ? 'badge-emerald' : 'badge-blue'} cursor-pointer`}>{a.active ? 'active' : 'archived'}</button>}
                 </div>
               </div>
               <p className="text-[12px] text-t2 mt-1">{a.body}</p>
@@ -509,8 +537,8 @@ function AnnouncementsSection({ canManage }: { canManage: boolean }) {
 // per-vendor readiness, the missing credential names and the Test buttons —
 // they are simply the only people who can act on any of it.
 type DrawerTab = 'overview' | 'company' | 'subscription' | 'entitlements' | 'usage' | 'billing' | 'ai' | 'providers' | 'security' | 'audit' | 'danger';
-function TenantDrawer({ tenant, canManage, onClose }: { tenant: TenantSummary; canManage: boolean; onClose: () => void }) {
-  const [tab, setTab] = useState<DrawerTab>('overview');
+function TenantDrawer({ tenant, initialTab, canManage, onClose }: { tenant: TenantSummary; initialTab: DrawerTab; canManage: boolean; onClose: () => void }) {
+  const [tab, setTab] = useState<DrawerTab>(initialTab);
   const [account, setAccount] = useState<TenantAccountRecord | null>(null);
   const [accountError, setAccountError] = useState<string | null>(null);
   const [detail, setDetail] = useState<TenantSummary | null>(tenant);
@@ -569,7 +597,7 @@ function TenantDrawer({ tenant, canManage, onClose }: { tenant: TenantSummary; c
               <p className="text-[11px] text-t3">/{d.tenant!.slug} · {d.subscription?.planKey ?? '—'} · setup {d.setupStatus}</p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="text-t3 hover:text-t1"><X className="w-5 h-5" /></button>
+          <button type="button" aria-label="Close" onClick={onClose} className="text-t3 hover:text-t1"><X className="w-5 h-5" /></button>
         </header>
 
         <div className="flex gap-1 px-3 pt-3 flex-wrap border-b border-[var(--b1)] bg-[var(--s1)] shrink-0">
@@ -631,7 +659,7 @@ function TenantDrawer({ tenant, canManage, onClose }: { tenant: TenantSummary; c
 
           {tab === 'audit' && (
             <div className="space-y-2">
-              <button type="button" onClick={() => void downloadAuditCsv({ tenantId: tid })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)]"><Download className="w-3.5 h-3.5" /> Export CSV</button>
+              <ExportCsvButton tenantId={tid} />
               {audit.length === 0 ? <p className="text-xs text-t3 py-4 text-center">No audit events for this tenant yet.</p> : audit.map(a => (
                 <div key={a.id} className="flex items-center justify-between rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px]">
                   <span className="font-mono font-semibold text-t2">{a.action}</span>
@@ -944,14 +972,16 @@ function ReasonAction({ label, desc, action, tone = 'red', onConfirm }: { label:
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
   const accent = tone === 'red' ? 'text-red-v' : 'text-amber-v';
-  async function go() { setBusy(true); setErr(null); try { await onConfirm(reason.trim()); setOpen(false); setReason(''); } catch (e) { setErr(e instanceof Error ? e.message : 'Action failed'); } finally { setBusy(false); } }
+  async function go() { setBusy(true); setErr(null); try { const performed = action; await onConfirm(reason.trim()); setOpen(false); setReason(''); setDone(`${performed}: done.`); } catch (e) { setErr(e instanceof Error ? e.message : 'Action failed'); } finally { setBusy(false); } }
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-3">
       <p className={`text-sm font-bold ${accent}`}>{label}</p>
       <p className="text-[11px] text-t2 mt-0.5">{desc}</p>
+      {done && !open && <p role="status" className="mt-1 text-[11px] font-semibold text-emerald-v">{done}</p>}
       {!open ? (
-        <button type="button" onClick={() => setOpen(true)} className={`mt-2 rounded-lg border border-[var(--b2)] px-3 py-1.5 text-[11px] font-semibold ${accent} hover:bg-[var(--s3)]`}>{action}</button>
+        <button type="button" onClick={() => { setOpen(true); setDone(null); }} className={`mt-2 rounded-lg border border-[var(--b2)] px-3 py-1.5 text-[11px] font-semibold ${accent} hover:bg-[var(--s3)]`}>{action}</button>
       ) : (
         <div className="mt-2 space-y-2">
           <input value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason (required, audited)…" className={fieldCls} />
@@ -980,17 +1010,27 @@ function UsageTab({ tid, canManage }: { tid: string; canManage: boolean }) {
   const [periodKey, setPeriodKey] = useState<string>('');
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  const load = useCallback(async () => { const r = await platformAdmin.getUsageLimits(tid); setRows(r.rows); setPeriodKey(r.periodKey); }, [tid]);
-  useEffect(() => { let a = true; void (async () => { const r = await platformAdmin.getUsageLimits(tid); if (a) { setRows(r.rows); setPeriodKey(r.periodKey); } })(); return () => { a = false; }; }, [tid]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try { const r = await platformAdmin.getUsageLimits(tid); setRows(r.rows); setPeriodKey(r.periodKey); setLoadError(null); }
+    catch (e) { setLoadError(e instanceof Error ? e.message : 'Usage could not be loaded'); }
+  }, [tid]);
+  useEffect(() => { void (async () => { await load(); })(); }, [load]);
   async function save(key: string) {
     setBusy(key);
     const raw = edits[key]; const limit = raw === '' ? null : Number(raw);
-    try { await platformAdmin.setUsageLimit(tid, key, limit); await load(); } finally { setBusy(null); }
+    setSaveError(null);
+    try { await platformAdmin.setUsageLimit(tid, key, limit); await load(); }
+    catch (e) { setSaveError(e instanceof Error ? e.message : 'The limit was not saved'); }
+    finally { setBusy(null); }
   }
   const labels: Record<string, string> = { seats: 'Seats', locations: 'Locations', storage_gb: 'Storage (GB)', sms: 'SMS', voice_minutes: 'Voice minutes', ai_credits: 'AI credits', devices: 'Devices' };
+  if (loadError) return <LoadFailure message={loadError} onRetry={() => void load()} />;
   if (!rows) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
   return (
     <div className="space-y-2">
+      {saveError && <p role="alert" className="text-[11px] text-red-v">{saveError}</p>}
       <p className="text-[11px] text-t3">
         Usage shown for the current billing period{periodKey ? ` (${periodKey})` : ''}. Limits reset each period.
       </p>
@@ -1148,19 +1188,24 @@ function BillingTab({ tid, canManage }: { tid: string; canManage: boolean }) {
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState('');
   const [trialDays, setTrialDays] = useState('14');
-  const [msg, setMsg] = useState<string | null>(null);
-  const load = useCallback(async () => setB(await platformAdmin.getBilling(tid)), [tid]);
-  useEffect(() => { let a = true; void (async () => { const r = await platformAdmin.getBilling(tid); if (a) setB(r); })(); return () => { a = false; }; }, [tid]);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try { setB(await platformAdmin.getBilling(tid)); setLoadError(null); }
+    catch (e) { setLoadError(e instanceof Error ? e.message : 'Billing could not be loaded'); }
+  }, [tid]);
+  useEffect(() => { void (async () => { await load(); })(); }, [load]);
   async function update(patch: { cycle?: 'monthly' | 'annual'; paymentStatus?: 'ok' | 'failed' | 'no_method' }) {
-    if (reason.trim().length < 3) { setMsg('Enter a reason first.'); return; }
+    if (reason.trim().length < 3) { setMsg({ ok: false, text: 'Enter a reason first.' }); return; }
     setBusy(true); setMsg(null);
-    try { await platformAdmin.updateBilling(tid, { ...patch, reason: reason.trim() }); await load(); setMsg('Saved.'); } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed'); } finally { setBusy(false); }
+    try { await platformAdmin.updateBilling(tid, { ...patch, reason: reason.trim() }); await load(); setMsg({ ok: true, text: 'Saved.' }); } catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed' }); } finally { setBusy(false); }
   }
   async function extend() {
-    if (reason.trim().length < 3) { setMsg('Enter a reason first.'); return; }
+    if (reason.trim().length < 3) { setMsg({ ok: false, text: 'Enter a reason first.' }); return; }
     setBusy(true); setMsg(null);
-    try { const r = await platformAdmin.extendTrial(tid, Number(trialDays), reason.trim()); setMsg(`Trial now ends ${new Date(r.trialEndsAt).toLocaleDateString()}.`); await load(); } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed'); } finally { setBusy(false); }
+    try { const r = await platformAdmin.extendTrial(tid, Number(trialDays), reason.trim()); setMsg({ ok: true, text: `Trial now ends ${new Date(r.trialEndsAt).toLocaleDateString()}.` }); await load(); } catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed' }); } finally { setBusy(false); }
   }
+  if (loadError) return <LoadFailure message={loadError} onRetry={() => void load()} />;
   if (!b) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
   return (
     <div className="space-y-3">
@@ -1184,7 +1229,7 @@ function BillingTab({ tid, canManage }: { tid: string; canManage: boolean }) {
             <span className="text-[11px] text-t3">days</span>
             <button type="button" disabled={busy || !trialDays} onClick={extend} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">Extend trial</button>
           </div>
-          {msg && <p className="text-[11px] text-emerald-v">{msg}</p>}
+          {msg && <p className={`text-[11px] ${msg.ok ? 'text-emerald-v' : 'text-red-v'}`}>{msg.text}</p>}
         </div>
       )}
     </div>
@@ -1194,9 +1239,15 @@ function BillingTab({ tid, canManage }: { tid: string; canManage: boolean }) {
 function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
   const [a, setA] = useState<AiUsageView | null>(null);
   const [busy, setBusy] = useState(false);
-  const load = useCallback(async () => setA(await platformAdmin.getAiUsage(tid)), [tid]);
-  useEffect(() => { let a = true; void (async () => { const r = await platformAdmin.getAiUsage(tid); if (a) setA(r); })(); return () => { a = false; }; }, [tid]);
-  async function patch(body: { modelTier?: string; overageAllowed?: boolean }) { setBusy(true); try { await platformAdmin.updateAiUsage(tid, body); await load(); } finally { setBusy(false); } }
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try { setA(await platformAdmin.getAiUsage(tid)); setLoadError(null); }
+    catch (e) { setLoadError(e instanceof Error ? e.message : 'AI usage could not be loaded'); }
+  }, [tid]);
+  useEffect(() => { void (async () => { await load(); })(); }, [load]);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  async function patch(body: { modelTier?: string; overageAllowed?: boolean }) { setBusy(true); setSaveError(null); try { await platformAdmin.updateAiUsage(tid, body); await load(); } catch (e) { setSaveError(e instanceof Error ? e.message : 'The change was not saved'); } finally { setBusy(false); } }
+  if (loadError) return <LoadFailure message={loadError} onRetry={() => void load()} />;
   if (!a) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
   return (
     <div className="space-y-3">
@@ -1214,6 +1265,7 @@ function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
           <label className="flex items-center justify-between"><span className="text-[12px] font-semibold text-t1">Allow overage</span>
             <Toggle on={a.overageAllowed} onToggle={() => patch({ overageAllowed: !a.overageAllowed })} label="Allow overage" />
           </label>
+          {saveError && <p role="alert" className="text-[11px] text-red-v">{saveError}</p>}
           <ReasonAction label={a.killSwitch ? 'AI kill switch is ON' : 'Emergency AI kill switch'} desc={a.killSwitch ? 'All AI features are disabled for this tenant.' : 'Immediately disables all AI features for this tenant.'} action={a.killSwitch ? 'Disable kill switch' : 'Enable kill switch'} tone={a.killSwitch ? 'amber' : 'red'} onConfirm={async (reason) => { await platformAdmin.aiKillSwitch(tid, !a.killSwitch, reason); await load(); }} />
         </div>
       )}
@@ -1225,14 +1277,19 @@ function SecurityTab({ tid, canManage }: { tid: string; canManage: boolean }) {
   const [s, setS] = useState<SecurityView | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
-  const load = useCallback(async () => setS(await platformAdmin.getSecurity(tid)), [tid]);
-  useEffect(() => { let a = true; void (async () => { const r = await platformAdmin.getSecurity(tid); if (a) setS(r); })(); return () => { a = false; }; }, [tid]);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try { setS(await platformAdmin.getSecurity(tid)); setLoadError(null); }
+    catch (e) { setLoadError(e instanceof Error ? e.message : 'Security settings could not be loaded'); }
+  }, [tid]);
+  useEffect(() => { void (async () => { await load(); })(); }, [load]);
   async function patch(body: { forceMfa?: boolean; sessionTimeoutMinutes?: number; failedLoginLockout?: boolean }) {
-    if (reason.trim().length < 3) { setMsg('Enter a reason first.'); return; }
+    if (reason.trim().length < 3) { setMsg({ ok: false, text: 'Enter a reason first.' }); return; }
     setBusy(true); setMsg(null);
-    try { await platformAdmin.updateSecurity(tid, { ...body, reason: reason.trim() }); await load(); setMsg('Saved.'); } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed'); } finally { setBusy(false); }
+    try { await platformAdmin.updateSecurity(tid, { ...body, reason: reason.trim() }); await load(); setMsg({ ok: true, text: 'Saved.' }); } catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed' }); } finally { setBusy(false); }
   }
+  if (loadError) return <LoadFailure message={loadError} onRetry={() => void load()} />;
   if (!s) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
   return (
     <div className="space-y-3">
@@ -1240,11 +1297,11 @@ function SecurityTab({ tid, canManage }: { tid: string; canManage: boolean }) {
         <label className="flex items-center justify-between"><span className="text-[12px] font-semibold text-t1">Force MFA for all users</span><Toggle on={s.forceMfa} onToggle={() => canManage && patch({ forceMfa: !s.forceMfa })} label="Force MFA" /></label>
         <label className="flex items-center justify-between"><span className="text-[12px] font-semibold text-t1">Failed-login lockout</span><Toggle on={s.failedLoginLockout} onToggle={() => canManage && patch({ failedLoginLockout: !s.failedLoginLockout })} label="Failed login lockout" /></label>
         <div className="flex items-center justify-between"><span className="text-[12px] font-semibold text-t1">Access-token lifetime</span>
-          <select aria-label="Access-token lifetime" disabled={!canManage || busy} value={s.sessionTimeoutMinutes} onChange={e => patch({ sessionTimeoutMinutes: Number(e.target.value) })} className="rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2 py-1 text-xs"><option value={15}>15 min</option><option value={30}>30 min</option><option value={60}>60 min</option><option value={120}>2 hours</option><option value={480}>8 hours</option></select>
+          <select aria-label="Access-token lifetime" disabled={!canManage || busy} value={s.sessionTimeoutMinutes} onChange={e => patch({ sessionTimeoutMinutes: Number(e.target.value) })} className="rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2 py-1 text-xs">{![15, 30, 60, 120, 480].includes(s.sessionTimeoutMinutes) && <option value={s.sessionTimeoutMinutes}>{s.sessionTimeoutMinutes} min</option>}<option value={15}>15 min</option><option value={30}>30 min</option><option value={60}>60 min</option><option value={120}>2 hours</option><option value={480}>8 hours</option></select>
         </div>
         <p className="text-[11px] text-t3">Planned IP restrictions (record only; not enforced): {s.ipAllowlist.length ? s.ipAllowlist.join(', ') : 'none recorded'}</p>
         {canManage && <input value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason for change (required, audited)…" className={fieldCls} />}
-        {msg && <p className="text-[11px] text-emerald-v">{msg}</p>}
+        {msg && <p className={`text-[11px] ${msg.ok ? 'text-emerald-v' : 'text-red-v'}`}>{msg.text}</p>}
       </div>
       {canManage && (
         <ReasonAction label="Revoke all sessions" desc="Immediately invalidates every active access token for this tenant; users must sign in again." action="Revoke sessions" tone="red" onConfirm={async (r) => { await platformAdmin.revokeSessions(tid, r); await load(); }} />
@@ -1432,7 +1489,7 @@ function MyAccountSection({ me, onReauthenticated }: { me: PlatformMe | null; on
             An owner can change that in <span className="font-semibold text-t1">Platform Settings</span> — it applies to all operators, not just you.
           </p>
         ) : !me.mfaEnabled ? (
-          <p className="text-sm text-t2">MFA is off for your account and this platform does not require it. Sign out and back in to enrol.</p>
+          <p className="text-sm text-t2">MFA is off for your account and this platform does not require it. To set it up, an owner or admin turns on “Require MFA for every Control Tower operator” in Platform Settings; you are then asked to set it up at your next sign-in.</p>
         ) : (
           <>
             <p className="text-sm text-t2 mb-3">
@@ -1723,7 +1780,7 @@ function EmptyState({ icon: Icon, text }: { icon: React.ElementType; text: strin
 // canManage was computed at the top of the console and never reached here, so
 // a PLATFORM_SUPPORT / BILLING / AUDITOR operator was handed fully enabled
 // provisioning, plan, suspend and entitlement controls that 403 on click.
-function TenantsTab({ canManage, onOpenTenant }: { canManage: boolean; onOpenTenant?: (t: TenantSummary) => void }) {
+function TenantsTab({ canManage, version = 0, onOpenTenant }: { canManage: boolean; version?: number; onOpenTenant?: (t: TenantSummary) => void }) {
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [plans, setPlans] = useState<Array<{ key: string; name: string }>>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -1740,11 +1797,15 @@ function TenantsTab({ canManage, onOpenTenant }: { canManage: boolean; onOpenTen
     try { const p = await platformAdmin.plans(); setPlansError(p.length ? null : 'The plan catalog is empty. Run the subscription catalog migration before provisioning.'); return p; }
     catch (e) { setPlansError(e instanceof Error ? e.message : 'Plan catalog could not be loaded'); return []; }
   }, []);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [suspending, setSuspending] = useState<{ id: string; name: string } | null>(null);
   const reload = useCallback(async () => {
-    const [t, p] = await Promise.all([platformAdmin.tenants(), loadPlans()]);
-    setTenants(t); setPlans(p);
+    try {
+      const [t, p] = await Promise.all([platformAdmin.tenants(), loadPlans()]);
+      setTenants(t); setPlans(p); setLoadError(null);
+    } catch (e) { setLoadError(e instanceof Error ? e.message : 'Tenants could not be loaded'); }
   }, [loadPlans]);
-  useEffect(() => { let a = true; void (async () => { const [t, p] = await Promise.all([platformAdmin.tenants(), loadPlans()]); if (a) { setTenants(t); setPlans(p); } })(); return () => { a = false; }; }, [loadPlans]);
+  useEffect(() => { void (async () => { await reload(); })(); }, [reload, version]);
 
   async function act(id: string, fn: () => Promise<unknown>) {
     setBusy(id); setError(null);
@@ -1773,7 +1834,8 @@ function TenantsTab({ canManage, onOpenTenant }: { canManage: boolean; onOpenTen
       }>
       {creating && <CreateCompanyForm plans={plans} plansError={plansError} onCancel={() => setCreating(false)} onCreated={async () => { setCreating(false); await reload(); }} />}
       {error && <div className="mb-3 rounded-lg bg-red-soft border border-[rgba(220,38,38,0.18)] px-3 py-2 text-xs text-red-v">{error}</div>}
-      {rows.length === 0 ? <EmptyState icon={Building2} text={q ? 'No tenants match your search.' : 'No tenants provisioned yet.'} /> : (
+      {loadError ? <LoadFailure message={loadError} onRetry={() => void reload()} />
+        : rows.length === 0 ? <EmptyState icon={Building2} text={q ? 'No tenants match your search.' : 'No tenants provisioned yet.'} /> : (
         <div className="overflow-hidden rounded-xl border border-[var(--b1)] divide-y divide-[var(--b1)]">
           {rows.map(t => t.tenant && (
             <div key={t.tenant.id} className="group px-4 py-3 hover:bg-[var(--s2)] transition-colors">
@@ -1808,7 +1870,7 @@ function TenantsTab({ canManage, onOpenTenant }: { canManage: boolean; onOpenTen
                   {plans.map(p => <option key={p.key} value={p.key}>{p.name}</option>)}
                 </select>
                 {t.tenant.status === 'active' ? (
-                  <button type="button" disabled={busy === t.tenant.id} onClick={() => act(t.tenant!.id, () => platformAdmin.suspend(t.tenant!.id))}
+                  <button type="button" disabled={busy === t.tenant.id} onClick={() => setSuspending({ id: t.tenant!.id, name: t.tenant!.name })}
                     className="inline-flex items-center gap-1 rounded-lg border border-[rgba(220,38,38,0.2)] bg-red-soft px-2.5 py-1 text-[11px] font-semibold text-red-v hover:opacity-80 disabled:opacity-50">
                     {busy === t.tenant.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Ban className="w-3 h-3" />} Suspend
                   </button>
@@ -1834,6 +1896,16 @@ function TenantsTab({ canManage, onOpenTenant }: { canManage: boolean; onOpenTen
             </div>
           ))}
         </div>
+      )}
+      {suspending && (
+        <ConfirmationModal
+          title={`Suspend ${suspending.name}?`}
+          message="Locks all features and blocks sign-in for this clinic until it is reactivated."
+          confirmLabel="Suspend"
+          tone="red"
+          onConfirm={async () => { await platformAdmin.suspend(suspending.id); await reload(); }}
+          onClose={() => setSuspending(null)}
+        />
       )}
     </Panel>
   );
@@ -2183,6 +2255,23 @@ function UsersTab({ canManage }: { canManage: boolean }) {
 }
 
 /* ─────────────────────────────────────────────────────────── */
+function ExportCsvButton({ tenantId }: { tenantId?: string }) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function run() {
+    setBusy(true); setError(null);
+    try { await downloadAuditCsv(tenantId ? { tenantId } : undefined); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Export failed'); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="text-right">
+      <button type="button" disabled={busy} onClick={() => void run()} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><Download className="w-3.5 h-3.5" /> Export CSV</button>
+      {error && <p role="alert" className="text-[11px] text-red-v">{error}</p>}
+    </div>
+  );
+}
+
 function AuditTab() {
   const [rows, setRows] = useState<Array<{ id: string; action: string; targetType: string; tenantId: string | null; createdAt: string }>>([]);
   const [error, setError] = useState<string | null>(null);
@@ -2193,7 +2282,7 @@ function AuditTab() {
   useEffect(() => { void (async () => { await load(); })(); }, [load]);
   return (
     <Panel title="Audit log" subtitle="Recorded operator events. Review exported fields before sharing them outside the authorized team."
-      action={<button type="button" onClick={() => void downloadAuditCsv()} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-t2 hover:bg-[var(--s2)]"><Download className="w-3.5 h-3.5" /> Export CSV</button>}>
+      action={<ExportCsvButton />}>
       {error ? <LoadFailure message={error} onRetry={() => void load()} />
         : rows.length === 0 ? <EmptyState icon={Activity} text="No audit events recorded yet." /> : (
         <div className="overflow-hidden rounded-xl border border-[var(--b1)] divide-y divide-[var(--b1)]">

@@ -5,6 +5,7 @@ import { formatCurrency } from '../../utils/formatters';
 import ConsentBadgeGroup from './ConsentBadgeGroup';
 import { apiRequest } from '../../lib/api';
 import type { CrmLead, CrmPatient } from '../../lib/crmService';
+import type { CampaignHandoff } from '../../lib/crm';
 
 interface PatientDetail {
   appointments?: Array<{ id: string; service: string; startsAt: string; status: string }>;
@@ -13,9 +14,11 @@ interface PatientDetail {
 }
 
 export default function PatientGrowthDrawer({ lead, patient, onClose, onNavigate, canCreateCampaign = true }: {
-  lead?: CrmLead; patient?: CrmPatient; onClose: () => void; onNavigate: (route: string) => void; canCreateCampaign?: boolean;
+  lead?: CrmLead; patient?: CrmPatient; onClose: () => void; onNavigate: (route: string, state?: CampaignHandoff) => void; canCreateCampaign?: boolean;
 }) {
   const [detail, setDetail] = useState<PatientDetail | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const subjectName = patient?.name ?? lead?.name ?? 'Record';
   const isPatient = !!patient;
 
@@ -28,9 +31,9 @@ export default function PatientGrowthDrawer({ lead, patient, onClose, onNavigate
   useEffect(() => {
     if (!patient) return;
     let a = true;
-    void (async () => { try { const d = await apiRequest<PatientDetail>(`/v1/patients/${patient.id}`); if (a) setDetail(d); } catch { /* ignore */ } })();
+    void (async () => { try { const d = await apiRequest<PatientDetail>(`/v1/patients/${patient.id}`); if (a) { setDetail(d); setFailed(false); } } catch { if (a) setFailed(true); } })();
     return () => { a = false; };
-  }, [patient]);
+  }, [patient, attempt]);
 
   const consent = patient?.consent ?? lead?.consent ?? { email: 'unknown', sms: 'unknown', whatsapp: 'unknown', voice: 'unknown', evidenceAvailable: false };
 
@@ -84,8 +87,14 @@ export default function PatientGrowthDrawer({ lead, patient, onClose, onNavigate
             </>}
           </div>
 
+          {isPatient && failed && (
+            <p role="alert" className="rounded-xl border border-red-soft bg-red-soft px-3 py-2 text-[12px] text-red-v">
+              Appointment and insurance details did not load. <button type="button" onClick={() => { setFailed(false); setAttempt(n => n + 1); }} className="font-semibold underline">Try again</button>
+            </p>
+          )}
+
           {/* Appointment history (real, patient only) */}
-          {isPatient && (
+          {isPatient && !failed && (
             <Block icon={<CalendarDays className="w-3.5 h-3.5" />} title="Appointment history">
               {detail === null ? <div className="skeleton-line h-10 rounded-lg" />
                 : detail.appointments?.length ? detail.appointments.slice(0, 4).map(a => (
@@ -98,9 +107,10 @@ export default function PatientGrowthDrawer({ lead, patient, onClose, onNavigate
           )}
 
           {/* Insurance readiness (real, patient only) */}
-          {isPatient && (
+          {isPatient && !failed && (
             <Block icon={<CreditCard className="w-3.5 h-3.5" />} title="Insurance & payment">
-              {detail?.patientInsurancePolicies?.length
+              {detail === null ? <div className="skeleton-line h-6 rounded-lg" />
+                : detail.patientInsurancePolicies?.length
                 ? <p className="text-[12px] text-t2">{detail.patientInsurancePolicies[0].payerName} · {detail.patientInsurancePolicies[0].planName}{detail.eligibilityVerifications?.length ? ` · eligibility ${detail.eligibilityVerifications[0].status}` : ''}</p>
                 : <p className="text-[11px] text-t3">No insurance policy on file.</p>}
             </Block>
@@ -112,7 +122,7 @@ export default function PatientGrowthDrawer({ lead, patient, onClose, onNavigate
           <button type="button" onClick={() => onNavigate('/patients' + (isPatient ? `/${patient!.id}` : ''))} className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--b1)] px-3 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s2)] transition">
             <User className="w-4 h-4" /> Full record
           </button>
-          {canCreateCampaign && <button type="button" onClick={() => onNavigate('/campaigner')} className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--indigo)] px-3 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
+          {canCreateCampaign && <button type="button" onClick={() => onNavigate('/campaigns', { source: 'CRM', contextLabel: subjectName })} className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--indigo)] px-3 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
             <Sparkles className="w-4 h-4" /> Next best action
           </button>}
         </footer>

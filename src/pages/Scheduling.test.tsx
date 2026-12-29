@@ -288,3 +288,26 @@ describe('Scheduling — the risk flag is the configured rule, not a literal', (
     expect(screen.queryByText('99% risk')).not.toBeInTheDocument();
   });
 });
+
+describe('Scheduling — arriving from a patient or telehealth page', () => {
+  it('opens the booking form for that patient on the requested channel', async () => {
+    respondWith({});
+    const base = respond;
+    respond = path => path === '/v1/patients/patient-9'
+      ? Promise.resolve({
+          id: 'patient-9', branchId: 'branch-1', firstName: 'Noor', lastName: 'Haddad', phone: null, email: null,
+          dateOfBirth: null, lifecycleStage: 'ACTIVE', lifetimeValue: '0', balance: '0', riskScore: 0,
+          createdAt: new Date().toISOString(), consentProfile: null, tags: [],
+        })
+      : base(path);
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/scheduling', state: { openBooking: true, patientId: 'patient-9', channel: 'VIDEO' } }]}>
+        <Scheduling />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('dialog', { name: 'Book appointment' })).toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: /Noor Haddad/ })).toHaveProperty('selected', true);
+    expect(screen.getByLabelText('Channel')).toHaveValue('VIDEO');
+  });
+});

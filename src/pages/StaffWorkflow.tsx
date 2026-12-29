@@ -222,9 +222,11 @@ export default function StaffWorkflow() {
       setRowError(errorText(error, failure));
       // The row is left exactly as the server last described it.
       await loadTasks();
+      return false;
     } finally {
       setBusyTaskId(null);
     }
+    return true;
   }
 
   const setStatus = (taskId: string, status: 'IN_PROGRESS') =>
@@ -235,12 +237,13 @@ export default function StaffWorkflow() {
 
   async function completeGenericTask() {
     if (!completionTask || !completionOutcome) return;
-    await mutateTask(
+    const completed = await mutateTask(
       completionTask.id,
       `/v1/staff/tasks/${completionTask.id}/status`,
       { status: 'COMPLETED', outcomeCode: completionOutcome, ...(completionNote.trim() ? { outcomeNote: completionNote.trim() } : {}) },
       'Unable to complete this task',
     );
+    if (!completed) return;
     setCompletionTask(null);
     setCompletionOutcome('');
     setCompletionNote('');
@@ -445,14 +448,14 @@ export default function StaffWorkflow() {
                   {staffRecords.map(member => {
                     const branchName = member.branch ?? 'Branch not recorded';
                     return (
-                      <tr key={member.id} className="hover:bg-[var(--s3)] transition-colors group">
+                      <tr key={member.id} className="hover:bg-[var(--s3)] transition-colors">
                         <td className="py-2.5 px-2">
                           <div className="flex items-center gap-2">
                             <div className="w-7 h-7 rounded-full bg-[var(--indigo-soft)] flex items-center justify-center text-indigo text-[10px] font-bold shrink-0">
                               {member.name.split(' ').map(n => n[0]).join('')}
                             </div>
                             <div>
-                              <p className="text-xs font-bold text-t1 group-hover:text-indigo transition-colors">{member.name}</p>
+                              <p className="text-xs font-bold text-t1">{member.name}</p>
                               <p className="text-[10px] text-t3">{member.role}</p>
                             </div>
                           </div>

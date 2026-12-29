@@ -179,6 +179,7 @@ export default function ControlPlane() {
 
   const [auditFilters, setAuditFilters] = useState(AUDIT_FILTER_DEFAULTS);
   const [appliedAuditFilters, setAppliedAuditFilters] = useState(AUDIT_FILTER_DEFAULTS);
+  const [exportError, setExportError] = useState<string | null>(null);
   const auditPath = useMemo(() => {
     const params = new URLSearchParams();
     params.set('limit', '50');
@@ -1066,19 +1067,22 @@ export default function ControlPlane() {
             <button type="button" onClick={() => setAppliedAuditFilters(auditFilters)} className="rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white">Apply filters</button>
             <button
               type="button"
-              onClick={() => void downloadCsv(`/v1/control-plane/audit-logs/export.csv?${new URLSearchParams({
-                ...(auditFilters.userId ? { userId: auditFilters.userId } : {}),
-                ...(auditFilters.module ? { module: auditFilters.module } : {}),
-                ...(auditFilters.action ? { action: auditFilters.action } : {}),
-                ...(auditFilters.from ? { from: auditFilters.from } : {}),
-                ...(auditFilters.to ? { to: auditFilters.to } : {}),
-              }).toString()}`, 'control-plane-audit.csv')}
+              onClick={() => {
+                setExportError(null);
+                // The applied filters, so the file matches the rows on screen.
+                const params = new URLSearchParams(auditPath.split('?')[1]);
+                params.delete('limit');
+                downloadCsv(`/v1/control-plane/audit-logs/export.csv?${params.toString()}`, 'control-plane-audit.csv')
+                  .catch((e: unknown) => setExportError(e instanceof Error ? e.message : 'Export failed'));
+              }}
               className="rounded-xl border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s3)] transition"
             >
               Export
             </button>
           </div>
         </div>
+
+          {exportError && <p role="alert" className="mt-2 text-xs text-red-v">{exportError}</p>}
 
           {auditTrailUserId && (
             <UserAuditTrail userId={auditTrailUserId} onClose={() => setAuditTrailUserId(null)} />

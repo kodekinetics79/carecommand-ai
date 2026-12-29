@@ -135,11 +135,11 @@ export default function ConsentModal({ patientId, patientName, canWrite, onClose
             </ul>
           </div>
 
-          {canWrite && (
+          {canWrite && !alreadyGranted && (
             <label className="block space-y-1">
               <span className="text-[11px] font-semibold text-t2">How was consent obtained?</span>
-              <select value={method} onChange={e => setMethod(e.target.value)} disabled={alreadyGranted}
-                className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-[13px] text-t1 outline-none focus:border-[var(--b3)] disabled:opacity-60">
+              <select value={method} onChange={e => setMethod(e.target.value)}
+                className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-[13px] text-t1 outline-none focus:border-[var(--b3)]">
                 {METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
               </select>
             </label>

@@ -91,7 +91,7 @@ export default function Labs() {
               const branch = branchOptions.find(b => b.id === order.branchId);
               const isUrgent = order.urgency === 'urgent';
               return (
-                <div key={order.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
+                <div key={order.id} className={`p-4 rounded-2xl border ${
                   isUrgent ? 'border-[var(--b2)] bg-[var(--red-soft)]' :
                   order.status === 'result-received' ? 'border-[var(--b1)] bg-[var(--emerald-soft)]' :
                   'border-[var(--b1)]'
@@ -164,7 +164,7 @@ export default function Labs() {
                 const count = reportRecords.filter(o => o.status === status).length;
                 const sc = statusConfig[status];
                 return (
-                  <div key={status} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
+                  <div key={status} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[var(--b1)]">
                     <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${sc.color}`}>
                       {sc.icon}{sc.label}
                     </span>

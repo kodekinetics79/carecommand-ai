@@ -644,7 +644,8 @@ button, a, [role="button"] {
   transition: left 0.22s cubic-bezier(0.4,0,0.2,1);
 }
 
-.mobile-nav-trigger,
+/* .topbar prefix: outranks .topbar-icon-btn's display:flex further down. */
+.topbar .mobile-nav-trigger,
 .mobile-nav-backdrop { display: none; }
 
 @media (max-width: 767px) {
@@ -677,7 +678,7 @@ button, a, [role="button"] {
     padding-inline: 12px;
   }
   .app-inner { padding: 16px; }
-  .mobile-nav-trigger { display: inline-flex; }
+  .topbar .mobile-nav-trigger { display: inline-flex; }
   .mobile-nav-backdrop {
     display: block;
     position: fixed;

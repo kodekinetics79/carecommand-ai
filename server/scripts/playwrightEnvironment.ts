@@ -27,6 +27,10 @@ export function buildPlaywrightEnvironment(
 
   return {
     ...source,
+    // Never inherit a developer's Twilio credentials: e2e must not be able to reach a real provider.
+    TWILIO_ACCOUNT_SID: '',
+    TWILIO_AUTH_TOKEN: '',
+    TWILIO_FROM_NUMBER: '',
     QUEUE_NAMESPACE: queueNamespace,
     ELIGIBILITY_HMAC_SECRET: eligibilitySecret,
   };

@@ -52,6 +52,7 @@ export type GenerateLinkResult =
   | { status: 'link_created'; mode?: string; reused?: boolean; checkoutUrl: string; publicToken?: string; payment: AppointmentPaymentView }
   | { status: 'setup_required'; setupRequired: true; provider: string; message: string }
   | { status: 'not_required'; message: string }
+  | { status: 'link_creation_in_progress'; retryable: boolean }
   | { status: 'failed'; error: string };
 
 // --- Status display metadata ----------------------------------------------
@@ -75,7 +76,7 @@ export const paymentsApi = {
   providerStatus: () => apiRequest<ProviderStatus>(`${base}/provider-status`),
   getAppointmentPayment: (appointmentId: string) => apiRequest<AppointmentPaymentView>(`${base}/appointments/${appointmentId}/payment`),
   evaluateDeposit: (appointmentId: string) =>
-    apiRequest<{ evaluation: unknown; payment: AppointmentPaymentView }>(`${base}/appointments/${appointmentId}/deposit`, { method: 'POST' }),
+    apiRequest<{ evaluation: { applied: boolean; reason: string }; payment: AppointmentPaymentView }>(`${base}/appointments/${appointmentId}/deposit`, { method: 'POST' }),
   generatePaymentLink: (appointmentId: string) =>
     apiRequest<GenerateLinkResult>(`${base}/appointments/${appointmentId}/payment-link`, { method: 'POST' }),
   waiveDeposit: (depositRequirementId: string, reason: string) =>

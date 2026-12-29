@@ -4,6 +4,14 @@ import { buildPlaywrightEnvironment } from '../scripts/playwrightEnvironment';
 const ENTROPY = 'a'.repeat(64);
 
 describe('guarded Playwright environment', () => {
+  it('never passes inherited Twilio credentials to the e2e server', () => {
+    const result = buildPlaywrightEnvironment(
+      { RLS_DISPOSABLE_DB: 'carecommand_rls_behavior_test', TWILIO_ACCOUNT_SID: 'AC1', TWILIO_AUTH_TOKEN: 't', TWILIO_FROM_NUMBER: '+15550000000' },
+      ENTROPY,
+    );
+    expect([result.TWILIO_ACCOUNT_SID, result.TWILIO_AUTH_TOKEN, result.TWILIO_FROM_NUMBER]).toEqual(['', '', '']);
+  });
+
   it('creates isolated per-run values only inside a disposable database context', () => {
     const result = buildPlaywrightEnvironment({ RLS_DISPOSABLE_DB: 'carecommand_rls_behavior_test' }, ENTROPY);
 

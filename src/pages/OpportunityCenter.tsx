@@ -12,6 +12,8 @@ import { formatCurrency } from '../utils/formatters';
 import { opportunityService, type RevenueLeak, type Opportunity } from '../lib/opportunityService';
 import type { CampaignHandoff } from '../lib/crm';
 
+const isQueued = (o: Opportunity) => !['dismissed', 'snoozed'].includes(o.status);
+
 export default function OpportunityCenter() {
   const navigate = useNavigate();
   const [leaks, setLeaks] = useState<RevenueLeak[]>([]);
@@ -26,7 +28,7 @@ export default function OpportunityCenter() {
     void (async () => {
       try {
         const [l, o] = await Promise.all([opportunityService.listLeaks(), opportunityService.listOpportunities()]);
-        if (active) { setLeaks(l); setOpportunities(o); setLoadError(null); }
+        if (active) { setLeaks(l); setOpportunities(o.filter(isQueued)); setLoadError(null); }
       } catch {
         if (active) setLoadError('Revenue leak and opportunity data is unavailable. Zero leaks or revenue cannot be inferred from this outage.');
       } finally {
@@ -50,8 +52,8 @@ export default function OpportunityCenter() {
   const rankedShown = leakCategory ? opportunities.filter(o => o.category === leakCategory) : opportunities;
 
   const onChanged = (updated: Opportunity) => {
-    setOpportunities(prev => prev.map(o => o.id === updated.id ? updated : o));
-    setDrawer(updated);
+    setOpportunities(prev => prev.map(o => o.id === updated.id ? updated : o).filter(isQueued));
+    setDrawer(isQueued(updated) ? updated : null);
   };
 
   return (

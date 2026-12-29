@@ -97,9 +97,12 @@ export default function Insurance() {
 
   async function toggle(payer: Payer) {
     setPendingId(payer.id);
+    setError(null);
     try {
       await apiRequest(`/v1/insurance/payers/${payer.id}`, { method: 'PATCH', body: JSON.stringify({ active: !payer.active }) });
       await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update insurer');
     } finally {
       setPendingId(null);
     }

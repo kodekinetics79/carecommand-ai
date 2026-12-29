@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import { AlertCircle, Building2, CalendarCheck2, Loader2, Network, Phone, PhoneIncoming, PhoneOutgoing, RefreshCw, Siren } from 'lucide-react';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
@@ -489,7 +490,7 @@ export default function FrontDesk() {
               {refreshing ? 'Refreshing' : 'Refresh'}
             </button>
             {canOpenStudio && (
-              <a href="/receptionist-studio" className="fd-studio-link">Receptionist studio</a>
+              <Link to="/receptionist-studio" className="fd-studio-link">Receptionist studio</Link>
             )}
           </div>
         }

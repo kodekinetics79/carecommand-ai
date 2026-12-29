@@ -2603,6 +2603,8 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       depositRuleId: uuid.optional(),
       dueAt: z.coerce.date().optional(),
       createDepositRequirement: z.boolean().default(true),
+      // Set when collecting against a deposit that is already on file.
+      depositRequirementId: uuid.optional(),
     }).parse(request.body);
 
     if (!body.patientId && !body.appointmentId) {
@@ -2619,6 +2621,49 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const entities = await resolveBranchIdAndEntities(request, { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined }, body);
     if (body.patientId && !entities.patient) throw app.httpErrors.notFound('Patient not found');
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');
+    let claim: { id: string; previousStatus: string } | null = null;
+    if (body.depositRequirementId) {
+      const found = await runWithTenantContext(request.auth.tenantId, tx => tx.depositRequirement.findFirst({
+        where: { id: body.depositRequirementId, tenantId: request.auth.tenantId },
+      }));
+      if (!found) throw app.httpErrors.notFound('Deposit requirement not found');
+      assertBranchAccess(request, found.branchId);
+      if ((body.patientId && found.patientId !== body.patientId) || (body.appointmentId && found.appointmentId !== body.appointmentId)) {
+        throw app.httpErrors.badRequest('The deposit does not belong to this patient or appointment');
+      }
+      if (['collected', 'waived', 'refunded', 'cancelled'].includes(found.status)) {
+        throw app.httpErrors.conflict(`This deposit is already ${found.status}`);
+      }
+      // A repeat click gets the link already on file, not a second one.
+      if (found.paymentRequestId) {
+        const linked = await db.paymentRequest.findFirst({
+          where: { id: found.paymentRequestId, tenantId: request.auth.tenantId },
+          include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } }, appointment: { select: { service: true } } },
+        });
+        if (linked && !['failed', 'expired', 'cancelled'].includes(linked.status)) {
+          return reply.code(200).send({ ...mapPaymentRequest(linked), depositRequirementId: found.id });
+        }
+      }
+      // Claim the deposit before calling the provider, so two staff (or two
+      // tabs) cannot each create a live link. A claim abandoned by a crashed
+      // request can be taken over after two minutes.
+      const claimIsStale = found.status === 'link_pending' && Date.now() - found.updatedAt.getTime() > 120_000;
+      const claimed = (found.status !== 'link_pending' || claimIsStale) && (await runWithTenantContext(request.auth.tenantId, tx => tx.depositRequirement.updateMany({
+        where: { id: found.id, tenantId: request.auth.tenantId, status: found.status, paymentRequestId: found.paymentRequestId, updatedAt: found.updatedAt },
+        data: { status: 'link_pending' },
+      }))).count === 1;
+      if (!claimed) throw app.httpErrors.conflict('A payment link for this deposit is already being created. Refresh in a moment.');
+      claim = { id: found.id, previousStatus: claimIsStale ? 'required' : found.status };
+    }
+    // Only releases a claim nobody has moved on since (a waive or collection wins).
+    const releaseClaim = async () => {
+      if (!claim) return;
+      const { id, previousStatus } = claim;
+      await runWithTenantContext(request.auth.tenantId, tx => tx.depositRequirement.updateMany({
+        where: { id, tenantId: request.auth.tenantId, status: 'link_pending' },
+        data: { status: previousStatus },
+      }));
+    };
     const depositRule = await resolveDepositRuleForBranch(request, body.depositRuleId, entities.branchId);
     const provider = createPaymentProvider();
     let outcome: PaymentOutcome;
@@ -2635,6 +2680,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
           : undefined,
       });
     } catch (error) {
+      await releaseClaim();
       if (!(error instanceof ProviderOperationError)) throw error;
       await emitBusinessEvent(request.auth.tenantId, { eventType: 'payment.failed', entityType: 'appointment', entityId: body.appointmentId ?? body.patientId ?? null, sourceModule: 'revenue-protection', payload: { provider: linkProviderStatus.provider, reason: 'provider_unavailable' } }).catch(() => {});
       return reply.code(503).send({
@@ -2662,8 +2708,15 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       include: { branch: { select: { name: true } }, patient: { select: { firstName: true, lastName: true } }, appointment: { select: { service: true } } },
     });
 
-    let depositRequirement = null;
-    if (body.createDepositRequirement || body.depositRuleId) {
+    let depositRequirement: { id: string } | null = null;
+    if (claim) {
+      const { id } = claim;
+      await runWithTenantContext(request.auth.tenantId, async tx => {
+        await tx.depositRequirement.update({ where: { id }, data: { paymentRequestId: requestRow.id } });
+        await tx.depositRequirement.updateMany({ where: { id, tenantId: request.auth.tenantId, status: 'link_pending' }, data: { status: 'requested' } });
+      });
+      depositRequirement = { id };
+    } else if (body.createDepositRequirement || body.depositRuleId) {
       depositRequirement = await db.depositRequirement.create({
         data: {
           tenantId: request.auth.tenantId,
@@ -3014,7 +3067,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       taskTitle: z.string().max(240).optional(),
       taskPriority: z.string().max(40).optional(),
     }).parse(request.body);
-    const { existing, row } = await runWithTenantContext(request.auth.tenantId, async tx => {
+    const { row, task } = await runWithTenantContext(request.auth.tenantId, async tx => {
       const existing = await tx.revenueProtectionAlert.findFirst({
         where: { id: params.id, tenantId: request.auth.tenantId },
         include: {
@@ -3025,24 +3078,28 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
       });
       if (!existing) throw app.httpErrors.notFound('Revenue protection alert not found');
       assertBranchAccess(request, existing.branchId);
+      const wantsTask = body.createRecoveryTask || body.status === 'task_created';
+      // Conditional claim: only the request that moves the alert into
+      // task_created writes a task, so a repeat or double click adds nothing.
+      const claimed = wantsTask && existing.status !== 'task_created' && (await tx.revenueProtectionAlert.updateMany({
+        where: { id: params.id, tenantId: request.auth.tenantId, status: { not: 'task_created' } },
+        data: { status: body.status },
+      })).count === 1;
       const row = await tx.revenueProtectionAlert.update({
         where: { id: params.id },
         data: { status: body.status },
       });
-      return { existing, row };
-    });
-
-    let task = null;
-    if (body.createRecoveryTask || body.status === 'task_created') {
-      task = await db.staffTask.create({
+      // The task commits with the claim, or neither does.
+      const task = claimed ? await tx.staffTask.create({
         data: {
           tenantId: request.auth.tenantId,
           branchId: existing.branchId,
           title: body.taskTitle ?? `${existing.title} recovery task`,
           priority: body.taskPriority ?? (existing.severity === 'high' ? 'high' : 'medium'),
         },
-      });
-    }
+      }) : null;
+      return { row, task };
+    });
 
     await audit(request, {
       action: 'revenueProtectionAlert.status.updated',

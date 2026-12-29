@@ -76,6 +76,7 @@ export interface Appointment {
   version: number;
   /** Exact stored instant. Clinic-local date/time must be derived from this. */
   startsAt: string;
+  endsAt?: string;
   patientId: string;
   patientName: string;
   doctorId: string;

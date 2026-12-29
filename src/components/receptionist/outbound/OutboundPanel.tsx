@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type KeyboardEvent } from 'react';
 import { CalendarClock, Loader2, Megaphone, PhoneCall, Plus, Settings2 } from 'lucide-react';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { useSession } from '../../../hooks/useSession';
 import { receptionistApi as api, type Clinic, type Campaign, type VoiceLineStatus, type OutboundCampaign, type BookingRequest, type ConfirmationDelivery, type OutboundControlStatus, type OutboundStopResult } from '../../../lib/receptionist';
 import { formatEnumLabel } from '../helpers';
@@ -18,6 +18,8 @@ import { normalizeVoiceLineStatus } from '../../../lib/receptionistDeployment';
 // ===========================================================================
 
 export function OutboundPanel({ clinic }: { clinic: Clinic }) {
+  // Set by "Call now" elsewhere in the app.
+  const callingLabel = (useLocation().state as { contextLabel?: string } | null)?.contextLabel;
   const { user } = useSession();
   const [status, setStatus] = useState<VoiceLineStatus | null>(null);
   const [control, setControl] = useState<OutboundControlStatus | null>(null);
@@ -117,6 +119,7 @@ export function OutboundPanel({ clinic }: { clinic: Clinic }) {
 
   return (
     <div className="space-y-5">
+      {callingLabel && <p role="status" className="rounded-xl border border-[var(--b1)] bg-[var(--indigo-soft)] px-3 py-2 text-xs font-semibold text-indigo">Call requested for {callingLabel}. No call has been placed yet.</p>}
       <section className="glass-card overflow-hidden p-4 sm:p-5" aria-labelledby="outreach-title">
         <div className="relative z-[1] flex flex-col gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">

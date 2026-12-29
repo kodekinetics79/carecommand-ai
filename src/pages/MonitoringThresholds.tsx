@@ -5,6 +5,8 @@ import PageHeader from '../components/ui/PageHeader';
 import ResourceSection from '../components/ui/ResourceSection';
 import { useResource } from '../hooks/useResource';
 import { apiRequest } from '../lib/api';
+import { useSession } from '../hooks/useSession';
+import ConfirmationModal from '../components/workflow/ConfirmationModal';
 
 /**
  * Where a clinic sets the numbers its own alerts fire on.
@@ -65,6 +67,9 @@ export default function MonitoringThresholds() {
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deactivating, setDeactivating] = useState<Rule | null>(null);
+  const { user } = useSession();
+  const canManage = ['OWNER', 'ADMIN', 'MANAGER'].includes(user?.role ?? '');
 
   const save = useCallback(async () => {
     setBusy('new');
@@ -94,14 +99,9 @@ export default function MonitoringThresholds() {
   }, [draft, reload]);
 
   const deactivate = useCallback(async (rule: Rule) => {
-    setBusy(rule.id);
     setError(null);
-    try {
-      await apiRequest(`/v1/monitoring/rules/${rule.id}`, { method: 'DELETE' });
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not deactivate this rule');
-    } finally { setBusy(null); }
+    await apiRequest(`/v1/monitoring/rules/${rule.id}`, { method: 'DELETE' });
+    reload();
   }, [reload]);
 
   return (
@@ -114,9 +114,9 @@ export default function MonitoringThresholds() {
             <button type="button" onClick={reload} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] bg-white px-3 py-1.5 text-[13px] font-semibold text-t1 hover:bg-[var(--s2)] transition">
               <RefreshCw className="w-3.5 h-3.5 text-t3" /> Refresh
             </button>
-            <button type="button" onClick={() => setShowForm(v => !v)} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
+            {canManage && <button type="button" onClick={() => setShowForm(v => !v)} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
               <Plus className="w-4 h-4" /> Add a rule
-            </button>
+            </button>}
           </div>
         }
       />
@@ -185,9 +185,9 @@ export default function MonitoringThresholds() {
                   <p className="text-[12px] text-t2 mt-1">
                     Your clinic is running entirely on the defaults below. Nothing is watching for missed readings until you set a <strong>Missed after</strong> value on at least one reading type.
                   </p>
-                  <button type="button" onClick={() => setShowForm(true)} className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">
+                  {canManage && <button type="button" onClick={() => setShowForm(true)} className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">
                     <Plus className="w-3.5 h-3.5" /> Add your first rule
-                  </button>
+                  </button>}
                 </div>
               ) : (
                 <div className="overflow-x-auto rounded-xl border border-[var(--b1)]">
@@ -195,7 +195,7 @@ export default function MonitoringThresholds() {
                     <thead>
                       <tr className="bg-[var(--s2)] border-b border-[var(--b1)]">
                         <th className={thCls}>Reading</th><th className={thCls}>Applies to</th><th className={thCls}>Safe range</th>
-                        <th className={thCls}>Critical</th><th className={thCls}>Missed after</th><th className={`${thCls} text-right`}>Actions</th>
+                        <th className={thCls}>Critical</th><th className={thCls}>Missed after</th>{canManage && <th className={`${thCls} text-right`}>Actions</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--b1)]">
@@ -215,18 +215,21 @@ export default function MonitoringThresholds() {
                                 ? <span className="text-t2">{r.missedAfterHours}h</span>
                                 : <span className="inline-flex items-center gap-1 text-amber-v"><AlertTriangle className="w-3 h-3" /> not watched</span>}
                             </td>
-                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                disabled={busy === r.id}
-                                onClick={() => void deactivate(r)}
-                                aria-label={`Deactivate the ${band?.label ?? r.readingType} rule`}
-                                title="Deactivate — the rule is kept so past alerts keep their explanation"
-                                className="inline-flex items-center gap-1 rounded-lg border border-[var(--b1)] px-2 py-1 text-[11px] font-semibold text-t2 hover:text-red-v hover:border-red-v/30 disabled:opacity-50"
-                              >
-                                {busy === r.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />} Deactivate
-                              </button>
-                            </td>
+                            {canManage && <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                              {user?.branchId && !r.branchId && (r.scope === 'organization' || r.scope === 'device_type')
+                                ? <span className="text-[11px] text-t3">Set for all clinics</span>
+                                : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeactivating(r)}
+                                    aria-label={`Deactivate the ${band?.label ?? r.readingType} rule`}
+                                    title="Deactivate — the rule is kept so past alerts keep their explanation"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--b1)] px-2 py-1 text-[11px] font-semibold text-t2 hover:text-red-v hover:border-red-v/30"
+                                  >
+                                    <Trash2 className="w-3 h-3" /> Deactivate
+                                  </button>
+                                )}
+                            </td>}
                           </tr>
                         );
                       })}
@@ -259,6 +262,16 @@ export default function MonitoringThresholds() {
           </div>
         )}
       </ResourceSection>
+      {deactivating && (
+        <ConfirmationModal
+          title="Deactivate this rule?"
+          message="Alerts fall back to the built-in defaults. The rule is kept so past alerts keep their explanation."
+          confirmLabel="Deactivate"
+          tone="red"
+          onConfirm={() => deactivate(deactivating)}
+          onClose={() => setDeactivating(null)}
+        />
+      )}
     </div>
   );
 }

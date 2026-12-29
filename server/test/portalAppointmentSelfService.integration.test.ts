@@ -76,6 +76,23 @@ afterAll(async () => {
 });
 
 describe('portal self-service — patient cancels/reschedules only their own appointment', () => {
+  it('offers only this clinic\'s active services, and names the service on the appointment', async () => {
+    const t = await makeTenant();
+    const other = await makeTenant();
+    const service = await db.serviceCatalogItem.create({ data: { tenantId: t.id, name: 'Annual wellness visit', defaultDurationMinutes: 45 } });
+    await db.serviceCatalogItem.create({ data: { tenantId: t.id, name: 'Retired service', active: false } });
+    await db.serviceCatalogItem.create({ data: { tenantId: other.id, name: 'Other clinic service' } });
+    const appt = await makeAppt(t, t.patientId, at('09:00'));
+    await db.appointment.update({ where: { id: appt.id }, data: { serviceCatalogItemId: service.id } });
+
+    const services = await app.inject({ method: 'GET', url: '/v1/portal/booking/services', headers: phdr(t) });
+    expect(services.statusCode, services.body).toBe(200);
+    expect(services.json()).toEqual([{ id: service.id, name: 'Annual wellness visit', durationMin: 45 }]);
+
+    const list = await app.inject({ method: 'GET', url: '/v1/portal/appointments', headers: phdr(t) });
+    expect(list.json().upcoming.find((row: { id: string }) => row.id === appt.id)).toMatchObject({ serviceCatalogItemId: service.id });
+  });
+
   it('returns the canonical provider id and patient-safe provider name for slot-based rescheduling', async () => {
     const t = await makeTenant();
     const appt = await makeAppt(t, t.patientId, at('09:00'));

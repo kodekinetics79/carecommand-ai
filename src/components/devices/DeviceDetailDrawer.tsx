@@ -5,6 +5,8 @@ import {
   ScanLine, Radio, Watch, CheckCircle2, Trash2, Settings, Plus, History, Save, Loader2,
 } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
+import { useSession } from '../../hooks/useSession';
+import ConfirmationModal from '../workflow/ConfirmationModal';
 
 interface DeviceDetail {
   id: string; name: string; deviceType: string; vendor: string | null; model: string | null;
@@ -40,7 +42,8 @@ const EVENT_META: Record<string, { label: string; icon: ElementType; tone: strin
   connection_test: { label: 'Connection test', icon: CheckCircle2, tone: 'text-emerald-v' },
   deactivated: { label: 'Deactivated', icon: Trash2, tone: 'text-red-v' },
 };
-const STATUSES = ['online', 'offline', 'error', 'pending'];
+// "online" is observed from the device, never set by hand (the server refuses it).
+const STATUSES = ['offline', 'error', 'pending'];
 
 function fmt(iso: string | null): string {
   if (!iso) return '—';
@@ -64,6 +67,9 @@ export default function DeviceDetailDrawer({ deviceId, onClose, onChanged }: { d
   const [notes, setNotes] = useState('');
   const [firmware, setFirmware] = useState('');
   const [status, setStatus] = useState('');
+  const [confirmDeactivate, setConfirmDeactivate] = useState(false);
+  const { user } = useSession();
+  const canManage = ['OWNER', 'ADMIN', 'MANAGER'].includes(user?.role ?? '');
 
   const load = useCallback(async () => {
     try {
@@ -80,10 +86,11 @@ export default function DeviceDetailDrawer({ deviceId, onClose, onChanged }: { d
     }
   }, [deviceId]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    // While the confirmation is open, Escape belongs to it.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !confirmDeactivate) onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, confirmDeactivate]);
   useEffect(() => {
     // Fetch-on-mount: load() only setStates after an await (same pattern as useApiData).
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -116,9 +123,8 @@ export default function DeviceDetailDrawer({ deviceId, onClose, onChanged }: { d
     finally { setBusy(null); }
   }
   async function deactivate() {
-    setBusy('delete');
-    try { await apiRequest(`/v1/devices/${deviceId}`, { method: 'DELETE' }); onChanged(); onClose(); }
-    catch (e) { setError(e instanceof Error ? e.message : 'Failed to deactivate'); setBusy(null); }
+    await apiRequest(`/v1/devices/${deviceId}`, { method: 'DELETE' });
+    onChanged(); onClose();
   }
 
   const TIcon = d ? (TYPE_META[d.deviceType]?.icon ?? Cpu) : Cpu;
@@ -175,35 +181,37 @@ export default function DeviceDetailDrawer({ deviceId, onClose, onChanged }: { d
               <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Configuration</p>
               <label className="block space-y-1">
                 <span className="text-[11px] font-semibold text-t2">Firmware version</span>
-                <input value={firmware} onChange={e => setFirmware(e.target.value)} placeholder="e.g. 2.41.00" className={inputCls} />
+                <input disabled={!canManage} value={firmware} onChange={e => setFirmware(e.target.value)} placeholder="e.g. 2.41.00" className={inputCls} />
               </label>
               <label className="block space-y-1">
                 <span className="text-[11px] font-semibold text-t2">Status</span>
-                <select aria-label="Device status" value={status} onChange={e => setStatus(e.target.value)} className={inputCls}>
+                <select aria-label="Device status" disabled={!canManage} value={status} onChange={e => setStatus(e.target.value)} className={inputCls}>
+                  {d.status === 'online' && <option value="online" disabled>Online</option>}
                   {STATUSES.map(s => <option key={s} value={s}>{STATUS_META[s].label}</option>)}
                 </select>
               </label>
               <label className="block space-y-1">
                 <span className="text-[11px] font-semibold text-t2">Notes</span>
-                <textarea value={notes} onChange={e => setNotes(e.target.value)} placeholder="Maintenance notes, integration details…" rows={3} className={`${inputCls} resize-none`} />
+                <textarea disabled={!canManage} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Maintenance notes, integration details…" rows={3} className={`${inputCls} resize-none`} />
               </label>
-              <button type="button" disabled={!dirty || busy === 'save'} onClick={saveConfig}
+              {canManage && <button type="button" disabled={!dirty || busy === 'save'} onClick={saveConfig}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-40">
                 {busy === 'save' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} Save configuration
-              </button>
+              </button>}
+              {!canManage && <p className="text-[11px] text-t3">Only owners, admins and managers can change a device.</p>}
             </div>
 
             {/* Actions */}
-            <div className="flex items-center gap-2">
+            {canManage && <div className="flex items-center gap-2">
               <button type="button" disabled={busy === 'test'} onClick={testConnection}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-[13px] font-semibold text-t1 hover:bg-[var(--s2)] disabled:opacity-50">
                 {busy === 'test' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4 text-emerald-v" />} Run readiness check
               </button>
-              <button type="button" disabled={busy === 'delete'} onClick={deactivate}
+              <button type="button" onClick={() => setConfirmDeactivate(true)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-2 text-[13px] font-semibold text-t2 hover:text-red-v hover:border-red-v/30 disabled:opacity-50">
                 <Trash2 className="w-4 h-4" /> Deactivate
               </button>
-            </div>
+            </div>}
             <p className="text-[10.5px] text-t3 leading-relaxed">Connection testing is a local readiness check. Live telemetry activates once an HL7 / DICOM / MQTT or vendor integration is configured.</p>
 
             {/* Timeline */}
@@ -239,6 +247,16 @@ export default function DeviceDetailDrawer({ deviceId, onClose, onChanged }: { d
           </div>
         )}
       </div>
+      {confirmDeactivate && (
+        <ConfirmationModal
+          title={`Deactivate ${d?.name ?? 'this device'}?`}
+          message="The device is removed from your active devices."
+          confirmLabel="Deactivate"
+          tone="red"
+          onConfirm={deactivate}
+          onClose={() => setConfirmDeactivate(false)}
+        />
+      )}
     </div>
   );
 

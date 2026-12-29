@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { CalendarClock } from 'lucide-react';
-import { Field, TextInput } from '../../ui/Field';
+import { Field, Select, TextInput } from '../../ui/Field';
+import { apiRequest } from '../../../lib/api';
 import { getLocale } from '../../../lib/preferences';
 import { receptionistApi as api, type BookingRequest, type BookingRequestStatus } from '../../../lib/receptionist';
 import { isBusy, useMutationState } from '../../../hooks/useMutationState';
@@ -12,6 +13,8 @@ const requestBadge: Record<BookingRequestStatus, string> = {
   PENDING_REVIEW: 'badge badge-amber', BOOKED: 'badge badge-emerald', REJECTED: 'badge badge-red',
   MISSING_INFO: 'badge badge-violet', DUPLICATE: 'badge badge-blue',
 };
+
+type AppointmentOption = { id: string; patientName: string; service: string; startsAt: string; status: string };
 
 type CanonicalBookingDisplay = {
   service: string;
@@ -26,6 +29,8 @@ export function BookingRequestQueue({ requests, onChanged }: { requests: Booking
   const [reconcilingId, setReconcilingId] = useState<string | null>(null);
   const [appointmentId, setAppointmentId] = useState('');
   const [reason, setReason] = useState('');
+  const [options, setOptions] = useState<AppointmentOption[] | null>(null);
+  const [optionsError, setOptionsError] = useState<string | null>(null);
   const [acknowledged, setAcknowledged] = useState(false);
   const action = useMutationState();
   const busy = isBusy(action.state);
@@ -54,10 +59,44 @@ export function BookingRequestQueue({ requests, onChanged }: { requests: Booking
     }, { successMessage: 'Rejection recorded', rethrow: true });
   }
 
+  const latestLoad = useRef(0);
+
+  // The patient's appointments when the request names one, otherwise the
+  // upcoming ones at its location.
+  async function loadOptions(request: BookingRequest) {
+    setOptions(null);
+    setOptionsError(null);
+    const query = new URLSearchParams({ limit: '100' });
+    if (request.patientId) query.set('patientId', request.patientId);
+    else {
+      query.set('from', new Date().toISOString());
+      if (request.branchId) query.set('branchId', request.branchId);
+    }
+    const load = ++latestLoad.current;
+    try {
+      const rows: AppointmentOption[] = [];
+      let cursor: string | undefined;
+      do {
+        if (cursor) query.set('cursor', cursor);
+        const page = await apiRequest<{ data: AppointmentOption[]; nextCursor?: string }>(`/v1/appointments?${query}`);
+        rows.push(...page.data);
+        cursor = page.nextCursor;
+      } while (cursor && load === latestLoad.current);
+      if (load !== latestLoad.current) return;
+      setOptions(rows
+        .filter(item => !['CANCELED', 'NO_SHOW'].includes(item.status))
+        .sort((a, b) => a.startsAt.localeCompare(b.startsAt)));
+    } catch (error) {
+      if (load !== latestLoad.current) return;
+      setOptions([]);
+      setOptionsError(error instanceof Error ? error.message : 'Appointments could not be loaded.');
+    }
+  }
+
   async function reconcile(id: string) {
     const linked = await action.run(async () => {
       const result = await api.reconcileBookingRequest(id, {
-        appointmentId: appointmentId.trim(), outcomeReason: reason.trim(), acknowledgeRequestDifferences: true,
+        appointmentId, outcomeReason: reason.trim(), acknowledgeRequestDifferences: true,
       });
       setReconciledCanonicalByRequest(current => ({ ...current, [id]: result.appointment }));
       await onChanged();
@@ -84,7 +123,7 @@ export function BookingRequestQueue({ requests, onChanged }: { requests: Booking
                   {['PENDING_REVIEW', 'MISSING_INFO'].includes(r.status) && (
                     <>
                       <button type="button" disabled={busy} onClick={() => window.open('/scheduling', '_blank', 'noopener,noreferrer')} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s2)]">Open scheduler</button>
-                      <button type="button" disabled={busy} onClick={() => { setReconcilingId(r.id); setAppointmentId(''); setReason(''); setAcknowledged(false); action.reset(); }} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-emerald-v hover:bg-[var(--s2)]">Link canonical appointment</button>
+                      <button type="button" disabled={busy} onClick={() => { setReconcilingId(r.id); setAppointmentId(''); setReason(''); setAcknowledged(false); action.reset(); void loadOptions(r); }} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-emerald-v hover:bg-[var(--s2)]">Link canonical appointment</button>
                       <ConfirmedButton
                         dialogTitle="Reject appointment request?"
                         message="Record why this request cannot proceed. This changes the request status; it does not cancel or modify an appointment."
@@ -118,14 +157,20 @@ export function BookingRequestQueue({ requests, onChanged }: { requests: Booking
                 <div role="dialog" aria-label="Link canonical appointment" className="mt-3 rounded-lg border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-2">
                   <p className="text-xs font-bold text-t1">Reconcile to an appointment created in the canonical scheduler</p>
                   <p className="text-[11px] text-t3">This does not create or fake a booking. The server verifies the exact tenant, branch, patient, provider, appointment state, source-call binding, and one-request ownership before changing the queue.</p>
-                  <Field label="Canonical appointment ID" required><TextInput value={appointmentId} onChange={event => setAppointmentId(event.target.value)} placeholder="UUID from the appointment record" /></Field>
+                  <Field label="Appointment" required>
+                    <Select value={appointmentId} onChange={event => setAppointmentId(event.target.value)} disabled={options === null}>
+                      <option value="">{options === null ? 'Loading appointments…' : options.length === 0 ? 'No appointments found' : 'Select an appointment…'}</option>
+                      {(options ?? []).map(item => <option key={item.id} value={item.id}>{new Date(item.startsAt).toLocaleString(getLocale())} · {item.patientName} · {item.service}</option>)}
+                    </Select>
+                  </Field>
+                  {optionsError && <p role="alert" className="text-[11px] text-red-v">{optionsError}</p>}
                   <Field label="Reconciliation reason" required><TextInput value={reason} onChange={event => setReason(event.target.value)} placeholder="Scheduled by front desk after caller review" /></Field>
                   <label className="flex items-start gap-2 text-[11px] text-t2">
                     <input type="checkbox" checked={acknowledged} onChange={event => setAcknowledged(event.target.checked)} />
                     I reviewed any requested service/time differences and confirm this is the exact canonical appointment for this request.
                   </label>
                   <div className="flex gap-2">
-                    <button type="button" disabled={busy || !acknowledged || reason.trim().length < 5 || !/^[0-9a-f-]{36}$/i.test(appointmentId.trim())} onClick={() => void reconcile(r.id)} className="rounded-lg bg-indigo px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Linking…' : 'Link appointment'}</button>
+                    <button type="button" disabled={busy || !acknowledged || reason.trim().length < 5 || !appointmentId} onClick={() => void reconcile(r.id)} className="rounded-lg bg-indigo px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Linking…' : 'Link appointment'}</button>
                     <button type="button" disabled={busy} onClick={() => { setReconcilingId(null); action.reset(); }} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-t2">Cancel</button>
                   </div>
                 </div>

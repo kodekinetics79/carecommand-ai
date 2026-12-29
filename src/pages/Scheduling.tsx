@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { CalendarDays, CalendarPlus, Search, Zap, AlertCircle, AlertTriangle, CheckCircle2, CircleAlert, Clock, Users, DollarSign, RefreshCw, CreditCard, Info, LogIn, UserX, CheckCheck, X, XCircle, CalendarClock, UserCheck, PhoneCall } from 'lucide-react';
 import AppointmentPaymentCard from '../components/payments/AppointmentPaymentCard';
 import PaymentRequestsPanel from '../components/payments/PaymentRequestsPanel';
@@ -126,6 +126,7 @@ const loadNoShowRiskPolicy = async (signal: AbortSignal): Promise<NoShowRiskPoli
 
 export default function Scheduling() {
   const navigate = useNavigate();
+  const location = useLocation();
   const bookingDialogTitleId = useId();
   const bookingTriggerRef = useRef<HTMLButtonElement | null>(null);
   const bookingDialogRef = useRef<HTMLDivElement | null>(null);
@@ -402,8 +403,27 @@ export default function Scheduling() {
     setShowBooking(true);
   }
 
+  // Other screens (a patient record, video appointments) send staff here to
+  // book. Open the form with what they already chose, once clinic dates exist.
+  useEffect(() => {
+    const intent = location.state as { openBooking?: boolean; patientId?: string; channel?: string } | null;
+    if (!intent?.openBooking || !scheduleScopeReady) return;
+    void (async () => {
+      await Promise.resolve();
+      navigate(location.pathname, { replace: true, state: null });
+      setBooking({ ...emptyBooking(activeDate), channel: intent.channel ?? 'EMAIL', patientId: intent.patientId ?? '' });
+      setShowBooking(true);
+      if (!intent.patientId) return;
+      try {
+        setPinnedPatient(mapPatient(await apiRequest<ApiPatient>(`/v1/patients/${intent.patientId}`)));
+      } catch {
+        setBooking(current => ({ ...current, patientId: '' }));
+      }
+    })();
+  }, [activeDate, location.pathname, location.state, navigate, scheduleScopeReady]);
+
   async function bookAppointment() {
-    const patient = patientRecords.find(p => p.id === booking.patientId);
+    const patient = bookingPatient;
     if (!patient || !patient.branchId || !booking.service.trim() || !booking.providerId || !booking.slotStart) {
       setBookingError('Pick a patient, service, provider, and an available time before booking.');
       return;
@@ -484,11 +504,13 @@ export default function Scheduling() {
       setRowNotice({ id, kind: 'ok', text: okText });
       reload();
       setInsuranceQueueRevision(current => current + 1);
+      return true;
     } catch (err) {
       const text = err instanceof ApiError && err.status === 409
         ? (err.message.startsWith('API request failed') ? "You can't do that from the appointment's current state." : err.message)
         : err instanceof Error ? err.message : 'Action failed';
       setRowNotice({ id, kind: 'error', text });
+      return false;
     } finally {
       setRowBusy(null);
     }
@@ -504,8 +526,11 @@ export default function Scheduling() {
     const appointment = appointmentRecords.find(row => row.id === id);
     const appointmentTimezone = appointment ? timezoneForBranch(appointment.branchId) : clinicTimezone;
     const startsAt = clinicTimeToUtc(rescheduleForm.date ?? todayDate, rescheduleForm.time, appointmentTimezone);
-    const endsAt = new Date(startsAt.getTime() + 30 * 60000);
-    await runRowAction(id, () => appointmentsApi.reschedule(id, startsAt.toISOString(), endsAt.toISOString()), 'Appointment rescheduled.');
+    // Moving a visit keeps its length.
+    const lengthMs = appointment?.endsAt ? new Date(appointment.endsAt).getTime() - new Date(appointment.startsAt).getTime() : 0;
+    const endsAt = new Date(startsAt.getTime() + (lengthMs > 0 ? lengthMs : 30 * 60000));
+    const moved = await runRowAction(id, () => appointmentsApi.reschedule(id, startsAt.toISOString(), endsAt.toISOString()), 'Appointment rescheduled.');
+    if (!moved) return;
     setRescheduleFor(null);
     setSelectedDate(rescheduleForm.date ?? todayDate);
   }
@@ -517,8 +542,8 @@ export default function Scheduling() {
     try {
       const packet = await intakeApi.createPacket({ appointmentId: appt.id, source: 'staff' });
       const link = intakeLink(packet.publicUrl, packet.publicToken);
-      if (link) await navigator.clipboard.writeText(link).catch(() => undefined);
-      setRowNotice({ id: appt.id, kind: 'ok', text: link ? 'Intake link created and copied to clipboard.' : 'Intake packet created.' });
+      const copied = link ? await navigator.clipboard.writeText(link).then(() => true, () => false) : false;
+      setRowNotice({ id: appt.id, kind: 'ok', text: copied ? 'Intake link created and copied to clipboard.' : link ? `Intake link created but not copied. Copy it here: ${link}` : 'Intake packet created.' });
     } catch (err) {
       setRowNotice({ id: appt.id, kind: 'error', text: err instanceof Error ? err.message : 'Failed to create intake' });
     } finally {

@@ -440,10 +440,20 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     if (input.scope === 'device_type' && !input.deviceType) throw app.httpErrors.badRequest('A device-type rule needs a device type.');
   }
 
+  /** A branch-bound user sees clinic-wide rules but must not change them for other branches. */
+  function assertCanChangeRule(request: FastifyRequest, rule: { branchId: string | null; scope: string }) {
+    if (rule.branchId) assertBranchAccess(request, rule.branchId);
+    else if (request.auth.branchId && (rule.scope === 'organization' || rule.scope === 'device_type')) {
+      throw app.httpErrors.forbidden('Clinic-wide rules can only be changed by a clinic-wide user.');
+    }
+  }
+
   app.get('/rules', async request => {
     const tenantId = request.auth.tenantId;
     const rows = await db.monitoringRule.findMany({
-      where: { tenantId, ...branchScope(request) },
+      // A branch-bound user also sees the clinic-wide rules that apply to their patients,
+      // including the ones they create themselves (those carry no branch).
+      where: { tenantId, ...(request.auth.branchId ? { OR: [{ branchId: request.auth.branchId }, { branchId: null, scope: { in: ['organization', 'device_type'] } }] } : {}) },
       orderBy: [{ readingType: 'asc' }, { priority: 'desc' }, { createdAt: 'asc' }],
       take: 200,
     });
@@ -479,7 +489,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     const tenantId = request.auth.tenantId;
     const existing = await db.monitoringRule.findFirst({ where: { id, tenantId } });
     if (!existing) throw app.httpErrors.notFound('Rule not found');
-    if (existing.branchId) assertBranchAccess(request, existing.branchId);
+    assertCanChangeRule(request, existing);
     const merged = { ...existing, ...input } as z.infer<typeof ruleInput>;
     assertCoherentBand(merged);
     const row = await db.monitoringRule.update({ where: { id: existing.id }, data: input });
@@ -492,7 +502,7 @@ export const monitoringRoutes: FastifyPluginAsync = async app => {
     const tenantId = request.auth.tenantId;
     const existing = await db.monitoringRule.findFirst({ where: { id, tenantId } });
     if (!existing) throw app.httpErrors.notFound('Rule not found');
-    if (existing.branchId) assertBranchAccess(request, existing.branchId);
+    assertCanChangeRule(request, existing);
     // Deactivate rather than delete: a rule is the reason an alert did or did
     // not fire, so removing the row destroys the explanation for past alerts.
     await db.monitoringRule.update({ where: { id: existing.id }, data: { active: false } });

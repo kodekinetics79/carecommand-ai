@@ -179,6 +179,32 @@ describe('monitoring rules — the write path the module never had', () => {
     expect(await resolveIn(t.id, t.ownerId, { readingType: 'glucose' })).toBeNull();
   });
 
+  it('does not let a branch-bound manager deactivate a clinic-wide rule', async () => {
+    const t = await makeTenant();
+    const manager = await db.user.create({
+      data: { tenantId: t.id, branchId: t.branchId, email: `bm-${t.id.slice(0, 8)}@t.test`, displayName: 'Manager', role: 'MANAGER', active: true },
+    });
+    const rule = await db.monitoringRule.create({ data: { tenantId: t.id, scope: 'organization', readingType: 'glucose', maxValue: 200 } });
+
+    const res = await app.inject({ method: 'DELETE', url: `/v1/monitoring/rules/${rule.id}`, headers: auth(t.id, manager.id, 'MANAGER') });
+
+    expect(res.statusCode, res.body).toBe(403);
+    expect((await db.monitoringRule.findUniqueOrThrow({ where: { id: rule.id } })).active).toBe(true);
+  });
+
+  it('shows a branch-bound manager the clinic-wide rule they create', async () => {
+    const t = await makeTenant();
+    const manager = await db.user.create({
+      data: { tenantId: t.id, branchId: t.branchId, email: `mgr-${t.id.slice(0, 8)}@t.test`, displayName: 'Manager', role: 'MANAGER', active: true },
+    });
+    const headers = auth(t.id, manager.id, 'MANAGER');
+    const created = await app.inject({ method: 'POST', url: '/v1/monitoring/rules', headers, payload: { scope: 'organization', readingType: 'glucose', minValue: 70, maxValue: 180 } });
+    expect(created.statusCode).toBeLessThan(300);
+
+    const listed = await app.inject({ method: 'GET', url: '/v1/monitoring/rules', headers });
+    expect(listed.json().rules).toHaveLength(1);
+  });
+
   it('keeps rules tenant-scoped', async () => {
     const a = await makeTenant();
     const b = await makeTenant();

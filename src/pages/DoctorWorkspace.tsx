@@ -63,14 +63,14 @@ export default function DoctorWorkspace() {
               {providerRecords.map((doc) => {
                 const branch = branchOptions.find(b => b.id === doc.branchId);
                 return (
-                  <tr key={doc.id} className="hover:bg-[var(--s3)] transition-colors group">
+                  <tr key={doc.id} className="hover:bg-[var(--s3)] transition-colors">
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2.5">
                         <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-400 to-violet-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">
                           {doc.name.split(' ').slice(-1)[0][0]}
                         </div>
                         <div>
-                          <p className="text-xs font-bold text-t1 group-hover:text-indigo transition-colors">{doc.name}</p>
+                          <p className="text-xs font-bold text-t1">{doc.name}</p>
                           <p className="text-[10px] text-t3">{doc.specialty}</p>
                         </div>
                       </div>
@@ -154,7 +154,9 @@ export default function DoctorWorkspace() {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-bold text-amber-v">{doc.followUpRate}%</span>
-                  <button type="button" onClick={() => navigate('/reviews')} className="text-[10px] font-semibold text-indigo bg-[var(--indigo-soft)] px-2 py-1 rounded-lg hover:bg-[var(--s3)] transition-colors flex items-center gap-1">
+                  <button type="button" onClick={() => navigate('/campaigns', { state: {
+                    goal: 'reviews', source: 'Doctor Workspace', contextLabel: `Review campaign for ${doc.name}'s patients`,
+                  } satisfies CampaignHandoff })} className="text-[10px] font-semibold text-indigo bg-[var(--indigo-soft)] px-2 py-1 rounded-lg hover:bg-[var(--s3)] transition-colors flex items-center gap-1">
                     <Clock className="w-3 h-3" /> Request reviews
                   </button>
                 </div>

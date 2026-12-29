@@ -150,6 +150,7 @@ export interface ApiAppointment extends PatientConfirmationFields {
   providerName?: string | null;
   service: string;
   startsAt: string;
+  endsAt?: string;
   // The CLINIC's booking state. `CONFIRMED` is the default a row is created
   // with, so it never means the patient agreed to attend — that is
   // `patientConfirmedAt`, inherited from PatientConfirmationFields above and
@@ -446,6 +447,7 @@ export function mapAppointment(row: ApiAppointment): Appointment {
     id: row.id,
     version: row.version ?? 1,
     startsAt: row.startsAt,
+    endsAt: row.endsAt,
     patientId: row.patientId,
     // Real patient name from the API (list/detail now include it); fall back only
     // when a row genuinely lacks a linked patient name.

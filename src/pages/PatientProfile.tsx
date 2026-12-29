@@ -40,6 +40,7 @@ export default function PatientProfile() {
     verifiedAt?: string | null;
     verificationStatus: string;
   } | null>(null);
+  const [taskError, setTaskError] = useState<string | null>(null);
   const [taskState, setTaskState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [insuranceAction, setInsuranceAction] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [insuranceError, setInsuranceError] = useState<string | null>(null);
@@ -204,9 +205,10 @@ export default function PatientProfile() {
       body: JSON.stringify({
         firstName: values.firstName.trim(),
         lastName: values.lastName.trim(),
-        email: values.email?.trim() || undefined,
-        phone: values.phone?.trim() || undefined,
-        dateOfBirth: values.dateOfBirth || undefined,
+        // An emptied field that had a value is a deliberate removal.
+        email: values.email?.trim() || (editDefaults.email ? null : undefined),
+        phone: values.phone?.trim() || (editDefaults.phone ? null : undefined),
+        dateOfBirth: values.dateOfBirth || (editDefaults.dateOfBirth ? null : undefined),
       }),
     });
     await refreshPatient();
@@ -243,6 +245,7 @@ export default function PatientProfile() {
   async function createFollowUpTask() {
     if (!patient) return;
     setTaskState('saving');
+    setTaskError(null);
     try {
       await apiRequest(`/v1/patients/${patient.id}/follow-up-task`, {
         method: 'POST',
@@ -251,6 +254,7 @@ export default function PatientProfile() {
       setTaskState('saved');
     } catch {
       setTaskState('idle');
+      setTaskError('The follow-up task could not be created. Try again.');
     }
   }
 
@@ -359,16 +363,17 @@ export default function PatientProfile() {
           <button type="button" disabled={intakeState === 'saving'} onClick={() => void sendIntake()} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--violet-soft)] border border-[var(--b2)] px-3 py-2 text-xs font-semibold text-violet-v hover:bg-[var(--s3)] transition disabled:opacity-50">
             <ClipboardList className="w-3.5 h-3.5" /> {intakeState === 'saving' ? 'Creating link…' : intakeState === 'saved' ? 'Intake link created' : 'Create intake link'}
           </button>
-          <button type="button" onClick={() => void createFollowUpTask()} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo-soft)] border border-[var(--b2)] px-3 py-2 text-xs font-semibold text-indigo hover:bg-[var(--s3)] transition">
+          <button type="button" disabled={taskState !== 'idle'} onClick={() => void createFollowUpTask()} className="disabled:opacity-50 inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo-soft)] border border-[var(--b2)] px-3 py-2 text-xs font-semibold text-indigo hover:bg-[var(--s3)] transition">
             <Zap className="w-3.5 h-3.5" /> {taskState === 'saving' ? 'Creating task…' : taskState === 'saved' ? 'Task created' : 'Create follow-up task'}
           </button>
-          <button type="button" onClick={() => navigate('/scheduling')} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition">
+          <button type="button" onClick={() => navigate('/scheduling', { state: { openBooking: true, patientId: patient.id } })} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition">
             <CalendarDays className="w-3.5 h-3.5" /> Open scheduling
           </button>
         </div>
       </div>
 
       {intakeNotice && <p role={intakeNotice.kind === 'error' ? 'alert' : 'status'} aria-live="polite" className={`text-[11px] font-semibold -mt-2 ${intakeNotice.kind === 'success' ? 'text-emerald-v' : intakeNotice.kind === 'warning' ? 'text-amber-v' : 'text-red-v'}`}>{intakeNotice.text}</p>}
+      {taskError && <p role="alert" className="text-[11px] font-semibold text-red-v -mt-2">{taskError}</p>}
 
       {showEdit && (
         <FormDialog
@@ -421,7 +426,7 @@ export default function PatientProfile() {
             {visibleVisitHistory.length > 0 ? (
               <div className="space-y-2.5">
                 {visibleVisitHistory.map((visit) => (
-                  <div key={visit.id} className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
+                  <div key={visit.id} className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-[var(--b1)]">
                     <div className="flex items-center gap-3">
                       <div className="w-2 h-2 rounded-full bg-[var(--indigo)] shrink-0 mt-1" />
                       <div>
@@ -526,7 +531,7 @@ export default function PatientProfile() {
                 </button>
               )}
 
-              <button type="button" onClick={() => void verifyNow()} className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition">
+              <button type="button" disabled={insuranceAction === 'saving'} onClick={() => void verifyNow()} className="disabled:opacity-50 w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition">
                 <ShieldCheck className="w-3.5 h-3.5" />
                 {insuranceAction === 'saving' ? 'Checking…' : insuranceAction === 'saved' ? 'Eligibility response recorded' : 'Run Eligibility Check'}
               </button>

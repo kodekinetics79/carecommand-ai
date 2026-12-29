@@ -96,6 +96,15 @@ function canFlagPaymentFollowUp(status: string) {
   return ['pending', 'failed', 'link_sent', 'requires_action'].includes(status.toLowerCase());
 }
 
+// Stored alert links are not all app routes: map appointment references to a
+// real page, and drop links that only point back here.
+function alertPath(row: { actionLink?: string | null; patientId?: string | null }): string | null {
+  const link = row.actionLink ?? '/opportunities';
+  if (/^\/?appointment\//.test(link)) return row.patientId ? `/patients/${row.patientId}` : '/scheduling';
+  if (link === '/revenue-protection' || !link.startsWith('/')) return null;
+  return link;
+}
+
 function formatClinicAppointment(iso: string, timeZone: string) {
   try {
     return new Intl.DateTimeFormat(undefined, {
@@ -365,14 +374,15 @@ export default function RevenueProtection() {
     }));
   };
 
-  const handleSendPaymentLink = async (row: PaymentActionRow) => {
+  const handleSendPaymentLink = async (row: PaymentActionRow, depositRequirementId?: string) => {
     await withRefresh(`link-${row.id}`, () => createPaymentLink({
       patientId: row.patientId ?? undefined,
       appointmentId: row.appointmentId ?? undefined,
       branchId: row.branchId,
       amount: row.amount ?? row.recommendedCollectAmount ?? 0,
       reason: 'Patient responsibility payment link',
-      createDepositRequirement: true,
+      createDepositRequirement: !depositRequirementId,
+      depositRequirementId,
     }));
   };
 
@@ -442,8 +452,8 @@ export default function RevenueProtection() {
     await withRefresh(`pa-${row.id}-${status}`, () => updatePriorAuthStatus(row.id, status, row.notes ?? undefined));
   };
 
-  const openAdvisory = (question: string) => {
-    navigate('/advisory', { state: { question, advisorType: 'revenue' } });
+  const openAdvisory = (question: string, advisorType: string) => {
+    navigate('/advisory', { state: { question, advisorType } });
   };
 
   return (
@@ -712,7 +722,7 @@ export default function RevenueProtection() {
                                 {actionBusy === `verified-${row.id}` ? 'Saving…' : 'Record Staff Review'}
                               </button>
                               <button type="button" disabled={!canMutate || actionBusy === `deposit-${row.id}`} title={canMutate ? undefined : 'Billing write access is required'} onClick={() => void handleRequestDeposit(row)} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50">
-                                {actionBusy === `deposit-${row.id}` ? 'Creating…' : 'Create Payment Link'}
+                                {actionBusy === `deposit-${row.id}` ? 'Creating…' : `Create ${formatCurrency(estimateForVerification(overview, row)?.recommendedCollectAmount ?? Math.max(row.copay, 50))} Payment Link`}
                               </button>
                               <button type="button" onClick={() => navigate(`/patients/${row.patientId}`)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition">
                                 Open Patient
@@ -999,7 +1009,11 @@ export default function RevenueProtection() {
                   </div>
                 </div>
               ))}
-              {(overview?.depositRequirements ?? []).map(row => (
+              {(overview?.depositRequirements ?? []).map(row => {
+                const linkedStatus = overview?.paymentRequests.find(request => request.id === row.paymentRequestId)?.status;
+                const hasOpenLink = linkedStatus !== undefined && !['failed', 'expired', 'cancelled'].includes(linkedStatus);
+                const rowBusy = [`link-${row.id}`, `collected-${row.id}`, `waive-${row.id}`].includes(actionBusy ?? '');
+                return (
                 <div key={row.id} className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -1018,7 +1032,7 @@ export default function RevenueProtection() {
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
-                      disabled={!canMutate || !canRecordCollection(row.status) || actionBusy === `waive-${row.id}`}
+                      disabled={!canMutate || !canRecordCollection(row.status) || rowBusy}
                       title={!canMutate ? 'Billing write access is required' : !canRecordCollection(row.status) ? `This deposit is already ${row.status}` : undefined}
                       onClick={() => setWaiverTarget(row)}
                       className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition disabled:opacity-50"
@@ -1027,8 +1041,8 @@ export default function RevenueProtection() {
                     </button>
                     <button
                       type="button"
-                      disabled={!canMutate || !canRecordCollection(row.status)}
-                      title={!canMutate ? 'Billing write access is required' : !canRecordCollection(row.status) ? `This deposit is already ${row.status}` : undefined}
+                      disabled={!canMutate || !canRecordCollection(row.status) || rowBusy || hasOpenLink}
+                      title={!canMutate ? 'Billing write access is required' : !canRecordCollection(row.status) ? `This deposit is already ${row.status}` : hasOpenLink ? 'A payment request already exists for this deposit' : undefined}
                       onClick={() => void handleSendPaymentLink({
                         id: row.id,
                         branchId: row.branchId,
@@ -1046,14 +1060,14 @@ export default function RevenueProtection() {
                         paymentUrl: undefined,
                         providerReference: undefined,
                         dueAt: row.dueAt ?? undefined,
-                      })}
+                      }, row.id)}
                       className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
                     >
-                      Create Payment Link
+                      {actionBusy === `link-${row.id}` ? 'Creating…' : hasOpenLink ? 'Payment Link Created' : 'Create Payment Link'}
                     </button>
                     <button
                       type="button"
-                      disabled={!canMutate || !canRecordCollection(row.status)}
+                      disabled={!canMutate || !canRecordCollection(row.status) || rowBusy}
                       title={!canMutate ? 'Billing write access is required' : !canRecordCollection(row.status) ? `This deposit is already ${row.status}` : undefined}
                       onClick={() => void handleMarkPaymentCollected({
                         id: row.id,
@@ -1075,11 +1089,12 @@ export default function RevenueProtection() {
                       }, 'deposit')}
                       className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition disabled:opacity-50"
                     >
-                      Record Staff-Confirmed Collection
+                      {actionBusy === `collected-${row.id}` ? 'Saving…' : 'Record Staff-Confirmed Collection'}
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
               {failedPaymentRequests.length === 0 && (overview?.depositRequirements.length ?? 0) === 0 && (
                 <p className="rounded-2xl border border-dashed border-[var(--b1)] bg-[var(--s2)] px-4 py-8 text-center text-sm text-t3">No failed payment or deposit case needs staff action in this clinic scope.</p>
               )}
@@ -1088,7 +1103,9 @@ export default function RevenueProtection() {
 
           <BentoCard title="Revenue Protection Alerts" subtitle="Turn risk into action">
             <div className="space-y-2">
-              {(overview?.revenueProtectionAlerts ?? []).map(row => (
+              {(overview?.revenueProtectionAlerts ?? []).map(row => {
+                const relatedPath = alertPath(row);
+                return (
                 <div key={row.id} className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -1107,23 +1124,24 @@ export default function RevenueProtection() {
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
-                      disabled={!canMutate || actionBusy === `alert-${row.id}`}
+                      disabled={!canMutate || row.status === 'task_created' || actionBusy === `alert-${row.id}`}
                       title={canMutate ? undefined : 'Billing write access is required'}
                       onClick={() => void handleUpdateAlert(row)}
                       className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
                     >
-                      {actionBusy === `alert-${row.id}` ? 'Saving…' : 'Convert Leak to Recovery Task'}
+                      {actionBusy === `alert-${row.id}` ? 'Saving…' : row.status === 'task_created' ? 'Recovery Task Created' : 'Convert Leak to Recovery Task'}
                     </button>
-                    {canOpenPath(user, row.actionLink ?? '/opportunities') && <button
+                    {relatedPath && canOpenPath(user, relatedPath) && <button
                       type="button"
-                      onClick={() => navigate(row.actionLink ?? '/opportunities')}
+                      onClick={() => navigate(relatedPath)}
                       className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition"
                     >
                       Open Related Module
                     </button>}
                   </div>
                 </div>
-              ))}
+                );
+              })}
               {(overview?.revenueProtectionAlerts.length ?? 0) === 0 && (
                 <p className="rounded-2xl border border-dashed border-[var(--b1)] bg-[var(--s2)] px-4 py-8 text-center text-sm text-t3">No revenue-protection alerts are open in this clinic scope.</p>
               )}
@@ -1136,7 +1154,7 @@ export default function RevenueProtection() {
                 <button
                   key={prompt.label}
                   type="button"
-                  onClick={() => openAdvisory(prompt.question)}
+                  onClick={() => openAdvisory(prompt.question, prompt.advisorType)}
                   className="flex items-start justify-between gap-3 rounded-2xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-left transition hover:bg-[var(--s3)]"
                 >
                   <div className="min-w-0">

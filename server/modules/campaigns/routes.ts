@@ -418,7 +418,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
 
   app.patch('/campaigns/:id', { preHandler: [campaignEntityManage, campaignFeature] }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const input = z.object({ name: z.string().trim().min(2).max(160).optional(), messageSubject: z.string().max(200).optional(), messageTemplate: z.string().max(2000).optional(), channel: channelEnum.optional(), scheduledAt: z.coerce.date().optional() }).parse(request.body);
+    const input = z.object({ name: z.string().trim().min(2).max(160).optional(), messageSubject: z.string().max(200).nullable().optional(), messageTemplate: z.string().max(2000).nullable().optional(), channel: channelEnum.optional(), scheduledAt: z.coerce.date().nullable().optional() }).parse(request.body);
     const existing = await db.campaign.findFirst({ where: { id, ...campaignScopeWhere(request) } });
     if (!existing) throw app.httpErrors.notFound('Campaign not found');
     if (!(await authorizedForCampaign(request, reply, existing, 'manage'))) return reply;

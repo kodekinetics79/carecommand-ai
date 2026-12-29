@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Workflow, Play, Loader2, Plus, Trash2 } from 'lucide-react';
 import EmptyStatePremium from '../ui/EmptyStatePremium';
+import ConfirmationModal from '../workflow/ConfirmationModal';
 import { crmService, type AutomationRule, type RuleTemplate } from '../../lib/crmService';
 
 export default function AutomationRulesPanel({ onNavigate }: { onNavigate: (route: string) => void }) {
@@ -9,17 +10,22 @@ export default function AutomationRulesPanel({ onNavigate }: { onNavigate: (rout
   const [busy, setBusy] = useState<string | null>(null);
   const [result, setResult] = useState<{ id: string; note: string; route: string | null } | null>(null);
   const [adding, setAdding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<AutomationRule | null>(null);
 
   async function load() {
     const [r, c] = await Promise.all([crmService.getAutomationRules(), crmService.getAutomationCatalog().catch(() => [])]);
     setRules(r); setCatalog(c);
   }
-  useEffect(() => { let a = true; void (async () => { try { const [r, c] = await Promise.all([crmService.getAutomationRules(), crmService.getAutomationCatalog().catch(() => [])]); if (a) { setRules(r); setCatalog(c); } } catch { if (a) setRules([]); } })(); return () => { a = false; }; }, []);
+  useEffect(() => { let a = true; void (async () => { try { const [r, c] = await Promise.all([crmService.getAutomationRules(), crmService.getAutomationCatalog().catch(() => [])]); if (a) { setRules(r); setCatalog(c); } } catch { if (a) { setRules([]); setError('Automation rules did not load. Reload the page to try again.'); } } })(); return () => { a = false; }; }, []);
 
-  async function toggle(rule: AutomationRule) { setBusy(rule.id); try { await crmService.toggleAutomationRule(rule.id, !rule.enabled); await load(); } finally { setBusy(null); } }
-  async function run(rule: AutomationRule) { setBusy(rule.id); setResult(null); try { const res = await crmService.runAutomationRule(rule.id); setResult({ id: rule.id, note: res.note, route: res.route }); await load(); } catch (e) { setResult({ id: rule.id, note: e instanceof Error ? e.message : 'Run failed', route: null }); } finally { setBusy(null); } }
-  async function remove(rule: AutomationRule) { setBusy(rule.id); try { await crmService.deleteAutomationRule(rule.id); await load(); } finally { setBusy(null); } }
-  async function add(key: string) { setBusy(key); try { await crmService.createAutomationRule(key); setAdding(false); await load(); } finally { setBusy(null); } }
+  async function act(key: string, action: () => Promise<void>, failure: string) {
+    setBusy(key); setError(null); setResult(null);
+    try { await action(); await load(); } catch (e) { setError(e instanceof Error ? e.message : failure); } finally { setBusy(null); }
+  }
+  const toggle = (rule: AutomationRule) => act(rule.id, async () => { await crmService.toggleAutomationRule(rule.id, !rule.enabled); }, 'The rule was not changed.');
+  const run = (rule: AutomationRule) => act(rule.id, async () => { const res = await crmService.runAutomationRule(rule.id); setResult({ id: rule.id, note: res.note, route: res.route }); }, 'Run failed.');
+  const add = (key: string) => act(key, async () => { await crmService.createAutomationRule(key); setAdding(false); }, 'The rule was not added.');
 
   if (rules === null) return <div className="space-y-2">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton-line h-16 rounded-xl" />)}</div>;
 
@@ -32,6 +38,15 @@ export default function AutomationRulesPanel({ onNavigate }: { onNavigate: (rout
         <p className="text-[12px] text-t3">Trigger → action rules. Toggle to enable; run on demand to evaluate against live data.</p>
         {available.length > 0 && <button type="button" onClick={() => setAdding(v => !v)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> Add rule</button>}
       </div>
+
+      {error && <p role="alert" className="rounded-lg border border-red-soft bg-red-soft px-3 py-1.5 text-[11px] text-red-v">{error}</p>}
+      {deleting && (
+        <ConfirmationModal
+          title="Delete automation rule?" message={`"${deleting.name}" will be removed.`} confirmLabel="Delete rule" tone="red"
+          onClose={() => setDeleting(null)}
+          onConfirm={async () => { await crmService.deleteAutomationRule(deleting.id); await load(); }}
+        />
+      )}
 
       {adding && (
         <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-2">
@@ -63,7 +78,7 @@ export default function AutomationRulesPanel({ onNavigate }: { onNavigate: (rout
                 className={`relative w-9 h-5 rounded-full shrink-0 transition-colors ${r.enabled ? 'bg-[var(--indigo)]' : 'bg-[var(--b2)]'}`}>
                 <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${r.enabled ? 'left-[18px]' : 'left-0.5'}`} />
               </button>
-              <button type="button" onClick={() => remove(r)} disabled={busy === r.id} aria-label={`Delete ${r.name}`} className="text-t3 hover:text-red-v"><Trash2 className="w-3.5 h-3.5" /></button>
+              <button type="button" onClick={() => setDeleting(r)} disabled={busy === r.id} aria-label={`Delete ${r.name}`} className="text-t3 hover:text-red-v"><Trash2 className="w-3.5 h-3.5" /></button>
             </div>
           </div>
           {result?.id === r.id && (

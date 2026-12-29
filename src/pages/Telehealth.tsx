@@ -40,7 +40,7 @@ export default function Telehealth() {
         badge={loadError ? 'Data unavailable' : metricsReady ? `${sessions.length} today` : 'Loading'}
         badgeColor={loadError ? 'red' : 'blue'}
         actions={
-          <button type="button" onClick={() => navigate('/scheduling')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--indigo-mid)] transition">
+          <button type="button" onClick={() => navigate('/scheduling', { state: { openBooking: true, channel: 'VIDEO' } })} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--indigo-mid)] transition">
             <Video className="w-4 h-4" /> Schedule video appointment
           </button>
         }
@@ -78,7 +78,7 @@ export default function Telehealth() {
             ) : sessions.map((session) => {
               const sc = statusColors[session.status];
               return (
-                <div key={session.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
+                <div key={session.id} className={`p-4 rounded-2xl border ${
                   session.status === 'Confirmed' ? 'border-[var(--b1)] bg-[var(--emerald-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'
                 }`}>
                   <div className="flex items-start justify-between gap-3">
@@ -128,7 +128,7 @@ export default function Telehealth() {
                 { step: 2, title: 'Video visit', desc: 'Confirm provider availability and use the clinic-approved video and documentation workflow.', color: 'bg-violet-500' },
                 { step: 3, title: 'Post-visit follow-up', desc: 'Send only approved reminders or requests and confirm each delivery state separately.', color: 'bg-emerald-500' },
               ].map((item) => (
-                <div key={item.step} className="flex items-start gap-3 p-3 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
+                <div key={item.step} className="flex items-start gap-3 p-3 rounded-xl border border-[var(--b1)]">
                   <div className={`w-6 h-6 rounded-full ${item.color} flex items-center justify-center text-white text-[10px] font-bold shrink-0`}>{item.step}</div>
                   <div>
                     <p className="text-xs font-bold text-t1">{item.title}</p>

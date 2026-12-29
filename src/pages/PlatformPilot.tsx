@@ -42,7 +42,11 @@ export default function PlatformPilot() {
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState('');
   const [checklist, setChecklist] = useState<PilotChecklistView | null>(null);
-  const [busy, setBusy] = useState<'tenants' | 'checklist' | 'create' | 'preview' | 'commit' | null>(null);
+  const [busy, setBusy] = useState<'tenants' | 'checklist' | 'create' | 'preview' | 'commit' | 'share' | null>(null);
+  // Bumped by a reload so the per-tenant effects re-run even when the selected tenant is unchanged.
+  const [reloadNonce, setReloadNonce] = useState(0);
+  // The preview no longer matches the mapping on screen.
+  const [mappingDirty, setMappingDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Pilot import reads and writes a clinic's patient and appointment rows, so
   // the server refuses it without a live, reason-carrying support session. A
@@ -130,7 +134,7 @@ export default function PlatformPilot() {
       }
     })();
     return () => { active = false; };
-  }, [selectedTenantId]);
+  }, [selectedTenantId, reloadNonce]);
 
   useEffect(() => {
     if (!selectedTenantId) return;
@@ -154,7 +158,7 @@ export default function PlatformPilot() {
       }
     })();
     return () => { active = false; };
-  }, [selectedTenantId, entityType]);
+  }, [selectedTenantId, entityType, reloadNonce]);
 
   useEffect(() => {
     if (!selectedTenantId) return;
@@ -163,10 +167,17 @@ export default function PlatformPilot() {
       .then(rows => { if (active) setShares(rows); })
       .catch(() => { if (active) setShares([]); });
     return () => { active = false; };
-  }, [selectedTenantId]);
+  }, [selectedTenantId, reloadNonce]);
 
   async function reloadTenants(nextTenantId?: string) {
-    const rows = await platformAdmin.tenants();
+    let rows: TenantSummary[];
+    try {
+      rows = await platformAdmin.tenants();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to refresh');
+      return;
+    }
+    setError(null);
     setTenants(rows);
     const next = nextTenantId ?? selectedTenantId;
     const fallback = rows.find(r => r.tenant?.id === next)?.tenant?.id ?? rows.find(r => r.tenant)?.tenant?.id ?? '';
@@ -180,6 +191,7 @@ export default function PlatformPilot() {
     setPresetName('');
     setPresetDefault(true);
     setSelectedTenantId(fallback);
+    setReloadNonce(n => n + 1);
   }
 
   async function createTenant() {
@@ -222,6 +234,7 @@ export default function PlatformPilot() {
     try {
       const result = await platformAdmin.previewPilotImport(selectedTenantId, entityType, { csvText, mapping });
       setPreview(result);
+      setMappingDirty(false);
       setMapping(result.mapping);
       if (result.preset) setSelectedPresetId(result.preset.id);
     } catch (e) {
@@ -237,10 +250,8 @@ export default function PlatformPilot() {
     setError(null);
     try {
       const result = await platformAdmin.commitPilotImport(selectedTenantId, entityType, { csvText, mapping });
-      setImportResult(`Imported ${result.summary.validRows} of ${result.summary.total} row(s): ${result.summary.created} created, ${result.summary.updated} updated, ${result.summary.skipped} skipped.`);
       await reloadTenants(selectedTenantId);
-      const refreshed = await platformAdmin.getPilotChecklist(selectedTenantId);
-      setChecklist(refreshed);
+      setImportResult(`Imported ${result.summary.validRows} of ${result.summary.total} row(s): ${result.summary.created} created, ${result.summary.updated} updated, ${result.summary.skipped} skipped.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Import failed');
     } finally {
@@ -304,7 +315,7 @@ export default function PlatformPilot() {
 
   async function createShareLink() {
     if (!selectedTenantId) return;
-    setBusy('commit');
+    setBusy('share');
     setError(null);
     try {
       const created = await platformAdmin.createPilotStatusShare(selectedTenantId, { label: shareLabel.trim() || undefined, expiresInDays: shareDays });
@@ -343,7 +354,7 @@ export default function PlatformPilot() {
     }
   }
 
-  const canImport = !!selectedTenantId && !!csvText.trim() && !!preview && preview.summary.invalid === 0;
+  const canImport = !!selectedTenantId && !!csvText.trim() && !!preview && preview.canCommit && !mappingDirty && preview.summary.invalid === 0;
 
   return (
     <div className="space-y-6">
@@ -588,7 +599,7 @@ export default function PlatformPilot() {
               <div className="flex items-center gap-3">
                 <Upload className="w-5 h-5 text-indigo" />
                 <div>
-                  <p className="text-sm font-semibold text-t1">Drop a CSV or choose a file</p>
+                  <p className="text-sm font-semibold text-t1">Choose a CSV file</p>
                   <p className="text-xs text-t3">We only need the raw file contents. The import stays operator-only and auditable.</p>
                 </div>
               </div>
@@ -646,7 +657,7 @@ export default function PlatformPilot() {
                       <p className="text-sm font-semibold text-t1">{field.label} {field.required && <span className="text-[10px] text-red-v">required</span>}</p>
                       <p className="text-[11px] text-t3">{field.example ? `Example: ${field.example}` : 'No example available'}</p>
                     </div>
-                    <select value={mapping[field.key] ?? field.mappedHeader ?? ''} onChange={e => setMapping(prev => ({ ...prev, [field.key]: e.target.value }))} className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-sm text-t1">
+                    <select value={mapping[field.key] ?? field.mappedHeader ?? ''} onChange={e => { setMappingDirty(true); setMapping(prev => ({ ...prev, [field.key]: e.target.value })); }} className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-sm text-t1">
                       <option value="">Do not map</option>
                       {preview.headers.map(header => <option key={header} value={header}>{header}</option>)}
                     </select>
@@ -658,7 +669,9 @@ export default function PlatformPilot() {
                 <button type="button" disabled={busy === 'preview'} onClick={() => void previewImport()} className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-sm font-semibold text-t2 hover:bg-[var(--bg)] disabled:opacity-40">
                   <RefreshCw className={`w-4 h-4 ${busy === 'preview' ? 'animate-spin' : ''}`} /> Re-run preview
                 </button>
-                {!preview.canCommit && <p className="text-xs text-amber-v">Fix the invalid rows before committing.</p>}
+                {mappingDirty
+                  ? <p className="text-xs text-amber-v">The column mapping changed. Re-run the preview before committing.</p>
+                  : !preview.canCommit && <p className="text-xs text-amber-v">Fix the invalid rows before committing.</p>}
               </div>
 
               <div className="space-y-2">
@@ -682,8 +695,8 @@ export default function PlatformPilot() {
                   <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Customer handoff</p>
                   <h4 className="text-sm font-bold text-t1">Share the client-facing status link</h4>
                 </div>
-              <button type="button" onClick={() => void createShareLink()} disabled={!selectedTenantId} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
-                <Link2 className="w-4 h-4" /> Create link
+              <button type="button" onClick={() => void createShareLink()} disabled={!selectedTenantId || busy === 'share'} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
+                <Link2 className="w-4 h-4" /> {busy === 'share' ? 'Creating…' : 'Create link'}
               </button>
             </div>
             <div className="mt-3 grid gap-3 md:grid-cols-[1.3fr_0.6fr]">

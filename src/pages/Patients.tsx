@@ -42,6 +42,7 @@ const lifecycleConfig: Record<string, { label: string; color: string; bg: string
   retained: { label: 'Retained', color: 'text-violet-v',  bg: 'badge badge-violet' },
   'at-risk':{ label: 'At Risk',  color: 'text-amber-v',   bg: 'badge badge-amber' },
   inactive: { label: 'Inactive', color: 'text-red-v',     bg: 'badge badge-red' },
+  lost:     { label: 'Lost',     color: 'text-red-v',     bg: 'badge badge-red' },
 };
 
 export default function Patients() {
@@ -391,7 +392,7 @@ export default function Patients() {
           <BentoCard title="Patient Records" subtitle={`Page ${pageCursors.length} · ${patientRecords.length} loaded record${patientRecords.length === 1 ? '' : 's'}`}>
             {/* Lifecycle filter */}
             <div className="flex items-center gap-2 flex-wrap mb-4">
-              {['all', 'new', 'active', 'retained', 'at-risk', 'inactive'].map((lc) => (
+              {['all', 'new', 'active', 'retained', 'at-risk', 'inactive', 'lost'].map((lc) => (
                 <button
                   key={lc}
                   type="button"
@@ -480,7 +481,7 @@ export default function Patients() {
                 { label: 'Risk review queue', value: summary ? `${summary.highRiskCount} patients` : 'Unavailable', icon: <Sparkles className="w-3.5 h-3.5 text-violet-v" /> },
                 { label: 'Outstanding balances', value: summary ? formatCurrency(summary.outstandingBalance) : 'Unavailable', icon: <AlertCircle className="w-3.5 h-3.5 text-amber-v" /> },
               ].map((item) => (
-                <div key={item.label} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
+                <div key={item.label} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[var(--b1)]">
                   <div className="flex items-center gap-2">
                     {item.icon}
                     <p className="text-xs text-t2">{item.label}</p>
@@ -495,7 +496,7 @@ export default function Patients() {
           <BentoCard title="Patient Segments" subtitle="Stored segment counts">
             <div className="space-y-2.5">
               {segments.map((seg) => (
-                <div key={seg.label} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-all">
+                <div key={seg.label} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--b1)]">
                   <div className="flex-1">
                     <p className="text-xs font-semibold text-t1 mb-1">{seg.label}</p>
                     <ProgressBar value={seg.count ?? 0} max={summary?.patientCount || 1} color={seg.color} size="xs" />
@@ -510,7 +511,7 @@ export default function Patients() {
           <BentoCard title="Branch Coverage" subtitle={selectedBranch === 'all' ? 'Patients per location' : 'Selected clinic only'}>
             <div className="space-y-2.5">
               {scopedBranchOptions.map((branch) => (
-                <div key={branch.id} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
+                <div key={branch.id} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[var(--b1)]">
                   <div>
                     <p className="text-xs font-bold text-t1">{branch.name}{branch.active ? '' : ' (inactive)'}</p>
                   </div>

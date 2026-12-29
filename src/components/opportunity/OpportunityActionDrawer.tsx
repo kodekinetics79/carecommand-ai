@@ -57,7 +57,7 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
         <footer className="p-5 border-t border-[var(--b1)] bg-[var(--s1)] space-y-2">
           {outcome && (
             <p role="status" aria-live="polite" className="rounded-xl border border-[var(--b1)] bg-[var(--indigo-soft)] px-3 py-2 text-[11px] font-semibold text-indigo">
-              {outcome} <a href="/staff" className="underline">Open Staff Tasks</a>
+              {outcome}{outcome !== 'Campaign approved.' && <> <a href="/staff" className="underline">Open Staff Tasks</a></>}
             </p>
           )}
           {ctas.map(c => {
@@ -87,7 +87,7 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
             if (confirm.route) { onNavigate(confirm.route, confirm.handoff); return; }
             if (confirm.verb) {
               const result = await opportunityService.runWorkflow(opportunity.id, confirm.verb);
-              setOutcome(result.message);
+              setOutcome(result.message ?? 'Campaign approved.');
               onChanged(result.opportunity);
             }
           }}
@@ -99,7 +99,7 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
           message={reasonAction.kind === 'dismiss' ? 'This removes the opportunity from the active queue. A reason is recorded in the audit trail.' : 'This hides the opportunity temporarily. A reason is recorded in the audit trail.'}
           confirmLabel={reasonAction.kind === 'dismiss' ? 'Dismiss' : 'Snooze'} tone={reasonAction.kind === 'dismiss' ? 'red' : 'amber'} requireReason
           onClose={() => setReasonAction(null)}
-          onConfirm={async () => { const updated = await opportunityService.setStatus(opportunity.id, reasonAction.kind === 'dismiss' ? 'dismissed' : 'snoozed'); onChanged(updated); }}
+          onConfirm={async (reason) => { const updated = await opportunityService.setStatus(opportunity.id, reasonAction.kind === 'dismiss' ? 'dismissed' : 'snoozed', reason); onChanged(updated); }}
         />
       )}
     </div>
