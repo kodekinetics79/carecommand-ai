@@ -53,7 +53,7 @@ export function appointmentRequestScope(branch: string | null): Prisma.Appointme
   return { AND: [{ OR: [
     { branchId: branch },
     { branchId: null, patient: { is: { branchId: branch } } },
-    { branchId: null, patientId: null, callLog: { is: exclusiveBranchCallScope(branch) } },
+    { branchId: null, callLog: { is: exclusiveBranchCallScope(branch) } },
   ] }] };
 }
 

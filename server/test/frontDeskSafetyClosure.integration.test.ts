@@ -292,6 +292,8 @@ describe('D2 — the booking route enforces the branch the caller may write to',
   it('refuses a branch-restricted user booking another branch’s provider, and creates no patient', async () => {
     const f = await makeFixture();
     await openAvailability(f, f.providerA);
+    // The request must be branch B's own, or it is not theirs to see at all.
+    await db.appointmentRequest.update({ where: { id: f.requestId }, data: { branchId: f.branchB } });
     const before = await db.patient.count({ where: { tenantId: f.tenantId } });
 
     const res = await app.inject({

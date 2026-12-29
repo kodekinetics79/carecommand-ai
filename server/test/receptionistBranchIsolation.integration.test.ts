@@ -30,6 +30,7 @@ type Role = 'OWNER' | 'ADMIN' | 'MANAGER' | 'FRONT_DESK';
 type Actor = { id: string; role: Role; tenant: string; branch?: string };
 let managerA: Actor;
 let frontA: Actor;
+let frontB: Actor;
 let admin: Actor;
 let ownerInA: Actor;
 let soloManager: Actor;
@@ -127,6 +128,7 @@ beforeAll(async () => {
     (await db.user.create({ data: { tenantId: tenant, email: `${key}-${tenant}@test.invalid`, displayName: key, role, branchId } })).id;
   managerA = { id: await user(tenantId, 'MANAGER', ids.branchA!, 'manager-a'), role: 'MANAGER', tenant: tenantId };
   frontA = { id: await user(tenantId, 'FRONT_DESK', ids.branchA!, 'front-a'), role: 'FRONT_DESK', tenant: tenantId };
+  frontB = { id: await user(tenantId, 'FRONT_DESK', ids.branchB!, 'front-b'), role: 'FRONT_DESK', tenant: tenantId };
   admin = { id: await user(tenantId, 'ADMIN', null, 'admin'), role: 'ADMIN', tenant: tenantId };
   ownerInA = { id: await user(tenantId, 'OWNER', null, 'owner'), role: 'OWNER', tenant: tenantId, branch: ids.branchA };
   soloManager = { id: await user(soloTenantId, 'MANAGER', soloBranch.id, 'solo-manager'), role: 'MANAGER', tenant: soloTenantId };
@@ -161,6 +163,17 @@ describe('receptionist reads are limited to the caller\'s branch', () => {
     expect((await call(frontA, 'GET', `/appointment-requests/${ids.requestB}`)).status).toBe(404);
     expect((await call(frontA, 'GET', `/appointment-requests/${ids.branchlessRequestB}`)).status).toBe(404);
     expect((await call(frontA, 'GET', `/appointment-requests/${ids.requestShared}`)).status).toBe(404);
+  });
+
+  it('a request on a branch\'s own line stays visible there when the caller is registered elsewhere', async () => {
+    const callLog = await db.receptionistCallLog.create({ data: { tenantId, clinicId: ids.clinicB!, retellCallId: `visitor-${tenantId}`, direction: 'inbound', outcome: 'ESCALATED' } });
+    const row = await db.appointmentRequest.create({ data: { tenantId, callLogId: callLog.id, patientId: ids.patientA!, collectedName: 'Visiting Caller', status: 'MISSING_INFO', source: 'ai_receptionist' } });
+    try {
+      for (const actor of [frontA, frontB]) expect((await call(actor, 'GET', `/appointment-requests/${row.id}`)).status, actor.id).toBe(200);
+    } finally {
+      await db.appointmentRequest.delete({ where: { id: row.id } });
+      await db.receptionistCallLog.delete({ where: { id: callLog.id } });
+    }
   });
 
   it('GET /booking-requests', async () => {
