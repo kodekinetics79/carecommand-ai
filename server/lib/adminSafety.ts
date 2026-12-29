@@ -98,9 +98,24 @@ function auditData(request: FastifyRequest, action: string, targetId: string, me
   };
 }
 
+/**
+ * The tenant transaction for an admin write. An author deactivated after
+ * sign-in was checked (two admins deactivating each other) can no longer see
+ * the clinic, and the tenant check throws. Answer the same 404 as when the row
+ * itself is hidden from them, not a 500.
+ */
+function inAdminTransaction<T>(request: FastifyRequest, fn: Parameters<typeof runWithTenantContext<T>>[1]) {
+  return runWithTenantContext(request.auth.tenantId, fn).catch((error: unknown) => {
+    if (error instanceof Error && error.message.startsWith('TenantContext: tenant is unknown')) {
+      throw request.server.httpErrors.notFound('User not found');
+    }
+    throw error;
+  });
+}
+
 /** Serialize the last-admin invariant with the mutation and its audit receipt. */
 export async function setUserActiveSafely(request: FastifyRequest, targetId: string, active: boolean, action: string) {
-  const result = await runWithTenantContext(request.auth.tenantId, async tx => {
+  const result = await inAdminTransaction(request, async tx => {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`tenant.admin.guard:${request.auth.tenantId}`}::text, 0))::text AS locked`;
     await lockClinicAccessMutation(tx, request.auth.tenantId);
     const target = await tx.user.findFirst({ where: { id: targetId, tenantId: request.auth.tenantId } });
@@ -149,7 +164,7 @@ export async function setUserActiveSafely(request: FastifyRequest, targetId: str
 
 /** Serialize self-demotion/last-admin checks with the role change and audit. */
 export async function setUserRoleSafely(request: FastifyRequest, targetId: string, role: UserRole, action: string) {
-  const result = await runWithTenantContext(request.auth.tenantId, async tx => {
+  const result = await inAdminTransaction(request, async tx => {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`tenant.admin.guard:${request.auth.tenantId}`}::text, 0))::text AS locked`;
     await lockClinicAccessMutation(tx, request.auth.tenantId);
     const target = await tx.user.findFirst({ where: { id: targetId, tenantId: request.auth.tenantId } });
@@ -205,7 +220,7 @@ export async function setUserRoleSafely(request: FastifyRequest, targetId: strin
  * and a signed-in user changes their own via POST /v1/auth/password-change.
  */
 export async function setUserPasswordSafely(request: FastifyRequest, targetId: string, passwordHash: string, action: string) {
-  const result = await runWithTenantContext(request.auth.tenantId, async tx => {
+  const result = await inAdminTransaction(request, async tx => {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`tenant-auth:${request.auth.tenantId}:${targetId}`}::text, 0))::text AS locked`;
     const target = await tx.user.findFirst({ where: { id: targetId, tenantId: request.auth.tenantId } });
     if (!target) return { kind: 'not_found' as const };

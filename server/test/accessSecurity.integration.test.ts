@@ -23,6 +23,8 @@ const { signPlatformToken, signPlatformMfaToken } = await import('../lib/platfor
 const { env } = await import('../config/env');
 const { issuePortalSession } = await import('../lib/portalAuth');
 const { recomputeEntitlements } = await import('../lib/entitlements');
+const { setUserActiveSafely, setUserRoleSafely, setUserPasswordSafely } = await import('../lib/adminSafety');
+const { enterTenantContext, initializeTenantContextScope } = await import('../lib/tenantContextStore');
 
 const PASSWORD = 'CorrectHorseBattery9!';
 let app: FastifyInstance;
@@ -543,5 +545,74 @@ describe('10. a clinic assignment restricts every role below ADMIN', () => {
     await db.userClinicAccess.create({ data: { tenantId: tenant.id, userId: admin.id, branchId: tenant.branchA } });
     const response = await call({ method: 'GET', url: '/v1/patients', headers: admin.headers });
     expect(names(response.body)).toEqual(['InA', 'InB']);
+  });
+});
+
+describe('11. the password reset token is never echoed by a production server', () => {
+  it('returns no token when E2E_TEST_MODE is left on in production', async () => {
+    const tenant = await makeTenant();
+    const owner = await makeUser(tenant, 'OWNER');
+    const before = { NODE_ENV: env.NODE_ENV, E2E_TEST_MODE: env.E2E_TEST_MODE };
+    Object.assign(env, { NODE_ENV: 'production', E2E_TEST_MODE: true });
+    try {
+      const response = await call({ method: 'POST', url: '/v1/auth/password-reset/request', payload: { email: owner.email } });
+      expect(response.statusCode).toBeLessThan(300);
+      expect(response.json()).not.toHaveProperty('devToken');
+    } finally { Object.assign(env, before); }
+  });
+});
+
+describe('12. an admin who is deactivated mid-request gets a clean refusal', () => {
+  // The state the cross-deactivation race leaves behind: authentication already
+  // passed, then another admin deactivated the author before the write began.
+  // The database hides the clinic from them, which used to surface as a 500.
+  it.each([
+    ['status', (request: never, id: string) => setUserActiveSafely(request, id, false, 'test.status')],
+    ['role', (request: never, id: string) => setUserRoleSafely(request, id, 'AUDITOR', 'test.role')],
+    ['password', (request: never, id: string) => setUserPasswordSafely(request, id, passwordHash, 'test.password')],
+  ])('refuses the %s change as not found and writes nothing', async (_name, change) => {
+    const tenant = await makeTenant();
+    const actor = await makeUser(tenant, 'ADMIN');
+    const target = await makeUser(tenant, 'ADMIN');
+    await db.user.update({ where: { id: actor.id }, data: { active: false } });
+    const request = {
+      auth: { tenantId: tenant.id, userId: actor.id, role: 'ADMIN' },
+      server: app, id: 'test', ip: '127.0.0.1', headers: {},
+    } as never;
+    const outcome = await initializeTenantContextScope(async () => {
+      enterTenantContext({ tenantId: tenant.id, actorId: actor.id, actorRole: 'ADMIN', source: 'request' });
+      return change(request, target.id).then(() => 'changed', (error: { statusCode?: number }) => error.statusCode ?? 500);
+    });
+    expect(outcome).toBe(404);
+    const after = await db.user.findUniqueOrThrow({ where: { id: target.id } });
+    expect([after.active, after.role]).toEqual([true, 'ADMIN']);
+  });
+});
+
+describe('13. a support session belongs to the operator who opened it', () => {
+  async function operator() {
+    const user = await db.platformUser.create({ data: {
+      email: `op-${randomUUID().slice(0, 8)}@platform.test`, name: 'Op', passwordHash, role: 'PLATFORM_ADMIN', status: 'active',
+    } });
+    return { authorization: `Bearer ${signPlatformToken(app, user)}` };
+  }
+  const open = (tenantId: string, headers: Record<string, string>) => call({
+    method: 'POST', url: `/v1/platform/tenants/${tenantId}/support-session`, headers, payload: { reason: 'Investigating a locked account', minutes: 30 },
+  });
+
+  it('another operator cannot read the staff roster or clinic data under it', async () => {
+    const tenant = await makeTenant();
+    await makeUser(tenant, 'OWNER');
+    const opener = await operator();
+    const colleague = await operator();
+    expect((await open(tenant.id, opener)).statusCode).toBe(200);
+    for (const url of [`/v1/platform/tenants/${tenant.id}/users`, `/v1/platform/tenants/${tenant.id}/pilot-import/patients/template.csv`]) {
+      expect((await call({ method: 'GET', url, headers: opener })).statusCode).toBe(200);
+      const refused = await call({ method: 'GET', url, headers: colleague });
+      expect(refused.statusCode).toBe(403);
+      expect(refused.json().error).toBe('support_session_required');
+    }
+    expect((await open(tenant.id, colleague)).statusCode).toBe(200);
+    expect((await call({ method: 'GET', url: `/v1/platform/tenants/${tenant.id}/users`, headers: colleague })).statusCode).toBe(200);
   });
 });

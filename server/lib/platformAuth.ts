@@ -21,6 +21,17 @@ export type PlatformRole = typeof PLATFORM_ROLES[number];
 
 export interface PlatformActor { id: string; role: PlatformRole; legacy: boolean; email?: string }
 
+/**
+ * Filter for the support session THIS operator has open for a clinic. A
+ * colleague's session records the colleague's reason, so it must not unlock
+ * anything for anyone else. The legacy static token names no person and cannot
+ * open a session: null, meaning none.
+ */
+export function ownOpenSupportSession(actor: PlatformActor | undefined, tenantId: string) {
+  if (!actor || actor.legacy) return null;
+  return { tenantId, platformUserId: actor.id, endedAt: null, expiresAt: { gt: new Date() } };
+}
+
 declare module 'fastify' {
   interface FastifyRequest { platformUser?: PlatformActor }
 }

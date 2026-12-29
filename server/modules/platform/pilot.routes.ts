@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
 import { buildPilotChecklist, createPilotShareToken } from '../../lib/pilotStatus';
-import { platformAuditEvent, requirePlatformAccess } from '../../lib/platformAuth';
+import { ownOpenSupportSession, platformAuditEvent, requirePlatformAccess } from '../../lib/platformAuth';
 import { platformDb } from '../../lib/platformDb';
 import { runWithPlatformDatabaseRequest } from '../../lib/platformContextStore';
 import { withIdempotency, idempotencyKeyFrom, requestFingerprint } from '../../lib/idempotentRequest';
@@ -161,8 +161,9 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
     // unused. Requiring a live session here does not weaken the database
     // policy; it stops us relying on a route guard as the only control over
     // vendor access to patient data.
-    const session = await platformDb.supportAccessSession.findFirst({
-      where: { tenantId: parsed.data, endedAt: null, expiresAt: { gt: new Date() } },
+    const where = ownOpenSupportSession(request.platformUser, parsed.data);
+    const session = where && await platformDb.supportAccessSession.findFirst({
+      where,
       orderBy: { startedAt: 'desc' },
       select: { id: true },
     });
