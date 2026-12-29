@@ -47,7 +47,7 @@ As of 28 December 2026.
 
 ## Engineering findings that need an owner
 
-These came up while writing the pack and are open on `main`. The Stripe and eligibility code fixes are reported as taken up by engineering; no pull request for them had been seen on 28 December 2026.
+These came up while writing the pack and are open on `main`. PR #89 (open, not reviewed for this pack) targets the Stripe and eligibility rows.
 
 | Finding | Where | Why it matters |
 | --- | --- | --- |

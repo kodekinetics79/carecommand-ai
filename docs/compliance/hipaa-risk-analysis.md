@@ -4,7 +4,7 @@
 
 | | |
 | --- | --- |
-| Date and code version | 28 December 2026, `main` at `659564f` |
+| Date and code version | 28 December 2026, `main` at `659564f`; dependency finding (R20) at `a929a86` |
 | Owner | [Security Officer: not yet named] |
 | Approved by | [not approved] |
 | Next review | Before first real patient data, then yearly and after major change |
@@ -62,14 +62,14 @@ These reduce risk. None has been independently tested.
 | --- | --- | --- | --- |
 | R01 | Real patient data reaches vendors with no BAA | U | Sign BAAs and move to covered plans before any real record. Synthetic data until then |
 | R02 | The committed Render blueprint runs the demo profile, on free plans, with the restricted database role **not** enforced, so separation between clinics would rest on application code alone | C (file); live settings U | One production deployment on paid, covered plans; enforce the restricted role; prove it ([cutover runbook](../ops/PROD_RLS_CUTOVER.md)) |
-| R03 | Payment requests send the patient's full name and the payment reason to Stripe (`server/modules/revenue-protection.ts`) | C | Send an internal reference and a neutral description only. Open: code fix planned, no pull request yet |
-| R04 | Patient messages can go through WhatsApp or a SendGrid adapter, neither covered for patient data | C (code path); vendor position from search | Disable both for real clinics; choose a covered email provider |
-| R05 | Text messages say "Reply STOP" but nothing receives the reply, so an opt-out by text is not recorded | C | Add the inbound webhook before real texting (TCPA) |
+| R03 | Payment requests send the patient's full name and the payment reason to Stripe (`server/modules/revenue-protection.ts`) | C | Send an internal reference and a neutral description only. PR #89 (open) targets this; re-check |
+| R04 | Patient messages can go through WhatsApp or a SendGrid adapter, neither covered for patient data | C (code path); vendor position from search | Disable both for real clinics; choose a covered email provider. PR #88 (open) gates WhatsApp; re-check |
+| R05 | Text messages say "Reply STOP" but nothing receives the reply, so an opt-out by text is not recorded | C | Add the inbound webhook before real texting (TCPA). PR #88 (open) targets this; re-check |
 | R06 | New clinics have two-factor sign-in off and account lockout off | C | Require both for real clinics |
 | R07 | Privilege escalation: an administrator can make themselves or anyone else an owner, demote an owner and reset an owner's password; a manager can delete a role restriction and so restore broader defaults | C | PR #81 targets access findings; re-check after merge |
 | R08 | Patient portal: when the patient record has no email or phone, the access link goes to the contact typed by the person asking (staff approve first); a signed-in patient can change email or phone without verification | C | Deliver only to verified contacts; verify every change |
 | R09 | Voice and outbound calling rules not confirmed: recording consent by state, AI disclosure, TCPA consent and revocation; no National Do Not Call screening | C (no screening); law U | Counsel review; keep autonomous outbound off |
-| R10 | Eligibility requests send a placeholder date of birth, provider number and **mental-health** service type for every patient, alongside real identifiers | C | Block real eligibility checks until real values are sent |
+| R10 | Eligibility requests send a placeholder date of birth, provider number and **mental-health** service type for every patient, alongside real identifiers | C | Block real eligibility checks until real values are sent. PR #89 (open) targets this; re-check |
 | R11 | No restore has been proven on the hosting stack; the backup job records "unverified"; no recovery targets set | C / U | Set recovery targets; run and record a restore drill |
 | R12 | No named security or privacy officer, workforce training, sanctions policy or confidentiality agreements on record | U | See [owner actions](owner-and-counsel-actions.md) |
 
@@ -84,7 +84,6 @@ These reduce risk. None has been independently tested.
 | R17 | Analysts, compliance officers and auditors are not limited to their assigned clinic. For any role, some lists have no clinic filter, including appointment requests, opt-outs, outbound target candidates (patient names and phones) and device sync logs | C | Confirm which group-wide access is intended; fix and test per route. PR #85 (open) targets this; re-check after merge |
 | R18 | Importing or reading a clinic's pilot data and viewing its staff list need a support session, but any open session for that clinic satisfies the check, including one a colleague opened. Other platform changes to a clinic (company details, mode, status, security settings, plans and billing) need no session | C | Tie the session to the person acting; require one for every change to a clinic; review platform audit |
 | R19 | A committed debug script (`server/_dbg.ts`) uses the database owner connection and creates sign-in tokens | C | Remove it and rotate anything it touched |
-| R20 | Third-party production packages with known flaws. The lockfile audit reports 37 affected packages (5 critical, 25 high, 7 moderate); CI, after installing, reports 18 (2 critical, 10 high, 6 moderate) and its gate fails | `npm audit` and CI, 28 December 2026 | Upgrade or replace; set a fix deadline by severity. PR #84 (open) targets this; re-check after merge |
 | R21 | Patient export omits calls, messages, portal and device data and stops at 1,000 rows per category, so access requests cannot be met from it | C | PR #83; re-check |
 | R22 | The only scheduled deletion of patient data found covers recording links and transcript summaries; there is no way to place a legal hold; a failed vendor deletion is not retried | C | See [retention policy](retention-policy.md); PR #83 |
 | R23 | Audit records have no retention rule, off-site copy or alerting | C / U | Export to protected storage; alert on unusual access |
@@ -93,12 +92,12 @@ These reduce risk. None has been independently tested.
 | R26 | A merge to `main` deploys and migrates production automatically; required reviews are not verified | C / U | Protect the branch; require review and passing checks |
 | R27 | The source repository was public until 28 December 2026, so anything committed before then, including a secret or a weakness visible in code, may have been copied | Visibility checked | Keep it private; scan the whole history for secrets and patient data; rotate anything found |
 | R28 | Retell processes caller speech outside CareCommand's AI gateway; its retention and training terms are unreviewed | C / U | Review terms; record the settings actually deployed |
-| R29 | Message campaigns have optional quiet hours, judged on server time rather than the clinic's | C | Default quiet hours on, in clinic time, before marketing |
+| R29 | Message campaigns have optional quiet hours, judged on server time rather than the clinic's | C | Default quiet hours on, in clinic time, before marketing. PR #88 (open) targets this; re-check |
 | R30 | Error messages are written to logs unfiltered and may carry patient values | C (no filtering); contents not observed | Sanitise error text; check log retention |
 | R34 | On outbound calls, the patient's name and appointment details go to the voice service when the call is placed, before the person answering is verified, so protection rests on the model following its instructions | C (data sent); call behaviour not tested | Send details only after verification; test on controlled calls |
 | R35 | If the test-mode setting (`E2E_TEST_MODE`) is on, asking for a password reset returns the reset token to the requester. Pilot and enterprise profiles refuse to start with it; the demo profile does not | C (code); live setting U | Refuse it on every real deployment |
 | R36 | Mobile app: a sign-in token is filled in from any link that opens the app; if signing out fails to reach or is rejected by the server, the server session stays live (up to 30 days); no app lock or screen-capture protection; HTTPS is not forced for a configured server address | C | Fix before the app is given to anyone |
-| R37 | The mobile app has no dependency lockfile, so its packages are not pinned and the advisory count in R20 does not cover them | C | Commit a lockfile and audit it |
+| R37 | The mobile app has no dependency lockfile, so its packages are not pinned and the audit in R20 does not cover them | C | Commit a lockfile and audit it |
 
 ### Low
 
@@ -107,6 +106,7 @@ These reduce risk. None has been independently tested.
 | R31 | The campaign delivery and device-vendor webhooks do not check timestamps, allowing replay. The voice and payment webhooks do | C | Add timestamp checks |
 | R32 | Exported CSV files can carry spreadsheet formulas | C | Escape formula characters |
 | R33 | Eight-character minimum password with no breached-password check | C | Raise the minimum; add the check |
+| R20 | Third-party production packages with known flaws. PR #84 cleared the critical and high findings; 2 moderate remain (`bullmq`, `cron-parser`) | `npm audit` of the lockfile at `a929a86`, 28 December 2026 | Track the two; set a fix deadline by severity |
 
 ## 6. Not yet assessed
 
