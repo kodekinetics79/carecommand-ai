@@ -263,7 +263,10 @@ describe('after a clinic\'s settings change', () => {
     expect(saved.statusCode).toBe(200);
     const oldPage = await app.inject({ method: 'GET', url: `/v1/payments/public/checkout/${first.json().publicToken}` });
 
-    expect(oldPage.json()).toMatchObject({ status: 'expired', checkoutUrl: null });
+    // An expired token no longer resolves, so the old page is gone rather than marked expired.
+    // This needs a database in UTC, as CI and production are.
+    expect(oldPage.statusCode).toBe(404);
+    expect(oldPage.json()).toMatchObject({ error: 'not_found' });
     expect((await send()).json().checkoutUrl).toBe('https://pay.example/right');
   });
 });
