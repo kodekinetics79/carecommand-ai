@@ -65,7 +65,7 @@ guarantees and editing about a dozen foreign keys. It is not recommended.
 1. Which jurisdictions apply (HIPAA alone, UK GDPR, others)? HIPAA gives no right
    to erasure; GDPR does, with exemptions for health records.
 2. Retention periods per record class. `dataRetentionDays` (default 2555 days)
-   currently bounds only call recordings and transcripts.
+   bounds only call recordings and transcripts, and only when the cap is enabled.
 3. Who may approve an erasure.
 4. Do consent and audit records keep the patient id after erasure (recommended:
    yes), or must that be pseudonymised too?
