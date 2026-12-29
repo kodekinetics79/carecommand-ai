@@ -83,6 +83,8 @@ const baseEnvSchema = z.object({
   // changes and seeding keep running as the owner. Falls back to DATABASE_URL.
   DATABASE_MIGRATION_URL: z.string().optional(),
   REDIS_URL: z.string().url().default('redis://localhost:6379'),
+  // Use TLS although REDIS_URL says redis:// (rediss:// always uses TLS).
+  REDIS_TLS: booleanString(false),
   // Immutable deployment/dataset identity for BullMQ Redis keys. Tests must
   // provide a run-unique value before importing queue modules.
   QUEUE_NAMESPACE: z.string().regex(/^[A-Za-z0-9:_-]{1,80}$/).default('carecommand-local'),

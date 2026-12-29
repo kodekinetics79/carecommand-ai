@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Queue } from 'bullmq';
 import Redis from 'ioredis';
+import { env } from '../config/env';
+import { redisTls } from '../lib/redisTls';
 import { fixtureDb } from './helpers/fixtureDb';
 import { requireQueueRedis } from './helpers/requireQueueRedis';
 import { createEligibilityReconciliationWorker } from '../workers/eligibilityReconciliation.worker';
@@ -19,7 +21,7 @@ import {
 const worker = createEligibilityReconciliationWorker();
 const sentinelPrefix = `carecommand:sdet-sentinel:${randomUUID()}`;
 const sentinel = new Queue('eligibility-reconciliation-sentinel', { connection: redisConnection, prefix: sentinelPrefix });
-const redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null });
+const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null, tls: redisTls(env.REDIS_URL, env.REDIS_TLS) });
 let cleaned = false;
 const tenantIds: string[] = [];
 

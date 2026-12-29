@@ -1,5 +1,6 @@
 import Redis from 'ioredis';
 import { env } from '../../config/env';
+import { redisTls } from '../../lib/redisTls';
 
 // Queue-backed suites drain real BullMQ queues; they cannot be satisfied by a
 // mock. When Redis is absent BullMQ retries silently and every assertion in the
@@ -24,6 +25,7 @@ export async function requireQueueRedis(): Promise<void> {
     );
   }
   const probe = new Redis(env.REDIS_URL, {
+    tls: redisTls(env.REDIS_URL, env.REDIS_TLS),
     lazyConnect: true,
     connectTimeout: 2_000,
     maxRetriesPerRequest: 1,
