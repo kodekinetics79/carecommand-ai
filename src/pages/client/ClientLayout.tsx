@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router';
 import { HeartPulse, Home, CalendarDays, ClipboardList, FileText, ShieldCheck, CreditCard, User, Bell, LogOut, Loader2 } from 'lucide-react';
-import { portalClient, getPortalToken, setPortalToken } from '../../lib/portalClient';
+import { portalClient, setPortalToken } from '../../lib/portalClient';
 import BackButton from '../../components/layout/BackButton';
 
 // Patient-safe navigation only — no staff/admin/AI/revenue/compliance/audit.
@@ -22,12 +22,11 @@ export default function ClientLayout() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!getPortalToken()) { navigate('/client/login', { replace: true }); return; }
+    // Ask the server: after a reload the session is only in its cookie.
     let active = true;
     void (async () => {
-      try { const m = await portalClient.me(); if (active) setMe(m); }
-      catch { navigate('/client/login', { replace: true }); }
-      finally { if (active) setLoading(false); }
+      try { const m = await portalClient.me(); if (active) { setMe(m); setLoading(false); } }
+      catch { if (active) navigate('/client/login', { replace: true }); }
     })();
     return () => { active = false; };
   }, [navigate]);

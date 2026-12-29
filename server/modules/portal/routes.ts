@@ -2,7 +2,8 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import type { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
-import { requirePortalAccess, requirePortalFeature, portalAudit } from '../../lib/portalAuth';
+import { requirePortalFeature, portalAudit } from '../../lib/portalAuth';
+import { requirePortalSession } from './session';
 import { publicView, submitSectionMutation, emitSectionSubmissionEffects, submitPacketMutation, emitPacketSubmissionEffects, readinessScore } from '../../lib/intake';
 import { computeProviderSlots, findSlotConflict, getSchedulingPolicy, isDoubleBookConflictError, resolveSchedulingService, unmetPreVisitRequirements } from '../../lib/scheduling';
 import { evaluateDepositForAppointment } from '../../lib/deposits';
@@ -44,7 +45,7 @@ function intakeLabel(status: string): string {
 }
 
 export const portalRoutes: FastifyPluginAsync = async app => {
-  app.addHook('preHandler', requirePortalAccess());
+  app.addHook('preHandler', requirePortalSession());
   app.addHook('preHandler', requirePortalFeature());
   // A soft-deleted patient must not retain access through an otherwise-valid,
   // unexpired portal JWT.

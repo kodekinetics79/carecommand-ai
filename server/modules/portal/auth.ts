@@ -2,7 +2,8 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
 import { env } from '../../config/env';
-import { issuePortalSession, createMagicToken, hashPortalToken, requirePortalAccess, portalAudit, portalConfig } from '../../lib/portalAuth';
+import { issuePortalSession, createMagicToken, hashPortalToken, hashPortalSessionId, portalAudit, portalConfig } from '../../lib/portalAuth';
+import { clearSessionCookie, csrfTokenFor, requirePortalSession, setSessionCookie } from './session';
 import { enterTenantContext } from '../../lib/tenantContext';
 import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 import { deliverPortalToken } from '../../lib/portalDelivery';
@@ -242,22 +243,27 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       return reply.code(401).send({ error: 'token_used', message: 'This link has already been used.' });
     }
 
-    return { token: outcome.sessionToken, displayName: outcome.displayName, expiresInMinutes: portalConfig.SESSION_TTL_MINUTES };
+    setSessionCookie(reply, outcome.sessionToken);
+    reply.header('cache-control', 'no-store');
+    const { jti } = app.jwt.decode<{ jti: string }>(outcome.sessionToken)!;
+    return { token: outcome.sessionToken, csrfToken: csrfTokenFor(hashPortalSessionId(jti)), displayName: outcome.displayName, expiresInMinutes: portalConfig.SESSION_TTL_MINUTES };
   });
 
   // --- Current portal session --------------------------------------------
-  app.get('/me', { preHandler: requirePortalAccess() }, async request => {
+  app.get('/me', { preHandler: requirePortalSession() }, async (request, reply) => {
     const p = request.portal!;
     const [patient, tenant] = await Promise.all([
       db.patient.findFirst({ where: { id: p.patientId, tenantId: p.tenantId, deletedAt: null }, select: { firstName: true, lastName: true } }),
       db.tenant.findUnique({ where: { id: p.tenantId }, select: { name: true } }),
     ]);
     if (!patient) return app.httpErrors.unauthorized('This portal account is no longer active.');
-    return { displayName: `${patient.firstName} ${patient.lastName}`.trim() || 'Patient', email: p.email, clinicName: tenant?.name ?? 'Your clinic' };
+    // The CSRF token is how a reloaded page gets it back; other sites cannot read this response.
+    reply.header('cache-control', 'no-store');
+    return { displayName: `${patient.firstName} ${patient.lastName}`.trim() || 'Patient', email: p.email, clinicName: tenant?.name ?? 'Your clinic', csrfToken: csrfTokenFor(p.sessionIdHash) };
   });
 
   // --- Logout: revoke the server-side session before acknowledging --------
-  app.post('/logout', { preHandler: requirePortalAccess() }, async request => {
+  app.post('/logout', { preHandler: requirePortalSession() }, async (request, reply) => {
     const p = request.portal!;
     await db.$transaction(async tx => {
       const revoked = await tx.patientPortalToken.updateMany({
@@ -267,6 +273,7 @@ export const portalAuthRoutes: FastifyPluginAsync = async app => {
       if (revoked.count !== 1) throw app.httpErrors.unauthorized('This session has already ended.');
       await portalAudit(p.tenantId, 'portal.logout', p.accountId, request, { reason: 'user-initiated' }, { critical: true, tx });
     });
+    clearSessionCookie(reply);
     return { loggedOut: true };
   });
 };
