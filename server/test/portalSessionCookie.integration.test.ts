@@ -93,11 +93,12 @@ describe('patient portal cookie session', () => {
     const session = await signIn();
     const other = await signIn();
 
-    for (const headers of [
+    const attempts: Array<Record<string, string>> = [
       { cookie: session.cookie },
       { cookie: session.cookie, 'x-csrf-token': 'wrong' },
       { cookie: session.cookie, 'x-csrf-token': other.csrf },
-    ]) {
+    ];
+    for (const headers of attempts) {
       const refused = await requestAppointment(headers);
       expect(refused.statusCode, refused.body).toBe(403);
       expect(refused.json().error).toBe('csrf_failed');
