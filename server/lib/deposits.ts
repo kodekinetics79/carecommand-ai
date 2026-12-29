@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { env } from '../config/env';
-import { providerValue } from './providerCredentials';
 import { runWithTenantContext } from './tenantContext';
 import { isFeatureEnabled } from './entitlements';
 import { recordWorkflowEvent } from './intelligence';
 import type { Prisma } from '../generated/prisma/client';
+import { paymentProviderStatus } from './clinicPayments';
 
 // ===========================================================================
 // Appointment Checkout — deposit evaluation, linkage, and payment-status
@@ -27,23 +26,6 @@ export function toAmount(value: unknown): number {
 
 async function writeAudit(tenantId: string, actorUserId: string | null, action: string, resource: string, resourceId: string, metadata: Prisma.InputJsonObject) {
   await runWithTenantContext(tenantId, tx => tx.auditEvent.create({ data: { tenantId, actorUserId: actorUserId ?? undefined, action, resource, resourceId, metadata } })).catch(() => {});
-}
-
-// --- Provider configuration status (truthful; never fakes success) ---------
-export interface PaymentProviderStatus { provider: string; mode: string; configured: boolean; mock: boolean; setupRequired: boolean }
-
-export function paymentProviderStatus(): PaymentProviderStatus {
-  const provider = env.PAYMENT_PROVIDER;
-  if (provider === 'mock') {
-    return { provider, mode: 'mock', configured: true, mock: true, setupRequired: false };
-  }
-  if (provider === 'stripe') {
-    const configured = Boolean(providerValue('payments', 'secretKey'));
-    const mode = !configured ? 'unconfigured' : providerValue('payments', 'secretKey')!.startsWith('sk_test_') || env.NODE_ENV !== 'production' ? 'sandbox' : 'live';
-    return { provider, mode, configured, mock: false, setupRequired: !configured };
-  }
-  // square / authorize_net / clover / paypal: not implemented → setup required.
-  return { provider, mode: 'unconfigured', configured: false, mock: false, setupRequired: true };
 }
 
 // --- Deposit rule matching --------------------------------------------------
@@ -133,11 +115,11 @@ export async function evaluateDepositForAppointment(
   if (requiredAmount <= 0) return { applied: false, created: false, reason: 'zero_amount' };
 
   const dueAt = depositDueAt(rule, appointment.startsAt);
-  const requirement = await runWithTenantContext(tenantId, tx => tx.depositRequirement.create({
+  const requirement = await runWithTenantContext(tenantId, async tx => tx.depositRequirement.create({
     data: {
       tenantId, branchId: appointment.branchId, patientId: appointment.patientId, appointmentId,
       depositRuleId: rule.id, status: 'required', requiredAmount, collectedAmount: 0,
-      reason: rule.name, mode: paymentProviderStatus().mode, dueAt,
+      reason: rule.name, mode: (await paymentProviderStatus(tenantId, tx)).mode, dueAt,
     },
   }));
   await writeAudit(tenantId, opts.actorUserId ?? null, 'deposit.required', 'depositRequirement', requirement.id, { appointmentId, ruleId: rule.id, requiredAmount });

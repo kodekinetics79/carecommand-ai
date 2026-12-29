@@ -7,8 +7,11 @@ import { requireFeature } from '../../lib/entitlements';
 import { requireRoles } from '../../plugins/roles';
 import { createPaymentProvider, type PaymentRequestContext } from '../revenue-protection';
 import {
+  PAYMENTS_NOT_SET_UP, connectionIdOf, loadClinicPayments, paymentProviderStatus, paymentStatusOf,
+} from '../../lib/clinicPayments';
+import {
   evaluateDepositForAppointment, deriveAppointmentPaymentStatus, allowedPaymentActions,
-  paymentProviderStatus, newPublicToken, toAmount,
+  newPublicToken, toAmount,
 } from '../../lib/deposits';
 import { enterTenantContext } from '../../lib/tenantContext';
 import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
@@ -53,7 +56,7 @@ function paymentLinkLockKey(tenantId: string, appointmentId: string) {
 export async function claimPaymentLink(
   tenantId: string,
   appointmentId: string,
-  input: { branchId: string; patientId: string | null; mode: string },
+  input: { branchId: string; patientId: string | null; mode: string; connectionId?: string },
 ): Promise<PaymentLinkClaim | null> {
   return db.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${paymentLinkLockKey(tenantId, appointmentId)})::bigint)`;
@@ -108,6 +111,7 @@ export async function claimPaymentLink(
         status: 'provider_pending',
         reason: requirement.reason || 'Appointment deposit',
         mode: input.mode,
+        paymentProviderConnectionId: input.connectionId,
         dueAt: requirement.dueAt ?? undefined,
         publicToken,
       },
@@ -244,8 +248,8 @@ function buildPaymentView(appointmentId: string, patientId: string | null, state
 
 export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
   // ----- Provider setup status (no secrets) -------------------------------
-  app.get('/provider-status', { preHandler: requireFeature('payments_deposits') }, async () => {
-    const s = paymentProviderStatus();
+  app.get('/provider-status', { preHandler: requireFeature('payments_deposits') }, async request => {
+    const s = await paymentProviderStatus(request.auth.tenantId);
     return { provider: s.provider, mode: s.mode, configured: s.configured, mock: s.mock, setupRequired: s.setupRequired };
   });
 
@@ -257,7 +261,7 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
     assertBranchAccess(request, appointment.branchId);
     const state = await loadAppointmentPaymentState(request.auth.tenantId, id);
     await audit(request, { action: 'payment.appointment.read', resource: 'appointment', resourceId: id, metadata: { branchId: appointment.branchId } });
-    return buildPaymentView(id, appointment.patientId, state, paymentProviderStatus().setupRequired);
+    return buildPaymentView(id, appointment.patientId, state, (await paymentProviderStatus(request.auth.tenantId)).setupRequired);
   });
 
   // ----- Evaluate / link a deposit requirement for an appointment ----------
@@ -268,7 +272,7 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
     assertBranchAccess(request, appointment.branchId);
     const result = await evaluateDepositForAppointment(request.auth.tenantId, id, { actorUserId: request.auth.userId });
     const state = await loadAppointmentPaymentState(request.auth.tenantId, id);
-    return { evaluation: result, payment: buildPaymentView(id, appointment.patientId, state, paymentProviderStatus().setupRequired) };
+    return { evaluation: result, payment: buildPaymentView(id, appointment.patientId, state, (await paymentProviderStatus(request.auth.tenantId)).setupRequired) };
   });
 
   // ----- Generate a payment link for the appointment deposit ---------------
@@ -289,15 +293,17 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
     }
 
     // Truthful provider gating: never fabricate a link when Stripe is unconfigured.
-    const providerStatus = paymentProviderStatus();
+    const payments = await loadClinicPayments(request.auth.tenantId);
+    const providerStatus = paymentStatusOf(payments);
     if (providerStatus.setupRequired) {
-      return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: providerStatus.provider, message: `Connect ${providerStatus.provider} (set STRIPE_SECRET_KEY) to generate payment links.` });
+      return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: providerStatus.provider, message: PAYMENTS_NOT_SET_UP });
     }
 
     const claim = await claimPaymentLink(request.auth.tenantId, id, {
       branchId: appointment.branchId,
       patientId: appointment.patientId,
       mode: providerStatus.mode,
+      connectionId: connectionIdOf(payments),
     });
     if (!claim) {
       return reply.code(200).send({ status: 'not_required', message: 'No deposit is required for this appointment.' });
@@ -316,7 +322,7 @@ export const paymentsCheckoutRoutes: FastifyPluginAsync = async app => {
     }
 
     const amount = toAmount(requirement.requiredAmount);
-    const provider = createPaymentProvider();
+    const provider = createPaymentProvider(payments);
     const ctx = {
       tenantId: request.auth.tenantId,
       branchId: appointment.branchId,
@@ -457,7 +463,7 @@ export const paymentsPublicRoutes: FastifyPluginAsync = async app => {
       currency: pr.currency,
       status,
       checkoutUrl: status === 'pending' ? pr.paymentUrl : null,
-      note: env.PAYMENT_PROVIDER === 'mock' ? 'Demo/mock payment environment.' : undefined,
+      note: pr.mode === 'mock' ? 'Demo/mock payment environment.' : undefined,
     };
   });
 };

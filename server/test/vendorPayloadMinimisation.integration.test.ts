@@ -33,7 +33,6 @@ const original = {
   INSURANCE_PROVIDER: env.INSURANCE_PROVIDER,
   STEDI_API_KEY: env.STEDI_API_KEY,
   STEDI_TEST_MODE: env.STEDI_TEST_MODE,
-  STRIPE_SECRET_KEY: env.STRIPE_SECRET_KEY,
 };
 
 beforeAll(async () => {
@@ -77,10 +76,9 @@ describe('Stripe checkout carries no patient name or free text', () => {
   };
 
   it.each(['createPaymentRequest', 'createPaymentLink'] as const)('%s', async method => {
-    env.STRIPE_SECRET_KEY = 'sk_test_synthetic_not_a_real_secret';
     const fetchMock = stubFetch({ id: 'cs_test_synthetic', url: 'https://checkout.stripe.test/s' });
 
-    await new StripePaymentProvider()[method](input);
+    await new StripePaymentProvider('sk_test_synthetic_not_a_real_secret')[method](input);
 
     const params = new URLSearchParams(sentBody(fetchMock));
     const everything = [...params.entries()].flat().join(' ');

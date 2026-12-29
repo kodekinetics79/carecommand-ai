@@ -1,6 +1,7 @@
 import type { PrismaClient } from '../generated/prisma/client';
 import { env } from '../config/env';
 import { retellConfigStatus } from './retell';
+import { loadClinicPayments, readStripeWebhookSecret, stripeKeyMode } from './clinicPayments';
 
 // ===========================================================================
 // The supplier catalogue, and every provider-readiness projection built from
@@ -30,7 +31,7 @@ export const integrationDefinitions = [
   { key: 'availity', name: 'Availity', category: 'Insurance', envVars: ['INSURANCE_PROVIDER'], providerType: 'insurance' },
   { key: 'pverify', name: 'pVerify', category: 'Insurance', envVars: ['INSURANCE_PROVIDER'], providerType: 'insurance' },
   { key: 'optum', name: 'Optum / Change Healthcare', category: 'Insurance', envVars: ['INSURANCE_PROVIDER'], providerType: 'insurance' },
-  { key: 'stripe', name: 'Stripe', category: 'Payments', envVars: ['PAYMENT_PROVIDER', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'], providerType: 'payments' },
+  { key: 'stripe', name: 'Stripe', category: 'Payments', envVars: [], providerType: 'payments' },
   { key: 'square', name: 'Square', category: 'Payments', envVars: ['PAYMENT_PROVIDER', 'SQUARE_ACCESS_TOKEN'], providerType: 'payments' },
   { key: 'authorize_net', name: 'Authorize.Net', category: 'Payments', envVars: ['PAYMENT_PROVIDER', 'AUTHORIZE_NET_API_LOGIN_ID', 'AUTHORIZE_NET_TRANSACTION_KEY'], providerType: 'payments' },
   { key: 'clover', name: 'Clover', category: 'Payments', envVars: ['PAYMENT_PROVIDER'], providerType: 'payments' },
@@ -70,6 +71,8 @@ export function formatMode(mode: string, configured: boolean) {
 }
 
 export async function buildIntegrationRows(db: PrismaClient, tenantId: string) {
+  const payments = await loadClinicPayments(tenantId, db);
+  const stripeWebhooks = Boolean(await readStripeWebhookSecret(tenantId, db));
   const [integrationRows, paymentConnections, logs] = await Promise.all([
     db.integration.findMany({ where: { tenantId } }),
     db.paymentProviderConnection.findMany({ where: { tenantId } }),
@@ -99,9 +102,9 @@ export async function buildIntegrationRows(db: PrismaClient, tenantId: string) {
       health = configured ? 'healthy' : 'not_configured';
       lastSyncAt = latestLog?.createdAt.toISOString() ?? null;
     } else if (definition.key === 'stripe') {
-      configured = env.PAYMENT_PROVIDER === 'stripe' && Boolean(env.STRIPE_SECRET_KEY);
-      mode = configured ? (env.STRIPE_SECRET_KEY?.startsWith('sk_live_') ? 'live' : 'sandbox') : 'mock';
-      health = configured ? (paymentRow?.status === 'connected' ? 'healthy' : 'degraded') : 'not_configured';
+      configured = payments.kind === 'stripe';
+      mode = payments.kind === 'stripe' ? stripeKeyMode(payments.secretKey) : 'mock';
+      health = configured ? (stripeWebhooks ? 'healthy' : 'degraded') : 'not_configured';
       lastSyncAt = paymentRow?.lastSyncAt?.toISOString() ?? latestLog?.createdAt.toISOString() ?? null;
     } else if (definition.providerType === 'insurance') {
       configured = Boolean(integrationRow?.status === 'CONNECTED');
@@ -252,6 +255,10 @@ export async function buildInsuranceRails(db: PrismaClient, tenantId: string) {
 }
 
 export async function buildFinanceRails(db: PrismaClient, tenantId: string) {
+  const payments = await loadClinicPayments(tenantId, db);
+  const stripeWebhooks = Boolean(await readStripeWebhookSecret(tenantId, db));
+  // A clinic taking payments by its own link gets a rail for it, under its provider's name.
+  const rails: Array<PaymentRailProvider | 'link'> = payments.kind === 'link' ? [...paymentProviders, 'link'] : [...paymentProviders];
   const [connections, requests, transactions, logs] = await Promise.all([
     db.paymentProviderConnection.findMany({ where: { tenantId } }),
     db.paymentRequest.findMany({
@@ -272,23 +279,24 @@ export async function buildFinanceRails(db: PrismaClient, tenantId: string) {
       },
     }),
     db.integrationRunLog.findMany({
-      where: { tenantId, provider: { in: [...paymentProviders] } },
+      where: { tenantId, provider: { in: rails } },
       orderBy: { createdAt: 'desc' },
       take: 50,
     }),
   ]);
 
-  return paymentProviders.map(provider => {
+  return rails.map(provider => {
     const connection = connections.find(row => row.providerKey === provider);
     const providerRequests = requests.filter(request => request.paymentProviderConnection?.providerKey === provider || request.mode === provider || request.paymentProviderConnectionId != null && connection?.id === request.paymentProviderConnectionId);
     const providerTransactions = transactions.filter(transaction => transaction.paymentProviderConnection?.providerKey === provider || transaction.mode === provider || transaction.paymentProviderConnectionId != null && connection?.id === transaction.paymentProviderConnectionId);
     const providerLogs = logs.filter(log => log.provider === provider);
-    const configured = provider === 'stripe' ? Boolean(env.STRIPE_SECRET_KEY) : Boolean(connection?.status === 'connected');
-    const mode = connection?.mode === 'live' ? 'live' : configured ? 'sandbox' : 'mock';
+    const configured = provider === 'stripe' ? payments.kind === 'stripe' : Boolean(connection?.status === 'connected');
+    const mode = payments.kind === 'stripe' && provider === 'stripe' ? stripeKeyMode(payments.secretKey)
+      : connection?.mode === 'live' && configured ? 'live' : configured ? 'sandbox' : 'mock';
 
     return {
       provider,
-      name: provider === 'authorize_net' ? 'Authorize.Net' : provider === 'square' ? 'Square' : provider === 'clover' ? 'Clover' : provider === 'paypal' ? 'PayPal' : 'Stripe',
+      name: provider === 'link' && payments.kind === 'link' ? payments.displayName : provider === 'authorize_net' ? 'Authorize.Net' : provider === 'square' ? 'Square' : provider === 'clover' ? 'Clover' : provider === 'paypal' ? 'PayPal' : 'Stripe',
       configured,
       mode,
       modeLabel: formatMode(mode, configured),
@@ -296,7 +304,7 @@ export async function buildFinanceRails(db: PrismaClient, tenantId: string) {
       depositsSupported: true,
       copayCollectionSupported: true,
       refundsFuture: true,
-      webhooksConfigured: provider === 'stripe' ? Boolean(env.STRIPE_WEBHOOK_SECRET) : Boolean(connection?.configuration),
+      webhooksConfigured: provider === 'stripe' ? stripeWebhooks : provider !== 'link' && Boolean(connection?.configuration),
       lastPaymentRequest: providerRequests[0]?.createdAt.toISOString() ?? null,
       failedPaymentCount: providerTransactions.filter(transaction => transaction.status !== 'paid' && transaction.status !== 'succeeded').length,
       health: configured ? 'healthy' : 'not_configured',
@@ -308,7 +316,7 @@ export async function buildFinanceRails(db: PrismaClient, tenantId: string) {
         providerMode: log.providerMode,
       })),
       providerConnectionId: connection?.id ?? null,
-      actions: ['Test payment link', 'View payment provider logs'],
+      actions: provider === 'link' ? ['View payment provider logs'] : ['Test payment link', 'View payment provider logs'],
     };
   });
 }

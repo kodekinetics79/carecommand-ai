@@ -7,7 +7,7 @@ import { platformDb } from '../../lib/platformDb';
 import { runInTenantContext } from '../../lib/tenantContext';
 import { runWithPlatformDatabaseRequest } from '../../lib/platformContextStore';
 import { requirePlatformAccess, platformAuditEvent } from '../../lib/platformAuth';
-import { paymentProviderStatus } from '../../lib/deposits';
+import { loadClinicPayments, paymentStatusOf } from '../../lib/clinicPayments';
 import { eligibilityProviderStatus } from '../../lib/insuranceIntelligence';
 import { createPaymentProvider, type PaymentRequestContext } from '../revenue-protection';
 import {
@@ -192,11 +192,12 @@ export const platformProviderConsoleRoutes: FastifyPluginAsync = async app => {
     }
 
     // Configured + we have a live adapter → make a REAL reachability probe.
-    if (provider === 'stripe' && env.STRIPE_SECRET_KEY) {
+    const payments = provider === 'stripe' ? await asTenant(request, tenantId, () => loadClinicPayments(tenantId)) : null;
+    if (payments?.kind === 'stripe') {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 6000);
       try {
-        const res = await fetch('https://api.stripe.com/v1/balance', { headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}` }, signal: controller.signal });
+        const res = await fetch('https://api.stripe.com/v1/balance', { headers: { Authorization: `Bearer ${payments.secretKey}` }, signal: controller.signal });
         const ok = res.ok;
         const note = ok ? 'Live Stripe API reachable (GET /v1/balance).' : `Stripe API returned HTTP ${res.status}.`;
         await recordRun(request, { tenantId, branchId, provider, providerMode: selected.mode, operation: 'test-connection', status: ok ? 'success' : 'error', requestSummary: { provider }, responseSummary: { status: ok ? 'success' : 'error', note } });
@@ -250,10 +251,12 @@ export const platformProviderConsoleRoutes: FastifyPluginAsync = async app => {
 
   app.post('/tenants/:tenantId/finance-rails/:provider/test-payment-link', { preHandler: consoleAct }, async (request, reply) => {
     const { tenantId, provider } = z.object({ tenantId: uuid, provider: z.enum(paymentProviders) }).parse(request.params);
-    const { connection, branchId } = await asTenant(request, tenantId, async () => {
+    const { connection, branchId, payments } = await asTenant(request, tenantId, async () => {
+      const payments = await loadClinicPayments(tenantId);
       const connections = await db.paymentProviderConnection.findMany({ where: { tenantId } });
       const firstPatient = await db.patient.findFirst({ where: { tenantId }, orderBy: { createdAt: 'asc' }, select: { id: true, branchId: true } });
       return {
+        payments,
         connection: connections.find(item => item.providerKey === provider) ?? null,
         branchId: firstPatient?.branchId ?? (await db.branch.findFirst({ where: { tenantId }, select: { id: true } }))?.id ?? null,
       };
@@ -261,11 +264,10 @@ export const platformProviderConsoleRoutes: FastifyPluginAsync = async app => {
 
     // Honesty gate: never synthesize a checkout URL and never persist a
     // fabricated payment request.
-    const status = paymentProviderStatus();
-    const canRunReal = status.provider === provider && status.configured && !status.mock;
+    const canRunReal = payments.kind === provider;
 
     if (!canRunReal) {
-      const simulated = status.provider === provider && status.mock;
+      const simulated = payments.kind === 'mock';
       const outcomeStatus = simulated ? 'simulated' : 'not_configured';
       const note = simulated
         ? `${provider} is in mock/demo mode — no real payment link is created and nothing is persisted.`
@@ -277,7 +279,7 @@ export const platformProviderConsoleRoutes: FastifyPluginAsync = async app => {
 
     // Real provider path: create an ACTUAL payment link and report the real
     // URL. This is a connectivity test — no PaymentRequest row is persisted.
-    const providerImpl = createPaymentProvider();
+    const providerImpl = createPaymentProvider(payments);
     try {
       const outcome = await asTenant(request, tenantId, () => providerImpl.createPaymentLink({
         tenantId,
@@ -298,7 +300,7 @@ export const platformProviderConsoleRoutes: FastifyPluginAsync = async app => {
         message: `Live payment link created via ${outcome.provider}.`,
       });
     } catch (error) {
-      await recordRun(request, { tenantId, branchId, provider, providerMode: status.mode, operation: 'test-payment-link', status: 'error', requestSummary: { provider }, errorMessage: (error as Error).message?.slice(0, 500) ?? 'Payment link call failed' });
+      await recordRun(request, { tenantId, branchId, provider, providerMode: paymentStatusOf(payments).mode, operation: 'test-payment-link', status: 'error', requestSummary: { provider }, errorMessage: (error as Error).message?.slice(0, 500) ?? 'Payment link call failed' });
       await platformAuditEvent(request, 'tenant.financeRail.tested', { type: 'financeRail', id: provider, tenantId }, { status: 'error' });
       return reply.code(502).send({ provider, providerName: connection?.displayName ?? provider, status: 'error', configured: true, paymentUrl: null, message: 'Live payment provider call failed.' });
     }

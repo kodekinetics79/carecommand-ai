@@ -13,7 +13,9 @@ import { enterTenantContext, getTenantContext, runWithJobTenantContext, runWithT
 import { resolveIngressTenant } from '../lib/tenantIngressResolvers';
 import { recordWorkflowEvent, emitBusinessEvent } from '../lib/intelligence';
 import { eligibilityProviderStatus, runDenialPreventionForAppointment } from '../lib/insuranceIntelligence';
-import { paymentProviderStatus } from '../lib/deposits';
+import {
+  PAYMENTS_NOT_SET_UP, connectionIdOf, loadClinicPayments, paymentStatusOf, stripeKeyMode, type ClinicPayments,
+} from '../lib/clinicPayments';
 import { eligibilityCapability, cardPaymentsCapability } from '../lib/providerRails';
 import type { Prisma } from '../generated/prisma/client';
 import {
@@ -371,7 +373,7 @@ export type PaymentOutcome = {
   status: string;
   provider: string;
   providerMode: ProviderMode;
-  providerReference: string;
+  providerReference?: string;
   paymentUrl?: string;
   message: string;
   rawResponse?: unknown;
@@ -1064,15 +1066,19 @@ const STRIPE_PRODUCT_LABEL = 'CareCommand payment';
 export class StripePaymentProvider extends MockPaymentProvider {
   providerKey = 'stripe';
   displayName = 'Stripe Payments';
-  mode: ProviderMode = providerValue('payments', 'secretKey')?.startsWith('sk_test_') || env.NODE_ENV !== 'production' ? 'sandbox' : 'live';
+  mode: ProviderMode;
+
+  constructor(private readonly secretKey: string) {
+    super();
+    this.mode = stripeKeyMode(secretKey);
+  }
 
   private async stripeForm(path: string, fields: Record<string, string>): Promise<StripePayload | null> {
-    if (!providerValue('payments', 'secretKey')) return null;
     const body = new URLSearchParams(fields);
     const { response, body: payload } = await fetchJsonWithTimeout(`https://api.stripe.com${path}`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${providerValue('payments', 'secretKey')}`,
+        Authorization: `Bearer ${this.secretKey}`,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body,
@@ -1082,8 +1088,6 @@ export class StripePaymentProvider extends MockPaymentProvider {
   }
 
   async createPaymentRequest(input: PaymentRequestContext): Promise<PaymentOutcome> {
-    if (!providerValue('payments', 'secretKey')) throw new ProviderOperationError(this.displayName, 'checkout session creation');
-
     try {
       const amount = roundMoney(input.amount);
       const payload = await this.stripeForm('/v1/checkout/sessions', {
@@ -1117,8 +1121,6 @@ export class StripePaymentProvider extends MockPaymentProvider {
   }
 
   async createPaymentLink(input: PaymentRequestContext): Promise<PaymentOutcome> {
-    if (!providerValue('payments', 'secretKey')) throw new ProviderOperationError(this.displayName, 'payment link creation');
-
     try {
       const amount = roundMoney(input.amount);
       const payload = await this.stripeForm('/v1/payment_links', {
@@ -1150,11 +1152,10 @@ export class StripePaymentProvider extends MockPaymentProvider {
   }
 
   async getPaymentStatus(reference: string) {
-    if (!providerValue('payments', 'secretKey')) throw new ProviderOperationError(this.displayName, 'status lookup');
     try {
       const path = reference.startsWith('plink_') ? `/v1/payment_links/${reference}` : `/v1/checkout/sessions/${reference}`;
       const { response, body: payload } = await fetchJsonWithTimeout(`https://api.stripe.com${path}`, {
-        headers: { Authorization: `Bearer ${providerValue('payments', 'secretKey')}` },
+        headers: { Authorization: `Bearer ${this.secretKey}` },
       });
       if (!response.ok || !payload) throw new ProviderOperationError(this.displayName, 'status lookup');
       const status = String(payload.payment_status ?? payload.active ?? 'pending');
@@ -1173,6 +1174,38 @@ export class StripePaymentProvider extends MockPaymentProvider {
     } catch {
       throw new ProviderOperationError(this.displayName, 'status lookup');
     }
+  }
+}
+
+// A clinic's own payment page. Nothing is sent to it and nothing comes back, so
+// the request stays unpaid until staff mark it collected.
+export class LinkPaymentProvider extends MockPaymentProvider {
+  providerKey = 'link';
+  mode: ProviderMode = 'live';
+
+  constructor(private readonly url: string, public displayName: string) {
+    super();
+  }
+
+  private outcome(amount: number): PaymentOutcome {
+    return {
+      amount: roundMoney(amount), currency: 'USD', status: 'pending',
+      provider: this.displayName, providerMode: this.mode, paymentUrl: this.url,
+      message: 'Payment link ready. Mark it collected once the payment arrives.',
+      storeRawResponse: false,
+    };
+  }
+
+  override async createPaymentRequest(input: PaymentRequestContext): Promise<PaymentOutcome> {
+    return this.outcome(input.amount);
+  }
+
+  override async createPaymentLink(input: PaymentRequestContext): Promise<PaymentOutcome> {
+    return this.outcome(input.amount);
+  }
+
+  override async getPaymentStatus(): Promise<never> {
+    throw new ProviderOperationError(this.displayName, 'status lookup');
   }
 }
 
@@ -1210,21 +1243,16 @@ export function createInsuranceProvider() {
   }
 }
 
-export function createPaymentProvider() {
-  switch (env.PAYMENT_PROVIDER) {
+export function createPaymentProvider(payments: ClinicPayments) {
+  switch (payments.kind) {
     case 'stripe':
-      return providerValue('payments', 'secretKey') ? new StripePaymentProvider() : new UnavailablePaymentProvider('stripe', 'Stripe Payments');
-    case 'square':
-      return new UnavailablePaymentProvider('square', 'Square Payments');
-    case 'authorize_net':
-      return new UnavailablePaymentProvider('authorize_net', 'Authorize.Net Payments');
-    case 'clover':
-      return new UnavailablePaymentProvider('clover', 'Clover Payments');
-    case 'paypal':
-      return new UnavailablePaymentProvider('paypal', 'PayPal Payments');
+      return new StripePaymentProvider(payments.secretKey);
+    case 'link':
+      return new LinkPaymentProvider(payments.url, payments.displayName);
     case 'mock':
-    default:
       return new MockPaymentProvider();
+    default:
+      return new UnavailablePaymentProvider('none', 'Card payments');
   }
 }
 
@@ -1965,9 +1993,8 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
    */
   app.get('/integration-status', { preHandler: billingRead }, async request => {
     const insuranceProvider = createInsuranceProvider();
-    const paymentProvider = createPaymentProvider();
+    const paymentStatus = paymentStatusOf(await loadClinicPayments(request.auth.tenantId));
     const insuranceConfigured = env.INSURANCE_PROVIDER === 'mock' || (env.INSURANCE_PROVIDER === 'stedi' && Boolean(providerValue('insurance', 'apiKey')));
-    const paymentConfigured = env.PAYMENT_PROVIDER === 'mock' || (env.PAYMENT_PROVIDER === 'stripe' && Boolean(providerValue('payments', 'secretKey')));
     const [recentRuns, payerList] = await Promise.all([
       db.integrationRunLog.findMany({
         where: { tenantId: request.auth.tenantId, ...branchFilter(request, undefined) },
@@ -1979,7 +2006,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
 
     const result = {
       eligibility: eligibilityCapability(insuranceConfigured, insuranceProvider.mode !== 'live'),
-      cardPayments: cardPaymentsCapability(paymentConfigured, paymentProvider.mode !== 'live'),
+      cardPayments: cardPaymentsCapability(paymentStatus.configured, paymentStatus.mode !== 'live'),
       payerCount: payerList.length,
       recentRuns: recentRuns.length,
       latestRun: recentRuns[0] ?? null,
@@ -2519,9 +2546,10 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     // provider (square/paypal/clover/authorize_net, or Stripe without a key) must
     // NOT issue a "real" payment request. Fail fast BEFORE claiming idempotency or
     // persisting anything so no fabricated request is created in a pilot posture.
-    const paymentStatus = paymentProviderStatus();
+    const payments = await loadClinicPayments(request.auth.tenantId);
+    const paymentStatus = paymentStatusOf(payments);
     if (paymentStatus.setupRequired) {
-      return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: paymentStatus.provider, message: `Connect ${paymentStatus.provider} to issue real payment requests.` });
+      return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: paymentStatus.provider, message: PAYMENTS_NOT_SET_UP });
     }
 
     // Optional client idempotency: replays with the same Idempotency-Key return
@@ -2556,7 +2584,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     if (body.patientId && !entities.patient) throw app.httpErrors.notFound('Patient not found');
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');
     const depositRule = await resolveDepositRuleForBranch(request, body.depositRuleId, entities.branchId);
-    const provider = createPaymentProvider();
+    const provider = createPaymentProvider(payments);
     let outcome: PaymentOutcome;
     try {
       outcome = await provider.createPaymentRequest({
@@ -2586,7 +2614,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         branchId: entities.branchId,
         patientId: entities.patient?.id ?? body.patientId ?? undefined,
         appointmentId: entities.appointment?.id ?? body.appointmentId ?? undefined,
-        paymentProviderConnectionId: undefined,
+        paymentProviderConnectionId: connectionIdOf(payments),
         amount: outcome.amount,
         currency: outcome.currency,
         status: outcome.status,
@@ -2689,16 +2717,17 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
 
     // Truthful provider gating (matches checkout.ts): never fabricate a payment
     // link from a placeholder/unconfigured provider.
-    const linkProviderStatus = paymentProviderStatus();
+    const linkPayments = await loadClinicPayments(request.auth.tenantId);
+    const linkProviderStatus = paymentStatusOf(linkPayments);
     if (linkProviderStatus.setupRequired) {
-      return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: linkProviderStatus.provider, message: `Connect ${linkProviderStatus.provider} to generate real payment links.` });
+      return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: linkProviderStatus.provider, message: PAYMENTS_NOT_SET_UP });
     }
 
     const entities = await resolveBranchIdAndEntities(request, { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined }, body);
     if (body.patientId && !entities.patient) throw app.httpErrors.notFound('Patient not found');
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');
     const depositRule = await resolveDepositRuleForBranch(request, body.depositRuleId, entities.branchId);
-    const provider = createPaymentProvider();
+    const provider = createPaymentProvider(linkPayments);
     let outcome: PaymentOutcome;
     try {
       outcome = await provider.createPaymentLink({
@@ -2728,6 +2757,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         branchId: entities.branchId,
         patientId: entities.patient?.id ?? body.patientId ?? undefined,
         appointmentId: entities.appointment?.id ?? body.appointmentId ?? undefined,
+        paymentProviderConnectionId: connectionIdOf(linkPayments),
         amount: outcome.amount,
         currency: outcome.currency,
         status: 'link_sent',
