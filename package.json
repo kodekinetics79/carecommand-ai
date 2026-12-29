@@ -15,6 +15,7 @@
     "db:validate": "prisma validate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
+    "vercel:migrate": "if [ \"$VERCEL_ENV\" = production ] && [ -n \"$RELEASE_MIGRATION_ACK\" ]; then bash scripts/deploy-migrations.sh; fi",
     "db:seed": "tsx prisma/seedSynthetic.ts",
     "db:seed:synthetic": "tsx prisma/seedSynthetic.ts",
     "synthetic:docs": "tsx server/scripts/writeSyntheticCatalog.ts",
