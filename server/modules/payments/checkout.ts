@@ -2,7 +2,6 @@ import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
-import { env } from '../../config/env';
 import { requireFeature } from '../../lib/entitlements';
 import { requireRoles } from '../../plugins/roles';
 import { createPaymentProvider, type PaymentRequestContext } from '../revenue-protection';

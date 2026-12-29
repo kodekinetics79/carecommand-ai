@@ -43,19 +43,23 @@ export default function ClinicPaymentSettings({ tid, canManage, onChanged }: { t
     setUrl(next.link.url ?? '');
   }, []);
 
-  const attempt = useCallback(async (action: () => Promise<void>) => {
-    setBusy(true); setError(null);
-    try { await action(); }
-    catch (caught) {
-      const message = caught instanceof Error ? caught.message : 'The request failed';
-      // Without a support session the server refuses; that is the closed state, not a fault.
-      if (/support[_ ]session/i.test(message)) { setNeedsSession(message); setView(null); }
-      else setError(message);
-    } finally { setBusy(false); }
+  // Without a support session the server refuses; that is the closed state, not a fault.
+  const fail = useCallback((caught: unknown) => {
+    const message = caught instanceof Error ? caught.message : 'The request failed';
+    if (/support[_ ]session/i.test(message)) { setNeedsSession(message); setView(null); }
+    else setError(message);
   }, []);
 
-  const load = useCallback(() => attempt(async () => show(await platformAdmin.paymentSettings(tid))), [attempt, show, tid]);
-  useEffect(() => { if (canManage) void load(); }, [canManage, load]);
+  useEffect(() => {
+    if (canManage) platformAdmin.paymentSettings(tid).then(show, fail);
+  }, [canManage, tid, show, fail]);
+
+  async function attempt(action: () => Promise<void>) {
+    setBusy(true); setError(null);
+    try { await action(); }
+    catch (caught) { fail(caught); }
+    finally { setBusy(false); }
+  }
 
   if (!canManage) return null;
 
