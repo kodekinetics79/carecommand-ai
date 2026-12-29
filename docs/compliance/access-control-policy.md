@@ -41,22 +41,23 @@ Defaults in `server/lib/permissions.ts`. A clinic can change a role's grants; th
 
 Rules:
 
-- Only Owner and Admin may grant roles. No one may raise their own role. *(Today: an earlier review reports an Admin can.)*
-- Every non-owner is assigned at least one clinic. *(Today: sign-in refuses some accounts without one; an earlier review reports other routes treat an empty list as all clinics.)*
+- Only Owner and Admin may grant roles. No one may raise their own role. *(Today: an Admin can make themselves an Owner, demote an Owner and reset an Owner's password. A Manager, who cannot grant roles, can delete a role restriction and restore broader defaults.)*
+- Every user other than Owner and Admin is limited to assigned clinics. *(Today: Manager, Front desk, Provider and Billing need at least one. Analyst, Compliance officer and Auditor see all clinics, even when assigned to one. Some lists have no clinic filter for any role.)*
 - Patient export is limited to Owner, Admin and Compliance officer, and each export is logged.
 
 ## 4. Patient portal
 
 | Policy | Today |
 | --- | --- |
-| Links go only to contacts verified and on file | An earlier review reports a link can go to a requester-supplied contact |
-| Changing email or phone requires verification | Reported: no verification |
+| Links go only to contacts verified and on file | If the record has no contact, the link goes to the one the requester typed, after staff approval |
+| Changing email or phone requires verification | No verification |
 | Short-lived link and session | Link 15 minutes; session 30 minutes |
+| No proxy access without verified authority | Refused for guardians and for anyone not known to be 18 or over |
 
 ## 5. CareCommand platform staff
 
 - Platform accounts are separate from clinic accounts.
-- Any access to a clinic's data needs a support session that records the reason and expires. *(Today: required to view a clinic's staff list; reportedly not required for all changes.)*
+- Any access to a clinic's data needs a support session that records the reason and expires. *(Today: required only to view a clinic's staff list. Other platform changes, including patient record imports, do not require one.)*
 - The static platform token stays disabled in production. *(Today: refused in production unless a setting turns it on.)*
 - The Security Officer reviews platform activity every month.
 

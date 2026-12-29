@@ -34,10 +34,11 @@ Each policy separates what CareCommand **will** do from what the product does **
 | Mark | Meaning |
 | --- | --- |
 | **C** | Confirmed by reading the code at `659564f`. Not reproduced by a test |
-| **R** | Reported by an earlier internal review of the code. Not re-checked for this pack |
 | **U** | Cannot be verified from the repository (production settings, contracts, people) |
 
 No production system, vendor console or contract was inspected. No application test was run for this pack; it changes documents only. The dependency advisory count comes from `npm audit` run on 28 December 2026.
+
+Findings first taken from an earlier internal review were re-checked against `main` at `659564f` on the same day. That review had been made on a copy 80 commits behind.
 
 ## Keeping it current
 

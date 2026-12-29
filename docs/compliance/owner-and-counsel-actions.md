@@ -55,4 +55,5 @@ These came up while writing the pack and are not assigned to any open workstream
 | Eligibility requests use placeholder birth date, provider number and mental-health service code | `server/modules/revenue-protection.ts` | Wrong results, and false sensitive data about real people |
 | Failed voice-vendor deletions are not retried; calls with nothing stored locally are never deleted at the vendor | `server/lib/receptionist/privacyLifecycle.ts` | Data outlives its retention period. Check against PR #83 |
 | No route to export and destroy a departing clinic's data; offboarding is only a plan | Platform routes | The BAA's return-or-destroy clause cannot be met |
-| SendGrid adapter and WhatsApp channel usable for patient messages | `server/lib/commsProvider.ts` | Not covered services |
+| SendGrid adapter usable for patient email | `server/lib/commsProvider.ts` | Not a covered service |
+| Platform staff can import and overwrite patient records without a support session | `server/modules/platform/pilot.routes.ts` | Unrecorded reason for access to patient data |

@@ -33,7 +33,7 @@ Detail: [PHI data flow register](../security/PHI_DATA_FLOW_REGISTER.md).
 
 Each risk is rated on likelihood and impact (Low, Medium, High) if real patient data were in the system now. The rating shown is the judgement across both. These ratings are a first proposal for the Security Officer to confirm.
 
-Evidence: **C** confirmed by reading code at `659564f`; **R** reported by an earlier internal review and not re-checked; **U** cannot be verified from the repository. No risk was reproduced by a test.
+Evidence: **C** confirmed by reading code at `659564f`; **U** cannot be verified from the repository. No risk was reproduced by a test.
 
 ## 4. Safeguards already present
 
@@ -44,15 +44,17 @@ These reduce risk. None has been independently tested.
 - Passwords hashed with scrypt; optional TOTP two-factor sign-in; session revocation; password-reset links that expire.
 - An audit table the database blocks from update or deletion.
 - TLS and security headers in transit; MFA secrets and integration credentials encrypted by the application.
-- Log redaction for common patient and secret fields.
+- Logs redact credential headers, passwords and tokens, and do not record patient values from request URLs. Error text is not sanitised (R30).
 - Versioned voice and recording consent; do-not-contact checks before messages and outbound calls.
 - A gateway that blocks patient data to AI text providers unless switched on.
 - Secret scanning, dependency audit, row-level security tests and a database backup-and-restore test in CI.
 - A daily job that removes expired call recording links and transcript summaries.
+- Appointment confirmations and reminders are held between 20:00 and 08:00 branch time by default. Outbound voice campaigns need quiet hours, in clinic time, before they dial.
+- Patient portal access is refused for guardians and for anyone not known to be an adult.
 
 ## 5. Risk register
 
-"Window" refers to the engineering workstreams now open; see the pull request numbers.
+"Window" refers to the planned engineering workstreams. Where a pull request is open, its number is given.
 
 ### High
 
@@ -64,8 +66,8 @@ These reduce risk. None has been independently tested.
 | R04 | Patient messages can go through WhatsApp or a SendGrid adapter, neither covered for patient data | C (code path); vendor position from search | Disable both for real clinics; choose a covered email provider |
 | R05 | Text messages say "Reply STOP" but nothing receives the reply, so an opt-out by text is not recorded | C | Add the inbound webhook before real texting (TCPA) |
 | R06 | New clinics have two-factor sign-in off and account lockout off | C | Require both for real clinics |
-| R07 | Privilege escalation: an administrator can raise their own role or reset the owner's password; a manager can remove a role restriction and restore broader defaults | R | PR #81 targets access findings; re-check after merge |
-| R08 | Patient portal: an access link can go to a contact supplied by the requester; contact details can change without verification | R | Deliver only to verified contacts on file |
+| R07 | Privilege escalation: an administrator can make themselves or anyone else an owner, demote an owner and reset an owner's password; a manager can delete a role restriction and so restore broader defaults | C | PR #81 targets access findings; re-check after merge |
+| R08 | Patient portal: when the patient record has no email or phone, the access link goes to the contact typed by the person asking (staff approve first); a signed-in patient can change email or phone without verification | C | Deliver only to verified contacts; verify every change |
 | R09 | Voice and outbound calling rules not confirmed: recording consent by state, AI disclosure, TCPA consent and revocation; no National Do Not Call screening | C (no screening); law U | Counsel review; keep autonomous outbound off |
 | R10 | Eligibility requests send a placeholder date of birth, provider number and **mental-health** service type for every patient, alongside real identifiers | C | Block real eligibility checks until real values are sent |
 | R11 | No restore has been proven on the hosting stack; the backup job records "unverified"; no recovery targets set | C / U | Set recovery targets; run and record a restore drill |
@@ -77,30 +79,34 @@ These reduce risk. None has been independently tested.
 | --- | --- | --- | --- |
 | R13 | Failed attempts are not counted toward lockout on two-factor code checks, or on sign-in for an email in several clinics; only rate limits apply | C | PR #81; re-check |
 | R14 | Signing out ends the refresh token, but an issued access token works until it expires (15 minutes by default, settable to 24 hours) | C | PR #81; cap the setting |
-| R15 | Two-factor set-up needs no password; turning it off needs a password but no code; a code may be reusable | C / C / R | PR #81; re-check |
+| R15 | Two-factor set-up needs no password; turning it off needs a password but no code; a code can be used more than once within its time window | C | PR #81; re-check |
 | R16 | A clinic can save an IP allow-list that is never enforced, and may believe it is protected | C | Enforce it or remove the setting (PR #81, #82) |
-| R17 | A user with no clinic list may see all clinics in the group on some routes; some modules lack clinic checks | R | Fix and test per route. PR #85 (open) targets this; re-check after merge |
-| R18 | CareCommand platform staff can reportedly change clinic data without an approved support session (viewing the staff list does require one) | R (writes); C (list) | Require a session for all access; review platform audit |
+| R17 | Analysts, compliance officers and auditors are not limited to their assigned clinic. For any role, some lists have no clinic filter, including appointment requests, opt-outs, outbound target candidates (patient names and phones) and device sync logs | C | Confirm which group-wide access is intended; fix and test per route. PR #85 (open) targets this; re-check after merge |
+| R18 | CareCommand platform staff can change a clinic without a support session, including importing and overwriting patient records; only viewing the staff list requires one | C | Require a session for all access; review platform audit |
 | R19 | A committed debug script (`server/_dbg.ts`) uses the database owner connection and creates sign-in tokens | C | Remove it and rotate anything it touched |
 | R20 | Third-party production packages with known flaws: 37 advisories (5 critical, 25 high, 7 moderate) | `npm audit`, 28 December 2026 | Upgrade or replace; set a fix deadline by severity. CI has a gate for high and critical, so find out why these are present. PR #84 (open) targets this; re-check after merge |
 | R21 | Patient export omits calls, messages, portal and device data and stops at 1,000 rows per category, so access requests cannot be met from it | C | PR #83; re-check |
 | R22 | The only scheduled deletion of patient data found covers recording links and transcript summaries; there is no way to place a legal hold; a failed vendor deletion is not retried | C | See [retention policy](retention-policy.md); PR #83 |
 | R23 | Audit records have no retention rule, off-site copy or alerting | C / U | Export to protected storage; alert on unusual access |
-| R24 | Encryption at rest is not verified for this deployment; patient fields have no application-level encryption | U / C | Confirm in each vendor account and record it |
+| R24 | Encryption at rest is not verified for this deployment; patient fields have no application-level encryption. If `AUTH_ENCRYPTION_KEY` is not set, stored secrets are encrypted with a key derived from the sign-in token secret | U / C | Confirm in each vendor account and record it; require the separate key |
 | R25 | Alerting exists as files; nobody is confirmed to be paged; the incident process has not been exercised | U | Connect paging; run a tabletop exercise |
 | R26 | A merge to `main` deploys and migrates production automatically; required reviews are not verified | C / U | Protect the branch; require review and passing checks |
 | R27 | The source repository was public until 28 December 2026, so anything committed before then, including a secret or a weakness visible in code, may have been copied | Visibility checked | Keep it private; scan the whole history for secrets and patient data; rotate anything found |
 | R28 | Retell processes caller speech outside CareCommand's AI gateway; its retention and training terms are unreviewed | C / U | Review terms; record the settings actually deployed |
-| R29 | Outreach campaigns have optional quiet hours, judged on server time rather than the clinic's | C | Default quiet hours on, in clinic time, before marketing |
-| R30 | Error logs may carry patient values | R | Sanitise error text; check log retention |
+| R29 | Message campaigns have optional quiet hours, judged on server time rather than the clinic's | C | Default quiet hours on, in clinic time, before marketing |
+| R30 | Error messages are written to logs unfiltered and may carry patient values | C (no filtering); contents not observed | Sanitise error text; check log retention |
+| R34 | On outbound calls, the patient's name and appointment details go to the voice service when the call is placed, before the person answering is verified, so protection rests on the model following its instructions | C (data sent); call behaviour not tested | Send details only after verification; test on controlled calls |
+| R35 | If the test-mode setting (`E2E_TEST_MODE`) is on, asking for a password reset returns the reset token to the requester. Pilot and enterprise profiles refuse to start with it; the demo profile does not | C (code); live setting U | Refuse it on every real deployment |
+| R36 | Mobile app: a sign-in token is filled in from any link that opens the app; if signing out fails to reach or is rejected by the server, the server session stays live (up to 30 days); no app lock or screen-capture protection; HTTPS is not forced for a configured server address | C | Fix before the app is given to anyone |
+| R37 | The mobile app has no dependency lockfile, so its packages are not pinned and the advisory count in R20 does not cover them | C | Commit a lockfile and audit it |
 
 ### Low
 
 | # | Risk | Evidence | Treatment |
 | --- | --- | --- | --- |
-| R31 | Some inbound webhooks do not check timestamps, allowing replay | R | Add timestamp checks |
-| R32 | Exported CSV files can carry spreadsheet formulas | R | Escape formula characters |
-| R33 | Eight-character minimum password with no breached-password check | C / R | Raise the minimum; add the check |
+| R31 | The campaign delivery and device-vendor webhooks do not check timestamps, allowing replay. The voice and payment webhooks do | C | Add timestamp checks |
+| R32 | Exported CSV files can carry spreadsheet formulas | C | Escape formula characters |
+| R33 | Eight-character minimum password with no breached-password check | C | Raise the minimum; add the check |
 
 ## 6. Not yet assessed
 
