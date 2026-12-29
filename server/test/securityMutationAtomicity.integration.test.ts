@@ -115,10 +115,10 @@ describe('security mutation audit atomicity', () => {
 
     // MFA setup, enable and disable each roll back when evidence cannot append.
     removeFault = await installAuditFault(tenantId, 'auth.mfa.setup');
-    expect((await app.inject({ method: 'POST', url: '/v1/auth/mfa/setup', headers: { authorization } })).statusCode).toBe(500);
+    expect((await app.inject({ method: 'POST', url: '/v1/auth/mfa/setup', headers: { authorization }, payload: { password } })).statusCode).toBe(500);
     expect((await db.user.findUniqueOrThrow({ where: { id: owner.id } })).mfaSecretEnc).toBeNull();
     await removeFault();
-    const setup = await app.inject({ method: 'POST', url: '/v1/auth/mfa/setup', headers: { authorization } });
+    const setup = await app.inject({ method: 'POST', url: '/v1/auth/mfa/setup', headers: { authorization }, payload: { password } });
     const secret = setup.json().secret as string;
     expect(secret).toBeTruthy();
     removeFault = await installAuditFault(tenantId, 'auth.mfa.enabled');
@@ -127,7 +127,7 @@ describe('security mutation audit atomicity', () => {
     await removeFault();
     expect((await app.inject({ method: 'POST', url: '/v1/auth/mfa/verify', headers: { authorization }, payload: { code: generateTotp(secret) } })).statusCode).toBe(200);
     removeFault = await installAuditFault(tenantId, 'auth.mfa.disabled');
-    expect((await app.inject({ method: 'POST', url: '/v1/auth/mfa/disable', headers: { authorization }, payload: { password } })).statusCode).toBe(500);
+    expect((await app.inject({ method: 'POST', url: '/v1/auth/mfa/disable', headers: { authorization }, payload: { password, code: generateTotp(secret, Date.now() + 30_000) } })).statusCode).toBe(500);
     expect((await db.user.findUniqueOrThrow({ where: { id: owner.id } })).mfaEnabled).toBe(true);
     await removeFault();
 
