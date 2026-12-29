@@ -43,6 +43,10 @@ function disabledQueue<R, V, N extends string>(name: string): Queue<R, V, N> {
     add: async () => undefined,
     close: async () => undefined,
     upsertJobScheduler: async () => undefined,
+    // No queue means no retained job. The enqueue and recovery paths both read
+    // the deterministic job id BEFORE deciding anything, so omitting this threw
+    // "getJob is not a function" and made the `disabled` branch below unreachable.
+    getJob: async () => undefined,
     // Zeroed backlog so metrics sampling is a safe no-op when queues are disabled.
     getJobCounts: async () => ({ waiting: 0, active: 0, delayed: 0, failed: 0 }),
   } as unknown as Queue<R, V, N>;

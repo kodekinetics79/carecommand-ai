@@ -6,6 +6,7 @@ import { monitoringAccessForEnvironment, registry } from '../lib/metrics';
 import { SLOS, errorBudgetMinutes } from '../lib/slo';
 import { currentTraceCarrier, runInJobContext, getTraceIds } from '../lib/traceContext';
 import { healthRoutes } from '../modules/health/routes';
+import { requireQueueRedis } from './helpers/requireQueueRedis';
 
 describe('metrics — /metrics exposition', () => {
   it('fails the production monitoring boundary closed and accepts only the configured bearer token', () => {
@@ -16,6 +17,10 @@ describe('metrics — /metrics exposition', () => {
     expect(monitoringAccessForEnvironment('development', undefined, undefined)).toBe('ok');
   });
   it('records request duration + count and exposes them (dev: unauthenticated)', async () => {
+    // metricsPlugin samples live BullMQ backlog depth on every /metrics scrape,
+    // so this exposition test needs a reachable Redis even though the assertions
+    // are about HTTP labels.
+    await requireQueueRedis();
     const app = Fastify({ logger: false });
     await app.register(metricsPlugin);
     app.get('/v1/ping/:id', async () => ({ ok: true }));

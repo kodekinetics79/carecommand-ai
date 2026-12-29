@@ -120,6 +120,29 @@ npm run dev:all
   - Password: `Provider123!`
 - Local development token: `POST http://localhost:3001/v1/auth/dev-token` when `VITE_AUTH_MODE=dev-token` and `NODE_ENV=development` are both true.
 
+### Server test suite prerequisites
+
+`npm test` runs the `server/**` suites against real services — they are integration
+tests, not mocks — so three things must be true or specific suites fail for
+environmental reasons rather than product ones:
+
+1. **Redis must be reachable at `REDIS_URL`** (`docker compose up -d redis`).
+   `autopilotRecovery`, `eligibilityReconciliationQueue`, `worker`,
+   `queueNamespace` and one `observabilityPillars` case drain real BullMQ
+   queues; `server/test/helpers/requireQueueRedis.ts` fails them fast and names
+   the missing service instead of letting BullMQ retry into a test timeout.
+2. **`DATABASE_URL` must authenticate as a working `app_rls` login.** Migrations
+   deliberately do not bake an `app_rls` password into source, so a local
+   checkout may not have one. Authenticate as the database owner and switch role
+   instead — the same mechanism `server/scripts/withDisposableRlsDatabase.ts`
+   uses — by appending `&options=-c role=app_rls` to the owner URL. Never
+   `ALTER ROLE` to repair this: PostgreSQL roles are cluster-wide and it breaks
+   every other database on the same server.
+3. **`PLATFORM_DATABASE_URL` must authenticate as `app_platform`.** `pilotImport`
+   builds the full app, and `platformRoutes` calls `assertPlatformDatabaseRole()`
+   at registration; an invalid credential fails the whole suite at collection
+   time with a `28P01` error rather than a test assertion.
+
 Before using real customer data, configure a managed PostgreSQL service, managed Redis, a production identity provider, secret management, monitoring, encrypted backups, restore drills, and API integration tests. Production login/session wiring now uses short-lived JWT access tokens plus HttpOnly cookie-backed rotating refresh sessions; the seeded admin credential exists only for local development. See `docs/backend-architecture.md`.
 The production baseline now includes live PostgreSQL-backed modules for dashboard summaries, scheduling, CRM, revenue intelligence, competitor radar, reputation defense, provider productivity, staff workflow, integrations, admin/security controls, staff tasks, partner report review mutations, conversations, AI front-desk reply mutations, and governed Autopilot actions.
 
