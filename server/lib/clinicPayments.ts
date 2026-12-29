@@ -59,6 +59,18 @@ export async function loadClinicPayments(tenantId: string, client: ConnectionRea
 }
 
 /**
+ * The clinic's Stripe key, switched on or not, to ask Stripe about money it has
+ * already taken. Never use it to take a new payment: loadClinicPayments does that.
+ */
+export async function readStripeSecretKey(tenantId: string, client: ConnectionReader = db): Promise<string | null> {
+  const row = await client.paymentProviderConnection.findFirst({
+    where: { tenantId, providerKey: 'stripe' },
+    select: { configuration: true },
+  });
+  return row ? secretField(row.configuration, 'secretKey') : null;
+}
+
+/**
  * The secret Stripe signs this clinic's events with. Read whether or not the
  * connection is still switched on, so money already in flight is recorded.
  */

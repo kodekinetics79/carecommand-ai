@@ -13,7 +13,7 @@ import { enterTenantContext, getTenantContext, runWithJobTenantContext, runWithT
 import { recordWorkflowEvent, emitBusinessEvent } from '../lib/intelligence';
 import { eligibilityProviderStatus, runDenialPreventionForAppointment } from '../lib/insuranceIntelligence';
 import {
-  PAYMENTS_NOT_SET_UP, connectionIdOf, loadClinicPayments, paymentStatusOf, readStripeWebhookSecret, stripeKeyMode,
+  PAYMENTS_NOT_SET_UP, connectionIdOf, loadClinicPayments, paymentStatusOf, readStripeSecretKey, readStripeWebhookSecret, stripeKeyMode,
   type ClinicPayments,
 } from '../lib/clinicPayments';
 import { eligibilityCapability, cardPaymentsCapability } from '../lib/providerRails';
@@ -451,6 +451,26 @@ async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs = 
     return { response, body };
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+/**
+ * Whether Stripe holds this clinic's id on a PaymentIntent. `unavailable` means
+ * Stripe could not answer now, so the event should be delivered again.
+ */
+async function lookUpIntentOwner(secretKey: string, intentId: string, clinicId: string): Promise<'ours' | 'not_ours' | 'refused' | 'unavailable'> {
+  try {
+    const { response, body } = await fetchJsonWithTimeout(
+      `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(intentId)}`,
+      { headers: { Authorization: `Bearer ${secretKey}` } },
+    );
+    if (response.status === 429 || response.status >= 500) return 'unavailable';
+    if (response.status === 401 || response.status === 403) return 'refused';
+    if (!response.ok) return 'not_ours';
+    const metadata = (body as { metadata?: Record<string, unknown> }).metadata;
+    return metadata?.carecommandClinicId === clinicId ? 'ours' : 'not_ours';
+  } catch {
+    return 'unavailable';
   }
 }
 
@@ -1126,7 +1146,7 @@ export class StripePaymentProvider extends MockPaymentProvider {
         'line_items[0][quantity]': '1',
         'metadata[tenantId]': input.tenantId,
         'metadata[branchId]': input.branchId ?? '',
-        // Copied by Stripe onto the charge: see the refund deferral in the webhook.
+        // Names the clinic on the payment: see the early refund check in the webhook.
         'payment_intent_data[metadata][carecommandClinicId]': input.tenantId,
       });
       if (!payload) throw new ProviderOperationError(this.displayName, 'checkout session creation');
@@ -1159,7 +1179,7 @@ export class StripePaymentProvider extends MockPaymentProvider {
         'after_completion[redirect][url]': env.STRIPE_SUCCESS_URL,
         'metadata[tenantId]': input.tenantId,
         'metadata[branchId]': input.branchId ?? '',
-        // Copied by Stripe onto the charge: see the refund deferral in the webhook.
+        // Names the clinic on the payment: see the early refund check in the webhook.
         'payment_intent_data[metadata][carecommandClinicId]': input.tenantId,
         // Each link is one request's payment, so it must not be payable twice.
         'restrictions[completed_sessions][limit]': '1',
@@ -3247,11 +3267,18 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
 
     const matches = await findStripePaymentRequests(clinicId, candidates);
     if (matches.length !== 1) {
-      // A charge we created carries the clinic id. Its refund can arrive before
-      // the payment event that records the PaymentIntent, so ask for redelivery.
-      const metadata = object.metadata as Record<string, unknown> | undefined;
-      if (matches.length === 0 && event.type === 'charge.refunded' && metadata?.carecommandClinicId === clinicId) {
-        return reply.code(409).send({ received: false, retryable: true, deferred: 'awaiting_success' });
+      // A refund or dispute can arrive before the payment event that records the
+      // PaymentIntent. If the payment is ours, ask for redelivery.
+      if (matches.length === 0 && (event.type === 'charge.refunded' || event.type === 'charge.dispute.created')) {
+        const metadata = object.metadata as Record<string, unknown> | undefined;
+        let owner: Awaited<ReturnType<typeof lookUpIntentOwner>> = metadata?.carecommandClinicId === clinicId ? 'ours' : 'not_ours';
+        if (owner !== 'ours' && typeof object.payment_intent === 'string') {
+          const secretKey = await readStripeSecretKey(clinicId);
+          if (secretKey) owner = await lookUpIntentOwner(secretKey, object.payment_intent, clinicId);
+        }
+        if (owner === 'ours') return reply.code(409).send({ received: false, retryable: true, deferred: 'awaiting_success' });
+        if (owner === 'unavailable') return reply.code(503).send({ received: false, retryable: true, deferred: 'stripe_unavailable' });
+        if (owner === 'refused') request.log.warn({ eventId: event.id, clinicId }, 'Stripe webhook: the clinic key may not read PaymentIntents');
       }
       request.log.info({ eventId: event.id, type: event.type, clinicId }, 'Stripe webhook: no matching payment request');
       return reply.code(200).send({ received: true });

@@ -2,7 +2,7 @@ import 'dotenv/config';
 // The platform-wide webhook secret must no longer verify anything.
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_platform_wide_old';
 
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 
@@ -52,7 +52,19 @@ const deliver = (url: string, body: string, secret: string) =>
 const statusOf = async (id: string) => (await db.paymentRequest.findUniqueOrThrow({ where: { id } })).status;
 const ledgerCount = (paymentRequestId: string) => db.paymentTransaction.count({ where: { paymentRequestId } });
 
+// Stands in for Stripe's "retrieve a PaymentIntent": no test may reach Stripe.
+const intents = new Map<string, Record<string, string>>();
+const stripeApi = vi.fn<typeof fetch>(async url => {
+  const id = String(url).split('/').pop()!;
+  return new Response(JSON.stringify({ id, object: 'payment_intent', metadata: intents.get(id) ?? {} }), {
+    status: 200, headers: { 'content-type': 'application/json' },
+  });
+});
+const stripeCalls = () => stripeApi.mock.calls.map(([url, init]) => [String(url), (init?.headers as Record<string, string>).Authorization]);
+
 beforeAll(async () => { app = await buildApp(); }, 60_000);
+beforeEach(() => { stripeApi.mockClear(); vi.stubGlobal('fetch', stripeApi); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 afterAll(async () => {
   for (const id of createdTenantIds) await db.tenant.delete({ where: { id } }).catch(() => {});
@@ -228,6 +240,47 @@ describe('refunds and disputes', () => {
 
   it('acknowledges a refund of money CareCommand did not take', async () => {
     const a = await makeClinic();
+    const res = await deliver(stripeWebhookUrl(a.id), refundOf(stripeId('pi')), a.secret);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it.each([
+    ['refund', refundOf, 'payment.refunded'],
+    ['dispute', disputeOf, 'payment.dispute.created'],
+  ])('holds an early %s whose event names no clinic, by asking Stripe whose payment it is', async (_label, eventFor, action) => {
+    const a = await makeClinic();
+    const pr = await makeRequest(a);
+    const intent = stripeId('pi');
+    intents.set(intent, { carecommandClinicId: a.id });
+    const early = eventFor(intent);
+
+    const held = await deliver(stripeWebhookUrl(a.id), early, a.secret);
+    expect(held.statusCode).toBe(409);
+    expect(held.json()).toMatchObject({ retryable: true });
+    expect(stripeCalls()).toEqual([[`https://api.stripe.com/v1/payment_intents/${intent}`, `Bearer sk_test_${a.id.slice(0, 8)}`]]);
+
+    await deliver(stripeWebhookUrl(a.id), completed({ id: pr.providerReference, payment_intent: intent, amount_total: 5000 }), a.secret);
+    expect((await deliver(stripeWebhookUrl(a.id), early, a.secret)).statusCode).toBe(200);
+    expect(await db.auditEvent.count({ where: { tenantId: a.id, resourceId: pr.id, action } })).toBe(1);
+  });
+
+  it.each([
+    ['cannot be reached', () => Promise.reject(new TypeError('fetch failed'))],
+    ['is failing', async () => new Response('{}', { status: 500 })],
+  ])('asks for redelivery when Stripe %s', async (_label, answer) => {
+    const a = await makeClinic();
+    stripeApi.mockImplementationOnce(answer);
+    const res = await deliver(stripeWebhookUrl(a.id), refundOf(stripeId('pi')), a.secret);
+    expect(res.statusCode).toBe(503);
+  });
+
+  // Retrying cannot fix either answer, and an endpoint that keeps failing gets switched off.
+  it.each([
+    ['it has no such payment', 404],
+    ['the clinic key may not read payments', 403],
+  ])('does not hold a refund when Stripe says %s', async (_label, status) => {
+    const a = await makeClinic();
+    stripeApi.mockImplementationOnce(async () => new Response('{"error":{}}', { status }));
     const res = await deliver(stripeWebhookUrl(a.id), refundOf(stripeId('pi')), a.secret);
     expect(res.statusCode).toBe(200);
   });
