@@ -26,7 +26,7 @@ beforeEach(() => {
   handlers = {
     'GET /v1/auth/me': () => OWNER,
     'GET /v1/dashboard/summary': () => ({
-      generatedAt: new Date().toISOString(), networkRevenue: 0, revenueRecovered: 0,
+      generatedAt: new Date().toISOString(), networkRevenue: null, revenueRecovered: null, timezones: ['Pacific/Auckland'],
       activeCustomers: 0, todaysAppointments: 0, noShowRisk: 0, callsRecovered: 0,
       missedCalls: 0, activeOpportunities: 0, pendingApprovals: 0,
     }),
@@ -98,8 +98,29 @@ describe('Operational Briefing', () => {
     renderDashboard();
     expect(await screen.findAllByText('Recover interrupted scheduling calls')).toHaveLength(2);
     expect(screen.getAllByText('Central Front Desk').length).toBeGreaterThan(0);
-    fireEvent.click(screen.getAllByRole('button', { name: 'Open AI Front Desk' })[0]);
-    expect(screen.getByTestId('destination')).toHaveTextContent('/ai-receptionist');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open Work Queue' })[0]);
+    expect(screen.getByTestId('destination')).toHaveTextContent('/front-desk');
+  });
+
+  it('offers no way into screens that are hidden from navigation', async () => {
+    handlers['GET /v1/opportunities'] = () => Array.from({ length: 6 }, (_, index) => ({
+      id: `opp-${index}`, title: `Lapsed plan ${index}`, source: 'revenue', urgency: 'high',
+    }));
+    renderDashboard();
+    expect((await screen.findAllByText('Lapsed plan 0')).length).toBeGreaterThan(0);
+    expect(screen.getByText('1–5 of 6')).toBeInTheDocument();
+    for (const name of [/review opportunity/i, /full work queue/i, /view remaining/i, /unavailable for this role/i]) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    }
+  });
+
+  it('dates the briefing by the clinic timezone, not the browser', async () => {
+    renderDashboard();
+    expect(await screen.findByText('Pacific/Auckland')).toBeInTheDocument();
+    expect(screen.getByText('Clinic timezone')).toBeInTheDocument();
+    const clinicDate = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Auckland', weekday: 'long', day: 'numeric', month: 'long' }).format(new Date());
+    expect(screen.getByText(new RegExp(clinicDate))).toBeInTheDocument();
+    expect(screen.queryByText('Browser timezone')).not.toBeInTheDocument();
   });
 
   it('labels test and unconfigured capabilities without implying production readiness', async () => {

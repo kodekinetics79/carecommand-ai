@@ -22,6 +22,7 @@ import {
 import { projectTaskRow, taskListInclude } from '../../lib/receptionist/taskProjection';
 import { appointmentRequestScope, limitedBranch } from '../receptionist/branchScope';
 import { leadScope, recommendationScope, signalScope } from './clinicScope';
+import { paymentProviderStatus } from '../../lib/clinicPayments';
 
 const channel = z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']);
 const uuid = z.string().uuid();
@@ -619,12 +620,12 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
    * one, and they are rarely an administrator. Nothing here is sensitive: it
    * states a capability and names us as the next step.
    */
-  app.get('/capabilities', async () => {
+  app.get('/capabilities', async request => {
     const insuranceConfigured = env.INSURANCE_PROVIDER === 'mock' || (env.INSURANCE_PROVIDER === 'stedi' && Boolean(env.STEDI_API_KEY));
-    const paymentConfigured = env.PAYMENT_PROVIDER === 'mock' || (env.PAYMENT_PROVIDER === 'stripe' && Boolean(env.STRIPE_SECRET_KEY));
+    const payments = await paymentProviderStatus(request.auth.tenantId);
     return [
       eligibilityCapability(insuranceConfigured, env.INSURANCE_PROVIDER !== 'stedi' || env.STEDI_TEST_MODE),
-      cardPaymentsCapability(paymentConfigured, !env.STRIPE_SECRET_KEY?.startsWith('sk_live_')),
+      cardPaymentsCapability(payments.configured, payments.mode !== 'live'),
     ];
   });
 

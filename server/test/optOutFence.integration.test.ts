@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import type { FastifyInstance } from 'fastify';
+import { DAYTIME_ZONE } from './helpers/daytimeZone';
 
 // ===========================================================================
 // The opt-out side of the campaign dispatch fence.
@@ -80,7 +81,7 @@ async function makeTenant() {
     await db.tenantSubscription.create({ data: { tenantId: id, planId: plan.id, status: 'ACTIVE', startedAt: new Date() } });
     await recomputeEntitlements(id, db); // patient_crm → the portal feature gate
   }
-  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'Main St', timezone: 'UTC' } });
+  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'Main St', timezone: DAYTIME_ZONE } });
   const users = {} as Record<Role, string>;
   for (const role of ['OWNER', 'ADMIN'] as Role[]) {
     const user = await db.user.create({

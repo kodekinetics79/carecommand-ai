@@ -39,7 +39,7 @@ describe('CRM and dashboard truthfulness contracts', () => {
 
     expect(actions.find(row => row.id === 'opp-call-1')).toMatchObject({
       confidence: null,
-      cta: { label: 'Open AI Front Desk', route: '/ai-receptionist' },
+      cta: { label: 'Open Work Queue', route: '/front-desk' },
     });
     expect(actions.find(row => row.id === 'opp-opp-2')?.confidence).toBe(72);
     expect(actions.find(row => row.id === 'leak-leak-1')?.confidence).toBeNull();

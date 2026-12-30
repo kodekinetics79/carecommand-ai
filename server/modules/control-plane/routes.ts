@@ -293,7 +293,7 @@ function buildSecurityPosture(_tenantId: string, integrationRows: Array<{ health
       title: 'Insurance eligibility checks are not set up',
       message: 'Coverage cannot be confirmed from this workspace. Contact CareCommand support to switch it on.',
     } : null,
-    env.PAYMENT_PROVIDER === 'mock' ? {
+    !paymentRows.some(row => row.configured) ? {
       severity: 'medium',
       title: 'Card payments are not set up',
       message: 'No payment link can be sent from this workspace. Contact CareCommand support to switch it on.',

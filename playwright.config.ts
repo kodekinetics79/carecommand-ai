@@ -51,6 +51,8 @@ export default defineConfig({
   projects,
   webServer: externalBaseUrl ? undefined : {
     command: 'npm run e2e:serve',
+    // Connected Care is off by default; the suite still has to cover it.
+    env: { ...(process.env as Record<string, string>), VITE_CONNECTED_CARE_ENABLED: 'true' },
     url: `${localBaseUrl}/client/login`,
     timeout: 120_000,
     reuseExistingServer: false,

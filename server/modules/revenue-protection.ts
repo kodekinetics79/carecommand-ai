@@ -3,16 +3,19 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../config/env';
 import { providerValue } from '../lib/providerCredentials';
+import { decryptSecret } from '../lib/security';
 import { db } from '../lib/db';
 import { audit } from '../lib/audit';
 import { assertBranchAccess } from '../lib/scope';
 import { requirePermission } from '../lib/permissions';
 import { requireFeature } from '../lib/entitlements';
-import { enterTenantContext, getTenantContext, runWithJobTenantContext, runWithTenantContext, type TenantTxClient } from '../lib/tenantContext';
-import { resolveIngressTenant } from '../lib/tenantIngressResolvers';
+import { enterTenantContext, getTenantContext, runWithJobTenantContext, runWithTenantContext, runWithWebhookTenantContext, type TenantTxClient } from '../lib/tenantContext';
 import { recordWorkflowEvent, emitBusinessEvent } from '../lib/intelligence';
 import { eligibilityProviderStatus, runDenialPreventionForAppointment } from '../lib/insuranceIntelligence';
-import { paymentProviderStatus } from '../lib/deposits';
+import {
+  PAYMENTS_NOT_SET_UP, connectionIdOf, loadClinicPayments, paymentStatusOf, readStripeSecretKey, readStripeWebhookSecret, stripeKeyMode,
+  type ClinicPayments,
+} from '../lib/clinicPayments';
 import { eligibilityCapability, cardPaymentsCapability } from '../lib/providerRails';
 import type { Prisma } from '../generated/prisma/client';
 import {
@@ -63,6 +66,31 @@ async function lockStripeReconciliation(
   return { eventComplete: Boolean(claim?.resultId), paymentStatus: payment?.status ?? null };
 }
 
+/**
+ * One clinic's payment requests named by a Stripe event: by the reference stored
+ * when the request was made, or by a reference recorded on its ledger rows.
+ * Callers act only on exactly one match.
+ */
+async function findStripePaymentRequests(tenantId: string, references: string[]): Promise<string[]> {
+  const [requests, ledger] = await Promise.all([
+    db.paymentRequest.findMany({ where: { tenantId, providerReference: { in: references } }, select: { id: true }, take: 2 }),
+    db.paymentTransaction.findMany({
+      where: {
+        tenantId,
+        paymentRequestId: { not: null },
+        OR: [
+          { providerReference: { in: references } },
+          ...references.map(reference => ({ rawResponse: { path: ['paymentIntent'], equals: reference } })),
+        ],
+      },
+      select: { paymentRequestId: true },
+      distinct: ['paymentRequestId'],
+      take: 2,
+    }),
+  ]);
+  return [...new Set([...requests.map(row => row.id), ...ledger.map(row => row.paymentRequestId as string)])];
+}
+
 // --- Stripe signature verification (no SDK; manual HMAC per Stripe spec) ----
 const STRIPE_SIGNATURE_TOLERANCE_SECONDS = 5 * 60;
 
@@ -92,6 +120,32 @@ export class ProviderOperationError extends Error {
     super(`${provider} ${operation} is unavailable`);
     this.name = 'ProviderOperationError';
   }
+}
+/** The inquiry cannot be built until these are on record, so nothing was sent. */
+export class EligibilityInformationRequiredError extends ProviderOperationError {
+  constructor(provider: string, public readonly missing: string[]) {
+    super(provider, 'eligibility check');
+    this.message = `${provider} eligibility check needs: ${missing.join(', ')}`;
+  }
+}
+const ELIGIBILITY_FIELD_LABELS: Record<string, string> = {
+  'patient.firstName': 'patient first name',
+  'patient.lastName': 'patient last name',
+  'patient.dateOfBirth': 'patient date of birth',
+  'policy.memberId': 'insurance member ID',
+  'payer.tradingPartnerServiceId': 'payer ID',
+  'clinic.npi': 'clinic NPI',
+  'clinic.organizationName': 'clinic organisation name',
+};
+export function eligibilityInformationRequired(provider: string, missing: string[]) {
+  const labels = missing.map(field => ELIGIBILITY_FIELD_LABELS[field] ?? field);
+  return {
+    status: 'setup_required' as const,
+    setupRequired: true,
+    provider,
+    missing,
+    message: `Add the missing details before checking eligibility: ${labels.join(', ')}.`,
+  };
 }
 type EligibilityPayload = {
   [key: string]: unknown;
@@ -344,7 +398,7 @@ export type PaymentOutcome = {
   status: string;
   provider: string;
   providerMode: ProviderMode;
-  providerReference: string;
+  providerReference?: string;
   paymentUrl?: string;
   message: string;
   rawResponse?: unknown;
@@ -397,6 +451,26 @@ async function fetchJsonWithTimeout(url: string, init: RequestInit, timeoutMs = 
     return { response, body };
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+/**
+ * Whether Stripe holds this clinic's id on a PaymentIntent. `unavailable` means
+ * Stripe could not answer now, so the event should be delivered again.
+ */
+async function lookUpIntentOwner(secretKey: string, intentId: string, clinicId: string): Promise<'ours' | 'not_ours' | 'refused' | 'unavailable'> {
+  try {
+    const { response, body } = await fetchJsonWithTimeout(
+      `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(intentId)}`,
+      { headers: { Authorization: `Bearer ${secretKey}` } },
+    );
+    if (response.status === 429 || response.status >= 500) return 'unavailable';
+    if (response.status === 401 || response.status === 403) return 'refused';
+    if (!response.ok) return 'not_ours';
+    const metadata = (body as { metadata?: Record<string, unknown> }).metadata;
+    return metadata?.carecommandClinicId === clinicId ? 'ours' : 'not_ours';
+  } catch {
+    return 'unavailable';
   }
 }
 
@@ -720,6 +794,12 @@ class MockEligibilityProvider {
     };
   }
 
+  /** What must still be recorded before a real inquiry can be sent. A simulator needs nothing. */
+  async missingRequirements(context: EligibilityCheckContext): Promise<string[]> {
+    void context;
+    return [];
+  }
+
   async runEligibilityCheck(input: EligibilityCheckContext): Promise<EligibilityOutcome> {
     // Resolve the tenant's configured risk thresholds unless the caller
     // already did. This keeps every caller of the provider contract —
@@ -755,52 +835,93 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
   displayName = 'Stedi Eligibility';
   mode: ProviderMode = env.STEDI_TEST_MODE ? 'sandbox' : 'live';
 
+  override async missingRequirements(context: EligibilityCheckContext): Promise<string[]> {
+    return (await this.buildInquiry(context)).missing;
+  }
+
+  /**
+   * The inquiry is built only from what is on record: the patient's own identity,
+   * the clinic's identifiers (its `stedi` insurance provider settings) and the
+   * payer's trading partner id. There are no placeholder values. A made-up date
+   * of birth or provider number asks the payer about somebody else.
+   */
+  private async buildInquiry(context: EligibilityCheckContext) {
+    const patientFields = { id: true, firstName: true, lastName: true, dateOfBirth: true } as const;
+    const read = async (tx: TenantTxClient) => ({
+      tenant: await tx.tenant.findUnique({ where: { id: context.tenantId }, select: { legalName: true } }),
+      settings: await tx.insuranceProvider.findFirst({ where: { tenantId: context.tenantId, providerKey: 'stedi' }, select: { encryptedConfig: true } }),
+      patient: context.patient?.id
+        ? await tx.patient.findFirst({ where: { id: context.patient.id, tenantId: context.tenantId }, select: patientFields })
+        : context.policy?.id
+          ? (await tx.patientInsurancePolicy.findFirst({ where: { id: context.policy.id, tenantId: context.tenantId }, select: { patient: { select: patientFields } } }))?.patient
+          : null,
+    });
+    const { tenant, settings, patient } = getTenantContext()
+      ? await runWithTenantContext(context.tenantId, read)
+      : await runWithJobTenantContext(context.tenantId, read, 'worker:eligibility-inquiry');
+
+    let config: Record<string, string> = {};
+    try {
+      if (settings?.encryptedConfig) config = JSON.parse(decryptSecret(settings.encryptedConfig) ?? '{}') as Record<string, string>;
+    } catch {
+      // Settings that cannot be read count as not configured.
+    }
+    const npi = config.npi?.trim() ?? '';
+    const values = {
+      'patient.firstName': patient?.firstName?.trim(),
+      'patient.lastName': patient?.lastName?.trim(),
+      'patient.dateOfBirth': patient?.dateOfBirth?.toISOString().slice(0, 10).replace(/-/g, ''),
+      'policy.memberId': context.policy?.memberId?.trim(),
+      'payer.tradingPartnerServiceId': context.payer?.tradingPartnerServiceId?.trim(),
+      'clinic.npi': /^\d{10}$/.test(npi) ? npi : undefined,
+      'clinic.organizationName': config.organizationName?.trim() || tenant?.legalName?.trim(),
+    };
+    const missing = Object.entries(values).filter(([, value]) => !value).map(([field]) => field);
+    if (missing.length || !patient) return { missing, inquiry: null };
+
+    return {
+      missing,
+      inquiry: {
+        tradingPartnerServiceId: values['payer.tradingPartnerServiceId']!,
+        provider: { organizationName: values['clinic.organizationName']!, npi },
+        subscriber: {
+          firstName: values['patient.firstName']!,
+          lastName: values['patient.lastName']!,
+          dateOfBirth: values['patient.dateOfBirth']!,
+          memberId: values['policy.memberId']!,
+        },
+        // 30 is the general "health benefit plan coverage" inquiry. It says
+        // nothing about what the patient is being seen for.
+        encounter: { serviceTypeCodes: [config.serviceTypeCode?.trim() || '30'] },
+        externalPatientId: patient.id,
+      },
+    };
+  }
+
   async runEligibilityCheck(context: EligibilityCheckContext): Promise<EligibilityOutcome> {
     const stediApiKey = providerValue('insurance', 'apiKey');
     if (!stediApiKey) {
       throw new Error('Stedi eligibility is not configured');
     }
+    const { missing, inquiry } = await this.buildInquiry(context);
+    if (!inquiry) throw new EligibilityInformationRequiredError(this.displayName, missing);
 
-    try {
-      const payer = context.payer ?? (await db.insurancePayer.findFirst({
-        where: { tenantId: context.tenantId, active: true },
-        orderBy: { sortOrder: 'asc' },
-      }));
-      const subscriber = {
-        firstName: context.patient?.firstName ?? 'Jane',
-        lastName: context.patient?.lastName ?? 'Doe',
-        dateOfBirth: '19850101',
-        memberId: context.policy?.memberId ?? `TEST-${randomUUID().slice(0, 8).toUpperCase()}`,
-      };
-      const requestBody = {
+    const { response, body: payload } = await fetchJsonWithTimeout(`${env.STEDI_BASE_URL}/2024-04-01/change/medicalnetwork/eligibility/v3`, {
+      method: 'POST',
+      headers: {
+        Authorization: stediApiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
         controlNumber: (context.providerExecutionKey ?? randomUUID()).replace(/-/g, '').slice(0, 12),
-        tradingPartnerServiceId: payer?.tradingPartnerServiceId ?? 'TEST',
-        provider: {
-          organizationName: 'CareCommand Clinic',
-          npi: '1999999984',
-        },
-        subscriber,
-        encounter: {
-          serviceTypeCodes: ['MH'],
-        },
-        externalPatientId: context.patient?.id ?? `PAT-${randomUUID().slice(0, 8)}`,
-      };
-      const { response, body: payload } = await fetchJsonWithTimeout(`${env.STEDI_BASE_URL}/2024-04-01/change/medicalnetwork/eligibility/v3`, {
-        method: 'POST',
-        headers: {
-          Authorization: stediApiKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(requestBody),
-      });
-      if (!response.ok) {
-        throw new Error(`Stedi eligibility request failed with status ${response.status}`);
-      }
-
-      return this.normalizeEligibilityResponse(payload, context);
-    } catch (error) {
-      throw error instanceof Error ? error : new Error('Stedi eligibility request failed');
+        ...inquiry,
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`Stedi eligibility request failed with status ${response.status}`);
     }
+
+    return this.normalizeEligibilityResponse(payload, context);
   }
 
   normalizeEligibilityResponse(response: unknown, context: EligibilityCheckContext): EligibilityOutcome {
@@ -983,18 +1104,26 @@ class MockPaymentProvider {
   }
 }
 
+// What Stripe shows the payer and keeps on the object. A request's reason is free
+// text that can carry health information, so neither it nor the patient's name is sent.
+const STRIPE_PRODUCT_LABEL = 'CareCommand payment';
+
 export class StripePaymentProvider extends MockPaymentProvider {
   providerKey = 'stripe';
   displayName = 'Stripe Payments';
-  mode: ProviderMode = providerValue('payments', 'secretKey')?.startsWith('sk_test_') || env.NODE_ENV !== 'production' ? 'sandbox' : 'live';
+  mode: ProviderMode;
+
+  constructor(private readonly secretKey: string) {
+    super();
+    this.mode = stripeKeyMode(secretKey);
+  }
 
   private async stripeForm(path: string, fields: Record<string, string>): Promise<StripePayload | null> {
-    if (!providerValue('payments', 'secretKey')) return null;
     const body = new URLSearchParams(fields);
     const { response, body: payload } = await fetchJsonWithTimeout(`https://api.stripe.com${path}`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${providerValue('payments', 'secretKey')}`,
+        Authorization: `Bearer ${this.secretKey}`,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body,
@@ -1004,8 +1133,6 @@ export class StripePaymentProvider extends MockPaymentProvider {
   }
 
   async createPaymentRequest(input: PaymentRequestContext): Promise<PaymentOutcome> {
-    if (!providerValue('payments', 'secretKey')) throw new ProviderOperationError(this.displayName, 'checkout session creation');
-
     try {
       const amount = roundMoney(input.amount);
       const payload = await this.stripeForm('/v1/checkout/sessions', {
@@ -1014,13 +1141,13 @@ export class StripePaymentProvider extends MockPaymentProvider {
         cancel_url: env.STRIPE_CANCEL_URL,
         client_reference_id: input.patient?.id ?? input.appointment?.id ?? randomUUID(),
         'line_items[0][price_data][currency]': 'usd',
-        'line_items[0][price_data][product_data][name]': input.reason || 'CareCommand Payment Request',
-        'line_items[0][price_data][product_data][description]': input.patient ? `${input.patient.firstName} ${input.patient.lastName}` : 'Patient payment request',
+        'line_items[0][price_data][product_data][name]': STRIPE_PRODUCT_LABEL,
         'line_items[0][price_data][unit_amount]': toMinorUnits(amount),
         'line_items[0][quantity]': '1',
         'metadata[tenantId]': input.tenantId,
         'metadata[branchId]': input.branchId ?? '',
-        'metadata[reason]': input.reason,
+        // Names the clinic on the payment: see the early refund check in the webhook.
+        'payment_intent_data[metadata][carecommandClinicId]': input.tenantId,
       });
       if (!payload) throw new ProviderOperationError(this.displayName, 'checkout session creation');
       return {
@@ -1041,21 +1168,21 @@ export class StripePaymentProvider extends MockPaymentProvider {
   }
 
   async createPaymentLink(input: PaymentRequestContext): Promise<PaymentOutcome> {
-    if (!providerValue('payments', 'secretKey')) throw new ProviderOperationError(this.displayName, 'payment link creation');
-
     try {
       const amount = roundMoney(input.amount);
       const payload = await this.stripeForm('/v1/payment_links', {
         'line_items[0][price_data][currency]': 'usd',
-        'line_items[0][price_data][product_data][name]': input.reason || 'CareCommand Deposit',
-        'line_items[0][price_data][product_data][description]': input.patient ? `${input.patient.firstName} ${input.patient.lastName}` : 'Patient deposit request',
+        'line_items[0][price_data][product_data][name]': STRIPE_PRODUCT_LABEL,
         'line_items[0][price_data][unit_amount]': toMinorUnits(amount),
         'line_items[0][quantity]': '1',
         'after_completion[type]': 'redirect',
         'after_completion[redirect][url]': env.STRIPE_SUCCESS_URL,
         'metadata[tenantId]': input.tenantId,
         'metadata[branchId]': input.branchId ?? '',
-        'metadata[reason]': input.reason,
+        // Names the clinic on the payment: see the early refund check in the webhook.
+        'payment_intent_data[metadata][carecommandClinicId]': input.tenantId,
+        // Each link is one request's payment, so it must not be payable twice.
+        'restrictions[completed_sessions][limit]': '1',
       });
       if (!payload) throw new ProviderOperationError(this.displayName, 'payment link creation');
       return {
@@ -1076,11 +1203,10 @@ export class StripePaymentProvider extends MockPaymentProvider {
   }
 
   async getPaymentStatus(reference: string) {
-    if (!providerValue('payments', 'secretKey')) throw new ProviderOperationError(this.displayName, 'status lookup');
     try {
       const path = reference.startsWith('plink_') ? `/v1/payment_links/${reference}` : `/v1/checkout/sessions/${reference}`;
       const { response, body: payload } = await fetchJsonWithTimeout(`https://api.stripe.com${path}`, {
-        headers: { Authorization: `Bearer ${providerValue('payments', 'secretKey')}` },
+        headers: { Authorization: `Bearer ${this.secretKey}` },
       });
       if (!response.ok || !payload) throw new ProviderOperationError(this.displayName, 'status lookup');
       const status = String(payload.payment_status ?? payload.active ?? 'pending');
@@ -1099,6 +1225,38 @@ export class StripePaymentProvider extends MockPaymentProvider {
     } catch {
       throw new ProviderOperationError(this.displayName, 'status lookup');
     }
+  }
+}
+
+// A clinic's own payment page. Nothing is sent to it and nothing comes back, so
+// the request stays unpaid until staff mark it collected.
+export class LinkPaymentProvider extends MockPaymentProvider {
+  providerKey = 'link';
+  mode: ProviderMode = 'live';
+
+  constructor(private readonly url: string, public displayName: string) {
+    super();
+  }
+
+  private outcome(amount: number): PaymentOutcome {
+    return {
+      amount: roundMoney(amount), currency: 'USD', status: 'pending',
+      provider: this.displayName, providerMode: this.mode, paymentUrl: this.url,
+      message: 'Payment link ready. Mark it collected once the payment arrives.',
+      storeRawResponse: false,
+    };
+  }
+
+  override async createPaymentRequest(input: PaymentRequestContext): Promise<PaymentOutcome> {
+    return this.outcome(input.amount);
+  }
+
+  override async createPaymentLink(input: PaymentRequestContext): Promise<PaymentOutcome> {
+    return this.outcome(input.amount);
+  }
+
+  override async getPaymentStatus(): Promise<never> {
+    throw new ProviderOperationError(this.displayName, 'status lookup');
   }
 }
 
@@ -1136,21 +1294,16 @@ export function createInsuranceProvider() {
   }
 }
 
-export function createPaymentProvider() {
-  switch (env.PAYMENT_PROVIDER) {
+export function createPaymentProvider(payments: ClinicPayments) {
+  switch (payments.kind) {
     case 'stripe':
-      return providerValue('payments', 'secretKey') ? new StripePaymentProvider() : new UnavailablePaymentProvider('stripe', 'Stripe Payments');
-    case 'square':
-      return new UnavailablePaymentProvider('square', 'Square Payments');
-    case 'authorize_net':
-      return new UnavailablePaymentProvider('authorize_net', 'Authorize.Net Payments');
-    case 'clover':
-      return new UnavailablePaymentProvider('clover', 'Clover Payments');
-    case 'paypal':
-      return new UnavailablePaymentProvider('paypal', 'PayPal Payments');
+      return new StripePaymentProvider(payments.secretKey);
+    case 'link':
+      return new LinkPaymentProvider(payments.url, payments.displayName);
     case 'mock':
-    default:
       return new MockPaymentProvider();
+    default:
+      return new UnavailablePaymentProvider('none', 'Card payments');
   }
 }
 
@@ -1891,9 +2044,8 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
    */
   app.get('/integration-status', { preHandler: billingRead }, async request => {
     const insuranceProvider = createInsuranceProvider();
-    const paymentProvider = createPaymentProvider();
+    const paymentStatus = paymentStatusOf(await loadClinicPayments(request.auth.tenantId));
     const insuranceConfigured = env.INSURANCE_PROVIDER === 'mock' || (env.INSURANCE_PROVIDER === 'stedi' && Boolean(providerValue('insurance', 'apiKey')));
-    const paymentConfigured = env.PAYMENT_PROVIDER === 'mock' || (env.PAYMENT_PROVIDER === 'stripe' && Boolean(providerValue('payments', 'secretKey')));
     const [recentRuns, payerList] = await Promise.all([
       db.integrationRunLog.findMany({
         where: { tenantId: request.auth.tenantId, ...branchFilter(request, undefined) },
@@ -1905,7 +2057,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
 
     const result = {
       eligibility: eligibilityCapability(insuranceConfigured, insuranceProvider.mode !== 'live'),
-      cardPayments: cardPaymentsCapability(paymentConfigured, paymentProvider.mode !== 'live'),
+      cardPayments: cardPaymentsCapability(paymentStatus.configured, paymentStatus.mode !== 'live'),
       payerCount: payerList.length,
       recentRuns: recentRuns.length,
       latestRun: recentRuns[0] ?? null,
@@ -2096,6 +2248,25 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const rawIdempotencyKey = eligibilityIdempotencyKey(request);
     const requestedServiceType = body.serviceType ?? entities.appointment?.service ?? null;
     const requestedServiceAt = entities.appointment?.startsAt ?? new Date();
+    const inquiryContext = {
+      tenantId: request.auth.tenantId,
+      branchId: entities.branchId,
+      patient: entities.patient ?? undefined,
+      appointment: entities.appointment ?? undefined,
+      payer: { id: selectedPayer.id, name: selectedPayer.name, tradingPartnerServiceId: selectedPayer.tradingPartnerServiceId, sourceProvider: selectedPayer.sourceProvider },
+      policy: {
+        id: policy.id,
+        planName: policy.planName,
+        memberId: policy.memberId,
+        groupNumber: policy.groupNumber,
+        subscriberName: policy.subscriberName,
+      },
+      serviceType: body.serviceType ?? entities.appointment?.service,
+    };
+    // Checked before an execution is claimed: nothing is sent, so there is no
+    // payer outcome to reconcile.
+    const missing = await provider.missingRequirements(inquiryContext);
+    if (missing.length) return reply.code(200).send(eligibilityInformationRequired(provider.providerKey, missing));
 
     try {
       const execution = await runEligibilityExecution({
@@ -2131,22 +2302,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         requestContract: 'revenue_protection_v1',
         providerKey: provider.providerKey,
         providerMode: provider.mode,
-        executeProvider: providerExecutionKey => provider.runEligibilityCheck({
-          tenantId: request.auth.tenantId,
-          branchId: entities.branchId,
-          providerExecutionKey,
-          patient: entities.patient ?? undefined,
-          appointment: entities.appointment ?? undefined,
-          payer: { id: selectedPayer.id, name: selectedPayer.name, tradingPartnerServiceId: selectedPayer.tradingPartnerServiceId, sourceProvider: selectedPayer.sourceProvider },
-          policy: {
-            id: policy.id,
-            planName: policy.planName,
-            memberId: policy.memberId,
-            groupNumber: policy.groupNumber,
-            subscriberName: policy.subscriberName,
-          },
-          serviceType: body.serviceType ?? entities.appointment?.service,
-        }),
+        executeProvider: providerExecutionKey => provider.runEligibilityCheck({ ...inquiryContext, providerExecutionKey }),
         finalize: async (tx, outcome, executionId) => {
           const verifiedAt = new Date();
           const missing = new Set(outcome.missingBenefitFields);
@@ -2441,9 +2597,10 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     // provider (square/paypal/clover/authorize_net, or Stripe without a key) must
     // NOT issue a "real" payment request. Fail fast BEFORE claiming idempotency or
     // persisting anything so no fabricated request is created in a pilot posture.
-    const paymentStatus = paymentProviderStatus();
+    const payments = await loadClinicPayments(request.auth.tenantId);
+    const paymentStatus = paymentStatusOf(payments);
     if (paymentStatus.setupRequired) {
-      return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: paymentStatus.provider, message: `Connect ${paymentStatus.provider} to issue real payment requests.` });
+      return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: paymentStatus.provider, message: PAYMENTS_NOT_SET_UP });
     }
 
     // Optional client idempotency: replays with the same Idempotency-Key return
@@ -2478,7 +2635,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     if (body.patientId && !entities.patient) throw app.httpErrors.notFound('Patient not found');
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');
     const depositRule = await resolveDepositRuleForBranch(request, body.depositRuleId, entities.branchId);
-    const provider = createPaymentProvider();
+    const provider = createPaymentProvider(payments);
     let outcome: PaymentOutcome;
     try {
       outcome = await provider.createPaymentRequest({
@@ -2508,7 +2665,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         branchId: entities.branchId,
         patientId: entities.patient?.id ?? body.patientId ?? undefined,
         appointmentId: entities.appointment?.id ?? body.appointmentId ?? undefined,
-        paymentProviderConnectionId: undefined,
+        paymentProviderConnectionId: connectionIdOf(payments),
         amount: outcome.amount,
         currency: outcome.currency,
         status: outcome.status,
@@ -2611,16 +2768,17 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
 
     // Truthful provider gating (matches checkout.ts): never fabricate a payment
     // link from a placeholder/unconfigured provider.
-    const linkProviderStatus = paymentProviderStatus();
+    const linkPayments = await loadClinicPayments(request.auth.tenantId);
+    const linkProviderStatus = paymentStatusOf(linkPayments);
     if (linkProviderStatus.setupRequired) {
-      return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: linkProviderStatus.provider, message: `Connect ${linkProviderStatus.provider} to generate real payment links.` });
+      return reply.code(200).send({ status: 'setup_required', setupRequired: true, provider: linkProviderStatus.provider, message: PAYMENTS_NOT_SET_UP });
     }
 
     const entities = await resolveBranchIdAndEntities(request, { tenantId: request.auth.tenantId, branchId: request.auth.branchId ?? undefined }, body);
     if (body.patientId && !entities.patient) throw app.httpErrors.notFound('Patient not found');
     if (body.appointmentId && !entities.appointment) throw app.httpErrors.notFound('Appointment not found');
     const depositRule = await resolveDepositRuleForBranch(request, body.depositRuleId, entities.branchId);
-    const provider = createPaymentProvider();
+    const provider = createPaymentProvider(linkPayments);
     let outcome: PaymentOutcome;
     try {
       outcome = await provider.createPaymentLink({
@@ -2650,6 +2808,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         branchId: entities.branchId,
         patientId: entities.patient?.id ?? body.patientId ?? undefined,
         appointmentId: entities.appointment?.id ?? body.appointmentId ?? undefined,
+        paymentProviderConnectionId: connectionIdOf(linkPayments),
         amount: outcome.amount,
         currency: outcome.currency,
         status: 'link_sent',
@@ -3061,25 +3220,31 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
 
 // ===========================================================================
 // Public Stripe webhook (no JWT — Stripe cannot present one).
-// Verifies the Stripe signature over the raw body, is idempotent on the Stripe
-// event id, and never double-records a payment transaction on redelivery.
+// Each clinic's Stripe account signs with its own secret, so the address names
+// the clinic. The signature is checked against that clinic's secret before
+// anything is written, and only that clinic's payments can be matched. It is
+// idempotent on the Stripe event id and never records a transaction twice.
 // ===========================================================================
 export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
-  app.post('/webhooks/stripe', async (request, reply) => {
-    const secret = providerValue('payments_webhook', 'webhookSecret');
+  app.post('/webhooks/stripe/:clinicId', async (request, reply) => {
+    const params = z.object({ clinicId: uuid }).safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'NOT_FOUND' });
+    const { clinicId } = params.data;
     const signatureRaw = request.headers['stripe-signature'];
     const signatureHeader = Array.isArray(signatureRaw) ? signatureRaw[0] : signatureRaw;
 
-    if (secret) {
-      if (!verifyStripeSignature(request.rawBody, signatureHeader, secret)) {
-        request.log.warn({ ip: request.ip }, 'Stripe webhook signature verification failed');
-        return reply.code(400).send({ error: 'INVALID_SIGNATURE' });
-      }
-    } else {
-      // A webhook without a configured verifier cannot establish tenant
-      // authority in any environment.
-      request.log.error('Stripe webhook rejected: STRIPE_WEBHOOK_SECRET not configured');
-      return reply.code(503).send({ error: 'WEBHOOK_NOT_CONFIGURED' });
+    // Reading the secret is the only thing done before verification.
+    let secret: string | null = null;
+    try {
+      secret = await runWithWebhookTenantContext(clinicId, tx => readStripeWebhookSecret(clinicId, tx), 'webhook:stripe');
+    } catch (error) {
+      // An unknown or suspended clinic lands here; Stripe retries a 503.
+      request.log.warn({ err: error, clinicId }, 'Stripe webhook: clinic settings unavailable');
+    }
+    if (!secret) return reply.code(503).send({ error: 'WEBHOOK_NOT_CONFIGURED' });
+    if (!verifyStripeSignature(request.rawBody, signatureHeader, secret)) {
+      request.log.warn({ ip: request.ip, clinicId }, 'Stripe webhook signature verification failed');
+      return reply.code(400).send({ error: 'INVALID_SIGNATURE' });
     }
 
     const event = z.object({
@@ -3091,47 +3256,60 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
     const eventId = event.id;
 
     const object = (event.data?.object ?? {}) as Record<string, unknown>;
-    const candidates = [...new Set([object.id, object.payment_intent, object.client_reference_id].filter(
-      (value): value is string => typeof value === 'string',
+    const candidates = [...new Set([object.id, object.payment_intent, object.client_reference_id, object.payment_link].filter(
+      (value): value is string => typeof value === 'string' && value.length > 0,
     ))];
     if (candidates.length === 0) {
       return reply.code(200).send({ received: true });
     }
 
-    // The Stripe signature is verified above. Only then may the opaque provider
-    // reference cross the narrow bootstrap resolver. Multiple distinct matches
-    // fail closed instead of selecting an arbitrary tenant.
-    const resolvedMatches = (await Promise.all(candidates.map(candidate =>
-      resolveIngressTenant('stripe_provider_reference', candidate),
-    ))).filter((row): row is NonNullable<typeof row> => row !== null);
-    const distinctMatches = [...new Map(resolvedMatches.map(row => [`${row.tenantId}:${row.resourceId}`, row])).values()];
-    if (distinctMatches.length !== 1) {
-      request.log.info({ eventId: event.id, type: event.type }, 'Stripe webhook: no matching payment request');
+    enterTenantContext({ tenantId: clinicId, actorId: `webhook:stripe:${clinicId}`, actorRole: 'WEBHOOK', source: 'webhook', requestId: request.id });
+
+    const matches = await findStripePaymentRequests(clinicId, candidates);
+    if (matches.length !== 1) {
+      // A refund or dispute can arrive before the payment event that records the
+      // PaymentIntent. If the payment is ours, ask for redelivery.
+      if (matches.length === 0 && (event.type === 'charge.refunded' || event.type === 'charge.dispute.created')) {
+        const metadata = object.metadata as Record<string, unknown> | undefined;
+        let owner: Awaited<ReturnType<typeof lookUpIntentOwner>> = metadata?.carecommandClinicId === clinicId ? 'ours' : 'not_ours';
+        if (owner !== 'ours' && typeof object.payment_intent === 'string') {
+          const secretKey = await readStripeSecretKey(clinicId);
+          if (secretKey) owner = await lookUpIntentOwner(secretKey, object.payment_intent, clinicId);
+        }
+        if (owner === 'ours') return reply.code(409).send({ received: false, retryable: true, deferred: 'awaiting_success' });
+        if (owner === 'unavailable') return reply.code(503).send({ received: false, retryable: true, deferred: 'stripe_unavailable' });
+        if (owner === 'refused') request.log.warn({ eventId: event.id, clinicId }, 'Stripe webhook: the clinic key may not read PaymentIntents');
+      }
+      request.log.info({ eventId: event.id, type: event.type, clinicId }, 'Stripe webhook: no matching payment request');
       return reply.code(200).send({ received: true });
     }
-    const resolved = distinctMatches[0];
-    enterTenantContext({ tenantId: resolved.tenantId, actorId: `webhook:stripe:${resolved.resourceId}`, actorRole: 'WEBHOOK', source: 'webhook', requestId: request.id });
+    const matchedId = matches[0];
 
     // Idempotent on the Stripe event id, but crash-safe: a claimed key is only a
     // true DUPLICATE once processing has COMPLETED (recorded a resultId). A
     // claimed-but-not-completed key means a prior attempt threw before finishing.
-    const claim = await claimIdempotency('stripe.webhook', event.id, resolved.tenantId);
+    const claim = await claimIdempotency('stripe.webhook', event.id, clinicId);
     if (!claim.claimed && claim.resultId) {
       return reply.code(200).send({ received: true, duplicate: true });
     }
 
-    const paymentRequest = await db.paymentRequest.findFirst({ where: { id: resolved.resourceId, providerReference: { in: candidates } } });
+    const paymentRequest = await db.paymentRequest.findFirst({ where: { id: matchedId, tenantId: clinicId } });
     if (!paymentRequest) return reply.code(200).send({ received: true, matched: false });
 
     // Audit receipt of the verified webhook (no PHI — ids + event type only).
     await db.auditEvent.create({ data: { tenantId: paymentRequest.tenantId, action: 'payment.webhook.received', resource: 'paymentRequest', resourceId: paymentRequest.id, ipAddress: request.ip, metadata: { eventId: event.id, type: event.type } } });
 
-    const succeeded = ['checkout.session.completed', 'payment_intent.succeeded', 'charge.succeeded'].includes(event.type)
+    // A delayed method (a bank debit) completes checkout before any money moves.
+    const succeeded = (['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'payment_intent.succeeded', 'charge.succeeded'].includes(event.type)
+      && object.payment_status !== 'unpaid')
       || object.payment_status === 'paid';
     const refunded = event.type === 'charge.refunded';
     const disputed = event.type === 'charge.dispute.created';
-    const failed = ['payment_intent.payment_failed', 'charge.failed'].includes(event.type);
-    const expired = ['checkout.session.expired', 'payment_link.expired'].includes(event.type);
+    const fromCheckout = event.type.startsWith('checkout.session.');
+    const failed = ['payment_intent.payment_failed', 'charge.failed', 'checkout.session.async_payment_failed'].includes(event.type);
+    // One abandoned visit to a payment link expires its session, not the link.
+    const expired = event.type === 'payment_link.expired'
+      || (event.type === 'checkout.session.expired' && typeof object.payment_link !== 'string');
 
     // Reconcile against the ACTUAL settled amount reported by Stripe (minor units),
     // not the requested amount — a partial/adjusted settlement must be recorded truthfully.
@@ -3148,6 +3326,27 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
         // for the same payment intent/session. Those states describe the last
         // observed attempt, not proof that money can never settle later.
         if (!['pending', 'link_sent', 'provider_pending', 'reconciliation_required', 'reconciliation_required_paid', 'failed', 'expired'].includes(locked.paymentStatus ?? '')) {
+          // A checkout we have no ledger row for, paid on a request that is
+          // already settled, is money nobody is looking for. A person decides.
+          if (locked.paymentStatus === 'collected' && fromCheckout && typeof object.id === 'string') {
+            const recorded = await tx.paymentTransaction.findFirst({
+              where: { tenantId: paymentRequest.tenantId, paymentRequestId: paymentRequest.id, providerReference: object.id, rawResponse: { path: ['source'], equals: 'stripe-webhook' } },
+              select: { id: true },
+            });
+            const flagged = await tx.staffTask.findFirst({
+              where: { tenantId: paymentRequest.tenantId, metadata: { path: ['checkoutSession'], equals: object.id } },
+              select: { id: true },
+            });
+            if (!recorded && !flagged) {
+              await tx.staffTask.create({
+                data: {
+                  tenantId: paymentRequest.tenantId, branchId: paymentRequest.branchId,
+                  title: 'Check a second payment for one request', priority: 'high', status: 'OPEN',
+                  metadata: { source: 'payment_webhook', paymentRequestId: paymentRequest.id, checkoutSession: object.id, amount: settledAmount },
+                },
+              });
+            }
+          }
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return 'terminal_state' as const;
         }
@@ -3164,7 +3363,9 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
             mode: paymentRequest.mode,
             providerReference: typeof object.id === 'string' ? object.id : paymentRequest.providerReference ?? undefined,
             receivedAt: new Date(),
-            rawResponse: { eventId: event.id, type: event.type, source: 'stripe-webhook', settledAmount },
+            // Charges and disputes name the PaymentIntent, not the session or
+            // link, so this is how their events find the payment later.
+            rawResponse: { eventId: event.id, type: event.type, source: 'stripe-webhook', settledAmount, ...(typeof object.payment_intent === 'string' ? { paymentIntent: object.payment_intent } : {}) },
           },
         });
         await tx.paymentRequest.update({ where: { id: paymentRequest.id }, data: { status: 'collected' } });
@@ -3358,6 +3559,13 @@ export const revenueProtectionWebhookRoutes: FastifyPluginAsync = async app => {
       const terminal = await db.$transaction(async tx => {
         const locked = await lockStripeReconciliation(tx, eventId, paymentRequest.id);
         if (locked.eventComplete) return { duplicate: true, ignored: false };
+        if (event.type === 'checkout.session.async_payment_failed') {
+          // The finished session used up the single-use link, so stop offering it.
+          await tx.paymentRequest.updateMany({
+            where: { id: paymentRequest.id, status: { in: ['pending', 'link_sent', 'failed'] } },
+            data: { paymentUrl: null },
+          });
+        }
         if (locked.paymentStatus !== 'pending' && locked.paymentStatus !== 'link_sent') {
           await tx.idempotencyKey.updateMany({ where: { scope: 'stripe.webhook', key: event.id }, data: { resultId: paymentRequest.id } });
           return { duplicate: false, ignored: true };

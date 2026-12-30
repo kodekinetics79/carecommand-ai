@@ -1,7 +1,4 @@
 import 'dotenv/config';
-// Sign Stripe webhooks in this suite (set before app/env import so the env schema
-// picks it up — vitest isolates modules per test file).
-process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_money_hardening_secret';
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomUUID, createHmac } from 'node:crypto';
@@ -33,10 +30,11 @@ const { recomputeEntitlements } = await import('../lib/entitlements');
 const { runWithTenantContext } = await import('../lib/tenantContext');
 const { roundMoney, toMinorUnits, StediEligibilityProvider } = await import('../modules/revenue-protection');
 const { computeRequiredAmount } = await import('../lib/deposits');
+const { connectStripe, stripeWebhookUrl } = await import('./helpers/clinicPayments');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
-const SECRET = process.env.STRIPE_WEBHOOK_SECRET!;
+const SECRET = 'whsec_test_money_hardening_secret';
 
 function stripeSignature(body: string, ts = Math.floor(Date.now() / 1000)) {
   const sig = createHmac('sha256', SECRET).update(`${ts}.${body}`).digest('hex');
@@ -53,13 +51,14 @@ async function makeTenant() {
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
   const owner = await db.user.create({ data: { tenantId: id, role: 'OWNER', active: true, email: `own-${id.slice(0, 8)}@mph.test`, displayName: 'Owner' } });
   const frontDesk = await db.user.create({ data: { tenantId: id, role: 'FRONT_DESK', active: true, email: `fd-${id.slice(0, 8)}@mph.test`, displayName: 'Front Desk' } });
+  await connectStripe(id, { secretKey: 'sk_test_money_hardening', webhookSecret: SECRET, status: 'disabled' });
   return { id, branchId: branch.id, ownerId: owner.id, frontDeskId: frontDesk.id };
 }
 
 const auth = (t: { id: string }, userId: string) => ({ authorization: `Bearer ${app.jwt.sign({ userId, tenantId: t.id, role: 'OWNER', type: 'access' })}` });
 const jsonAuth = (t: { id: string }, userId: string) => ({ ...auth(t, userId), 'content-type': 'application/json' });
-const webhook = (body: string) =>
-  app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': stripeSignature(body) }, payload: body });
+const webhook = (t: { id: string }, body: string) =>
+  app.inject({ method: 'POST', url: stripeWebhookUrl(t.id), headers: { 'content-type': 'application/json', 'stripe-signature': stripeSignature(body) }, payload: body });
 
 async function overview(t: { id: string }, ownerId: string) {
   const res = await app.inject({ method: 'GET', url: '/v1/revenue-protection/overview', headers: auth(t, ownerId) });
@@ -159,7 +158,7 @@ describe('#1 revenueProtected counts a settled deposit exactly once', () => {
       data: { tenantId: t.id, branchId: t.branchId, paymentRequestId: pr.id, status: 'requested', requiredAmount: 50, collectedAmount: 0, reason: 'Appointment deposit', mode: 'live' },
     });
     const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
-    const res = await webhook(body);
+    const res = await webhook(t, body);
     expect(res.statusCode).toBe(200);
 
     // Both records exist (transaction + collected requirement) but the headline counts once.
@@ -288,13 +287,14 @@ describe('#5 refund and dispute webhooks reconcile correctly', () => {
     await db.depositRequirement.create({ data: { tenantId: t.id, branchId: t.branchId, paymentRequestId: pr.id, status: 'requested', requiredAmount: 60, collectedAmount: 0, reason: 'deposit', mode: 'live' } });
 
     // Settle it.
-    const paidBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
-    expect((await webhook(paidBody)).statusCode).toBe(200);
+    const intent = `pi_${randomUUID()}`;
+    const paidBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, payment_intent: intent } } });
+    expect((await webhook(t, paidBody)).statusCode).toBe(200);
     expect((await overview(t, t.ownerId)).revenueProtected).toBe(60);
 
     // Refund it.
-    const refundBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: pr.providerReference, amount_refunded: 6000 } } });
-    expect((await webhook(refundBody)).statusCode).toBe(200);
+    const refundBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: `ch_${randomUUID()}`, payment_intent: intent, amount_refunded: 6000 } } });
+    expect((await webhook(t, refundBody)).statusCode).toBe(200);
 
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'refunded' } })).toBe(1);
     expect((await db.paymentRequest.findUnique({ where: { id: pr.id } }))?.status).toBe('refunded');
@@ -308,10 +308,13 @@ describe('#5 refund and dispute webhooks reconcile correctly', () => {
 
   it('charge.dispute.created raises a high-severity revenue-protection alert', async () => {
     const t = await makeTenant();
-    const pr = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, amount: 80, currency: 'USD', status: 'collected', reason: 'deposit', mode: 'live', providerReference: `cs_${randomUUID()}` } });
+    const pr = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, amount: 80, currency: 'USD', status: 'link_sent', reason: 'deposit', mode: 'live', providerReference: `cs_${randomUUID()}` } });
+    const intent = `pi_${randomUUID()}`;
+    const paidBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, payment_intent: intent, amount_total: 8000 } } });
+    expect((await webhook(t, paidBody)).statusCode).toBe(200);
 
-    const disputeBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'charge.dispute.created', data: { object: { id: pr.providerReference, amount: 8000 } } });
-    expect((await webhook(disputeBody)).statusCode).toBe(200);
+    const disputeBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'charge.dispute.created', data: { object: { id: `dp_${randomUUID()}`, payment_intent: intent, amount: 8000 } } });
+    expect((await webhook(t, disputeBody)).statusCode).toBe(200);
 
     const alert = await runWithTenantContext(
       t.id,
@@ -329,7 +332,7 @@ describe('#5 refund and dispute webhooks reconcile correctly', () => {
     const pr = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, amount: 50, currency: 'USD', status: 'link_sent', reason: 'deposit', mode: 'live', providerReference: `cs_${randomUUID()}` } });
     // Patient paid only $25 (amount_total is in minor units).
     const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 2500 } } });
-    expect((await webhook(body)).statusCode).toBe(200);
+    expect((await webhook(t, body)).statusCode).toBe(200);
     const txn = await db.paymentTransaction.findFirst({ where: { paymentRequestId: pr.id, status: 'succeeded' } });
     expect(Number(txn?.amount)).toBe(25);
   });
@@ -345,7 +348,7 @@ describe('#7 a successful collection reduces the patient outstanding balance', (
     const pr = await db.paymentRequest.create({ data: { tenantId: t.id, branchId: t.branchId, patientId: patient.id, amount: 50, currency: 'USD', status: 'link_sent', reason: 'copay', mode: 'live', providerReference: `cs_${randomUUID()}` } });
 
     const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
-    expect((await webhook(body)).statusCode).toBe(200);
+    expect((await webhook(t, body)).statusCode).toBe(200);
 
     const after = await db.patient.findUnique({ where: { id: patient.id }, select: { outstandingBalance: true } });
     expect(Number(after?.outstandingBalance)).toBe(150); // 200 − 50

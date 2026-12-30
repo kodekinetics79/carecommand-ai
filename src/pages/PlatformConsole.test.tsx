@@ -14,6 +14,11 @@ const admin = vi.hoisted(() => ({
   settingPresets: vi.fn(),
   updateSettings: vi.fn(),
   createTenant: vi.fn(),
+  tenant: vi.fn(),
+  company: vi.fn(),
+  audit: vi.fn(),
+  tenantProviders: vi.fn(),
+  paymentSettings: vi.fn(),
 }));
 
 vi.mock('../lib/platformAdmin', async () => {
@@ -204,5 +209,40 @@ describe('Control Tower — a failed list is not an empty list', () => {
     await openSection('requests');
     expect(await screen.findByText(/Could not load this list/i)).toBeTruthy();
     expect(screen.queryByText(/all caught up/i)).toBeNull();
+  });
+});
+
+describe('Control Tower — a clinic’s payments', () => {
+  const clinic = {
+    tenant: { id: 'clinic-1', name: 'Bright Health', slug: 'bright-health', status: 'active', createdAt: '2026-08-01T00:00:00.000Z', lastActivityAt: '2026-08-29T00:00:00.000Z', mode: 'pilot', modeDescription: 'Pilot', liveCallingAllowed: false },
+    subscription: null, activeUsers: 1, branches: 1, enabledFeatures: 1, setupStatus: 'complete', deepLinkTarget: null,
+  };
+  const rail = { configured: true, modeLabel: 'Live', paymentLinksSupported: true, depositsSupported: true, copayCollectionSupported: true, webhooksConfigured: false, failedPaymentCount: 0, health: 'healthy', logs: [] };
+
+  it('puts the settings on the Providers tab and offers no test link on the link rail', async () => {
+    admin.tenants.mockResolvedValue([clinic]);
+    admin.tenant.mockResolvedValue(clinic);
+    admin.company.mockRejectedValue(new Error('not needed here'));
+    admin.audit.mockResolvedValue([]);
+    admin.tenantProviders.mockResolvedValue({
+      tenantId: 'clinic-1', tenantName: 'Bright Health',
+      summary: { active: 0, sandbox: 0, mock: 0, failed: 0, total: 0 },
+      integrations: [], insuranceRails: [],
+      financeRails: [{ ...rail, provider: 'stripe', name: 'Stripe' }, { ...rail, provider: 'link', name: 'Square' }],
+    });
+    admin.paymentSettings.mockResolvedValue({
+      active: 'link', stripe: { secretKeySet: false, webhookSecretSet: false },
+      link: { displayName: 'Square', url: 'https://pay.example.test/clinic' }, webhookPath: '/v1/revenue-protection/webhooks/stripe/clinic-1',
+    });
+
+    renderConsole();
+    await openSection('tenants');
+    fireEvent.click(await screen.findByRole('button', { name: /Open Control Center/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Providers' }));
+
+    expect(await screen.findByText('Taking payments by link with Square')).toBeInTheDocument();
+    expect(admin.paymentSettings).toHaveBeenCalledWith('clinic-1');
+    expect(screen.getAllByRole('button', { name: 'Test payment link' })).toHaveLength(1);
+    expect(screen.getAllByText(/webhooks missing/)).toHaveLength(1);
   });
 });

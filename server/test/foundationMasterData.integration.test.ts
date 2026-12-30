@@ -115,10 +115,10 @@ describe('foundation clinic and workforce master-data integrity', () => {
     ]);
     // The losing request is rejected either by the serialized last-admin guard
     // (409) or, when its own actor was deactivated first, by RLS fail-closed
-    // visibility (404). It must never be allowed to deactivate both admins.
+    // visibility (404 on the row, 403 on the tenant). It must never be allowed to deactivate both admins.
     expect(responses.map(response => response.statusCode).sort()).toEqual([
       200,
-      expect.toSatisfy((status: number) => status === 404 || status === 409),
+      expect.toSatisfy((status: number) => [403, 404, 409].includes(status)),
     ]);
     expect(await db.user.count({ where: { tenantId, active: true, role: { in: ['OWNER', 'ADMIN'] } } })).toBe(1);
     expect(await db.auditEvent.count({ where: { tenantId, action: 'controlPlane.user.deactivated' } })).toBe(1);

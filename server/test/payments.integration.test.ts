@@ -1,7 +1,4 @@
 import 'dotenv/config';
-// Enforce signed Stripe webhooks in this suite — set before app/env import so
-// the env schema picks it up (vitest isolates modules per test file).
-process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_money_path_secret';
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { randomUUID, createHmac } from 'node:crypto';
@@ -25,11 +22,12 @@ const { buildApp } = await import('../app');
 const { fixtureDb: db } = await import('./helpers/fixtureDb');
 const { claimPaymentLink, persistProviderOutcome, finalizePaymentLink } = await import('../modules/payments/checkout');
 const { runInTenantContext } = await import('../lib/tenantContext');
+const { connectStripe, stripeWebhookUrl } = await import('./helpers/clinicPayments');
 
 let app: FastifyInstance;
 const createdTenantIds: string[] = [];
 const databaseCleanup: Array<() => Promise<void>> = [];
-const SECRET = process.env.STRIPE_WEBHOOK_SECRET!;
+const SECRET = 'whsec_test_money_path_secret';
 
 function stripeSignature(body: string, secret = SECRET, ts = Math.floor(Date.now() / 1000)) {
   const sig = createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex');
@@ -41,6 +39,7 @@ async function makeTenant() {
   await db.tenant.create({ data: { id, name: `pay-${id.slice(0, 6)}`, slug: `pay-${id.slice(0, 8)}` } });
   createdTenantIds.push(id);
   const branch = await db.branch.create({ data: { tenantId: id, name: 'b', location: 'x' } });
+  await connectStripe(id, { secretKey: 'sk_test_money_path', webhookSecret: SECRET, status: 'disabled' });
   return { id, branchId: branch.id };
 }
 
@@ -54,8 +53,8 @@ async function makePaymentRequest(tenantId: string, branchId: string, overrides:
   });
 }
 
-const webhook = (body: string, headers: Record<string, string> = {}) =>
-  app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', ...headers }, payload: body });
+const webhook = (t: { id: string }, body: string, headers: Record<string, string> = {}) =>
+  app.inject({ method: 'POST', url: stripeWebhookUrl(t.id), headers: { 'content-type': 'application/json', ...headers }, payload: body });
 
 async function installPaymentAuditFailure(
   tenantId: string,
@@ -122,7 +121,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const t = await makeTenant();
     const pr = await makePaymentRequest(t.id, t.branchId);
     const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
-    const res = await webhook(body, { 'stripe-signature': `t=${Math.floor(Date.now() / 1000)},v1=deadbeef` });
+    const res = await webhook(t, body, { 'stripe-signature': `t=${Math.floor(Date.now() / 1000)},v1=deadbeef` });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('INVALID_SIGNATURE');
     // nothing collected
@@ -136,7 +135,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const eventId = `evt_${randomUUID()}`;
     const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
 
-    const first = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const first = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(first.statusCode).toBe(200);
 
     const collected = await db.paymentRequest.findUnique({ where: { id: pr.id }, select: { status: true } });
@@ -147,7 +146,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect(audit).not.toBeNull();
 
     // Redelivery of the SAME event id → acknowledged as duplicate, NOT reprocessed.
-    const replay = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const replay = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(replay.statusCode).toBe(200);
     expect(replay.json().duplicate).toBe(true);
     txns = await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'succeeded' } });
@@ -164,7 +163,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000 } } });
     const removeFault = await installPaymentSuccessFanoutFailure(t.id);
 
-    const response = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const response = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ received: true });
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('collected');
@@ -175,7 +174,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect((await db.idempotencyKey.findUniqueOrThrow({ where: { scope_key: { scope: 'stripe.webhook', key: eventId } } })).resultId).toBe(pr.id);
 
     await removeFault();
-    const retry = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const retry = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(retry.statusCode).toBe(200);
     expect(retry.json().duplicate).toBe(true);
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'succeeded' } })).toBe(1);
@@ -194,8 +193,8 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000 } } });
 
     const responses = await Promise.all([
-      webhook(body, { 'stripe-signature': stripeSignature(body) }),
-      webhook(body, { 'stripe-signature': stripeSignature(body) }),
+      webhook(t, body, { 'stripe-signature': stripeSignature(body) }),
+      webhook(t, body, { 'stripe-signature': stripeSignature(body) }),
     ]);
     expect(responses.every(response => response.statusCode === 200)).toBe(true);
     expect(responses.filter(response => response.json().duplicate === true)).toHaveLength(1);
@@ -215,8 +214,8 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const paymentIntent = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'payment_intent.succeeded', data: { object: { id: pr.providerReference, amount_received: 5000 } } });
 
     const responses = await Promise.all([
-      webhook(checkout, { 'stripe-signature': stripeSignature(checkout) }),
-      webhook(paymentIntent, { 'stripe-signature': stripeSignature(paymentIntent) }),
+      webhook(t, checkout, { 'stripe-signature': stripeSignature(checkout) }),
+      webhook(t, paymentIntent, { 'stripe-signature': stripeSignature(paymentIntent) }),
     ]);
     expect(responses.every(response => response.statusCode === 200)).toBe(true);
     expect(responses.filter(response => response.json().ignored === 'terminal_payment_state')).toHaveLength(1);
@@ -235,7 +234,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const pr = await makePaymentRequest(t.id, t.branchId, { patientId: patient.id, status: terminalStatus });
     const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'payment_intent.succeeded', data: { object: { id: pr.providerReference, amount_received: 5000 } } });
 
-    const response = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const response = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
 
     expect(response.statusCode).toBe(200);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('collected');
@@ -250,17 +249,19 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     });
     const pr = await makePaymentRequest(t.id, t.branchId, { patientId: patient.id });
     const refundEventId = `evt_${randomUUID()}`;
-    const refundBody = JSON.stringify({ id: refundEventId, type: 'charge.refunded', data: { object: { id: pr.providerReference, amount_refunded: 5000 } } });
+    const intent = `pi_${randomUUID()}`;
+    const refundBody = JSON.stringify({ id: refundEventId, type: 'charge.refunded', data: { object: { id: `ch_${randomUUID()}`, payment_intent: intent, metadata: { carecommandClinicId: t.id }, amount_refunded: 5000 } } });
 
-    const early = await webhook(refundBody, { 'stripe-signature': stripeSignature(refundBody) });
+    const early = await webhook(t, refundBody, { 'stripe-signature': stripeSignature(refundBody) });
     expect(early.statusCode).toBe(409);
     expect(early.json()).toMatchObject({ received: false, retryable: true, deferred: 'awaiting_success' });
-    expect((await db.idempotencyKey.findUniqueOrThrow({ where: { scope_key: { scope: 'stripe.webhook', key: refundEventId } } })).resultId).toBeNull();
+    // Nothing is claimed yet, so the redelivery is processed from the start.
+    expect(await db.idempotencyKey.count({ where: { scope: 'stripe.webhook', key: refundEventId } })).toBe(0);
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id } })).toBe(0);
 
-    const successBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'payment_intent.succeeded', data: { object: { id: pr.providerReference, amount_received: 5000 } } });
-    expect((await webhook(successBody, { 'stripe-signature': stripeSignature(successBody) })).statusCode).toBe(200);
-    expect((await webhook(refundBody, { 'stripe-signature': stripeSignature(refundBody) })).statusCode).toBe(200);
+    const successBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, payment_intent: intent, amount_total: 5000 } } });
+    expect((await webhook(t, successBody, { 'stripe-signature': stripeSignature(successBody) })).statusCode).toBe(200);
+    expect((await webhook(t, refundBody, { 'stripe-signature': stripeSignature(refundBody) })).statusCode).toBe(200);
 
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('refunded');
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'refunded' } })).toBe(1);
@@ -277,20 +278,22 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     await db.depositRequirement.create({
       data: { tenantId: t.id, branchId: t.branchId, patientId: patient.id, paymentRequestId: pr.id, status: 'requested', requiredAmount: 50, collectedAmount: 0, reason: 'Appointment deposit', mode: 'live' },
     });
-    const successBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'payment_intent.succeeded', data: { object: { id: pr.providerReference, amount_received: 5000 } } });
-    expect((await webhook(successBody, { 'stripe-signature': stripeSignature(successBody) })).statusCode).toBe(200);
+    const intent = `pi_${randomUUID()}`;
+    const refunded = (amountRefunded: number) => JSON.stringify({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: `ch_${randomUUID()}`, payment_intent: intent, amount_refunded: amountRefunded } } });
+    const successBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, payment_intent: intent, amount_total: 5000 } } });
+    expect((await webhook(t, successBody, { 'stripe-signature': stripeSignature(successBody) })).statusCode).toBe(200);
 
     for (const cumulativeMinorUnits of [2000, 3000]) {
-      const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: pr.providerReference, amount_refunded: cumulativeMinorUnits } } });
-      expect((await webhook(body, { 'stripe-signature': stripeSignature(body) })).statusCode).toBe(200);
+      const body = refunded(cumulativeMinorUnits);
+      expect((await webhook(t, body, { 'stripe-signature': stripeSignature(body) })).statusCode).toBe(200);
       expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('collected');
     }
     expect(Number((await db.paymentTransaction.aggregate({ _sum: { amount: true }, where: { paymentRequestId: pr.id, status: 'refunded' } }))._sum.amount)).toBe(30);
     expect(Number((await db.patient.findUniqueOrThrow({ where: { id: patient.id } })).outstandingBalance)).toBe(80);
     expect(Number((await db.depositRequirement.findFirstOrThrow({ where: { paymentRequestId: pr.id } })).collectedAmount)).toBe(20);
 
-    const fullBody = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'charge.refunded', data: { object: { id: pr.providerReference, amount_refunded: 5000 } } });
-    expect((await webhook(fullBody, { 'stripe-signature': stripeSignature(fullBody) })).statusCode).toBe(200);
+    const fullBody = refunded(5000);
+    expect((await webhook(t, fullBody, { 'stripe-signature': stripeSignature(fullBody) })).statusCode).toBe(200);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('refunded');
     expect(Number((await db.paymentTransaction.aggregate({ _sum: { amount: true }, where: { paymentRequestId: pr.id, status: 'refunded' } }))._sum.amount)).toBe(50);
     expect(Number((await db.patient.findUniqueOrThrow({ where: { id: patient.id } })).outstandingBalance)).toBe(100);
@@ -363,7 +366,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const eventId = `evt_${randomUUID()}`;
     const body = JSON.stringify({ id: eventId, type: 'payment_intent.succeeded', data: { object: { id: providerReference, amount_received: 5000 } } });
 
-    const response = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const response = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(response.statusCode).toBe(200);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: claim.paymentRequestId } })).status).toBe('collected');
     const reconciledRequirement = await db.depositRequirement.findUniqueOrThrow({ where: { id: requirement.id } });
@@ -403,14 +406,14 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference } } });
     const removeFault = await installPaymentAuditFailure(t.id, 'payment.webhook.received');
 
-    const failed = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const failed = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(failed.statusCode).toBe(500);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('link_sent');
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id } })).toBe(0);
     expect((await db.idempotencyKey.findUniqueOrThrow({ where: { scope_key: { scope: 'stripe.webhook', key: eventId } } })).resultId).toBeNull();
 
     await removeFault();
-    const retry = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const retry = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(retry.statusCode).toBe(200);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('collected');
     expect(await db.auditEvent.count({ where: { tenantId: t.id, resourceId: pr.id, action: 'payment.webhook.received' } })).toBe(1);
@@ -424,7 +427,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: pr.providerReference, amount_total: 5000 } } });
     const removeFault = await installPaymentAuditFailure(t.id, 'payment.succeeded');
 
-    const failed = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const failed = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(failed.statusCode).toBe(500);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('link_sent');
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id } })).toBe(0);
@@ -432,7 +435,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect(await db.auditEvent.count({ where: { tenantId: t.id, resourceId: pr.id, action: 'payment.succeeded' } })).toBe(0);
 
     await removeFault();
-    const retry = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const retry = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(retry.statusCode).toBe(200);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('collected');
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'succeeded' } })).toBe(1);
@@ -461,7 +464,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const body = JSON.stringify({ id: eventId, type: 'charge.refunded', data: { object: { id: pr.providerReference, amount_refunded: 5000 } } });
     const removeFault = await installPaymentAuditFailure(t.id, 'payment.refunded');
 
-    const failed = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const failed = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(failed.statusCode).toBe(500);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('collected');
     expect((await db.depositRequirement.findUniqueOrThrow({ where: { id: deposit.id } })).status).toBe('collected');
@@ -472,7 +475,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect((await db.idempotencyKey.findUniqueOrThrow({ where: { scope_key: { scope: 'stripe.webhook', key: eventId } } })).resultId).toBeNull();
 
     await removeFault();
-    const retry = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const retry = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(retry.statusCode).toBe(200);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('refunded');
     expect((await db.depositRequirement.findUniqueOrThrow({ where: { id: deposit.id } })).status).toBe('refunded');
@@ -490,7 +493,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const body = JSON.stringify({ id: eventId, type: 'charge.dispute.created', data: { object: { id: pr.providerReference, amount: 5000 } } });
     const removeFault = await installPaymentAuditFailure(t.id, 'payment.dispute.created');
 
-    const failed = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const failed = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(failed.statusCode).toBe(500);
     expect(await db.integrationRunLog.count({ where: { tenantId: t.id, operation: 'webhook.dispute' } })).toBe(0);
     expect(await db.auditEvent.count({ where: { tenantId: t.id, resourceId: pr.id, action: 'payment.dispute.created' } })).toBe(0);
@@ -498,7 +501,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect((await db.idempotencyKey.findUniqueOrThrow({ where: { scope_key: { scope: 'stripe.webhook', key: eventId } } })).resultId).toBeNull();
 
     await removeFault();
-    const retry = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const retry = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(retry.statusCode).toBe(200);
     expect(await db.integrationRunLog.count({ where: { tenantId: t.id, operation: 'webhook.dispute' } })).toBe(1);
     expect(await db.auditEvent.count({ where: { tenantId: t.id, resourceId: pr.id, action: 'payment.dispute.created' } })).toBe(1);
@@ -516,7 +519,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const body = JSON.stringify({ id: eventId, type: eventType, data: { object: { id: pr.providerReference } } });
     const removeFault = await installPaymentAuditFailure(t.id, action);
 
-    const failed = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const failed = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(failed.statusCode).toBe(500);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe('link_sent');
     expect(await db.auditEvent.count({ where: { tenantId: t.id, resourceId: pr.id, action } })).toBe(0);
@@ -524,14 +527,14 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     expect((await db.idempotencyKey.findUniqueOrThrow({ where: { scope_key: { scope: 'stripe.webhook', key: eventId } } })).resultId).toBeNull();
 
     await removeFault();
-    const retry = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const retry = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(retry.statusCode).toBe(200);
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe(status);
     expect(await db.auditEvent.count({ where: { tenantId: t.id, resourceId: pr.id, action } })).toBe(1);
     expect(await db.staffTask.count({ where: { tenantId: t.id, metadata: { path: ['paymentRequestId'], equals: pr.id } } })).toBe(1);
     expect((await db.idempotencyKey.findUniqueOrThrow({ where: { scope_key: { scope: 'stripe.webhook', key: eventId } } })).resultId).toBe(pr.id);
 
-    const duplicate = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const duplicate = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(duplicate.statusCode).toBe(200);
     expect(duplicate.json().duplicate).toBe(true);
     expect(await db.auditEvent.count({ where: { tenantId: t.id, resourceId: pr.id, action } })).toBe(1);
@@ -547,7 +550,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
     const eventId = `evt_${randomUUID()}`;
     const body = JSON.stringify({ id: eventId, type: eventType, data: { object: { id: pr.providerReference } } });
 
-    const response = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const response = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(response.statusCode).toBe(200);
     expect(response.json().ignored).toBe('terminal_payment_state');
     expect((await db.paymentRequest.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe(terminalStatus);
@@ -556,8 +559,9 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
   });
 
   it('acknowledges (200) a verified event with no matching payment request', async () => {
+    const t = await makeTenant();
     const body = JSON.stringify({ id: `evt_${randomUUID()}`, type: 'charge.succeeded', data: { object: { id: `cs_unmatched_${randomUUID()}` } } });
-    const res = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const res = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(res.statusCode).toBe(200);
   });
 
@@ -601,7 +605,7 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
       await db.$executeRawUnsafe(`DROP SEQUENCE IF EXISTS public."${sequenceName}"`);
     });
 
-    const first = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const first = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(first.statusCode).toBeGreaterThanOrEqual(500);
 
     // Nothing collected, no transaction recorded, and the claim is left INCOMPLETE
@@ -614,14 +618,14 @@ describe('money path — Stripe webhook is signature-verified and idempotent', (
 
     // Stripe retries the SAME event id → MUST be reprocessed (not acknowledged as a
     // duplicate) so the payment is finally reconciled exactly once.
-    const retry = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const retry = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(retry.statusCode).toBe(200);
     expect(retry.json().duplicate).toBeUndefined();
     expect((await db.paymentRequest.findUnique({ where: { id: pr.id }, select: { status: true } }))?.status).toBe('collected');
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'succeeded' } })).toBe(1);
 
     // A FURTHER redelivery after completion IS acknowledged as a duplicate — no double record.
-    const dup = await webhook(body, { 'stripe-signature': stripeSignature(body) });
+    const dup = await webhook(t, body, { 'stripe-signature': stripeSignature(body) });
     expect(dup.statusCode).toBe(200);
     expect(dup.json().duplicate).toBe(true);
     expect(await db.paymentTransaction.count({ where: { paymentRequestId: pr.id, status: 'succeeded' } })).toBe(1);

@@ -141,8 +141,9 @@ CareCommand AI also includes a revenue-protection workflow for insurance readine
 
 - Provider strategy: `INSURANCE_PROVIDER=mock|stedi|availity|pverify|optum` and `PAYMENT_PROVIDER=mock|stripe|square|authorize_net|clover|paypal`
 - Stedi and Stripe are server-side only; missing/invalid live credentials return an explicit setup/unavailable state and never silently fabricate a successful provider result
-- `STEDI_TEST_MODE=true` keeps Stedi in sandbox mode when credentials exist; `STRIPE_SECRET_KEY` controls Stripe test/live behavior
+- `STEDI_TEST_MODE=true` keeps Stedi in sandbox mode when credentials exist; each clinic's own Stripe key, entered in Platform Admin, controls Stripe test/live behavior
 - Refresh/status labels in the UI intentionally show `Mock Mode`, `Sandbox Active`, or `Live Active`
+- Each clinic takes payments with its own provider (Stripe keys or a payment link). Its Stripe webhook address is `/v1/revenue-protection/webhooks/stripe/<clinic id>`; the panel in Platform Admin shows it, and it must be added in the clinic's own Stripe account
 - The Stripe webhook verifies signatures, reconciles payment state atomically and idempotently, and never treats an unverified callback as a completed payment
 - No card numbers, CVV, or raw payment payloads are stored; provider references and payment URLs only
 - Insurance responses are normalized into internal eligibility and responsibility models before they reach the UI
@@ -167,7 +168,7 @@ The platform now exposes working enterprise control surfaces for access control,
 - Auth: `JWT_SECRET`, `JWT_REFRESH_SECRET`, `VITE_AUTH_MODE=login-required` for production, `VITE_AUTH_MODE=dev-token` only for local development
 - AI: `AI_PROVIDER=mock|ollama|openai|claude`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`, `CLAUDE_API_KEY`, `CLAUDE_BASE_URL`, `CLAUDE_MODEL`
 - Insurance: `INSURANCE_PROVIDER=mock|stedi|availity|pverify|optum`, `STEDI_API_KEY`, `STEDI_BASE_URL`, `STEDI_TEST_MODE`
-- Payments: `PAYMENT_PROVIDER=mock|stripe|square|authorize_net|clover|paypal`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`, `SQUARE_ACCESS_TOKEN`, `AUTHORIZE_NET_API_LOGIN_ID`, `AUTHORIZE_NET_TRANSACTION_KEY`
+- Payments: `PAYMENT_PROVIDER=mock|stripe|square|authorize_net|clover|paypal` (clinic Stripe keys are entered per clinic, not in the environment), `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`, `SQUARE_ACCESS_TOKEN`, `AUTHORIZE_NET_API_LOGIN_ID`, `AUTHORIZE_NET_TRANSACTION_KEY`
 - Communications and marketing: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `WHATSAPP_ACCESS_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_ID`, `META_APP_SECRET`
 - Integration tests are configuration-aware: mock providers stay mock, sandbox providers stay sandbox, and live providers only report live when they are actually configured
 

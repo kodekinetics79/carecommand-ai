@@ -292,12 +292,20 @@ describe('env schema — DEPLOYMENT_PROFILE integration-mode gate', () => {
     expect(res.success).toBe(false);
     if (!res.success) {
       const paths = res.error.issues.map(issue => issue.path[0]);
-      expect(paths).toContain('STRIPE_SECRET_KEY');
-      expect(paths).toContain('STRIPE_WEBHOOK_SECRET');
       expect(paths).toContain('STRIPE_SUCCESS_URL');
       expect(paths).toContain('STRIPE_CANCEL_URL');
       expect(paths).toContain('OPENAI_API_KEY');
     }
+  });
+
+  it('stripe mode boots without platform-wide Stripe keys, because each clinic enters its own', () => {
+    expect(envSchema.safeParse({
+      ...productionProfile, DEPLOYMENT_PROFILE: 'enterprise',
+      PAYMENT_PROVIDER: 'stripe',
+      STRIPE_SUCCESS_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=success',
+      STRIPE_CANCEL_URL: 'https://pilot.carecommand.example.com/revenue-protection?payment=cancel',
+      ALLOWED_MOCK_INTEGRATIONS: 'insurance,ai',
+    }).success).toBe(true);
   });
 
   it('rejects disguised loopback, private IP, credentials, paths, queries, and reserved development domains', () => {

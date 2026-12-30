@@ -175,7 +175,7 @@ export const ROUTES = {
   // GET /v1/insurance/eligibility/history — requirePermission('billing:read')
   '/insurance-eligibility': { label: 'Insurance Eligibility', permission: 'billing:read' },
   // GET /v1/providers/overview — requirePermission('staff:read')
-  '/doctor-workspace': { label: 'Provider Performance', permission: 'staff:read' },
+  '/doctor-workspace': { label: 'Provider Productivity', permission: 'staff:read' },
 
   // /v1/monitoring/* — module preHandler requireRoles(OWNER, ADMIN, MANAGER, PROVIDER)
   '/monitoring': { label: 'Connected Care', roles: CLINICAL_LEADERSHIP },
@@ -256,6 +256,25 @@ export function hasRouteAccess(user: SessionUser | null | undefined, route: Rout
 /** Whether this user can open a path (nav entries, palette commands, deep links). */
 export function canOpenPath(user: SessionUser | null | undefined, pathname: string): boolean {
   return hasRouteAccess(user, matchRoute(pathname).route);
+}
+
+// Screens that are not finished enough to put in front of a clinic. The routes
+// still resolve (old links and bookmarks work, and the API enforces access);
+// they are just never offered in navigation.
+const UNFINISHED_PATHS: ReadonlySet<string> = new Set<RoutePath>([
+  '/opportunities', '/clinic-radar', '/benchmarking', '/autopilot',
+  '/revenue', '/ai-receptionist', '/telehealth',
+]);
+// Off unless a deployment sets VITE_CONNECTED_CARE_ENABLED=true.
+const CONNECTED_CARE_PATHS: ReadonlySet<string> = new Set<RoutePath>([
+  '/monitoring', '/alert-thresholds', '/devices', '/enrollments', '/rpm-readiness', '/sync-logs',
+]);
+
+/** Whether menus, commands and shortcuts may offer this destination. */
+export function isOfferedInNav(pathname: string): boolean {
+  const { path } = matchRoute(pathname);
+  if (UNFINISHED_PATHS.has(path)) return false;
+  return !CONNECTED_CARE_PATHS.has(path) || import.meta.env.VITE_CONNECTED_CARE_ENABLED === 'true';
 }
 
 /**

@@ -93,7 +93,7 @@ describe('buildPriorityActions', () => {
       title: 'Recover interrupted scheduling calls', description: 'Review the call evidence.',
       category: 'missed_calls', severity: 'high', revenueImpact: 3200,
       confidence: 92, owner: 'Central Front Desk', updatedAt: '2026-09-01T13:30:00.000Z',
-      cta: { label: 'Open AI Front Desk', route: '/ai-receptionist' },
+      cta: { label: 'Open Work Queue', route: '/front-desk' },
     });
   });
 

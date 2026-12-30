@@ -45,6 +45,7 @@ import { onboardingRoutes } from './modules/onboarding/routes';
 import { platformRoutes } from './modules/platform/routes';
 import { pilotRoutes } from './modules/platform/pilot.routes';
 import { platformProviderConsoleRoutes } from './modules/platform/providerConsole';
+import { platformPaymentSettingsRoutes } from './modules/platform/paymentSettings';
 import { pilotPublicRoutes } from './modules/platform/pilot.public.routes';
 import { platformAuthRoutes } from './modules/platform/auth';
 import { portalAuthRoutes } from './modules/portal/auth';
@@ -207,6 +208,7 @@ export async function buildApp() {
   // The supplier console. Its routes answer a platform JWT only; the tenant
   // equivalents under /v1/control-plane were removed, not duplicated.
   await app.register(platformProviderConsoleRoutes, { prefix: '/v1/platform' });
+  await app.register(platformPaymentSettingsRoutes, { prefix: '/v1/platform' });
 
   // Patient / Client Portal — separate identity; portal JWT (type:'portal')
   // cannot access staff APIs and staff JWT cannot access these.

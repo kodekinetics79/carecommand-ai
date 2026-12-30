@@ -8,7 +8,7 @@ claims.
 
 | Integration | Local default | Enterprise validation requirement |
 | --- | --- | --- |
-| Stripe payments | `PAYMENT_PROVIDER=mock` unless Stripe keys are set | sandbox or live account approved by client; prove success, failure, duplicate webhook, refund/dispute/reconciliation where in scope |
+| Stripe payments | `PAYMENT_PROVIDER=mock` gives a clinic with no settings the demo provider; real keys are entered per clinic in Platform Admin, with that clinic's webhook address added in its Stripe account | sandbox or live account approved by client; prove success, failure, duplicate webhook, refund/dispute/reconciliation where in scope |
 | Eligibility | `INSURANCE_PROVIDER=mock`; Stedi sandbox supported | sandbox/live payer connection with active, inactive, uncertain, timeout, and credential-failure cases |
 | Email | not configured unless provider env is set | prove delivery, bounce/failure, opt-out, and no PHI leakage in subject/body |
 | SMS/WhatsApp | not configured unless Twilio/WhatsApp env is set | prove opt-in, opt-out, delivery failure, and rate limits |

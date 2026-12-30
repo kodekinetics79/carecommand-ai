@@ -143,30 +143,12 @@ describe('Sidebar Work Queue entry', () => {
   });
 });
 
-describe('Sidebar Insights entry', () => {
-  it('requires both operations and reputation access for the combined board', () => {
-    signedIn(['operations:read']);
-    apiRequestMock.mockResolvedValue(summary());
-    const { unmount } = renderSidebar();
+/** These screens are not finished, so no grant makes the menu offer them. */
+describe('Sidebar unfinished screens', () => {
+  it('does not offer Insights or Communications even with their grants', () => {
+    signedIn(['operations:read', 'crm:read', 'receptionist:call-artifacts:read']);
+    renderSidebar();
     expect(screen.queryByRole('link', { name: 'Insights' })).not.toBeInTheDocument();
-    unmount();
-
-    signedIn(['operations:read', 'crm:read']);
-    renderSidebar();
-    expect(screen.getByRole('link', { name: 'Insights' })).toHaveAttribute('href', '/clinic-radar');
-  });
-});
-
-describe('Sidebar Communications entry', () => {
-  it('offers Communications only when both message and call-artifact reads are granted', () => {
-    signedIn(['crm:read', 'receptionist:call-artifacts:read']);
-    renderSidebar();
-    expect(screen.getByRole('link', { name: 'Communications' })).toHaveAttribute('href', '/ai-receptionist');
-  });
-
-  it('hides Communications from a CRM-only role that cannot read call artifacts', () => {
-    signedIn(['crm:read']);
-    renderSidebar();
     expect(screen.queryByRole('link', { name: 'Communications' })).not.toBeInTheDocument();
   });
 });

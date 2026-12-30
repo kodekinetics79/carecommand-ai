@@ -18,11 +18,14 @@ const { PrismaPg } = await import('@prisma/adapter-pg');
 const { PrismaClient } = await import('../../generated/prisma/client');
 const { buildApp } = await import('../../app');
 const { env } = await import('../../config/env');
+const { encryptSecret } = await import('../../lib/security');
 const { recomputeEntitlements } = await import('../../lib/entitlements');
 
 const ownerDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_MIGRATION_URL ?? process.env.DATABASE_URL }) });
 let fail = 0;
 const check = (l: string, ok: boolean) => { console.log(`${ok ? '✓' : '✗'} ${l}`); if (!ok) fail++; };
+
+const WEBHOOK_SECRET = env.STRIPE_WEBHOOK_SECRET ?? 'whsec_verify_script';
 
 async function setupTenant(tag: string, planKey: string, patientOpts: Record<string, unknown> = {}) {
   const id = randomUUID();
@@ -36,6 +39,8 @@ async function setupTenant(tag: string, planKey: string, patientOpts: Record<str
   const admin = await mkUser('ADMIN');
   const frontDesk = await mkUser('FRONT_DESK');
   const provider = await mkUser('PROVIDER');
+  // Switched off: verifies this clinic's webhooks without ever calling Stripe.
+  await ownerDb.paymentProviderConnection.create({ data: { tenantId: id, providerKey: 'stripe', displayName: 'Stripe', mode: 'sandbox', status: 'disabled', configuration: { webhookSecret: encryptSecret(WEBHOOK_SECRET) } } });
   return { id, branchId: branch.id, patientId: patient.id, admin, frontDesk, provider };
 }
 
@@ -66,11 +71,11 @@ async function main() {
   const payAppt = await bookAppt(aTok, tA.branchId, tA.patientId);
   const link = JSON.parse((await call('POST', `/v1/payments/appointments/${payAppt.id}/payment-link`, aTok)).body);
   const pr = await ownerDb.paymentRequest.findFirst({ where: { tenantId: tA.id, appointmentId: payAppt.id }, orderBy: { createdAt: 'desc' } });
-  const signed = (raw: string) => { const ts = Math.floor(Date.now() / 1000); return `t=${ts},v1=${createHmac('sha256', env.STRIPE_WEBHOOK_SECRET!).update(`${ts}.${raw}`).digest('hex')}`; };
+  const signed = (raw: string) => { const ts = Math.floor(Date.now() / 1000); return `t=${ts},v1=${createHmac('sha256', WEBHOOK_SECRET).update(`${ts}.${raw}`).digest('hex')}`; };
   const okEvt = JSON.stringify({ id: `evt_${randomUUID().slice(0, 12)}`, type: 'checkout.session.completed', data: { object: { id: pr!.providerReference, payment_status: 'paid' } } });
-  await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': signed(okEvt), 'x-forwarded-for': ip() }, payload: okEvt });
+  await app.inject({ method: 'POST', url: `/v1/revenue-protection/webhooks/stripe/${tA.id}`, headers: { 'content-type': 'application/json', 'stripe-signature': signed(okEvt), 'x-forwarded-for': ip() }, payload: okEvt });
   const lateFail = JSON.stringify({ id: `evt_${randomUUID().slice(0, 12)}`, type: 'payment_intent.payment_failed', data: { object: { id: pr!.providerReference } } });
-  const lateResp = await app.inject({ method: 'POST', url: '/v1/revenue-protection/webhooks/stripe', headers: { 'content-type': 'application/json', 'stripe-signature': signed(lateFail), 'x-forwarded-for': ip() }, payload: lateFail });
+  const lateResp = await app.inject({ method: 'POST', url: `/v1/revenue-protection/webhooks/stripe/${tA.id}`, headers: { 'content-type': 'application/json', 'stripe-signature': signed(lateFail), 'x-forwarded-for': ip() }, payload: lateFail });
   const prAfter = await ownerDb.paymentRequest.findUnique({ where: { id: pr!.id } });
   const failTask = await ownerDb.staffTask.count({ where: { tenantId: tA.id, title: 'Review failed deposit payment', metadata: { path: ['paymentRequestId'], equals: pr!.id } } });
   check('1. payment idempotency: paid status not regressed by late failure (+ no dup task)', prAfter?.status === 'collected' && JSON.parse(lateResp.body).ignored === 'already_paid' && link.status === 'link_created' && failTask === 0);

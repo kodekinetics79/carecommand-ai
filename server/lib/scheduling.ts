@@ -183,6 +183,8 @@ export function isDoubleBookConflictError(error: unknown): boolean {
   const detail = `${anyErr.message ?? ''} ${typeof anyErr.meta?.database_error === 'string' ? anyErr.meta.database_error : ''}`;
   if (detail.includes(DOUBLE_BOOK_CONSTRAINT)) return true;
   if (dbCode === 'P2004' && /exclusion constraint/i.test(detail)) return true;
+  // Two inserts racing on the exclusion constraint can deadlock instead; the victim is the losing booking.
+  if (dbCode === '40P01' || detail.includes('40P01')) return true;
   return anyErr.cause ? isDoubleBookConflictError(anyErr.cause) : false;
 }
 

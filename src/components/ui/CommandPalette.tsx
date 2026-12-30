@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Search, Megaphone, Users, Phone, TrendingUp, Star, BarChart2, UserPlus, Zap, X, ArrowRight, Orbit } from 'lucide-react';
 import { useNavigate } from 'react-router';
-import { canOpenPath, type RoutePath } from '../../lib/access';
+import { canOpenPath, isOfferedInNav, type RoutePath } from '../../lib/access';
 import type { SessionUser } from '../../lib/session';
 import type { CampaignHandoff } from '../../lib/crm';
 
@@ -22,7 +22,7 @@ interface Command {
 const commands: Command[] = [
   { id: 'c1', label: 'Create campaign', description: 'Open campaign setup and review', icon: <Megaphone className="w-4 h-4" />, path: '/campaigns', handoff: { source: 'Command palette' }, action: 'navigate', category: 'Actions' },
   { id: 'c2', label: 'Find patient', description: 'Search patient profiles and history', icon: <Search className="w-4 h-4" />, path: '/patients', action: 'navigate', category: 'Actions' },
-  { id: 'c3', label: 'Review missed calls', description: 'Open the missed-call follow-up queue', icon: <Phone className="w-4 h-4" />, path: '/ai-receptionist', action: 'navigate', category: 'Actions' },
+  { id: 'c3', label: 'Review missed calls', description: 'Open the missed-call follow-up queue', icon: <Phone className="w-4 h-4" />, path: '/front-desk', action: 'navigate', category: 'Actions' },
   { id: 'c4', label: 'View inactive patients', description: 'Review inactive and at-risk patient records', icon: <Users className="w-4 h-4" />, path: '/crm', action: 'navigate', category: 'Actions' },
   { id: 'c5', label: 'Review reputation', description: 'Open reviews, responses, and campaign setup', icon: <Star className="w-4 h-4" />, path: '/reviews', action: 'navigate', category: 'Actions' },
   { id: 'c6', label: 'Open revenue report', description: 'Review revenue records and trends', icon: <TrendingUp className="w-4 h-4" />, path: '/revenue', action: 'navigate', category: 'Reports' },
@@ -70,7 +70,7 @@ export default function CommandPalette({ isOpen, onClose, user }: CommandPalette
 
   // Same rule as the sidebar: a destination the user's grants do not cover is
   // not offered here either.
-  const available = commands.filter(c => !c.path || canOpenPath(user, c.path));
+  const available = commands.filter(c => !c.path || (isOfferedInNav(c.path) && canOpenPath(user, c.path)));
   const filtered = query
     ? available.filter(c => c.label.toLowerCase().includes(query.toLowerCase()) || c.description.toLowerCase().includes(query.toLowerCase()))
     : available;

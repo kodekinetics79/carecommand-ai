@@ -7,6 +7,7 @@ import { execSync } from 'node:child_process';
 import http from 'node:http';
 import { Pool } from 'pg';
 import type { AddressInfo } from 'node:net';
+import { DAYTIME_ZONE } from './helpers/daytimeZone';
 
 // Function/DB-level suite (no HTTP app). It exercises the campaign dispatch
 // fence directly against real Postgres and a real local Twilio stub, because
@@ -55,7 +56,7 @@ async function makeTenant() {
   const id = randomUUID();
   tenantIds.push(id);
   await db.tenant.create({ data: { id, name: `fence-${id.slice(0, 6)}`, slug: `fence-${id.slice(0, 8)}` } });
-  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'Main St', active: true } });
+  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'Main St', timezone: DAYTIME_ZONE, active: true } });
   return { id, branchId: branch.id };
 }
 

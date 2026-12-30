@@ -43,7 +43,7 @@ import {
  * this screen's job is to show it truthfully.
  */
 
-const MARKETING_CHANNELS: CommChannel[] = ['sms', 'email', 'whatsapp'];
+const MARKETING_CHANNELS: CommChannel[] = ['sms', 'email'];
 
 const GOAL_ORDER = Object.keys(CAMPAIGN_GOALS) as CampaignGoal[];
 
@@ -474,7 +474,7 @@ function CampaignCreator({ defaults, branches, branchError, user, onCreated, onC
   const [name, setName] = useState(resolved.name);
   const [campaignType, setType] = useState<CampaignType | ''>(resolved.campaignType ?? '');
   const [audienceType, setAudience] = useState<AudienceType | ''>(resolved.audienceType ?? '');
-  const [channel, setChannel] = useState<CommChannel>(resolved.channel === 'voice' ? 'sms' : resolved.channel);
+  const [channel, setChannel] = useState<CommChannel>(resolved.channel === 'voice' || resolved.channel === 'whatsapp' ? 'sms' : resolved.channel);
   const tenantWideScope = user?.role === 'OWNER' || user?.role === 'ADMIN';
   const assignedBranchId = user?.branchId ?? user?.clinicAccesses?.find(row => row.isPrimary)?.id ?? '';
   const [branchId, setBranchId] = useState(tenantWideScope ? '' : assignedBranchId);
@@ -643,11 +643,11 @@ function CampaignDetail({ campaign, canManage, onChanged, onDeleted }: { campaig
   }
 
   const actions = canManage ? campaign.allowedActions : [];
-  const voiceUnavailable = campaign.channel?.toLowerCase() === 'voice';
+  const unavailableChannel = { voice: 'Voice', whatsapp: 'WhatsApp' }[campaign.channel?.toLowerCase() ?? ''];
 
   async function prepareConfirmation(kind: 'approve' | 'launch') {
-    if (voiceUnavailable) {
-      setError('Voice marketing is not connected. Choose SMS, email, or WhatsApp before approval or launch.');
+    if (unavailableChannel) {
+      setError(`${unavailableChannel} marketing is not connected. Choose SMS or email before approval or launch.`);
       return;
     }
     await run(async () => {
@@ -668,12 +668,13 @@ function CampaignDetail({ campaign, canManage, onChanged, onDeleted }: { campaig
       }
       const result = await crmApi.launch(campaign.id, exactPreview.fingerprint);
       setLaunch(result);
+      const held = (result.summary as { quietHours?: number }).quietHours ?? 0;
       if (result.summary.authorityBlocked > 0) {
         setError(`${result.summary.authorityBlocked} recipient(s) lacked a current consent record tied to the approved notice version and this message purpose. Nothing was submitted for them.`);
       } else if (result.summary.atomicBoundaryBlocked > 0) {
         setError('Live campaign delivery is not activated. Nothing was submitted because the last-second consent and opt-out safety control has not been validated.');
       } else {
-        setNotice(result.setupRequired ? 'Provider not configured — nothing submitted.' : `Dispatch complete: ${result.summary.accepted} provider-accepted, ${result.summary.deliveryUnknown} delivery-unknown, ${result.summary.queued} queued, ${result.summary.suppressed} suppressed. Delivery still requires provider receipts; unknown submissions require reconciliation, not automatic retry.`);
+        setNotice(result.setupRequired ? 'Provider not configured — nothing submitted.' : `Dispatch complete: ${result.summary.accepted} provider-accepted, ${result.summary.deliveryUnknown} delivery-unknown, ${result.summary.queued} queued, ${result.summary.suppressed} suppressed. Delivery still requires provider receipts; unknown submissions require reconciliation, not automatic retry.${held ? ` ${held} recipient(s) are held for quiet hours and will be sent automatically once they end.` : ''}`);
       }
       await loadAux();
       onChanged();
@@ -708,15 +709,15 @@ function CampaignDetail({ campaign, canManage, onChanged, onDeleted }: { campaig
         {campaign.messageTemplate && <p className="text-xs text-t3 whitespace-pre-wrap rounded-lg border border-[var(--b1)] p-2.5">{campaign.messageSubject ? `${campaign.messageSubject}\n` : ''}{campaign.messageTemplate}</p>}
         {notice && <p className="text-[11px] text-emerald-v">{notice}</p>}
         {error && <p className="text-[11px] text-red-v">{error}</p>}
-        {voiceUnavailable && <p role="alert" className="rounded-lg border border-amber-v/30 bg-amber-v/5 px-3 py-2 text-[11px] font-semibold text-amber-v">Voice marketing is unavailable. Edit this legacy campaign and choose SMS, email, or WhatsApp; no voice launch action is exposed.</p>}
+        {unavailableChannel && <p role="alert" className="rounded-lg border border-amber-v/30 bg-amber-v/5 px-3 py-2 text-[11px] font-semibold text-amber-v">{unavailableChannel} marketing is unavailable. Edit this legacy campaign and choose SMS or email; no launch action is exposed.</p>}
         <div className="flex flex-wrap gap-2">
           {actions.includes('generate_draft') && (
             <button type="button" disabled={busy} onClick={() => run(async () => { const d = await crmApi.generateDraft(campaign.id); setDraft(d); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><Sparkles className="w-3.5 h-3.5" /> Generate draft (rule-based)</button>
           )}
-          {actions.includes('approve') && !voiceUnavailable && (
+          {actions.includes('approve') && !unavailableChannel && (
             <button type="button" disabled={busy} onClick={() => void prepareConfirmation('approve')} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3.5 h-3.5" /> Review and approve</button>
           )}
-          {actions.includes('launch') && !voiceUnavailable && (
+          {actions.includes('launch') && !unavailableChannel && (
             <button type="button" disabled={busy} onClick={() => void prepareConfirmation('launch')} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><Send className="w-3.5 h-3.5" /> Review and launch</button>
           )}
           {actions.includes('pause') && (
@@ -904,6 +905,7 @@ function CampaignEditForm({ campaign, onSaved, onError }: { campaign: Campaign; 
         <label className="block space-y-1"><span className="text-[10px] font-semibold text-t3">Channel</span>
           <select aria-label="Channel" className={inputCls} value={channel} onChange={e => setChannel(e.target.value as CommChannel)}>
             {channel === 'voice' && <option value="voice" disabled>Voice — move this campaign to AI Receptionist</option>}
+            {channel === 'whatsapp' && <option value="whatsapp" disabled>WhatsApp — not available</option>}
             {MARKETING_CHANNELS.map(c => <option key={c} value={c}>{displayLabel(c)}</option>)}
           </select></label>
       </div>
@@ -914,7 +916,7 @@ function CampaignEditForm({ campaign, onSaved, onError }: { campaign: Campaign; 
         <span className="block text-[10px] text-t3">The scheduler will run only after you review and authorize the exact server preview. Any eligibility, template, channel, or provider-mode change requires a new authorization.</span>
       </label>
       <div className="flex gap-2">
-        <button type="button" disabled={saving || name.trim().length < 2 || channel === 'voice'} onClick={save} title={channel === 'voice' ? 'Choose SMS, email, or WhatsApp before saving.' : undefined} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save changes</button>
+        <button type="button" disabled={saving || name.trim().length < 2 || channel === 'voice' || channel === 'whatsapp'} onClick={save} title={channel === 'voice' || channel === 'whatsapp' ? 'Choose SMS or email before saving.' : undefined} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save changes</button>
         <button type="button" onClick={() => onSaved()} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)]"><X className="w-3.5 h-3.5" /> Close</button>
       </div>
     </div>

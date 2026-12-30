@@ -30,6 +30,7 @@ import { enterTenantContext } from '../../lib/tenantContext';
 import { resolveIngressTenant } from '../../lib/tenantIngressResolvers';
 import { appendChannelSafetyFooter, buildCampaignLaunchPreview, normalizeProviderDeliveryStatus } from '../../lib/campaignIntegrity';
 import { applyCampaignDeliveryWebhook } from '../../lib/campaignDeliveryWebhook';
+import { smsInboundRoutes } from './smsOptOut';
 import {
   CAMPAIGN_ENGAGEMENT_DISCLOSURE, CAMPAIGN_ATTRIBUTION_RULES, EVIDENCEABLE_OUTCOMES,
   summarizeCampaignAttribution,
@@ -76,6 +77,8 @@ const campaignEntityRead = requireAnyPermission(...CAMPAIGN_ANY_READ_AUTHORITY);
 const crmRead = requirePermission('crm:read');
 const crmWrite = requirePermission('crm:write');
 const channelEnum = z.enum(['sms', 'email', 'voice', 'whatsapp']);
+// WhatsApp stays valid for consent and suppression records, not for sending.
+const campaignChannelEnum = z.enum(['sms', 'email', 'voice']);
 const voicePurpose = z.enum(['CARE_COORDINATION', 'APPOINTMENT_REMINDER', 'PATIENT_REACTIVATION']);
 const voiceCaptureMethod = z.enum(['verbal_recorded', 'written', 'staff_attestation', 'import_verified']);
 const voiceEvidenceSource = z.enum(['patient_verbal', 'patient_written', 'staff_attested', 'verified_import']);
@@ -213,7 +216,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   // Building the fence does not turn anything on. A tenant may submit live
   // regulated campaign traffic only after an OWNER or ADMIN records an explicit
   // attestation here, for one channel, whose provider is genuinely configured.
-  const activationChannel = z.enum(['sms', 'email', 'whatsapp']);
+  const activationChannel = z.enum(['sms', 'email']);
 
   function activationDenied(request: { auth: { role: string } }): boolean {
     // Deliberately a role test on top of `campaign:manage`. Activating live
@@ -378,7 +381,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       name: z.string().trim().min(2).max(160),
       campaignType: z.enum(CAMPAIGN_TYPES),
       audienceType: z.enum(AUDIENCE_TYPES).optional(),
-      channel: channelEnum.default('sms'),
+      channel: campaignChannelEnum.default('sms'),
       messageSubject: z.string().max(200).optional(),
       messageTemplate: z.string().max(2000).optional(),
       scheduledAt: z.coerce.date().optional(),
@@ -420,7 +423,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
 
   app.patch('/campaigns/:id', { preHandler: [campaignEntityManage, campaignFeature] }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const input = z.object({ name: z.string().trim().min(2).max(160).optional(), messageSubject: z.string().max(200).optional(), messageTemplate: z.string().max(2000).optional(), channel: channelEnum.optional(), scheduledAt: z.coerce.date().optional() }).parse(request.body);
+    const input = z.object({ name: z.string().trim().min(2).max(160).optional(), messageSubject: z.string().max(200).optional(), messageTemplate: z.string().max(2000).optional(), channel: campaignChannelEnum.optional(), scheduledAt: z.coerce.date().optional() }).parse(request.body);
     const existing = await db.campaign.findFirst({ where: { id, ...campaignScopeWhere(request) } });
     if (!existing) throw app.httpErrors.notFound('Campaign not found');
     if (!(await authorizedForCampaign(request, reply, existing, 'manage'))) return reply;
@@ -464,7 +467,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   // scoped to the caller's branch like every other patient-facing surface.
   app.get('/audiences/:type/preview', { preHandler: [crmRead, campaignFeature] }, async (request, reply) => {
     const { type } = z.object({ type: z.enum(AUDIENCE_TYPES) }).parse(request.params);
-    const query = z.object({ channel: channelEnum.default('sms') }).parse(request.query);
+    const query = z.object({ channel: campaignChannelEnum.default('sms') }).parse(request.query);
     if (!(await isFeatureEnabled(request.auth.tenantId, AUDIENCE_FEATURE[type]))) {
       return reply.code(403).send({ error: 'feature_locked', feature: AUDIENCE_FEATURE[type], message: `Audience source ${type} requires ${AUDIENCE_FEATURE[type]}.` });
     }
@@ -611,13 +614,13 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     const result = await dispatchCampaign(request.auth.tenantId, id, { force: body.force, authorizationFingerprint: launchPreview.fingerprint });
     const newStatus = result.authorityBlocked > 0 || result.atomicBoundaryBlocked > 0
       ? 'APPROVAL_REQUIRED'
-      : result.accepted > 0 || result.deliveryUnknown > 0 ? 'ACTIVE' : 'SCHEDULED';
-    await audit(request, { action: 'campaign.launched', resource: 'campaign', resourceId: id, metadata: { accepted: result.accepted, deliveryUnknown: result.deliveryUnknown, suppressed: result.suppressed, skipped: result.skipped, setupRequired: result.setupRequired, failed: result.failed, authorityBlocked: result.authorityBlocked, atomicBoundaryBlocked: result.atomicBoundaryBlocked, activationBlockers: result.activationBlockers, launchFingerprint: launchPreview.fingerprint, templateRevision: launchPreview.templateRevision, providerMode: launchPreview.providerMode } });
+      : result.quietHours === 0 && (result.accepted > 0 || result.deliveryUnknown > 0) ? 'ACTIVE' : 'SCHEDULED';
+    await audit(request, { action: 'campaign.launched', resource: 'campaign', resourceId: id, metadata: { accepted: result.accepted, deliveryUnknown: result.deliveryUnknown, suppressed: result.suppressed, skipped: result.skipped, setupRequired: result.setupRequired, failed: result.failed, authorityBlocked: result.authorityBlocked, atomicBoundaryBlocked: result.atomicBoundaryBlocked, activationBlockers: result.activationBlockers, quietHours: result.quietHours, launchFingerprint: launchPreview.fingerprint, templateRevision: launchPreview.templateRevision, providerMode: launchPreview.providerMode } });
     await emitBusinessEvent(request.auth.tenantId, { eventType: 'campaign.launched', entityType: 'campaign', entityId: id, sourceModule: 'crm', payload: { accepted: result.accepted, suppressed: result.suppressed } }).catch(() => {});
 
     return reply.send({
       campaignId: id, status: newStatus, setupRequired: result.setupRequired > 0 && result.accepted === 0,
-      summary: { total: result.total, accepted: result.accepted, deliveryUnknown: result.deliveryUnknown, suppressed: result.suppressed, skipped: result.skipped, setupRequired: result.setupRequired, queued: result.queued, failed: result.failed, authorityBlocked: result.authorityBlocked, atomicBoundaryBlocked: result.atomicBoundaryBlocked },
+      summary: { total: result.total, accepted: result.accepted, deliveryUnknown: result.deliveryUnknown, suppressed: result.suppressed, skipped: result.skipped, setupRequired: result.setupRequired, queued: result.queued, failed: result.failed, authorityBlocked: result.authorityBlocked, atomicBoundaryBlocked: result.atomicBoundaryBlocked, quietHours: result.quietHours },
       provider: { channel: result.channel, configured: result.provider.configured, setupRequired: result.provider.setupRequired, missingConfigCount: result.provider.missing.length, mode: launchPreview.providerMode, liveDispatchActivated: launchPreview.liveDispatchActivated, activationBlockers: result.activationBlockers },
       launchFingerprint: launchPreview.fingerprint,
       deepLinkTarget: `campaign/${id}`,
@@ -690,12 +693,14 @@ export const crmRoutes: FastifyPluginAsync = async app => {
 
   app.post('/leads/:id/send', { preHandler: [crmWrite, campaignFeature] }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
-    const body = z.object({ cta: z.enum(LEAD_SEND_CTAS), channel: z.enum(['sms', 'email', 'whatsapp']).optional() }).parse(request.body);
+    const body = z.object({ cta: z.enum(LEAD_SEND_CTAS), channel: z.enum(['sms', 'email']).optional() }).parse(request.body);
     const lead = await db.lead.findFirst({ where: { id, tenantId: request.auth.tenantId, ...leadScope(await limitedBranch(request)) } });
     if (!lead) throw app.httpErrors.notFound('Lead not found');
 
     const channel = body.channel ?? channelFor(lead.channel, !!lead.phone, !!lead.email);
     if (!channel) return reply.code(400).send({ status: 'no_destination', message: 'Lead has no phone or email on file.' });
+    // Do not switch a WhatsApp lead to SMS on their behalf; staff choose.
+    if (channel === 'whatsapp') return reply.code(400).send({ status: 'channel_unavailable', message: 'WhatsApp sending is not available. Choose SMS or email.' });
 
     const destination = channel === 'email' ? lead.email : lead.phone;
     if (!destination) return reply.code(400).send({ status: 'no_destination', message: `Lead has no ${channel === 'email' ? 'email' : 'phone'} on file.` });
@@ -1198,6 +1203,8 @@ function verifyCampaignSignature(rawBody: Buffer | undefined, header: string | u
 }
 
 export const crmWebhookRoutes: FastifyPluginAsync = async app => {
+  // Own plugin scope, so the form parser applies to this route only.
+  await app.register(smsInboundRoutes);
   app.post('/webhooks/delivery', async (request, reply) => {
     // No provider integrated → acknowledge without mutating any state.
     if (!env.CAMPAIGN_WEBHOOK_SECRET) {

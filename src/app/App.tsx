@@ -5,8 +5,6 @@ import Topbar from '../components/layout/Topbar';
 import AccessRestricted from '../components/ui/AccessRestricted';
 import { useSession } from '../hooks/useSession';
 import { matchRoute, hasRouteAccess } from '../lib/access';
-import { usePreferences } from '../lib/preferences';
-import AutoTranslate from '../components/AutoTranslate';
 import { clinicSelectionEventName } from '../lib/session';
 import {
   ClientDashboard, ClientAppointments, ClientRequests, ClientIntake,
@@ -62,9 +60,6 @@ const ControlPlane = lazy(() => import('../pages/ControlPlane'));
 function ProtectedLayout() {
   const { loading, isAuthenticated, user } = useSession();
   const location = useLocation();
-  // Remount page content when currency/language changes so all formatted
-  // figures (formatCurrency) re-render with the new preference immediately.
-  const { currency, language } = usePreferences();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [clinicRevision, setClinicRevision] = useState(0);
 
@@ -107,7 +102,7 @@ function ProtectedLayout() {
                 navigation behind, with no loading feedback. Keying forces the
                 fallback to show and the shell to track the current route. */}
             <Suspense key={location.pathname} fallback={<div className="skeleton h-48 rounded-2xl" />}>
-              <div key={`${currency}-${language}-${clinicRevision}`}>
+              <div key={clinicRevision}>
                 {permitted
                   ? <Outlet />
                   : <AccessRestricted section={destination.route.label} role={user?.role} workspace={user?.tenant?.name} />}
@@ -141,7 +136,6 @@ export default function App() {
   return (
     <BrowserRouter>
       {/* Runtime auto-translation across login, staff app, and patient portal. */}
-      <AutoTranslate />
       <Routes>
         <Route
           path="/login"
