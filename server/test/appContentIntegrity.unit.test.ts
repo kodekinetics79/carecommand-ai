@@ -205,7 +205,6 @@ describe('general app content integrity', () => {
     const controlPlane = source('src/pages/ControlPlane.tsx');
     const platformConsole = source('src/pages/PlatformConsole.tsx');
     const platformPilot = source('src/pages/PlatformPilot.tsx');
-    const pilotShare = source('src/pages/PilotStatusShare.tsx');
 
     expect(controlPlane).toContain('It is not a security assessment, compliance certification, or authorization to launch.');
     expect(controlPlane).not.toContain('Security posture is clean');
@@ -216,9 +215,6 @@ describe('general app content integrity', () => {
     expect(platformPilot).toContain('This checklist summarizes recorded setup tasks.');
     expect(platformPilot).toContain("item.done ? 'Complete' : 'Pending'");
     expect(platformPilot).not.toContain('Customer-ready onboarding');
-    expect(pilotShare).toContain('It is not a security assessment, compliance certification, or authorization to launch.');
-    expect(pilotShare).toContain("item.done ? 'Complete' : 'Pending'");
-    expect(pilotShare).not.toContain('What’s ready for go-live');
   });
 
   it('labels advisory output provenance, scores, and estimates truthfully', () => {

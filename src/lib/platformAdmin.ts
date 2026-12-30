@@ -73,30 +73,6 @@ export interface PilotImportPreset {
   updatedAt: string;
 }
 
-export interface PilotStatusShare {
-  id: string;
-  tenantId: string;
-  label: string | null;
-  expiresAt: string;
-  lastViewedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  active: boolean;
-  publicUrlAvailable: false;
-  url: null;
-}
-
-export interface PilotStatusShareCreated {
-  id: string;
-  tenantId: string;
-  label: string | null;
-  expiresAt: string;
-  token: string;
-  url: string;
-  clinicName: string;
-  clinicSlug: string;
-}
-
 export interface PilotChecklistItem {
   key: string;
   label: string;
@@ -408,12 +384,6 @@ export const platformAdmin = {
     pf<PilotImportPreview>(`/v1/platform/tenants/${tenantId}/pilot-import/${entityType}/preview`, { method: 'POST', body: JSON.stringify(body) }),
   commitPilotImport: (tenantId: string, entityType: PilotEntityType, body: { csvText: string; mapping: Record<string, string> }, operationKey = crypto.randomUUID()) =>
     pf<PilotImportCommit>(`/v1/platform/tenants/${tenantId}/pilot-import/${entityType}/commit`, { method: 'POST', headers: { 'Idempotency-Key': operationKey }, body: JSON.stringify(body) }),
-  getPilotStatusShare: (token: string) => pf<{ link: { label: string | null; expiresAt: string; active: boolean }; clinic: { id: string; name: string; slug: string }; checklist: PilotChecklistView }>(`/v1/pilot/share/${token}`, { auth: false }),
-  createPilotStatusShare: (tenantId: string, body: { label?: string; expiresInDays?: number }, operationKey = crypto.randomUUID()) =>
-    pf<PilotStatusShareCreated>(`/v1/platform/tenants/${tenantId}/pilot-status-links`, { method: 'POST', headers: { 'Idempotency-Key': operationKey }, body: JSON.stringify(body) }),
-  listPilotStatusShares: (tenantId: string) => pf<PilotStatusShare[]>(`/v1/platform/tenants/${tenantId}/pilot-status-links`),
-  revokePilotStatusShare: (tenantId: string, shareId: string) =>
-    pf<{ id: string; active: false; alreadyInactive: boolean; revokedAt: string }>(`/v1/platform/tenants/${tenantId}/pilot-status-links/${shareId}`, { method: 'DELETE' }),
 
   integrations: () => pf<IntegrationView[]>(`/v1/platform/integrations`),
   saveIntegration: (key: string, fields: Record<string, string>) => pf<IntegrationView>(`/v1/platform/integrations/${key}`, { method: 'PUT', body: JSON.stringify({ fields }) }),

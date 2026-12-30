@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import {
   Building2, CalendarClock, CheckCircle2,
-  CircleDot, Clock3, Database, ExternalLink, Info,
+  CircleDot, Clock3, Database, Info,
   ShieldCheck, Signal, UserRound,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
@@ -99,7 +99,6 @@ export default function Dashboard() {
     || user.email.endsWith('.local')
     || user.email.endsWith('@example.test')
   );
-  const canOpenProof = canOpenPath(user, '/compliance');
 
   return (
     <section className="today-workspace" aria-labelledby="today-heading">
@@ -161,11 +160,6 @@ export default function Dashboard() {
             {capabilities.state.status === 'loading' && <div className="today-connection-loading skeleton" aria-label="Loading capability status" />}
             {capabilities.state.status === 'error' && <button type="button" className="today-connection-error" onClick={capabilities.reload}>Capability states unavailable · Retry</button>}
           </div>
-        </section>
-        <section className="today-proof" aria-labelledby="proof-heading">
-          <div className="today-proof-mark"><ShieldCheck aria-hidden="true" /></div>
-          <div><h2 id="proof-heading">Open PHI-safe executive proof</h2><p>Readiness evidence only; this view does not claim certification or customer outcomes.</p></div>
-          <button type="button" disabled={!canOpenProof} onClick={() => canOpenProof && navigate('/compliance/proof')}>{canOpenProof ? <>Open proof <ExternalLink aria-hidden="true" /></> : 'Proof unavailable for this role'}</button>
         </section>
       </div>
     </section>

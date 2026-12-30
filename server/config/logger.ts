@@ -32,7 +32,6 @@ export const REDACT_PATHS = [
  *   GET /v1/patients?search=Jane%20Doe          -> a patient name
  *   GET /v1/intake/public/<token>               -> a single-use patient token
  *   GET /v1/payments/public/checkout/<token>    -> a payment credential
- *   GET /v1/pilot/share/<token>                 -> a share credential
  * Traces already solve this with scrubUrlAttribute (query string dropped
  * wholesale, 16+ char path segments replaced). Logs now use the same function,
  * so the two pillars redact identically instead of one leaking what the other

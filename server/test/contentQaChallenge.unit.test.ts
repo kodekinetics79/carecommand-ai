@@ -70,9 +70,9 @@ describe('independent content QA challenge', () => {
 
     expect(commandDeck).toContain('Review campaigns');
     expect(commandDeck).not.toContain('Launch Campaign');
-    // The redesigned dashboard is an operational briefing and no longer
-    // publishes value fields. Keep its executive proof claim evidence-bounded.
-    expect(dashboard).toContain('Readiness evidence only; this view does not claim certification or customer outcomes.');
+    // The redesigned dashboard is an operational briefing: it publishes no
+    // value fields and no longer offers a proof snapshot to show a buyer.
+    expect(dashboard).not.toContain('executive proof');
     expect(campaigns).toContain('Create campaign draft');
     // This pin has legitimately INVERTED. It banned "attributed" when no
     // attribution machinery existed, so "associated" was the honest hedge.

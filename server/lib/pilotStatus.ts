@@ -1,7 +1,5 @@
-import { createHmac, randomBytes } from 'node:crypto';
 import { db } from './db';
 import { platformDb } from './platformDb';
-import { env } from '../config/env';
 
 export type PilotChecklistItem = {
   key: string;
@@ -55,13 +53,4 @@ export async function buildPilotChecklist(tenantId: string) {
       metadata: latestImport.metadata,
     } : null,
   };
-}
-
-export function hashPilotShareToken(token: string): string {
-  return createHmac('sha256', env.JWT_SECRET).update(`pilot-status:${token}`).digest('hex');
-}
-
-export function createPilotShareToken(): { token: string; hash: string } {
-  const token = randomBytes(24).toString('hex');
-  return { token, hash: hashPilotShareToken(token) };
 }

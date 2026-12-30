@@ -190,23 +190,6 @@ async function runClinicSimulation(app: FastifyInstance, token: string, caseData
     assertOk(checklist.counts.imports >= 3, `${caseData.clinicName} import audit count too low`);
     assertOk(checklist.readinessScore >= 62, `${caseData.clinicName} readiness score too low: ${checklist.readinessScore}`);
 
-    const shareRes = await app.inject({
-      method: 'POST',
-      url: `/v1/platform/tenants/${tenantId}/pilot-status-links`,
-      headers: operationHeaders(token, opContext, 'share-create'),
-      payload: JSON.stringify({ label: `${caseData.clinicName} pilot share`, expiresInDays: 14 }),
-    });
-    assertOk(shareRes.statusCode === 201, statusMessage('share create', shareRes.statusCode, shareRes.body));
-    const share = shareRes.json() as { token: string; url: string };
-    assertOk(Boolean(share.token), `${caseData.clinicName} share token missing`);
-    assertOk(share.url.includes('/pilot/'), `${caseData.clinicName} share URL missing /pilot/`);
-
-    const publicRes = await app.inject({ method: 'GET', url: `/v1/pilot/share/${share.token}` });
-    assertOk(publicRes.statusCode === 200, statusMessage('public share', publicRes.statusCode, publicRes.body));
-    const publicPayload = publicRes.json() as { clinic: { name: string }; checklist: { readinessScore: number } };
-    assertOk(publicPayload.clinic.name === caseData.clinicName, `${caseData.clinicName} public share clinic mismatch`);
-    assertOk(publicPayload.checklist.readinessScore === checklist.readinessScore, `${caseData.clinicName} public checklist mismatch`);
-
     console.log(
       `[pilot:simulate] ${caseData.clinicName}: patients ${patientCommit.summary.created}/${caseData.expected.patientCreated}, ` +
       `appointments ${appointmentCommit.summary.created}/${caseData.expected.appointmentCreated}, ` +

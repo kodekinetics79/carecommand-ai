@@ -121,7 +121,7 @@ describe('GoLiveCard — the ordered path to answering a real call', () => {
     render(<MemoryRouter><GoLiveCard readiness={null} campaignStatus="DRAFT" /></MemoryRouter>);
 
     expect(screen.getByText(/no-answer fallback to the front desk/)).toBeInTheDocument();
-    expect(screen.getByText(/in-app only in the pilot/)).toBeInTheDocument();
+    expect(screen.getByText(/are in-app only/)).toBeInTheDocument();
   });
 });
 

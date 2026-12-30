@@ -383,7 +383,7 @@ export function CampaignDetail({ campaign, status, outboundStopped, onChanged, m
             <Field label="First name (optional)"><TextInput value={firstName} onChange={e => setFirstName(e.target.value)} placeholder="Jordan" /></Field>
             <ConfirmedButton
               dialogTitle="Place test call?"
-              message={`A configured provider may immediately dial ${phone || 'the entered number'}. Confirm the number is approved for this pilot test.`}
+              message={`A configured provider may immediately dial ${phone || 'the entered number'}. Confirm the number is approved for this test call.`}
               confirmLabel="Place test call"
               tone="amber"
               disabled={launching || outboundStopped || reconciliationBlocksLaunch || !phone || campaign.status !== 'RUNNING' || !configured}

@@ -153,7 +153,7 @@ export function GoLiveCard({
 
       <ul className="space-y-1 text-[11px] text-t3">
         <li>Set the carrier&apos;s no-answer fallback to the front desk so a failed forward still reaches a person.</li>
-        <li>Staff alerts for messages, handoffs and emergencies are in-app only in the pilot (banner and sidebar badge, refreshed every 20 seconds); no SMS or email alerts are sent to staff.</li>
+        <li>Staff alerts for messages, handoffs and emergencies are in-app only (banner and sidebar badge, refreshed every 20 seconds); no SMS or email alerts are sent to staff.</li>
       </ul>
     </section>
   );

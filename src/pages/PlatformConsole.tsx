@@ -26,7 +26,7 @@ interface SectionDef { id: SectionId; label: string; icon: React.ElementType; gr
 const SECTIONS: SectionDef[] = [
   { id: 'overview', label: 'Platform Overview', icon: LayoutDashboard, group: 'Operations', live: true },
   { id: 'tenants', label: 'Tenants', icon: Building2, group: 'Operations', live: true },
-  { id: 'pilot', label: 'Pilot Launchpad', icon: Upload, group: 'Operations', live: true },
+  { id: 'pilot', label: 'Clinic onboarding', icon: Upload, group: 'Operations', live: true },
   { id: 'requests', label: 'Subscription Requests', icon: FileCheck2, group: 'Operations', live: true },
   { id: 'plans', label: 'Plans & Pricing', icon: Receipt, group: 'Commercial', live: true },
   { id: 'entitlements', label: 'Feature Entitlements', icon: SlidersHorizontal, group: 'Commercial', live: true },

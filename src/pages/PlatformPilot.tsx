@@ -1,13 +1,11 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight, CircleDashed, Copy, Download, FileText, Link2, Loader2, RefreshCw, Save, Upload, UserRoundPlus } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, CircleDashed, Download, FileText, Loader2, RefreshCw, Save, Upload, UserRoundPlus } from 'lucide-react';
 import {
   platformAdmin,
   type PilotChecklistView,
   type PilotEntityType,
   type PilotImportPreset,
   type PilotImportPreview,
-  type PilotStatusShareCreated,
-  type PilotStatusShare,
   type TenantSummary,
 } from '../lib/platformAdmin';
 
@@ -88,10 +86,6 @@ export default function PlatformPilot() {
   const [selectedPresetId, setSelectedPresetId] = useState('');
   const [presetName, setPresetName] = useState('');
   const [presetDefault, setPresetDefault] = useState(true);
-  const [shareLabel, setShareLabel] = useState('Pilot status');
-  const [shareDays, setShareDays] = useState(14);
-  const [shareResult, setShareResult] = useState<PilotStatusShareCreated | null>(null);
-  const [shares, setShares] = useState<PilotStatusShare[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -124,7 +118,7 @@ export default function PlatformPilot() {
         if (!active) return;
         setChecklist(data);
       } catch (e) {
-        if (active) setError(e instanceof Error ? e.message : 'Failed to load pilot checklist');
+        if (active) setError(e instanceof Error ? e.message : 'Failed to load setup checklist');
       } finally {
         if (active) setBusy(null);
       }
@@ -156,15 +150,6 @@ export default function PlatformPilot() {
     return () => { active = false; };
   }, [selectedTenantId, entityType]);
 
-  useEffect(() => {
-    if (!selectedTenantId) return;
-    let active = true;
-    void platformAdmin.listPilotStatusShares(selectedTenantId)
-      .then(rows => { if (active) setShares(rows); })
-      .catch(() => { if (active) setShares([]); });
-    return () => { active = false; };
-  }, [selectedTenantId]);
-
   async function reloadTenants(nextTenantId?: string) {
     const rows = await platformAdmin.tenants();
     setTenants(rows);
@@ -174,8 +159,6 @@ export default function PlatformPilot() {
     setPreview(null);
     setMapping({});
     setImportResult(null);
-    setShareResult(null);
-    setShares([]);
     setSelectedPresetId('');
     setPresetName('');
     setPresetDefault(true);
@@ -302,47 +285,6 @@ export default function PlatformPilot() {
     }
   }
 
-  async function createShareLink() {
-    if (!selectedTenantId) return;
-    setBusy('commit');
-    setError(null);
-    try {
-      const created = await platformAdmin.createPilotStatusShare(selectedTenantId, { label: shareLabel.trim() || undefined, expiresInDays: shareDays });
-      setShareResult(created);
-      setShares(await platformAdmin.listPilotStatusShares(selectedTenantId));
-      setImportResult(`Created share link for ${created.clinicName}.`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to create share link');
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function copyShareUrl() {
-    if (!shareResult?.url) return;
-    try {
-      await navigator.clipboard.writeText(shareResult.url);
-      setImportResult('Pilot share link copied.');
-    } catch {
-      setError('The browser could not copy the link. Select the displayed URL and copy it manually.');
-    }
-  }
-
-  async function revokeShareLink(shareId: string) {
-    if (!selectedTenantId) return;
-    setBusy('commit'); setError(null);
-    try {
-      await platformAdmin.revokePilotStatusShare(selectedTenantId, shareId);
-      setShares(await platformAdmin.listPilotStatusShares(selectedTenantId));
-      if (shareResult?.id === shareId) setShareResult(null);
-      setImportResult('Pilot status link revoked. It can no longer be opened.');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to revoke pilot status link');
-    } finally {
-      setBusy(null);
-    }
-  }
-
   const canImport = !!selectedTenantId && !!csvText.trim() && !!preview && preview.summary.invalid === 0;
 
   return (
@@ -351,9 +293,9 @@ export default function PlatformPilot() {
         <div className="h-1 bg-[linear-gradient(90deg,var(--indigo),rgba(37,99,235,0.64),rgba(8,145,178,0.72))]" />
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-t3">Customer handoff workspace</p>
-            <h2 className="mt-1 text-2xl font-black tracking-tight text-t1">Platform admin creates the clinic, client setup tests it, patients use the portal</h2>
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-t2">This launchpad follows the pilot sequence you described: provision the clinic tenant, load or update real clinic data, run module-level checks with the client team, and then hand over patient portal access according to the clinic’s own settings.</p>
+            <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-t3">Clinic onboarding</p>
+            <h2 className="mt-1 text-2xl font-black tracking-tight text-t1">Create the clinic, load its data, open the portal</h2>
+            <p className="mt-2 max-w-3xl text-sm leading-6 text-t2">Create the clinic, load or update its data, check each module with the clinic team, then turn on patient portal access under the clinic’s own settings.</p>
           </div>
           <button type="button" onClick={() => void reloadTenants(selectedTenantId)} className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s3)]">
             <RefreshCw className={`w-4 h-4 ${busy ? 'animate-spin' : ''}`} /> Refresh
@@ -362,7 +304,7 @@ export default function PlatformPilot() {
         <div className="mt-5 grid gap-3 md:grid-cols-3">
           <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 shadow-sm">
             <p className="text-[11px] font-bold uppercase tracking-wide text-t3">1. Platform admin</p>
-            <p className="mt-1 text-sm text-t2">Create the clinic tenant, owner login, branch, and pilot status link.</p>
+            <p className="mt-1 text-sm text-t2">Create the clinic tenant, owner login and branch.</p>
           </div>
           <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 shadow-sm">
             <p className="text-[11px] font-bold uppercase tracking-wide text-t3">2. Client setup</p>
@@ -427,8 +369,6 @@ export default function PlatformPilot() {
                 setPreview(null);
                 setMapping({});
                 setImportResult(null);
-                setShareResult(null);
-                setShares([]);
                 setSelectedPresetId('');
                 setPresetName('');
                 setPresetDefault(true);
@@ -440,7 +380,7 @@ export default function PlatformPilot() {
             {!selectedTenantId && !busy && (
               <div className="mt-4 rounded-2xl border border-dashed border-[var(--b1)] bg-[var(--s2)] p-4">
                 <p className="text-sm font-semibold text-t1">Pick or create a clinic to continue</p>
-                <p className="mt-1 text-xs text-t3">The pilot workspace stays empty until a tenant is selected. Create the client company above or choose an existing clinic from the dropdown.</p>
+                <p className="mt-1 text-xs text-t3">This workspace stays empty until a tenant is selected. Create the client company above or choose an existing clinic from the dropdown.</p>
               </div>
             )}
             {checklist && selectedTenantId && (
@@ -540,7 +480,7 @@ export default function PlatformPilot() {
               </div>
               <div className="rounded-full border border-[var(--b1)] bg-[var(--s2)] p-1">
                 {ENTITY_ORDER.map(key => (
-                  <button key={key} type="button" onClick={() => { setEntityType(key); setPreview(null); setMapping({}); setImportResult(null); setShareResult(null); }} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${entityType === key ? 'bg-[var(--indigo)] text-white' : 'text-t2 hover:text-t1'}`}>
+                  <button key={key} type="button" onClick={() => { setEntityType(key); setPreview(null); setMapping({}); setImportResult(null); }} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${entityType === key ? 'bg-[var(--indigo)] text-white' : 'text-t2 hover:text-t1'}`}>
                     {ENTITY_LABELS[key]}
                   </button>
                 ))}
@@ -676,53 +616,6 @@ export default function PlatformPilot() {
             </div>
           )}
 
-          <div className="rounded-2xl border border-[var(--b1)] bg-[linear-gradient(135deg,var(--s2),var(--s1))] p-4 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Customer handoff</p>
-                  <h4 className="text-sm font-bold text-t1">Share the client-facing status link</h4>
-                </div>
-              <button type="button" onClick={() => void createShareLink()} disabled={!selectedTenantId} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
-                <Link2 className="w-4 h-4" /> Create link
-              </button>
-            </div>
-            <div className="mt-3 grid gap-3 md:grid-cols-[1.3fr_0.6fr]">
-              <label className="block space-y-1">
-                <span className="text-[11px] font-semibold text-t3">Link label</span>
-                <input value={shareLabel} onChange={e => setShareLabel(e.target.value)} className="w-full rounded-xl border border-[var(--b1)] bg-[var(--bg)] px-3 py-2 text-sm text-t1 outline-none" placeholder="Client status review" />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-[11px] font-semibold text-t3">Expires in days</span>
-                <input type="number" min={1} max={90} value={shareDays} onChange={e => setShareDays(Number(e.target.value) || 14)} className="w-full rounded-xl border border-[var(--b1)] bg-[var(--bg)] px-3 py-2 text-sm text-t1 outline-none" />
-              </label>
-            </div>
-            {shareResult && (
-              <div className="mt-3 rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-3 shadow-sm">
-                <p className="text-sm font-semibold text-t1">{shareResult.clinicName}</p>
-                <p className="text-[11px] text-t3">Expires {new Date(shareResult.expiresAt).toLocaleDateString()} · {shareResult.label ?? 'untitled link'}</p>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <code className="rounded-lg bg-[var(--s2)] px-2 py-1 text-[11px] text-t2 break-all">{shareResult.url}</code>
-                  <button type="button" onClick={() => void copyShareUrl()} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--bg)]">
-                    <Copy className="w-3.5 h-3.5" /> Copy
-                  </button>
-                </div>
-              </div>
-            )}
-            {shares.length > 0 && (
-              <div className="mt-3 space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Issued links</p>
-                {shares.map(share => (
-                  <div key={share.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3 py-2">
-                    <div>
-                      <p className="text-sm font-semibold text-t1">{share.label ?? 'Untitled pilot status'}</p>
-                      <p className="text-[11px] text-t3">{share.active ? `Active until ${new Date(share.expiresAt).toLocaleString()}` : 'Expired or revoked'}{share.lastViewedAt ? ` · last opened ${new Date(share.lastViewedAt).toLocaleString()}` : ' · not opened'}</p>
-                    </div>
-                    {share.active && <button type="button" disabled={busy === 'commit'} onClick={() => void revokeShareLink(share.id)} className="rounded-lg border border-red-v/30 px-2.5 py-1.5 text-[11px] font-semibold text-red-v hover:bg-red-v/5 disabled:opacity-40">Revoke link</button>}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
         </div>
       </section>
     </div>
