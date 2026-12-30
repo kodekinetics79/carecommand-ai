@@ -27,15 +27,22 @@ describe('pilot and buyer-proof screens stay removed', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('names operating modes by what they do, not by sales stage', () => {
+    // The stored values stay demo / pilot / production; operators see these names.
+    const console = read('src/pages/PlatformConsole.tsx');
+    expect(console).toContain("demo: 'Test only', pilot: 'Live, supervised', production: 'Live, unattended'");
+    expect(console).not.toMatch(/>\{(current|t\.tenant\.mode)\}</);
+  });
+
   it('shows no pilot wording to users', () => {
     const offenders = appSources
       .filter(path => path.startsWith('src/'))
       .flatMap(path => read(path).split('\n')
         // User-facing text only: JSX text or a quoted sentence, not identifiers, imports or comments.
         .filter(line => !/^\s*(import|\/\/|\*|\{\/\*)/.test(line))
-        // The clinic operating mode is a stored safety setting that gates live calls, not sales wording.
-        .filter(line => !line.includes('<option value="pilot">'))
-        .filter(line => /(>[^<>{}=]*\bpilot\b[^<>{}=]*<)|(['"`][^'"`]*\bpilot\s[^'"`]*['"`])|(['"`][^'"`]*\s\bpilot\b[^'"`]*['"`])/i.test(line))
+        // Judge each JSX text run and string on its own; identifiers and stored values ('pilot') are not wording.
+        .filter(line => (line.match(/'[^']*'|"[^"]*"|`[^`]*`|>[^<>{}=]+</g) ?? [])
+          .some(text => !text.includes('/v1/') && /\bpilot\b/i.test(text) && /\s/.test(text.slice(1, -1).trim())))
         .map(line => `${path}: ${line.trim().slice(0, 100)}`));
     expect(offenders).toEqual([]);
   });

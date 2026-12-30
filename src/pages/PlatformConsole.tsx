@@ -697,6 +697,9 @@ const MODE_BADGE: Record<string, string> = {
   production: 'badge badge-emerald',
 };
 
+// What operators read. The stored values are older than these names.
+const MODE_LABEL: Record<string, string> = { demo: 'Test only', pilot: 'Live, supervised', production: 'Live, unattended' };
+
 function CompanyTab({ tid, account, error, canManage, onSaved }: {
   tid: string; account: TenantAccountRecord | null; error: string | null;
   canManage: boolean; onSaved: () => Promise<void>;
@@ -1286,8 +1289,8 @@ function ModeControl({ tid, current, description, onChanged }: {
       setMsg({
         tone: 'ok',
         text: result.liveCallingAllowed
-          ? `Mode is ${result.mode}. This workspace can place and accept real calls.`
-          : `Mode is ${result.mode}. Live calls are refused, so nothing here can reach a real patient.`,
+          ? `Mode is ${MODE_LABEL[result.mode] ?? result.mode}. This workspace can place and accept real calls.`
+          : `Mode is ${MODE_LABEL[result.mode] ?? result.mode}. Live calls are refused, so nothing here can reach a real patient.`,
       });
       await onChanged();
     } catch (e) {
@@ -1302,14 +1305,14 @@ function ModeControl({ tid, current, description, onChanged }: {
           <p className="text-[13px] font-semibold text-t1">Operating mode</p>
           <p className="text-[11px] text-t3">{description}</p>
         </div>
-        <span className={MODE_BADGE[current] ?? 'badge badge-blue'}>{current}</span>
+        <span className={MODE_BADGE[current] ?? 'badge badge-blue'}>{MODE_LABEL[current] ?? current}</span>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <select aria-label="Operating mode" value={mode} onChange={e => setMode(e.target.value)}
           className="rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1">
-          <option value="demo">demo — refuse live calls</option>
-          <option value="pilot">pilot — real clinic, attended</option>
-          <option value="production">production — real clinic, unattended</option>
+          <option value="demo">Test only (live calls refused)</option>
+          <option value="pilot">Live, supervised (staff watching)</option>
+          <option value="production">Live, unattended</option>
         </select>
         <input value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason (recorded)" aria-label="Reason for the mode change"
           className="flex-1 min-w-[200px] rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-1.5 text-xs text-t1 outline-none" />
@@ -1799,7 +1802,7 @@ function TenantsTab({ canManage, onOpenTenant }: { canManage: boolean; onOpenTen
                   {/* Mode is shown for every tenant, not only demo: silence
                       about which mode a clinic is in is how a demo ends up
                       dialling a patient. */}
-                  <span className={MODE_BADGE[t.tenant.mode] ?? 'badge badge-blue'} title={t.tenant.modeDescription}>{t.tenant.mode}</span>
+                  <span className={MODE_BADGE[t.tenant.mode] ?? 'badge badge-blue'} title={t.tenant.modeDescription}>{MODE_LABEL[t.tenant.mode] ?? t.tenant.mode}</span>
                   {t.subscription && <span className={`badge ${SUB_STATUS_BADGE[t.subscription.status] ?? 'badge-blue'}`}>{t.subscription.planKey} · {t.subscription.status.toLowerCase()}</span>}
                 </div>
               </div>
