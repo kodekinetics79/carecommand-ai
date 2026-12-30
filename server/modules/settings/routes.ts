@@ -8,6 +8,7 @@ import { runWithTenantContext } from '../../lib/tenantContext';
 import { checkRlsRuntimeRole } from '../../lib/rlsGuard';
 import { setUserActiveSafely, setUserRoleSafely } from '../../lib/adminSafety';
 import { lockClinicAccessMutation } from '../../lib/clinicAccessSafety';
+import { PAYMENTS_NOT_SET_UP, paymentProviderStatus } from '../../lib/clinicPayments';
 
 const uuid = z.string().uuid();
 // Permission-gated (defaults preserve the prior role membership):
@@ -868,6 +869,7 @@ export const securityRoutes: FastifyPluginAsync = async app => {
   });
 
   app.get('/posture', { preHandler: ownerAdminRoles }, async request => {
+    const payments = await paymentProviderStatus(request.auth.tenantId);
     const [integrationRows, paymentRows, auditCount, loginCount, rlsRole] = await Promise.all([
       db.integration.findMany({ where: { tenantId: request.auth.tenantId } }),
       db.paymentProviderConnection.findMany({ where: { tenantId: request.auth.tenantId } }),
@@ -924,7 +926,7 @@ export const securityRoutes: FastifyPluginAsync = async app => {
             message: 'Mock eligibility is active until a sandbox or live provider is configured.',
           }
         : null,
-      env.PAYMENT_PROVIDER === 'mock'
+      payments.mock
         ? {
             severity: 'medium',
             title: 'Payment provider in mock mode',
@@ -938,11 +940,11 @@ export const securityRoutes: FastifyPluginAsync = async app => {
             message: 'The advisory layer is using mock responses until an Ollama, OpenAI, or Claude provider is configured.',
           }
         : null,
-      !env.STRIPE_WEBHOOK_SECRET && env.PAYMENT_PROVIDER === 'stripe'
+      payments.setupRequired
         ? {
             severity: 'medium',
-            title: 'Stripe webhook not configured',
-            message: 'Set STRIPE_WEBHOOK_SECRET to validate payment webhooks safely.',
+            title: 'Card payments are not set up',
+            message: PAYMENTS_NOT_SET_UP,
           }
         : null,
       integrationRows.some(integration => integration.status !== 'CONNECTED')

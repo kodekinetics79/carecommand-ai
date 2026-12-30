@@ -3,6 +3,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { randomUUID, createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fixtureDb as db } from '../../server/test/helpers/fixtureDb';
+import { connectStripe } from '../../server/test/helpers/clinicPayments';
 import { generatePasswordHash } from '../../server/lib/security';
 import { recomputeEntitlements } from '../../server/lib/entitlements';
 import { assertAccessibilityContract } from './accessibility';
@@ -48,7 +49,6 @@ async function seedGoldenData(projectName: string): Promise<GoldenData> {
   const plan = await ensureE2eSubscriptionPlan();
   await db.tenantSubscription.create({ data: { tenantId, planId: plan.id, status: 'ACTIVE', startedAt: new Date() } });
   await recomputeEntitlements(tenantId, db);
-
   // Keep the fixture's explicit clinic calendar aligned with tomorrowISO().
   // Relying on Branch's Europe/London default made this journey cross a date
   // boundary during BST: it booked the clinic's today, then opened Tomorrow.
@@ -328,14 +328,19 @@ test.describe.serial('production-style browser golden journey', () => {
     await expect(page.getByText('Payment page unavailable — please contact the clinic.')).toBeVisible();
     await expect(page.getByRole('link', { name: 'Open payment page', exact: true })).toHaveCount(0);
 
+    // A clinic with no payment settings pays through the demo provider, which made the link
+    // above. The webhook needs this clinic's signing secret, so it is added only now. It is
+    // switched off: that still records money already in flight.
+    await connectStripe(data.tenantId, { secretKey: 'sk_test_e2e', webhookSecret: STRIPE_SECRET, status: 'disabled' });
+
     const eventId = `evt_${randomUUID()}`;
     const body = JSON.stringify({ id: eventId, type: 'checkout.session.completed', data: { object: { id: paymentRequest.providerReference } } });
-    const webhook = await request.post(`${API}/v1/revenue-protection/webhooks/stripe`, {
+    const webhook = await request.post(`${API}/v1/revenue-protection/webhooks/stripe/${data.tenantId}`, {
       headers: { 'content-type': 'application/json', 'stripe-signature': stripeSignature(body) },
       data: body,
     });
     expect(webhook.ok()).toBeTruthy();
-    const replay = await request.post(`${API}/v1/revenue-protection/webhooks/stripe`, {
+    const replay = await request.post(`${API}/v1/revenue-protection/webhooks/stripe/${data.tenantId}`, {
       headers: { 'content-type': 'application/json', 'stripe-signature': stripeSignature(body) },
       data: body,
     });

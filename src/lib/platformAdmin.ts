@@ -5,6 +5,9 @@
 const API = (import.meta.env.VITE_API_URL as string | undefined) ?? (import.meta.env.PROD ? '' : 'http://localhost:3001');
 let platformToken: string | null = null;
 
+/** The full address of an API path, for a value to be pasted into another service. */
+export const apiAddress = (path: string) => `${(API || window.location.origin).replace(/\/+$/, '')}${path}`;
+
 export function getPlatformToken(): string | null { return platformToken; }
 export function setPlatformToken(token: string | null) { platformToken = token; }
 
@@ -263,6 +266,17 @@ export interface TenantProviderConsole {
   financeRails: TenantFinanceRail[];
 }
 
+export interface TenantPaymentSettings {
+  active: 'stripe' | 'link' | null;
+  stripe: { secretKeySet: boolean; webhookSecretSet: boolean };
+  link: { displayName: string | null; url: string | null };
+  webhookPath: string;
+}
+
+export type PaymentSettingsInput =
+  | { provider: 'stripe'; secretKey: string; webhookSecret: string }
+  | { provider: 'link'; displayName: string; url: string };
+
 export const platformAdmin = {
   login: (email: string, password: string) => pf<{ token?: string; mfaRequired?: boolean; mfaSetupRequired?: boolean; mfaToken?: string; user?: PlatformMe }>(`/v1/platform/auth/login`, { method: 'POST', auth: false, body: JSON.stringify({ email, password }) }),
   mfaSetup: (mfaToken: string) => pf<{ secret: string; otpauthUri: string; enabled: false }>(`/v1/platform/auth/mfa/setup`, { method: 'POST', auth: false, headers: { Authorization: `Bearer ${mfaToken}` }, body: '{}' }),
@@ -340,6 +354,11 @@ export const platformAdmin = {
   // rails and their Test buttons. Same data, same honesty gates, read by the
   // people who can actually act on it.
   tenantProviders: (tenantId: string) => pf<TenantProviderConsole>(`/v1/platform/tenants/${tenantId}/providers`),
+  paymentSettings: (tenantId: string) => pf<TenantPaymentSettings>(`/v1/platform/tenants/${tenantId}/payment-settings`),
+  savePaymentSettings: (tenantId: string, body: PaymentSettingsInput) =>
+    pf<TenantPaymentSettings>(`/v1/platform/tenants/${tenantId}/payment-settings`, { method: 'PUT', body: JSON.stringify(body) }),
+  disablePaymentSettings: (tenantId: string) =>
+    pf<TenantPaymentSettings>(`/v1/platform/tenants/${tenantId}/payment-settings`, { method: 'DELETE' }),
   testTenantProvider: (tenantId: string, provider: string) =>
     pf<{ status: string; message: string; verified?: boolean }>(`/v1/platform/tenants/${tenantId}/providers/${provider}/test`, { method: 'POST', body: '{}' }),
   testTenantEligibility: (tenantId: string, provider: string) =>
