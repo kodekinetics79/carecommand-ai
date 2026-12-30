@@ -94,7 +94,7 @@ function PipelineColumn({ stage, label, dot, leads, total, ...h }: {
   total: { count: number; value: number };
   canAct?: boolean;
 } & PipelineHandlers) {
-  // The header reports the tenant-wide count and value the server computed. It
+  // The header reports the count and value the server computed for the viewer's scope. It
   // used to sum whichever leads happened to be in memory, so a lane's headline
   // value was a property of the page size.
   const hidden = total.count - leads.length;

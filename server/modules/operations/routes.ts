@@ -20,6 +20,8 @@ import {
   taskPriorityVariants, type ReceptionistTaskKind,
 } from '../../lib/receptionist/frontDeskTask';
 import { projectTaskRow, taskListInclude } from '../../lib/receptionist/taskProjection';
+import { appointmentRequestScope, limitedBranch } from '../receptionist/branchScope';
+import { leadScope, recommendationScope, signalScope } from './clinicScope';
 import { paymentProviderStatus } from '../../lib/clinicPayments';
 
 const channel = z.enum(['WHATSAPP', 'SMS', 'EMAIL', 'PUSH', 'CALL', 'VIDEO']);
@@ -316,7 +318,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
 
   app.get('/leads', { preHandler: crmRead }, async request => {
     const { limit } = listLimit.parse(request.query);
-    return db.lead.findMany({ where: { tenantId: request.auth.tenantId }, take: limit, orderBy: { createdAt: 'desc' } });
+    return db.lead.findMany({ where: { tenantId: request.auth.tenantId, ...leadScope(await limitedBranch(request)) }, take: limit, orderBy: { createdAt: 'desc' } });
   });
   // The "mark lost" modal blocks the operator until they type a justification and
   // promises it is "captured for lost-reason intelligence" and "recorded in the
@@ -362,7 +364,7 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       estimatedValue: z.coerce.number().min(0).optional(),
       lostReason: lostReasonInput.optional(),
     }).parse(request.body);
-    const existing = await db.lead.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+    const existing = await db.lead.findFirst({ where: { id, tenantId: request.auth.tenantId, ...leadScope(await limitedBranch(request)) } });
     if (!existing) throw app.httpErrors.notFound('Lead not found');
     const stageChanged = input.stage !== undefined && input.stage !== existing.stage;
     if (input.stage === LOST_STAGE && !input.lostReason && !existing.lostReason) {
@@ -399,7 +401,8 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   // mutation authority to FRONT_DESK through crm:write.
   app.get('/campaigns', { preHandler: [campaignRead, campaignFeature] }, async request => {
     const { limit } = listLimit.parse(request.query);
-    return db.campaign.findMany({ where: { tenantId: request.auth.tenantId }, take: limit, orderBy: { createdAt: 'desc' } });
+    const branch = await limitedBranch(request);
+    return db.campaign.findMany({ where: { tenantId: request.auth.tenantId, ...(branch ? { branchId: branch } : {}) }, take: limit, orderBy: { createdAt: 'desc' } });
   });
   // Campaign STATE is not writable here.
   //
@@ -430,7 +433,8 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       channels: z.array(channel).min(1), audienceSize: z.coerce.number().int().min(0).default(0),
       aiGenerated: z.boolean().default(false), startsAt: z.coerce.date().optional(), endsAt: z.coerce.date().optional(),
     }).parse(request.body);
-    const row = await db.campaign.create({ data: { tenantId: request.auth.tenantId, ...input, status: 'DRAFT' } });
+    // A clinic-limited author's campaign belongs to their clinic, as in /v1/crm.
+    const row = await db.campaign.create({ data: { tenantId: request.auth.tenantId, branchId: request.auth.branchId, ...input, status: 'DRAFT' } });
     await audit(request, { action: 'campaign.created', resource: 'campaign', resourceId: row.id });
     return reply.code(201).send(row);
   });
@@ -443,7 +447,8 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       name: z.string().min(2).max(160).optional(),
       goal: z.string().min(2).max(300).optional(),
     }).parse(request.body);
-    const existing = await db.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+    const branch = await limitedBranch(request);
+    const existing = await db.campaign.findFirst({ where: { id, tenantId: request.auth.tenantId, ...(branch ? { branchId: branch } : {}) } });
     if (!existing) throw app.httpErrors.notFound('Campaign not found');
     // A campaign with a campaignType belongs to the engine, whose own PATCH
     // refuses edits once a campaign has left DRAFT/APPROVAL_REQUIRED because the
@@ -1217,6 +1222,13 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   // available merely because a caller has one narrower read permission.
   app.get('/briefing', { preHandler: operationsRead }, async request => {
     const tenantId = request.auth.tenantId;
+    // A clinic-limited caller gets their own clinic's totals. `own` suits models
+    // with a clinic column; the rest are placed through a relation.
+    const branch = await limitedBranch(request);
+    const own = branch ? { branchId: branch } : {};
+    const ofPatient = branch ? { patient: { is: { branchId: branch } } } : {};
+    const signals = await signalScope(tenantId, branch);
+    const recommendationsInScope = await recommendationScope(tenantId, branch);
     const [
       appointmentRequestsPending, receptionistHandoffPending, unpaidDeposits,
       failedPayments, expiredPayments, revenueAlertsOpen, openTasks, recommendations, openSignals,
@@ -1224,37 +1236,37 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
       inactivePatients, noShowRecoveryCandidates, reviewRequestOpportunities, campaignDeliveryFailures, pendingCampaignApprovals,
       intakePacketsPending, intakePacketsNeedingReview, intakeConsentMissing, intakeInsuranceCardReview, intakeEstimateAckMissing, intakeHighRiskGaps,
     ] = await Promise.all([
-      db.appointmentRequest.count({ where: { tenantId, status: 'PENDING_REVIEW' } }),
-      db.appointmentRequest.count({ where: { tenantId, source: 'ai_receptionist', status: { in: ['PENDING_REVIEW', 'MISSING_INFO'] } } }),
-      db.depositRequirement.count({ where: { tenantId, status: { in: ['required', 'requested', 'link_sent'] } } }),
-      db.paymentRequest.count({ where: { tenantId, status: 'failed' } }),
-      db.paymentRequest.count({ where: { tenantId, status: 'expired' } }),
-      runWithTenantContext(tenantId, tx => tx.revenueProtectionAlert.count({ where: { tenantId, status: 'open' } })),
-      db.staffTask.count({ where: { tenantId, status: 'OPEN' } }),
-      db.aIRecommendation.findMany({ where: { tenantId, status: 'pending' }, orderBy: [{ confidence: 'desc' }, { createdAt: 'desc' }], take: 8 }),
-      db.operationalSignal.count({ where: { tenantId, status: 'open' } }),
+      db.appointmentRequest.count({ where: { tenantId, ...appointmentRequestScope(branch), status: 'PENDING_REVIEW' } }),
+      db.appointmentRequest.count({ where: { tenantId, ...appointmentRequestScope(branch), source: 'ai_receptionist', status: { in: ['PENDING_REVIEW', 'MISSING_INFO'] } } }),
+      db.depositRequirement.count({ where: { tenantId, ...own, status: { in: ['required', 'requested', 'link_sent'] } } }),
+      db.paymentRequest.count({ where: { tenantId, ...own, status: 'failed' } }),
+      db.paymentRequest.count({ where: { tenantId, ...own, status: 'expired' } }),
+      runWithTenantContext(tenantId, tx => tx.revenueProtectionAlert.count({ where: { tenantId, ...own, status: 'open' } })),
+      db.staffTask.count({ where: { tenantId, ...own, status: 'OPEN' } }),
+      db.aIRecommendation.findMany({ where: { tenantId, ...recommendationsInScope, status: 'pending' }, orderBy: [{ confidence: 'desc' }, { createdAt: 'desc' }], take: 8 }),
+      db.operationalSignal.count({ where: { tenantId, ...signals, status: 'open' } }),
       // Insurance gaps surfaced to the briefing — real data only.
-      db.operationalSignal.count({ where: { tenantId, status: 'open', signalType: 'denial_risk' } }),
-      db.priorAuthorization.count({ where: { tenantId, status: { in: ['required', 'pending', 'denied', 'expired'] } } }),
-      db.patientResponsibilityEstimate.count({ where: { tenantId, estimatedPatientResponsibility: { gte: 200 } } }),
-      db.eligibilityVerification.count({ where: { tenantId, coverageActive: false } }),
+      db.operationalSignal.count({ where: { tenantId, ...signals, status: 'open', signalType: 'denial_risk' } }),
+      db.priorAuthorization.count({ where: { tenantId, ...own, status: { in: ['required', 'pending', 'denied', 'expired'] } } }),
+      db.patientResponsibilityEstimate.count({ where: { tenantId, ...own, estimatedPatientResponsibility: { gte: 200 } } }),
+      db.eligibilityVerification.count({ where: { tenantId, ...own, coverageActive: false } }),
       // CRM campaign opportunities — real data only.
-      db.patient.count({ where: { tenantId, deletedAt: null, lifecycleStage: { not: 'LOST' }, OR: [{ lastVisitAt: { lt: new Date(Date.now() - 180 * 86400000) } }, { lastVisitAt: null, createdAt: { lt: new Date(Date.now() - 180 * 86400000) } }] } }),
-      db.appointment.count({ where: { tenantId, status: 'NO_SHOW', deletedAt: null } }),
-      db.appointment.count({ where: { tenantId, status: 'COMPLETED', deletedAt: null } }),
-      db.campaignDelivery.count({ where: { tenantId, status: 'failed' } }),
-      db.campaign.count({ where: { tenantId, campaignType: { not: null }, requiresApproval: true, approvedByUserId: null, status: { in: ['DRAFT', 'APPROVAL_REQUIRED'] } } }),
+      db.patient.count({ where: { tenantId, ...own, deletedAt: null, lifecycleStage: { not: 'LOST' }, OR: [{ lastVisitAt: { lt: new Date(Date.now() - 180 * 86400000) } }, { lastVisitAt: null, createdAt: { lt: new Date(Date.now() - 180 * 86400000) } }] } }),
+      db.appointment.count({ where: { tenantId, ...own, status: 'NO_SHOW', deletedAt: null } }),
+      db.appointment.count({ where: { tenantId, ...own, status: 'COMPLETED', deletedAt: null } }),
+      db.campaignDelivery.count({ where: { tenantId, ...(branch ? { campaign: { is: own } } : {}), status: 'failed' } }),
+      db.campaign.count({ where: { tenantId, ...own, campaignType: { not: null }, requiresApproval: true, approvedByUserId: null, status: { in: ['DRAFT', 'APPROVAL_REQUIRED'] } } }),
       // Patient intake gaps — real counts only.
-      db.patientIntakePacket.count({ where: { tenantId, status: { in: ['draft', 'sent', 'in_progress'] } } }),
-      db.patientIntakePacket.count({ where: { tenantId, status: { in: ['submitted', 'needs_review'] } } }),
-      db.operationalSignal.count({ where: { tenantId, status: 'open', signalType: 'consent_missing' } }),
-      db.operationalSignal.count({ where: { tenantId, status: 'open', signalType: 'insurance_card_missing' } }),
-      db.operationalSignal.count({ where: { tenantId, status: 'open', signalType: 'estimate_ack_missing' } }),
-      db.operationalSignal.count({ where: { tenantId, status: 'open', signalType: { in: ['previsit_risk', 'intake_needs_review'] } } }),
+      db.patientIntakePacket.count({ where: { tenantId, ...ofPatient, status: { in: ['draft', 'sent', 'in_progress'] } } }),
+      db.patientIntakePacket.count({ where: { tenantId, ...ofPatient, status: { in: ['submitted', 'needs_review'] } } }),
+      db.operationalSignal.count({ where: { tenantId, ...signals, status: 'open', signalType: 'consent_missing' } }),
+      db.operationalSignal.count({ where: { tenantId, ...signals, status: 'open', signalType: 'insurance_card_missing' } }),
+      db.operationalSignal.count({ where: { tenantId, ...signals, status: 'open', signalType: 'estimate_ack_missing' } }),
+      db.operationalSignal.count({ where: { tenantId, ...signals, status: 'open', signalType: { in: ['previsit_risk', 'intake_needs_review'] } } }),
     ]);
     // Appointments tomorrow with no intake packet (real diff — no intake relation on Appointment).
     const tomorrowStart = new Date(Date.now() + 86400000); const tomorrowEnd = new Date(Date.now() + 2 * 86400000);
-    const tomorrowAppts = await db.appointment.findMany({ where: { tenantId, deletedAt: null, status: { notIn: ['CANCELED', 'NO_SHOW', 'COMPLETED'] }, startsAt: { gte: tomorrowStart, lt: tomorrowEnd } }, select: { id: true } });
+    const tomorrowAppts = await db.appointment.findMany({ where: { tenantId, ...own, deletedAt: null, status: { notIn: ['CANCELED', 'NO_SHOW', 'COMPLETED'] }, startsAt: { gte: tomorrowStart, lt: tomorrowEnd } }, select: { id: true } });
     let appointmentsTomorrowMissingIntake = 0;
     if (tomorrowAppts.length > 0) {
       const withIntake = new Set((await db.patientIntakePacket.findMany({ where: { tenantId, appointmentId: { in: tomorrowAppts.map(a => a.id) } }, select: { appointmentId: true } })).map(p => p.appointmentId));
@@ -1314,18 +1326,21 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   // ===== Operational signals + AI recommendations (read + triage) =========
   app.get('/signals', { preHandler: operationsRead }, async request => {
     const query = z.object({ status: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
-    return db.operationalSignal.findMany({ where: { tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}) }, orderBy: [{ severity: 'desc' }, { createdAt: 'desc' }], take: query.limit });
+    const scope = await signalScope(request.auth.tenantId, await limitedBranch(request));
+    return db.operationalSignal.findMany({ where: { tenantId: request.auth.tenantId, ...scope, ...(query.status ? { status: query.status } : {}) }, orderBy: [{ severity: 'desc' }, { createdAt: 'desc' }], take: query.limit });
   });
 
   app.get('/recommendations', { preHandler: operationsRead }, async request => {
     const query = z.object({ status: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }).parse(request.query);
-    return db.aIRecommendation.findMany({ where: { tenantId: request.auth.tenantId, ...(query.status ? { status: query.status } : {}) }, orderBy: [{ confidence: 'desc' }, { createdAt: 'desc' }], take: query.limit });
+    const scope = await recommendationScope(request.auth.tenantId, await limitedBranch(request));
+    return db.aIRecommendation.findMany({ where: { tenantId: request.auth.tenantId, ...scope, ...(query.status ? { status: query.status } : {}) }, orderBy: [{ confidence: 'desc' }, { createdAt: 'desc' }], take: query.limit });
   });
 
   app.patch('/recommendations/:id', { preHandler: operationsWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({ status: z.enum(['pending', 'accepted', 'rejected', 'executed', 'dismissed']) }).parse(request.body);
-    const existing = await db.aIRecommendation.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+    const scope = await recommendationScope(request.auth.tenantId, await limitedBranch(request));
+    const existing = await db.aIRecommendation.findFirst({ where: { id, tenantId: request.auth.tenantId, ...scope } });
     if (!existing) throw app.httpErrors.notFound('Recommendation not found');
     const row = await db.aIRecommendation.update({ where: { id }, data: { status: input.status } });
     await audit(request, { action: 'aiRecommendation.statusChanged', resource: 'aiRecommendation', resourceId: id, metadata: { status: input.status } });
@@ -1335,7 +1350,8 @@ export const operationsRoutes: FastifyPluginAsync = async app => {
   app.patch('/signals/:id', { preHandler: operationsWrite }, async request => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const input = z.object({ status: z.enum(['open', 'acknowledged', 'resolved', 'dismissed']) }).parse(request.body);
-    const existing = await db.operationalSignal.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+    const scope = await signalScope(request.auth.tenantId, await limitedBranch(request));
+    const existing = await db.operationalSignal.findFirst({ where: { AND: [{ id, tenantId: request.auth.tenantId }, scope] } });
     if (!existing) throw app.httpErrors.notFound('Signal not found');
     const row = await db.operationalSignal.update({ where: { id }, data: { status: input.status } });
     await audit(request, { action: 'operationalSignal.statusChanged', resource: 'operationalSignal', resourceId: id, metadata: { status: input.status } });

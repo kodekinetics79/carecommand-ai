@@ -1,5 +1,6 @@
 import { Prisma } from '../../generated/prisma/client';
 import { db } from '../../lib/db';
+import { leadScope } from '../operations/clinicScope';
 import {
   GROWTH_ASSUMPTION_NOTICE,
   GROWTH_CLOSED_STAGES,
@@ -131,8 +132,10 @@ function stageLabel(stage: string): string | null {
   return known === null ? null : GROWTH_STAGE_LABEL[known];
 }
 
-const LEAD_SCOPE_NOTE =
-  'Patient figures follow your branch assignment. Lead figures are tenant-wide because a lead record carries no branch.';
+const leadScopeEcho = (scope: GrowthScopeInput): { leads: MetricScope; note: string } =>
+  scope.leadBranchId
+    ? { leads: 'assigned_branch', note: "Lead figures cover your branch's patients and leads not yet linked to a patient." }
+    : { leads: 'tenant', note: 'Lead figures cover the whole workspace.' };
 
 const decimalToNumber = (value: Prisma.Decimal | number | null): number =>
   value === null ? 0 : typeof value === 'number' ? value : value.toNumber();
@@ -140,7 +143,8 @@ const decimalToNumber = (value: Prisma.Decimal | number | null): number =>
 const nullableDecimal = (value: Prisma.Decimal | number | null): number | null =>
   value === null ? null : typeof value === 'number' ? value : value.toNumber();
 
-export type GrowthScopeInput = { tenantId: string; branchId: string | null };
+// `leadBranchId` is the caller's `limitedBranch()`, so a one-clinic tenant's leads stay whole.
+export type GrowthScopeInput = { tenantId: string; branchId: string | null; leadBranchId?: string | null };
 
 function patientWhere(scope: GrowthScopeInput): Prisma.PatientWhereInput {
   return {
@@ -157,7 +161,7 @@ function patientWhere(scope: GrowthScopeInput): Prisma.PatientWhereInput {
  * metrics agreeing matters more than bug-for-bug fidelity with a dead branch.
  */
 function leadWhere(scope: GrowthScopeInput): Prisma.LeadWhereInput {
-  return { tenantId: scope.tenantId, deletedAt: null };
+  return { tenantId: scope.tenantId, deletedAt: null, ...leadScope(scope.leadBranchId ?? null) };
 }
 
 /** Tenant-wide `MAX("estimatedValue")` — the stable denominator for every lead score. */
@@ -328,9 +332,8 @@ export async function computeGrowthMetrics(
     asOf: now.toISOString(),
     scope: {
       patients: scope.branchId ? 'assigned_branch' : 'tenant',
-      leads: 'tenant',
+      ...leadScopeEcho(scope),
       branchId: scope.branchId,
-      note: LEAD_SCOPE_NOTE,
     },
     basis: {
       leadCount,
@@ -642,7 +645,7 @@ export async function listScoredLeads(
 
   return {
     asOf: now.toISOString(),
-    scope: { leads: 'tenant', branchId: scope.branchId, note: LEAD_SCOPE_NOTE },
+    scope: { ...leadScopeEcho(scope), branchId: scope.branchId },
     data: loaded.rows.map(row => toScoredRow(row as LeadRow, context)),
     limit: options.limit,
     returned: loaded.rows.length,

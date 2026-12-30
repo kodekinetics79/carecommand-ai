@@ -1,4 +1,5 @@
 import { db } from './db';
+import { leadScope } from '../modules/operations/clinicScope';
 
 // ============================================================================
 // CRM Automation Rules engine. Each rule = trigger + action. `evaluateRule`
@@ -32,29 +33,31 @@ const cfgNum = (config: unknown, key: string, fallback: number): number => {
 };
 
 // ---- Evaluate: count real matches (no side effects) ------------------------
-export async function evaluateRule(tenantId: string, rule: RuleRow): Promise<{ matched: number; sample: string[]; note?: string }> {
+// `branch` is the caller's `limitedBranch()`: null matches the whole tenant.
+export async function evaluateRule(tenantId: string, rule: RuleRow, branch: string | null): Promise<{ matched: number; sample: string[]; note?: string }> {
+  const inBranch = branch ? { branchId: branch } : {};
   switch (rule.triggerType as TriggerType) {
     case 'hot_lead_not_booked': {
       const cutoff = new Date(Date.now() - cfgNum(rule.config, 'hours', 2) * 3_600_000);
-      const rows = await db.lead.findMany({ where: { tenantId, stage: { in: ['new-inquiry', 'contacted'] }, createdAt: { lt: cutoff } }, orderBy: { estimatedValue: 'desc' }, take: 50, select: { name: true } });
+      const rows = await db.lead.findMany({ where: { tenantId, ...leadScope(branch), stage: { in: ['new-inquiry', 'contacted'] }, createdAt: { lt: cutoff } }, orderBy: { estimatedValue: 'desc' }, take: 50, select: { name: true } });
       return { matched: rows.length, sample: rows.slice(0, 5).map(r => r.name) };
     }
     case 'patient_inactive': {
       const cutoff = new Date(Date.now() - cfgNum(rule.config, 'days', 90) * 86_400_000);
-      const rows = await db.patient.findMany({ where: { tenantId, deletedAt: null, OR: [{ lastVisitAt: { lt: cutoff } }, { lastVisitAt: null }] }, take: 200, select: { firstName: true, lastName: true } });
+      const rows = await db.patient.findMany({ where: { tenantId, ...inBranch, deletedAt: null, OR: [{ lastVisitAt: { lt: cutoff } }, { lastVisitAt: null }] }, take: 200, select: { firstName: true, lastName: true } });
       return { matched: rows.length, sample: rows.slice(0, 5).map(r => `${r.firstName} ${r.lastName}`) };
     }
     case 'appointment_cancelled': {
       const cutoff = new Date(Date.now() - cfgNum(rule.config, 'days', 7) * 86_400_000);
-      const n = await db.appointment.count({ where: { tenantId, status: 'CANCELED', updatedAt: { gte: cutoff } } });
+      const n = await db.appointment.count({ where: { tenantId, ...inBranch, status: 'CANCELED', updatedAt: { gte: cutoff } } });
       return { matched: n, sample: [] };
     }
     case 'deposit_unpaid': {
-      const rows = await db.depositRequirement.findMany({ where: { tenantId, status: { in: ['required', 'pending', 'unpaid'] } }, take: 100, select: { id: true } }).catch(() => []);
+      const rows = await db.depositRequirement.findMany({ where: { tenantId, ...inBranch, status: { in: ['required', 'pending', 'unpaid'] } }, take: 100, select: { id: true } }).catch(() => []);
       return { matched: rows.length, sample: [] };
     }
     case 'lead_lost_no_availability': {
-      const n = await db.lead.count({ where: { tenantId, stage: 'lost' } });
+      const n = await db.lead.count({ where: { tenantId, ...leadScope(branch), stage: 'lost' } });
       return { matched: n, sample: [] };
     }
     case 'device_reading_missed':
@@ -65,8 +68,8 @@ export async function evaluateRule(tenantId: string, rule: RuleRow): Promise<{ m
 }
 
 // ---- Execute: perform safe actions; preview the rest -----------------------
-export async function executeRule(tenantId: string, rule: RuleRow, actorUserId?: string): Promise<{ matched: number; actionType: string; created: number; preview: boolean; route: string | null; note: string }> {
-  const ev = await evaluateRule(tenantId, rule);
+export async function executeRule(tenantId: string, rule: RuleRow, actor: { userId?: string; branchId: string | null; limitedTo: string | null }): Promise<{ matched: number; actionType: string; created: number; preview: boolean; route: string | null; note: string }> {
+  const ev = await evaluateRule(tenantId, rule, actor.limitedTo);
   const action = rule.actionType as ActionType;
 
   // Task-creating actions run for real (idempotent: skip if an OPEN task for the
@@ -75,13 +78,13 @@ export async function executeRule(tenantId: string, rule: RuleRow, actorUserId?:
     let created = 0;
     if (rule.triggerType === 'hot_lead_not_booked') {
       const cutoff = new Date(Date.now() - cfgNum(rule.config, 'hours', 2) * 3_600_000);
-      const leads = await db.lead.findMany({ where: { tenantId, stage: { in: ['new-inquiry', 'contacted'] }, createdAt: { lt: cutoff } }, orderBy: { estimatedValue: 'desc' }, take: 25, select: { id: true, name: true } });
+      const leads = await db.lead.findMany({ where: { tenantId, ...leadScope(actor.limitedTo), stage: { in: ['new-inquiry', 'contacted'] }, createdAt: { lt: cutoff } }, orderBy: { estimatedValue: 'desc' }, take: 25, select: { id: true, name: true, patient: { select: { branchId: true } } } });
       // Idempotent: skip leads that already have an OPEN task from this rule.
       const existing = await db.staffTask.findMany({ where: { tenantId, status: 'OPEN', metadata: { path: ['ruleId'], equals: rule.id } }, select: { metadata: true } }).catch(() => [] as Array<{ metadata: unknown }>);
       const done = new Set(existing.map(e => (e.metadata as { entityId?: string } | null)?.entityId).filter(Boolean));
       for (const l of leads) {
         if (done.has(l.id)) continue;
-        await db.staffTask.create({ data: { tenantId, assignedToId: actorUserId, title: `Callback: ${l.name} (hot lead not booked)`, priority: 'high', dueAt: new Date(Date.now() + 2 * 3_600_000), metadata: { ruleId: rule.id, entityId: l.id, source: 'automation' } } });
+        await db.staffTask.create({ data: { tenantId, branchId: l.patient?.branchId ?? actor.branchId, assignedToId: actor.userId, title: `Callback: ${l.name} (hot lead not booked)`, priority: 'high', dueAt: new Date(Date.now() + 2 * 3_600_000), metadata: { ruleId: rule.id, entityId: l.id, source: 'automation' } } });
         created++;
       }
     }
