@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { db } from '../../lib/db';
 import { requirePermission } from '../../lib/permissions';
 import { legalHoldRoutes } from './legalHolds';
+import { limitedBranch } from '../receptionist/branchScope';
 
 const logQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -44,10 +45,12 @@ export const complianceRoutes: FastifyPluginAsync = async app => {
   // Opt-in rates per channel, derived from the latest consent event per patient.
   app.get('/consent-summary', async request => {
     const tenantId = request.auth.tenantId;
+    const branch = await limitedBranch(request);
     const [totalPatients, events] = await Promise.all([
-      db.patient.count({ where: { tenantId, deletedAt: null } }),
+      db.patient.count({ where: { tenantId, deletedAt: null, ...(branch ? { branchId: branch } : {}) } }),
       db.consentEvent.findMany({
-        where: { tenantId },
+        // Deleted patients are left out, so opted-in can never exceed the total.
+        where: { tenantId, patient: { is: { deletedAt: null, ...(branch ? { branchId: branch } : {}) } } },
         orderBy: { occurredAt: 'desc' },
         select: { patientId: true, purpose: true, granted: true },
       }),

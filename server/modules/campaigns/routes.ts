@@ -6,6 +6,8 @@ import { env } from '../../config/env';
 import { audit } from '../../lib/audit';
 import { requirePermission, requireAnyPermission, hasPermission, denyPermission } from '../../lib/permissions';
 import { branchScope, assertBranchAccess } from '../../lib/scope';
+import { limitedBranch } from '../receptionist/branchScope';
+import { contactScope, leadScope } from '../operations/clinicScope';
 import { requireFeature, isFeatureEnabled } from '../../lib/entitlements';
 import { emitBusinessEvent, upsertSignal, createRecommendation, type WorkflowEventType } from '../../lib/intelligence';
 import type { Campaign } from '../../generated/prisma/client';
@@ -689,7 +691,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   app.post('/leads/:id/send', { preHandler: [crmWrite, campaignFeature] }, async (request, reply) => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const body = z.object({ cta: z.enum(LEAD_SEND_CTAS), channel: z.enum(['sms', 'email', 'whatsapp']).optional() }).parse(request.body);
-    const lead = await db.lead.findFirst({ where: { id, tenantId: request.auth.tenantId } });
+    const lead = await db.lead.findFirst({ where: { id, tenantId: request.auth.tenantId, ...leadScope(await limitedBranch(request)) } });
     if (!lead) throw app.httpErrors.notFound('Lead not found');
 
     const channel = body.channel ?? channelFor(lead.channel, !!lead.phone, !!lead.email);
@@ -967,11 +969,14 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   // add-on fail the whole request set and blank a page it is entitled to.
   app.get('/consent', { preHandler: [crmRead, patientCrmFeature] }, async request => {
     const q = z.object({ patientId: uuid.optional() }).parse(request.query);
+    const branch = await limitedBranch(request);
+    const contacts = await contactScope(request.auth.tenantId, branch);
     const [legacyRows, patientEvents] = await Promise.all([
-      db.communicationConsent.findMany({ where: { tenantId: request.auth.tenantId, ...(q.patientId ? { patientId: q.patientId } : {}) }, orderBy: { updatedAt: 'desc' }, take: 200 }),
+      db.communicationConsent.findMany({ where: { tenantId: request.auth.tenantId, ...contacts, ...(q.patientId ? { patientId: q.patientId } : {}) }, orderBy: { updatedAt: 'desc' }, take: 200 }),
       db.consentEvent.findMany({
         where: {
           tenantId: request.auth.tenantId,
+          ...(branch ? { patient: { is: { branchId: branch } } } : {}),
           ...(q.patientId ? { patientId: q.patientId } : {}),
           purpose: { in: ['SMS', 'EMAIL', 'WHATSAPP'] },
         },
@@ -1011,6 +1016,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       jurisdiction: z.string().trim().min(2).max(100).optional(),
       occurredAt: z.coerce.date().optional(), expiresAt: z.coerce.date().optional(),
     }).parse(request.body);
+    const branch = await limitedBranch(request);
     if (Boolean(input.patientId) === Boolean(input.leadId)) throw app.httpErrors.badRequest('Exactly one patientId or leadId is required');
 
     if (input.channel !== 'voice') {
@@ -1046,8 +1052,8 @@ export const crmRoutes: FastifyPluginAsync = async app => {
           leadId: input.leadId ?? null,
         });
         const identityExists = input.patientId
-          ? await tx.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null } })
-          : await tx.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId } });
+          ? await tx.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null, ...(branch ? { branchId: branch } : {}) } })
+          : await tx.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId, ...leadScope(branch) } });
         if (identityExists !== 1) throw app.httpErrors.notFound('Consent identity not found in this tenant');
 
         if (input.patientId) {
@@ -1117,8 +1123,8 @@ export const crmRoutes: FastifyPluginAsync = async app => {
       throw app.httpErrors.badRequest('Voice evidence timestamps are invalid');
     }
     const identityExists = input.patientId
-      ? await db.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null } })
-      : await db.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId } });
+      ? await db.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null, ...(branch ? { branchId: branch } : {}) } })
+      : await db.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId, ...leadScope(branch) } });
     if (identityExists !== 1) throw app.httpErrors.notFound('Consent identity not found in this tenant');
 
     const result = await db.$transaction(async tx => {
@@ -1148,19 +1154,21 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   });
 
   app.get('/suppressions', { preHandler: [crmRead, campaignFeature] }, async request => {
-    return db.campaignSuppression.findMany({ where: { tenantId: request.auth.tenantId, active: true }, orderBy: { createdAt: 'desc' }, take: 200 });
+    const contacts = await contactScope(request.auth.tenantId, await limitedBranch(request));
+    return db.campaignSuppression.findMany({ where: { tenantId: request.auth.tenantId, ...contacts, active: true }, orderBy: { createdAt: 'desc' }, take: 200 });
   });
 
   app.post('/suppressions', { preHandler: [crmWrite, campaignFeature] }, async (request, reply) => {
     const input = z.object({ patientId: uuid.optional(), leadId: uuid.optional(), channel: channelEnum, reason: z.string().min(2).max(240) }).parse(request.body);
     if (!input.patientId && !input.leadId) throw app.httpErrors.badRequest('patientId or leadId required');
+    const branch = await limitedBranch(request);
     // CampaignSuppression.patientId carries a bare Patient FK and leadId carries
     // no FK at all, so the identity must be proven to belong to this tenant here
     // — exactly as POST /consent does. Without it an unknown id crashed on the
     // FK and another tenant's id was accepted as a reference.
     const identityExists = input.patientId
-      ? await db.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null } })
-      : await db.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId } });
+      ? await db.patient.count({ where: { id: input.patientId, tenantId: request.auth.tenantId, deletedAt: null, ...(branch ? { branchId: branch } : {}) } })
+      : await db.lead.count({ where: { id: input.leadId!, tenantId: request.auth.tenantId, ...leadScope(branch) } });
     if (identityExists !== 1) throw app.httpErrors.badRequest('Suppression identity must belong to the authenticated tenant');
     // Same advisory fences as POST /consent: a suppression written here must be
     // seen by any dispatcher that has not yet committed its provider intent.
