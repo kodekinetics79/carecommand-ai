@@ -20,6 +20,7 @@ vi.mock('../workers/queues', () => ({
 const { buildApp } = await import('../app');
 const { recomputeEntitlements } = await import('../lib/entitlements');
 const { fixtureDb } = await import('./helpers/fixtureDb');
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- rows are seeded by model name
 const db = fixtureDb as any;
 
 let app: FastifyInstance;
