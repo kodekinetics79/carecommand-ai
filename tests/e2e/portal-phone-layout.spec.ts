@@ -1,45 +1,9 @@
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { answerPortalApi } from './portalStub';
 
 // The patient portal at phone width. The API is answered here, so this measures
 // layout only and needs no seeded clinic.
 test.use({ viewport: { width: 375, height: 740 } });
-
-const CLINIC = 'Bright Smile Dental and Orthodontics';
-const ME = { displayName: 'Priyadarshini Venkataraman', email: 'pat@example.test', clinicName: CLINIC, clinicSlug: 'bright-smile', csrfToken: 'x' };
-const DASHBOARD = {
-  displayName: ME.displayName,
-  clinicName: CLINIC,
-  branchName: 'Downtown',
-  clinicTimezone: 'UTC',
-  cards: {
-    nextAppointment: { state: 'scheduled', service: 'Comprehensive cleaning and periodontal assessment', startsAt: '2030-01-07T10:00:00.000Z' },
-    appointmentRequests: { state: 'completed' },
-    intake: { state: 'completed' },
-    insurance: { state: 'action_required' },
-    payment: { state: 'completed' },
-    estimate: { state: 'unavailable' },
-  },
-  allowedActions: ['request_appointment', 'continue_intake', 'update_insurance', 'view_payments'],
-  deepLinkTargets: { appointments: '/client/appointments', requests: '/client/requests', intake: '/client/intake', insurance: '/client/insurance', payments: '/client/payments', profile: '/client/profile', preferences: '/client/preferences' },
-};
-
-async function answerPortalApi(page: Page) {
-  await page.route('**/v1/portal/**', async (route: Route) => {
-    const request = route.request();
-    const headers = {
-      'access-control-allow-origin': request.headers().origin ?? new URL(page.url()).origin,
-      'access-control-allow-credentials': 'true',
-      'access-control-allow-headers': 'content-type, authorization, x-csrf-token',
-    };
-    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-    const path = new URL(request.url()).pathname;
-    const body = path.endsWith('/auth/me') ? ME
-      : path.endsWith('/dashboard') ? DASHBOARD
-      : path.endsWith('/profile') ? { firstName: 'Priyadarshini', lastName: 'Venkataraman', email: ME.email, phone: '' }
-      : [];
-    return route.fulfill({ status: 200, headers, json: body });
-  });
-}
 
 /** Anything a patient cannot read or reach: past the screen edge, or cut off with an ellipsis. */
 async function cutOff(page: Page) {

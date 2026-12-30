@@ -1,0 +1,199 @@
+{
+  "desktop-chromium /": [
+    "label-content-name-mismatch",
+    "target-size"
+  ],
+  "desktop-chromium /advisory": [
+    "color-contrast",
+    "label-content-name-mismatch",
+    "target-size"
+  ],
+  "desktop-chromium /alert-thresholds": [
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /campaigns": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /compliance": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /control-plane": [
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /crm": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /devices": [
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /doctor-workspace": [
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /enrollments": [
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /front-desk": [
+    "color-contrast",
+    "label-content-name-mismatch",
+    "target-size"
+  ],
+  "desktop-chromium /insurance": [
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /insurance-eligibility": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /monitoring": [
+    "label-content-name-mismatch",
+    "target-size"
+  ],
+  "desktop-chromium /patient-intake": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /patients": [
+    "label-content-name-mismatch",
+    "target-size"
+  ],
+  "desktop-chromium /patients/:id": [
+    "color-contrast",
+    "label-content-name-mismatch",
+    "target-size"
+  ],
+  "desktop-chromium /platform/login": [
+    "color-contrast"
+  ],
+  "desktop-chromium /receptionist-studio": [
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /revenue-protection": [
+    "color-contrast",
+    "label-content-name-mismatch",
+    "target-size"
+  ],
+  "desktop-chromium /reviews": [
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /rpm-readiness": [
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /scheduling": [
+    "label-content-name-mismatch",
+    "target-size"
+  ],
+  "desktop-chromium /settings": [
+    "label-content-name-mismatch",
+    "target-size"
+  ],
+  "desktop-chromium /staff": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /subscription": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "desktop-chromium /sync-logs": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /advisory": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /alert-thresholds": [
+    "label-content-name-mismatch",
+    "scrollable-region-focusable"
+  ],
+  "mobile-chromium /campaigns": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /compliance": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /control-plane": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /crm": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /devices": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /doctor-workspace": [
+    "label-content-name-mismatch",
+    "scrollable-region-focusable"
+  ],
+  "mobile-chromium /enrollments": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /front-desk": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /insurance": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /insurance-eligibility": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /monitoring": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /patient-intake": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /patients": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /patients/:id": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /platform/login": [
+    "color-contrast"
+  ],
+  "mobile-chromium /receptionist-studio": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /revenue-protection": [
+    "color-contrast",
+    "label-content-name-mismatch",
+    "scrollable-region-focusable"
+  ],
+  "mobile-chromium /reviews": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /rpm-readiness": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /scheduling": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /settings": [
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /staff": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /subscription": [
+    "color-contrast",
+    "label-content-name-mismatch"
+  ],
+  "mobile-chromium /sync-logs": [
+    "label-content-name-mismatch"
+  ]
+}
