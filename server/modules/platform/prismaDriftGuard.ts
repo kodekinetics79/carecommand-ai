@@ -14,14 +14,16 @@ export const TENANT_INTEGRITY_MANIFEST = Object.freeze({
   // (rls_ix_99b8d38f420976c6a62c, rls_ix_2db737562fe7cfbf7c87) with it. That is
   // the whole difference from the previous 123/123/154/135 pins; the parent
   // unique indexes are shared with live tables and are unchanged.
-  compositeForeignKeys: 121,
-  childSupportingIndexes: 121,
-  parentUniqueIndexes: 31,
-  totalManagedIndexes: 152,
-  // Nineteen managed indexes are structurally represented by ordinary Prisma
+  // 20261229120000_tenant_record_link_keys then added 28 composite FKs, their 28
+  // child indexes and one parent unique index, taking the pins to 149/149/32/181.
+  compositeForeignKeys: 149,
+  childSupportingIndexes: 149,
+  parentUniqueIndexes: 32,
+  totalManagedIndexes: 181,
+  // Twenty-two managed indexes are structurally represented by ordinary Prisma
   // indexes. Prisma therefore preserves them even though their physical names
   // use the migration-owned prefixes; only the remainder appears in diff SQL.
-  prismaDiffManagedIndexes: 133,
+  prismaDiffManagedIndexes: 159,
   foreignKeyPrefix: 'rls_fk_',
   childIndexPrefix: 'rls_ix_',
   parentIndexPrefix: 'rls_uq_',
