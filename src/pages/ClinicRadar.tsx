@@ -93,7 +93,7 @@ const categories: { id: RadarCategory | 'all'; label: string }[] = [
 const severityOrder: Record<AlertSeverity, number> = { high: 0, medium: 1, low: 2 };
 
 const categoryColor: Record<RadarCategory, { bg: string; text: string; dot: string }> = {
-  operations: { bg: 'bg-[var(--violet-soft)]', text: 'text-violet-v', dot: 'bg-violet-500' },
+  operations: { bg: 'bg-[var(--accent-soft)]', text: 'text-accent', dot: 'bg-teal-500' },
   reputation: { bg: 'bg-[var(--amber-soft)]',  text: 'text-amber-v',  dot: 'bg-amber-500' },
 };
 
@@ -377,10 +377,10 @@ export default function ClinicRadar() {
           loading={<div className="skeleton-line h-28 rounded-2xl" />}
         >
           {data => (
-            <div className="bg-[var(--violet-soft)] rounded-2xl border border-[var(--b1)] p-4">
-              <p className="text-[10px] font-bold uppercase tracking-widest text-violet-v mb-2">Open reputation cases</p>
-              <p className="text-2xl font-bold text-violet-v tabular-nums">{data.summary.unresolvedCases}</p>
-              <p className="text-xs text-violet-v/70 mt-0.5">Recorded as unresolved</p>
+            <div className="bg-[var(--accent-soft)] rounded-2xl border border-[var(--b1)] p-4">
+              <p className="text-[10px] font-bold uppercase tracking-widest text-accent mb-2">Open reputation cases</p>
+              <p className="text-2xl font-bold text-accent tabular-nums">{data.summary.unresolvedCases}</p>
+              <p className="text-xs text-accent/70 mt-0.5">Recorded as unresolved</p>
             </div>
           )}
         </ResourceSection>
@@ -432,7 +432,7 @@ export default function ClinicRadar() {
                     onClick={() => setActiveCategory(cat.id)}
                     className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${
                       activeCategory === cat.id
-                        ? 'bg-[var(--indigo)] text-white'
+                        ? 'bg-[var(--accent)] text-white'
                         : 'bg-[var(--s3)] text-t2 hover:bg-[var(--s3)] hover:text-t1'
                     }`}
                   >
@@ -518,7 +518,7 @@ export default function ClinicRadar() {
                                     <button
                                       type="button"
                                       onClick={() => navigate(actionPath)}
-                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 transition-colors"
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 transition-colors"
                                     >
                                       <Zap className="w-3 h-3" /> Review action
                                     </button>
@@ -590,7 +590,7 @@ export default function ClinicRadar() {
                           {competitor.complaintThemes.length > 0 && (
                             <p className="text-[11px] text-t3 mt-1">Weak themes: {competitor.complaintThemes.join(' · ')}</p>
                           )}
-                          <p className="text-[11px] text-indigo mt-2 font-semibold">{competitor.marketOpeningRecommendation}</p>
+                          <p className="text-[11px] text-accent mt-2 font-semibold">{competitor.marketOpeningRecommendation}</p>
                         </div>
                       );
                     })}
@@ -706,9 +706,9 @@ export default function ClinicRadar() {
                 { label: 'Review missed-call queue', path: '/ai-receptionist', icon: <TrendingUp className="w-3.5 h-3.5" /> },
               ].filter(a => canOpenPath(user, a.path)).map((a) => (
                 <button key={a.label} type="button" onClick={() => navigate(a.path)} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl border border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)] transition-all text-left group">
-                  <div className="text-t3 group-hover:text-indigo transition-colors">{a.icon}</div>
+                  <div className="text-t3 group-hover:text-accent transition-colors">{a.icon}</div>
                   <span className="text-xs font-semibold text-t2 group-hover:text-t1 transition-colors flex-1">{a.label}</span>
-                  <ArrowRight className="w-3.5 h-3.5 text-t3 group-hover:text-indigo transition-all" />
+                  <ArrowRight className="w-3.5 h-3.5 text-t3 group-hover:text-accent transition-all" />
                 </button>
               ))}
             </div>

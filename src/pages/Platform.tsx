@@ -40,7 +40,7 @@ export default function Platform() {
 
   return (
     <div className="space-y-6 pb-10">
-      <PageHeader title="Platform Control Plane" subtitle="Operator-only. Separate from tenant roles and intended for tenant-level operations. Do not enter patient information in operator fields." badge="Operator" badgeColor="violet" />
+      <PageHeader title="Platform Control Plane" subtitle="Operator-only. Separate from tenant roles and intended for tenant-level operations. Do not enter patient information in operator fields." badge="Operator" badgeColor="accent" />
 
       <div className="cc-card p-4 flex flex-wrap items-end gap-3">
         <label className="flex-1 min-w-[260px]">
@@ -50,7 +50,7 @@ export default function Platform() {
             <input type="password" value={token} onChange={e => setToken(e.target.value)} placeholder="Held in memory only — never stored" className="w-full bg-transparent text-sm text-t1 outline-none placeholder:text-t3" />
           </div>
         </label>
-        <button type="button" disabled={!token || busy} onClick={() => refresh()} className="rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
+        <button type="button" disabled={!token || busy} onClick={() => refresh()} className="rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
           {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Connect'}
         </button>
       </div>
@@ -76,7 +76,7 @@ export default function Platform() {
           </div>
 
           <div className="cc-card p-5 space-y-3">
-            <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Building2 className="w-4 h-4 text-indigo" /> Tenants ({tenants.length})</h3>
+            <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Building2 className="w-4 h-4 text-accent" /> Tenants ({tenants.length})</h3>
             <div className="divide-y divide-[var(--b0)]">
               {tenants.map(t => (
                 <div key={t.tenant?.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">

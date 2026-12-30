@@ -17,7 +17,7 @@ import { clinicDateOffset, clinicLocalDateTimeToIso, formatClinicDateTime, forma
 
 function Skel({ n = 3 }: { n?: number }) { return <div className="space-y-2">{Array.from({ length: n }).map((_, i) => <div key={i} className="skeleton-line h-16 rounded-xl" />)}</div>; }
 function H({ icon: Icon, title, sub }: { icon: React.ElementType; title: string; sub?: string }) {
-  return <div className="mb-4"><h1 className="text-lg font-bold text-t1 flex items-center gap-2"><Icon className="w-5 h-5 text-indigo" /> {title}</h1>{sub && <p className="text-[13px] text-t3 mt-0.5">{sub}</p>}</div>;
+  return <div className="mb-4"><h1 className="text-lg font-bold text-t1 flex items-center gap-2"><Icon className="w-5 h-5 text-accent" /> {title}</h1>{sub && <p className="text-[13px] text-t3 mt-0.5">{sub}</p>}</div>;
 }
 function StateBadge({ state }: { state: string }) {
   const m = STATE_META[state] ?? { label: state, badge: 'badge-blue' };
@@ -110,7 +110,7 @@ export function ClientDashboard() {
         {CARDS.map(c => {
           const card = d.cards[c.key] ?? { state: 'unavailable' };
           return (
-            <Link key={c.key} to={c.to} className="hover-lift rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 flex items-center justify-between gap-3 focus-visible:outline-2 focus-visible:outline-[var(--indigo)]">
+            <Link key={c.key} to={c.to} className="hover-lift rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 flex items-center justify-between gap-3 focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
               <div className="min-w-0">
                 <p className="text-[13px] font-bold text-t1">{c.label}</p>
                 <p className="text-[12px] text-t3 mt-0.5">
@@ -170,7 +170,7 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
     catch (e) { setErr(e instanceof Error ? e.message : 'Could not reschedule'); setBusy(false); }
   }
 
-  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5">
       <div className="flex items-center justify-between gap-3">
@@ -211,7 +211,7 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
             </>
           ) : <p className="text-[12px] text-t2">This appointment needs clinic review before it can be moved. Submit a request and the front desk will confirm an available time.</p>}
           <div className="flex gap-2">
-            <button type="button" disabled={busy || !providerId || !selectedSlot} onClick={doReschedule} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Confirm new time'}</button>
+            <button type="button" disabled={busy || !providerId || !selectedSlot} onClick={doReschedule} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Confirm new time'}</button>
             <button type="button" disabled={busy} onClick={() => setMode('idle')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[12px] font-semibold text-t2">Back</button>
           </div>
         </div>
@@ -352,7 +352,7 @@ export function ClientRequests() {
       setBookingBusy(false);
     }
   }
-  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   return (
     <div>
       <H icon={ClipboardList} title="Appointments" sub="Book an available slot or ask staff to find a time" />
@@ -412,7 +412,7 @@ export function ClientRequests() {
               type="button"
               disabled={bookingBusy || !providerId || !selectedSlot || (!selectedService && bookingReason.trim().length < 2)}
               onClick={book}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
             >
               {bookingBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CalendarDays className="w-4 h-4" />} Book appointment
             </button>
@@ -428,7 +428,7 @@ export function ClientRequests() {
           <input className={inp} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Notes (optional)" />
         </div>
         {clinicTimezone && <p className="text-[11px] text-t3">Preferred time is interpreted in {clinicTimezone} for {selectedProvider?.branchName ?? clinicContext?.name ?? 'your clinic'}.</p>}
-        <button type="button" disabled={busy || service.trim().length < 2} onClick={submit} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"><Plus className="w-4 h-4" /> Submit request</button>
+        <button type="button" disabled={busy || service.trim().length < 2} onClick={submit} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"><Plus className="w-4 h-4" /> Submit request</button>
         {msg && <p role={msgIsError ? 'alert' : 'status'} aria-live={msgIsError ? 'assertive' : 'polite'} className={`text-[12px] ${msgIsError ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</p>}
       </div>
       {loadError ? <LoadError title="Appointment requests unavailable" message={loadError} /> : !rows ? <Skel /> : rows.length === 0 ? <EmptyStatePremium icon={<ClipboardList className="w-5 h-5" />} title="No requests yet" description="Submit a request above and track its status here." /> :
@@ -512,7 +512,7 @@ function IntakePacketDetail({ packetId, onClose }: { packetId: string; onClose: 
       </div>
       {!submitted ? (
         <div className="mt-4 flex items-center gap-3">
-          <button type="button" disabled={submitting} onClick={submitPacket} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Submit for review</button>
+          <button type="button" disabled={submitting} onClick={submitPacket} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Submit for review</button>
           {msg && <span className="text-[12px] text-emerald-v">{msg}</span>}
         </div>
       ) : <p className="mt-4 text-[12px] text-emerald-v flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4" /> {msg ?? 'This form has been submitted for review.'}</p>}
@@ -530,7 +530,7 @@ function IntakeSection({ packetId, section, disabled, onSaved }: { packetId: str
   const [err, setErr] = useState<string | null>(null);
   const done = section.status === 'completed';
   const label = section.sectionType.replace(/_/g, ' ');
-  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
 
   async function save() {
     setBusy(true); setErr(null);
@@ -582,7 +582,7 @@ function IntakeSection({ packetId, section, disabled, onSaved }: { packetId: str
               <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} /> I confirm this section.
             </label>
           )}
-          <button type="button" disabled={busy || (isAck && !ack)} onClick={save} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Save section'}</button>
+          <button type="button" disabled={busy || (isAck && !ack)} onClick={save} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Save section'}</button>
           {err && <p className="text-[12px] text-red-v">{err}</p>}
         </div>
       )}
@@ -625,7 +625,7 @@ export function ClientIntake() {
               </div>
               <div className="prog-track md mt-2"><div className={`prog-fill ${p.readinessScore >= 80 ? 'pf-emerald' : 'pf-amber'}`} style={{ width: `${p.readinessScore}%` }} /></div>
               <p className="text-[11px] text-t3 mt-1.5">{p.readinessScore}% complete · started {new Date(p.createdAt).toLocaleDateString()}</p>
-              <button type="button" onClick={() => setOpenId(p.id)} className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">
+              <button type="button" onClick={() => setOpenId(p.id)} className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">
                 <FileText className="w-3.5 h-3.5" /> {p.label === 'completed' ? 'View form' : 'Complete form'}
               </button>
             </div>
@@ -659,7 +659,7 @@ export function ClientInsurance() {
     return () => { a = false; };
   }, []);
   async function save() { setBusy(true); setMsg(null); setMsgIsError(false); try { await portalClient.saveInsurance(form); setMsg('Policy details saved for clinic review. This does not confirm eligibility, coverage, or payment.'); setAdding(false); setForm({ planName: '', memberId: '', groupNumber: '', subscriberName: '' }); await load(); } catch (e) { setMsgIsError(true); setMsg(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); } }
-  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   if (loadError) return <LoadError title="Insurance unavailable" message={loadError} />;
   if (!rows) return <Skel />;
   return (
@@ -683,7 +683,7 @@ export function ClientInsurance() {
             <input aria-label="Group number" className={inp} value={form.groupNumber} onChange={e => setForm(f => ({ ...f, groupNumber: e.target.value }))} placeholder="Group # (optional)" />
             <input aria-label="Subscriber name" className={inp} value={form.subscriberName} onChange={e => setForm(f => ({ ...f, subscriberName: e.target.value }))} placeholder="Subscriber name (optional)" />
           </div>
-          <div className="flex gap-2"><button type="button" disabled={busy || form.planName.trim().length < 1 || form.memberId.trim().length < 2} onClick={save} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save</button><button type="button" onClick={() => setAdding(false)} className="rounded-lg border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2">Cancel</button></div>
+          <div className="flex gap-2"><button type="button" disabled={busy || form.planName.trim().length < 1 || form.memberId.trim().length < 2} onClick={save} className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save</button><button type="button" onClick={() => setAdding(false)} className="rounded-lg border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2">Cancel</button></div>
         </div>
       )}
       {msg && <p role={msgIsError ? 'alert' : 'status'} aria-live={msgIsError ? 'assertive' : 'polite'} className={`text-[12px] mt-2 ${msgIsError ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</p>}
@@ -728,7 +728,7 @@ export function ClientPayments() {
             <div><p className="text-[13px] font-bold text-t1">{formatCurrency(p.amount)} <span className="text-[11px] font-normal text-t3">{p.currency}</span></p><p className="text-[12px] text-t3">{p.reason} · {p.status}</p></div>
             {p.payLink
               // payLink is the provider-hosted checkout page (absolute URL) — open it directly.
-              ? <a href={p.payLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">Open payment page <ExternalLink className="w-3.5 h-3.5" /></a>
+              ? <a href={p.payLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">Open payment page <ExternalLink className="w-3.5 h-3.5" /></a>
               : p.payLinkUnavailable
                 // A payment request exists, but a provider-hosted page is unavailable.
                 ? <span className="text-[11px] text-t3 text-right max-w-[10rem]">Payment page unavailable — please contact the clinic.</span>
@@ -772,7 +772,7 @@ export function ClientProfile() {
   }, []);
   if (loadError) return <LoadError title="Profile unavailable" message={loadError} />;
   async function save() { setBusy(true); setMsg(null); setMsgIsError(false); try { await portalClient.saveProfile({ email: email.trim() || undefined, phone: phone.trim() || undefined }); setMsg('Contact details saved.'); } catch (e) { setMsgIsError(true); setMsg(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); } }
-  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   if (!p) return <Skel n={2} />;
   return (
     <div>
@@ -781,7 +781,7 @@ export function ClientProfile() {
         <div><p className="text-[11px] uppercase tracking-wide text-t3">Name</p><p className="text-sm font-semibold text-t1">{p.firstName} {p.lastName}</p></div>
         <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Email</span><input className={inp} type="email" value={email} onChange={e => setEmail(e.target.value)} /></label>
         <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Phone</span><input className={inp} value={phone} onChange={e => setPhone(e.target.value)} /></label>
-        <div className="flex items-center gap-3"><button type="button" disabled={busy} onClick={save} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save changes</button>{msg && <span role={msgIsError ? 'alert' : 'status'} aria-live={msgIsError ? 'assertive' : 'polite'} className={`text-[12px] ${msgIsError ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</span>}</div>
+        <div className="flex items-center gap-3"><button type="button" disabled={busy} onClick={save} className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save changes</button>{msg && <span role={msgIsError ? 'alert' : 'status'} aria-live={msgIsError ? 'assertive' : 'polite'} className={`text-[12px] ${msgIsError ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</span>}</div>
       </div>
     </div>
   );

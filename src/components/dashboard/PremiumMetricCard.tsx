@@ -2,11 +2,11 @@ import type { ReactNode } from 'react';
 import { TrendingUp, TrendingDown, Minus } from 'lucide-react';
 import { useCountUp } from '../../hooks/useCountUp';
 
-export type MetricAccent = 'emerald' | 'blue' | 'violet' | 'amber' | 'red' | 'cyan' | 'indigo';
+export type MetricAccent = 'emerald' | 'blue' | 'accent' | 'amber' | 'red' | 'cyan';
 
 const ICON_BG: Record<MetricAccent, string> = {
-  emerald: 'stat-icon-emerald', blue: 'stat-icon-blue', violet: 'stat-icon-violet',
-  amber: 'stat-icon-amber', red: 'stat-icon-red', cyan: 'stat-icon-cyan', indigo: 'stat-icon-indigo',
+  emerald: 'stat-icon-emerald', blue: 'stat-icon-blue', accent: 'stat-icon-accent',
+  amber: 'stat-icon-amber', red: 'stat-icon-red', cyan: 'stat-icon-cyan',
 };
 
 export interface PremiumMetricCardProps {
@@ -25,7 +25,7 @@ export interface PremiumMetricCardProps {
 }
 
 export default function PremiumMetricCard({
-  label, value, format = n => String(Math.round(n)), subtitle, icon, accent = 'indigo', trend = null, primary = false, onClick,
+  label, value, format = n => String(Math.round(n)), subtitle, icon, accent = 'accent', trend = null, primary = false, onClick,
 }: PremiumMetricCardProps) {
   const animated = useCountUp(value);
   const TrendIcon = trend == null ? Minus : trend > 0 ? TrendingUp : trend < 0 ? TrendingDown : Minus;

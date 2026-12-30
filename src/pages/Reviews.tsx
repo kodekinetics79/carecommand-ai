@@ -203,7 +203,7 @@ export default function Reviews() {
               : (receivedReputation?.summary.unresolvedCases ?? 0) > 0 ? 'amber' : 'emerald'
         }
         actions={
-          <button type="button" onClick={() => navigate('/campaigner')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
+          <button type="button" onClick={() => navigate('/campaigner')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
             <Sparkles className="w-4 h-4" /> Review campaign setup
           </button>
         }
@@ -281,7 +281,7 @@ export default function Reviews() {
           {data => (
             <>
               <StatCard title="Review-risk score" value={`${data.summary.avgBadReviewRisk}%`} subtitle="Average recorded risk across your reputation cases · a planning figure" icon={<ShieldCheck className="w-4 h-4" />} accent="red" />
-              <StatCard title="Pending requests" value={data.summary.pendingReviewRequests} subtitle={`Not yet sent or delivered, of the ${REPUTATION_PAGE_SIZE} most recent`} icon={<BellRing className="w-4 h-4" />} accent="violet" />
+              <StatCard title="Pending requests" value={data.summary.pendingReviewRequests} subtitle={`Not yet sent or delivered, of the ${REPUTATION_PAGE_SIZE} most recent`} icon={<BellRing className="w-4 h-4" />} accent="accent" />
             </>
           )}
         </ResourceSection>
@@ -393,7 +393,7 @@ export default function Reviews() {
                               type="button"
                               disabled={!draft.trim() || respondingId === r.id}
                               onClick={() => void respondToReview(r.id)}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:opacity-90 disabled:opacity-40"
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:opacity-90 disabled:opacity-40"
                             >
                               <CheckCircle2 className="w-3 h-3" /> {respondingId === r.id ? 'Recording…' : 'Record response'}
                             </button>
@@ -409,7 +409,7 @@ export default function Reviews() {
                             setEditorId(r.id);
                             setDrafts(current => ({ ...current, [r.id]: current[r.id] ?? r.storedResponse ?? '' }));
                           }}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo-soft)] px-3 py-1.5 text-xs font-semibold text-indigo transition-colors hover:opacity-80"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-accent transition-colors hover:opacity-80"
                         >
                           <MessageSquare className="w-3 h-3" /> {r.storedResponse ? 'Review stored draft and respond' : 'Write a response'}
                         </button>
@@ -452,7 +452,7 @@ export default function Reviews() {
                       </div>
                       <p className="text-xs text-t2 mt-2 leading-relaxed">{item.unresolvedComplaint}</p>
                       <p className="text-[11px] text-t3 mt-2">Trend: {item.publicTrend} · NPS {item.npsScore}{item.staffComplaintDetected ? ' · staff issue detected' : ''}</p>
-                      <p className="text-[11px] text-indigo mt-2 font-semibold">{item.recoveryWorkflow}</p>
+                      <p className="text-[11px] text-accent mt-2 font-semibold">{item.recoveryWorkflow}</p>
                       <div className="mt-2 p-2.5 rounded-lg bg-[var(--s3)] border border-[var(--b1)]">
                         <p className="text-[10px] font-bold uppercase tracking-wide text-t3 mb-1">Draft message · read it before you use it</p>
                         <p className="text-xs text-t2">{item.suggestedReply}</p>

@@ -374,7 +374,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
                         ...current,
                         outcome: on ? current.outcome.filter(value => value !== outcome) : [...current.outcome, outcome],
                       }))}
-                      className={`rounded-lg px-2 py-1 text-[10px] font-bold uppercase tracking-wide transition ${on ? 'bg-indigo text-white' : 'text-t3 hover:bg-[var(--s2)]'}`}>
+                      className={`rounded-lg px-2 py-1 text-[10px] font-bold uppercase tracking-wide transition ${on ? 'bg-accent text-white' : 'text-t3 hover:bg-[var(--s2)]'}`}>
                       {formatEnumLabel(outcome)}
                     </button>
                   );
@@ -392,7 +392,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
                         ...current,
                         reviewStatus: on ? current.reviewStatus.filter(value => value !== status) : [...current.reviewStatus, status],
                       }))}
-                      className={`rounded-lg px-2 py-1 text-[10px] font-bold uppercase tracking-wide transition ${on ? 'bg-indigo text-white' : 'text-t3 hover:bg-[var(--s2)]'}`}>
+                      className={`rounded-lg px-2 py-1 text-[10px] font-bold uppercase tracking-wide transition ${on ? 'bg-accent text-white' : 'text-t3 hover:bg-[var(--s2)]'}`}>
                       {formatEnumLabel(status)}
                     </button>
                   );
@@ -489,7 +489,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
                           : 'No usable recording is stored.'}
                   </p>
                   {selectedCall.recordingAccess === 'available' && selectedCall.recordingUrl && (
-                    <a href={selectedCall.recordingUrl} target="_blank" rel="noreferrer" className="mt-2 inline-flex text-xs font-semibold text-indigo hover:underline">Open authorized recording</a>
+                    <a href={selectedCall.recordingUrl} target="_blank" rel="noreferrer" className="mt-2 inline-flex text-xs font-semibold text-accent hover:underline">Open authorized recording</a>
                   )}
                 </div>
               </div>
@@ -530,7 +530,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
                   {selectedCall.appointments?.length
                     ? selectedCall.appointments.map(item => (
                       <p key={item.id} className="mt-1 text-xs text-t2">
-                        <a href="/scheduling" className="font-semibold text-indigo hover:underline">{item.service}</a> · {formatClinicDateTime(item.startsAt, tz)} · {formatEnumLabel(item.status)}
+                        <a href="/scheduling" className="font-semibold text-accent hover:underline">{item.service}</a> · {formatClinicDateTime(item.startsAt, tz)} · {formatEnumLabel(item.status)}
                       </p>
                     ))
                     : <p className="mt-1 text-xs text-t3">No canonical appointment linked.</p>}
@@ -548,7 +548,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
                   {/* `staffTasks` is the C4 name; `handoffReferences` stays readable for one cycle. */}
                   {(selectedCall.staffTasks ?? selectedCall.handoffReferences)?.length
                     ? (selectedCall.staffTasks ?? selectedCall.handoffReferences)!.map(item => (
-                      <p key={item.id} className="mt-1 text-xs text-t2"><a href="/front-desk" className="font-semibold text-indigo hover:underline">{item.title}</a> · {formatEnumLabel(item.status)}</p>
+                      <p key={item.id} className="mt-1 text-xs text-t2"><a href="/front-desk" className="font-semibold text-accent hover:underline">{item.title}</a> · {formatEnumLabel(item.status)}</p>
                     ))
                     : <p className="mt-1 text-xs text-t3">No human-handoff task linked.</p>}
                 </div>
@@ -565,7 +565,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
               {!signedOff && canEdit && (
                 <div className="flex flex-wrap items-center gap-2">
                   <button type="button" disabled={reviewSaving} onClick={() => void saveReview('SAVE_DRAFT')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-t2 disabled:opacity-50">Save draft</button>
-                  <button type="button" disabled={reviewSaving} onClick={() => void saveReview('MARK_REVIEWED')} className="rounded-lg bg-indigo px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">Mark reviewed</button>
+                  <button type="button" disabled={reviewSaving} onClick={() => void saveReview('MARK_REVIEWED')} className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">Mark reviewed</button>
                   {canSignOff && (
                     <ConfirmedButton
                       dialogTitle="Finalize manager sign-off?"
@@ -616,7 +616,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
               {canBook ? (
                 <div className="flex flex-wrap gap-2">
                   <button type="button" onClick={() => setBookingRequest(request)} aria-label={`Book it for ${request.collectedName ?? 'this caller'}`}
-                    className="rounded-lg bg-indigo px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90">Book it</button>
+                    className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90">Book it</button>
                   <button type="button" aria-expanded={rejectingId === request.id} aria-label={`Reject request from ${request.collectedName ?? 'this caller'}`}
                     onClick={() => { setRejectingId(current => current === request.id ? null : request.id); setRejectReason(''); rejectState.reset(); }}
                     className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)]">Reject</button>
@@ -651,7 +651,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
           {optOuts.map(record => (
             <div key={record.id} className="flex items-center justify-between gap-3 rounded-xl border border-[var(--b1)] px-3 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
-                <ShieldCheck className="h-4 w-4 shrink-0 text-violet-v" />
+                <ShieldCheck className="h-4 w-4 shrink-0 text-accent" />
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold text-t1">{record.contactPhone ?? record.contactEmail}</p>
                   <p className="truncate text-[11px] text-t3">{record.channel} · {record.reason ?? 'No reason given'}</p>

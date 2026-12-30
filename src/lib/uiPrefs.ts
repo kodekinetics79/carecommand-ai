@@ -10,24 +10,22 @@ const EVENT = 'cc-ui-changed';
 
 export interface Accent { key: string; label: string; color: string; base: string; soft: string; mid: string; glow: string }
 export const ACCENTS: Accent[] = [
-  { key: 'indigo', label: 'Indigo', color: '#4F46E5', base: '#4F46E5', soft: 'rgba(79,70,229,0.08)', mid: 'rgba(79,70,229,0.16)', glow: 'rgba(79,70,229,0.24)' },
-  { key: 'violet', label: 'Violet', color: '#7C3AED', base: '#7C3AED', soft: 'rgba(124,58,237,0.08)', mid: 'rgba(124,58,237,0.16)', glow: 'rgba(124,58,237,0.24)' },
+  { key: 'teal', label: 'Teal', color: '#0F766E', base: '#0F766E', soft: 'rgba(15,118,110,0.08)', mid: 'rgba(15,118,110,0.16)', glow: 'rgba(15,118,110,0.24)' },
   { key: 'blue', label: 'Blue', color: '#2563EB', base: '#2563EB', soft: 'rgba(37,99,235,0.08)', mid: 'rgba(37,99,235,0.16)', glow: 'rgba(37,99,235,0.24)' },
-  { key: 'teal', label: 'Teal', color: '#0D9488', base: '#0D9488', soft: 'rgba(13,148,136,0.08)', mid: 'rgba(13,148,136,0.16)', glow: 'rgba(13,148,136,0.24)' },
   { key: 'rose', label: 'Rose', color: '#E11D48', base: '#E11D48', soft: 'rgba(225,29,72,0.08)', mid: 'rgba(225,29,72,0.16)', glow: 'rgba(225,29,72,0.24)' },
 ];
 
 export function getCollapsed(): boolean { return typeof localStorage !== 'undefined' && localStorage.getItem(COLLAPSE_KEY) === '1'; }
-export function getAccent(): string { return (typeof localStorage !== 'undefined' && localStorage.getItem(ACCENT_KEY)) || 'indigo'; }
+export function getAccent(): string { return (typeof localStorage !== 'undefined' && localStorage.getItem(ACCENT_KEY)) || 'teal'; }
 
 function applyCollapsed(v: boolean) { document.documentElement.style.setProperty('--sidebar-w', v ? '68px' : '270px'); }
 function applyAccent(key: string) {
   const a = ACCENTS.find(x => x.key === key) ?? ACCENTS[0];
   const r = document.documentElement.style;
-  r.setProperty('--indigo', a.base);
-  r.setProperty('--indigo-soft', a.soft);
-  r.setProperty('--indigo-mid', a.mid);
-  r.setProperty('--indigo-glow', a.glow);
+  r.setProperty('--accent', a.base);
+  r.setProperty('--accent-soft', a.soft);
+  r.setProperty('--accent-mid', a.mid);
+  r.setProperty('--accent-glow', a.glow);
 }
 
 export function setCollapsed(v: boolean) { localStorage.setItem(COLLAPSE_KEY, v ? '1' : '0'); applyCollapsed(v); window.dispatchEvent(new Event(EVENT)); }
@@ -57,7 +55,7 @@ function subscribe(cb: () => void) {
 function snapshot() { return `${getCollapsed() ? '1' : '0'}|${getAccent()}|${getCollapsedSections().join(',')}`; }
 
 export function useUiPrefs() {
-  const snap = useSyncExternalStore(subscribe, snapshot, () => '0|indigo|');
+  const snap = useSyncExternalStore(subscribe, snapshot, () => '0|teal|');
   const [c, accent, sections] = snap.split('|');
   return {
     collapsed: c === '1',

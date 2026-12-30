@@ -39,7 +39,7 @@ export default function CRMMetricsStrip({ m, onNavigate }: { m: CommandMetrics; 
       <div className="grid gap-3 grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         {card('openPipeline', { primary: true, label: 'Open pipeline', format: formatCurrency, subtitle: `Across ${basis.openLeadCount.toLocaleString()} open leads`, icon: <Layers className="w-4 h-4" />, accent: 'emerald' })}
         {card('hotLeads', { label: 'Priority leads', subtitle: `Rule score ${policy.hotLeadScore} or higher`, icon: <Flame className="w-4 h-4" />, accent: 'red' })}
-        {card('winRate', { label: 'Win rate', format: percent, subtitle: `Retained vs lost across ${basis.closedLeadCount.toLocaleString()} closed leads`, icon: <Trophy className="w-4 h-4" />, accent: 'violet' })}
+        {card('winRate', { label: 'Win rate', format: percent, subtitle: `Retained vs lost across ${basis.closedLeadCount.toLocaleString()} closed leads`, icon: <Trophy className="w-4 h-4" />, accent: 'accent' })}
         {card('avgDeal', { label: 'Avg deal size', format: formatCurrency, subtitle: `Open pipeline ÷ ${basis.openLeadCount.toLocaleString()} open leads`, icon: <Target className="w-4 h-4" />, accent: 'blue' })}
         {card('avgChurnRisk', { label: 'Avg churn risk', format: percent, subtitle: `Across all ${basis.patientCount.toLocaleString()} patients`, icon: <TrendingDown className="w-4 h-4" />, accent: 'amber' })}
         {card('avgLtv', { label: 'Avg LTV per patient', format: formatCurrency, subtitle: `Across all ${basis.patientCount.toLocaleString()} patients`, icon: <Users className="w-4 h-4" />, accent: 'cyan', onClick: () => onNavigate('/patients') })}
@@ -47,9 +47,9 @@ export default function CRMMetricsStrip({ m, onNavigate }: { m: CommandMetrics; 
         {card('inactiveRecoverable', {
           label: 'Inactive planning value', format: formatCurrency,
           subtitle: `Planning assumption: ${policy.recoverableLtvPercent}% of lifetime value across ${basis.inactivePatientCount.toLocaleString()} inactive patients`,
-          icon: <RotateCcw className="w-4 h-4" />, accent: 'indigo',
+          icon: <RotateCcw className="w-4 h-4" />, accent: 'accent',
         })}
-        {metrics.campaignRoi != null && <PremiumMetricCard label="Campaign ROI" value={metrics.campaignRoi} format={n => `${Math.round(n)}×`} subtitle="Blended across recorded campaigns" icon={<Megaphone className="w-4 h-4" />} accent="violet" onClick={() => onNavigate('/campaigner')} />}
+        {metrics.campaignRoi != null && <PremiumMetricCard label="Campaign ROI" value={metrics.campaignRoi} format={n => `${Math.round(n)}×`} subtitle="Blended across recorded campaigns" icon={<Megaphone className="w-4 h-4" />} accent="accent" onClick={() => onNavigate('/campaigner')} />}
       </div>
 
       {scoped && (

@@ -37,9 +37,9 @@ interface PatientSummary {
 const emptyForm = { firstName: '', lastName: '', email: '', phone: '', dateOfBirth: '', branchId: '', lifecycleStage: 'NEW' };
 
 const lifecycleConfig: Record<string, { label: string; color: string; bg: string }> = {
-  new:      { label: 'New',      color: 'text-indigo',    bg: 'badge badge-blue' },
+  new:      { label: 'New',      color: 'text-accent',    bg: 'badge badge-blue' },
   active:   { label: 'Active',   color: 'text-emerald-v', bg: 'badge badge-emerald' },
-  retained: { label: 'Retained', color: 'text-violet-v',  bg: 'badge badge-violet' },
+  retained: { label: 'Retained', color: 'text-accent',  bg: 'badge badge-accent' },
   'at-risk':{ label: 'At Risk',  color: 'text-amber-v',   bg: 'badge badge-amber' },
   inactive: { label: 'Inactive', color: 'text-red-v',     bg: 'badge badge-red' },
 };
@@ -149,7 +149,7 @@ export default function Patients() {
               branchId: selectedBranch !== 'all' ? selectedBranch : (activeBranchOptions[0]?.id ?? ''),
             });
             setShowAddForm(true);
-          }} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition disabled:cursor-not-allowed disabled:opacity-40">
+          }} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition disabled:cursor-not-allowed disabled:opacity-40">
             <UserPlus className="w-4 h-4" /> Add Patient
           </button> : undefined
         }
@@ -165,14 +165,14 @@ export default function Patients() {
       <section aria-label="Patient scope" className="glass-card overflow-hidden p-4 sm:p-5">
         <div className="relative z-[1] flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-indigo">Patient scope</p>
+            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-accent">Patient scope</p>
             <p className="mt-1 text-sm font-bold text-t1">{selectedBranch === 'all' ? `All ${branchOptions.length} clinics` : branchNames.get(selectedBranch) ?? 'Selected clinic'}</p>
             <p className="mt-1 text-xs text-t3">Summary metrics follow this clinic scope. Search and lifecycle filters narrow the records list below.</p>
           </div>
           <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-white/70 bg-white/60 p-1 shadow-sm">
-            <button type="button" onClick={() => { setSelectedBranch('all'); resetPage(); }} className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold ${selectedBranch === 'all' ? 'bg-[var(--indigo)] text-white' : 'text-t3 hover:text-t1'}`}>All clinics</button>
+            <button type="button" onClick={() => { setSelectedBranch('all'); resetPage(); }} className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold ${selectedBranch === 'all' ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:text-t1'}`}>All clinics</button>
             {branchOptions.map(branch => (
-              <button key={branch.id} type="button" onClick={() => { setSelectedBranch(branch.id); resetPage(); }} className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold ${selectedBranch === branch.id ? 'bg-[var(--indigo)] text-white' : 'text-t3 hover:text-t1'}`}>{branch.name}</button>
+              <button key={branch.id} type="button" onClick={() => { setSelectedBranch(branch.id); resetPage(); }} className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold ${selectedBranch === branch.id ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:text-t1'}`}>{branch.name}</button>
             ))}
           </div>
         </div>
@@ -192,7 +192,7 @@ export default function Patients() {
           >
             <div className="flex items-start justify-between gap-3 border-b border-[var(--b1)] p-5">
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--indigo-soft)] text-indigo">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-accent">
                   <UserPlus className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div>
@@ -204,7 +204,7 @@ export default function Patients() {
                 type="button"
                 onClick={() => setShowAddForm(false)}
                 aria-label="Close"
-                className="rounded-lg p-1.5 text-t3 hover:bg-[var(--s2)] hover:text-t1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--indigo)]"
+                className="rounded-lg p-1.5 text-t3 hover:bg-[var(--s2)] hover:text-t1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -238,7 +238,7 @@ export default function Patients() {
                     onChange={e => setForm(f => ({ ...f, firstName: e.target.value }))}
                     placeholder="First name"
                     required
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3"
                   />
                 </div>
                 <div>
@@ -253,7 +253,7 @@ export default function Patients() {
                     onChange={e => setForm(f => ({ ...f, lastName: e.target.value }))}
                     placeholder="Last name"
                     required
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3"
                   />
                 </div>
               </div>
@@ -271,7 +271,7 @@ export default function Patients() {
                     value={form.email}
                     onChange={e => setForm(f => ({ ...f, email: e.target.value }))}
                     placeholder="patient@example.com"
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3"
                   />
                 </div>
                 <div>
@@ -286,7 +286,7 @@ export default function Patients() {
                     value={form.phone}
                     onChange={e => setForm(f => ({ ...f, phone: e.target.value }))}
                     placeholder="+1 (555) 000-0000"
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3"
                   />
                 </div>
               </div>
@@ -302,7 +302,7 @@ export default function Patients() {
                     aria-label="Date of birth"
                     value={form.dateOfBirth}
                     onChange={e => setForm(f => ({ ...f, dateOfBirth: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
                   />
                 </div>
                 <div>
@@ -316,7 +316,7 @@ export default function Patients() {
                     required
                     value={form.branchId}
                     onChange={e => setForm(f => ({ ...f, branchId: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
                   >
                     <option value="">Select branch…</option>
                     {activeBranchOptions.map(b => (
@@ -336,7 +336,7 @@ export default function Patients() {
                   title="Lifecycle stage"
                   value={form.lifecycleStage}
                   onChange={e => setForm(f => ({ ...f, lifecycleStage: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20"
+                  className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
                 >
                   {['NEW', 'ACTIVE', 'AT_RISK', 'INACTIVE', 'LOST', 'RETAINED'].map(s => (
                     <option key={s} value={s}>{s.replace('_', ' ')}</option>
@@ -356,7 +356,7 @@ export default function Patients() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo)] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 transition disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 transition disabled:opacity-40"
                 >
                   {saving ? (
                     <>
@@ -381,7 +381,7 @@ export default function Patients() {
         <StatCard title="Total Patients" value={summary?.patientCount ?? '—'} subtitle={summary?.scope === 'tenant' ? 'All accessible branches' : summary?.scope === 'assigned_branch' ? 'Assigned branch' : 'Selected clinic'} icon={<Users className="w-4 h-4" />} accent="blue" />
         <StatCard title="Active & Retained" value={summary?.activeRetainedCount ?? '—'} subtitle="Current lifecycle facts" icon={<Heart className="w-4 h-4" />} accent="emerald" />
         <StatCard title="At-Risk Churn" value={highRisk ?? '—'} subtitle={summary ? `Stored score ≥${summary.churnRiskHigh}%` : 'Configured threshold unavailable'} icon={<AlertCircle className="w-4 h-4" />} accent="red" />
-        <StatCard title="Avg Lifetime Value" value={summary ? formatCurrency(summary.averageLifetimeValue) : '—'} subtitle="All scoped patients" icon={<TrendingUp className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Avg Lifetime Value" value={summary ? formatCurrency(summary.averageLifetimeValue) : '—'} subtitle="All scoped patients" icon={<TrendingUp className="w-4 h-4" />} accent="accent" />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[1fr_340px]">
@@ -398,7 +398,7 @@ export default function Patients() {
                   onClick={() => { setActiveLifecycle(lc); resetPage(); }}
                   className={`text-xs font-semibold px-3 py-1.5 rounded-lg transition-all capitalize ${
                     activeLifecycle === lc
-                      ? 'bg-[var(--indigo)] text-white'
+                      ? 'bg-[var(--accent)] text-white'
                       : 'bg-[var(--s3)] text-t2 hover:bg-[var(--s3)]'
                   }`}
                 >
@@ -416,7 +416,7 @@ export default function Patients() {
                 value={query}
                 onChange={(e) => { setQuery(e.target.value); resetPage(); }}
                 placeholder="Search name, phone or email…"
-                className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] py-2.5 pl-10 pr-4 text-sm text-t1 outline-none focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo-soft)] transition"
+                className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] py-2.5 pl-10 pr-4 text-sm text-t1 outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)] transition"
               />
               {query && (
                 <button type="button" onClick={() => { setQuery(''); resetPage(); }} title="Clear search" aria-label="Clear search" className="absolute right-3 top-1/2 -translate-y-1/2 text-t3 hover:text-t1">
@@ -447,7 +447,7 @@ export default function Patients() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <p className="text-sm font-bold text-t1 truncate">{patient.name}</p>
-                        {patient.familyAccountId && <span className="badge badge-violet shrink-0">Family</span>}
+                        {patient.familyAccountId && <span className="badge badge-accent shrink-0">Family</span>}
                       </div>
                       <p className="text-[11px] text-t3 truncate">{branchNames.get(patient.branchId) ?? 'Clinic unavailable'} · {patient.visitCount} recorded visits · LTV {formatCurrency(patient.lifetimeValue)}</p>
                     </div>
@@ -477,7 +477,7 @@ export default function Patients() {
               {[
                 { label: 'Most consented channel', value: mostConsentedChannel ?? 'None recorded', icon: <ShieldCheck className="w-3.5 h-3.5 text-emerald-v" /> },
                 { label: 'Marketing consent rate', value: summary?.marketingConsentRate === null || !summary ? 'No denominator' : `${summary.marketingConsentRate}%`, icon: <ShieldCheck className="w-3.5 h-3.5 text-emerald-v" /> },
-                { label: 'Risk review queue', value: summary ? `${summary.highRiskCount} patients` : 'Unavailable', icon: <Sparkles className="w-3.5 h-3.5 text-violet-v" /> },
+                { label: 'Risk review queue', value: summary ? `${summary.highRiskCount} patients` : 'Unavailable', icon: <Sparkles className="w-3.5 h-3.5 text-accent" /> },
                 { label: 'Outstanding balances', value: summary ? formatCurrency(summary.outstandingBalance) : 'Unavailable', icon: <AlertCircle className="w-3.5 h-3.5 text-amber-v" /> },
               ].map((item) => (
                 <div key={item.label} className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
@@ -525,8 +525,8 @@ export default function Patients() {
           {/* Outreach recommendation */}
           <div className="rounded-2xl bg-[var(--s2)] border border-[var(--b2)] p-4">
             <div className="flex items-center gap-2 mb-2">
-              <Sparkles className="w-4 h-4 text-violet-v" />
-              <p className="text-[10px] font-bold uppercase tracking-widest text-violet-v">Outreach Recommendation</p>
+              <Sparkles className="w-4 h-4 text-accent" />
+              <p className="text-[10px] font-bold uppercase tracking-widest text-accent">Outreach Recommendation</p>
             </div>
             <p className="text-sm font-bold text-t1 mb-1">{summary ? `${summary.highRiskCount} patients are in the risk review queue` : 'Risk queue unavailable'}</p>
             <p className="text-xs text-t2 mb-3">This count uses stored risk scores across the displayed tenant or branch scope. It is a review queue, not an automated outreach decision; consent must be rechecked before contact.</p>
@@ -535,7 +535,7 @@ export default function Patients() {
               // Echo the exact aggregate claim the operator acted on — a count,
               // never patient-identifying detail beyond what this page shows.
               ...(summary ? { contextLabel: `${summary.highRiskCount} patients in the risk review queue` } : {}),
-            } satisfies CampaignHandoff })} className="w-full py-2 rounded-xl bg-[var(--violet-soft)] hover:bg-[var(--s3)] text-violet-v text-xs font-semibold transition-colors flex items-center justify-center gap-1.5">
+            } satisfies CampaignHandoff })} className="w-full py-2 rounded-xl bg-[var(--accent-soft)] hover:bg-[var(--s3)] text-accent text-xs font-semibold transition-colors flex items-center justify-center gap-1.5">
               <ArrowRight className="w-3.5 h-3.5" /> Open campaign planning
             </button>
           </div>

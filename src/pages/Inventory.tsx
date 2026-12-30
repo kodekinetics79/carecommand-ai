@@ -131,7 +131,7 @@ export default function Inventory() {
                       {receiveItemId === item.id ? (
                         <>
                           <label className="text-[11px] font-semibold text-t2">Received quantity <input aria-label={`Received quantity for ${item.name}`} inputMode="numeric" value={receiveQuantity} onChange={event => setReceiveQuantity(event.target.value)} className="ml-2 w-24 rounded-lg border border-[var(--b1)] bg-white px-2.5 py-1.5 text-xs text-t1" /></label>
-                          <button type="button" disabled={busyItemId === item.id} onClick={() => void recordReceipt(item.id)} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50">Save receipt</button>
+                          <button type="button" disabled={busyItemId === item.id} onClick={() => void recordReceipt(item.id)} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50">Save receipt</button>
                           <button type="button" onClick={() => { setReceiveItemId(null); setReceiveQuantity(''); }} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2">Cancel</button>
                         </>
                       ) : (

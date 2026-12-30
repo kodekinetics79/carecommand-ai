@@ -8,9 +8,9 @@ import { LoadFailureNotice } from './MutationNotice';
 // ===== Preview Panel =======================================================
 
 const SPEAKER: Record<PreviewTurn['speaker'], { label: string; className: string }> = {
-  agent: { label: 'Agent', className: 'bg-[var(--indigo-soft)] text-indigo' },
+  agent: { label: 'Agent', className: 'bg-[var(--accent-soft)] text-accent' },
   caller: { label: 'Caller', className: 'bg-[var(--s3)] text-t2' },
-  tool: { label: 'Tool', className: 'bg-[var(--violet-soft)] text-violet-v' },
+  tool: { label: 'Tool', className: 'bg-[var(--accent-soft)] text-accent' },
 };
 
 function Transcript({ icon, title, turns, emptyText }: { icon: React.ReactNode; title: string; turns: PreviewTurn[]; emptyText: string }) {
@@ -90,7 +90,7 @@ export function PreviewPanel({ campaignId }: { campaignId: string }) {
       )}
 
       <section className="cc-card space-y-2 p-5" aria-label="Opening disclosure">
-        <h3 className="inline-flex items-center gap-2 text-sm font-bold text-t1"><Sparkles className="h-4 w-4 text-violet-v" aria-hidden="true" /> Opening disclosure</h3>
+        <h3 className="inline-flex items-center gap-2 text-sm font-bold text-t1"><Sparkles className="h-4 w-4 text-accent" aria-hidden="true" /> Opening disclosure</h3>
         <p className="text-sm leading-relaxed text-t2">{result.disclosure.composed}</p>
         <div className="grid gap-2 md:grid-cols-2">
           <div className="rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2">
@@ -104,20 +104,20 @@ export function PreviewPanel({ campaignId }: { campaignId: string }) {
         </div>
       </section>
 
-      <Transcript icon={<Sparkles className="h-4 w-4 text-violet-v" aria-hidden="true" />} title="Opening sequence" turns={result.openingSequence} emptyText="No opening sequence generated." />
+      <Transcript icon={<Sparkles className="h-4 w-4 text-accent" aria-hidden="true" />} title="Opening sequence" turns={result.openingSequence} emptyText="No opening sequence generated." />
       <div className="grid gap-4 lg:grid-cols-2">
         <Transcript icon={<PhoneIncoming className="h-4 w-4 text-emerald-v" aria-hidden="true" />} title="Inbound sample" turns={result.inboundSample} emptyText="No inbound sample generated." />
-        <Transcript icon={<PhoneOutgoing className="h-4 w-4 text-indigo" aria-hidden="true" />} title="Outbound sample" turns={result.outboundSample} emptyText="No outbound sample generated." />
+        <Transcript icon={<PhoneOutgoing className="h-4 w-4 text-accent" aria-hidden="true" />} title="Outbound sample" turns={result.outboundSample} emptyText="No outbound sample generated." />
       </div>
 
       <section className="cc-card space-y-2 p-5" aria-label="Tools">
-        <h3 className="inline-flex items-center gap-2 text-sm font-bold text-t1"><Wrench className="h-4 w-4 text-indigo" aria-hidden="true" /> Tools the receptionist can call</h3>
+        <h3 className="inline-flex items-center gap-2 text-sm font-bold text-t1"><Wrench className="h-4 w-4 text-accent" aria-hidden="true" /> Tools the receptionist can call</h3>
         {result.tools.length === 0 ? <p className="text-xs text-t3">No tools exported for this campaign.</p> : (
           <ul className="space-y-1.5">
             {result.tools.map(tool => (
               <li key={tool.name} className="rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2" data-tool={tool.name}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <code className="text-[11px] font-bold text-indigo">{tool.name}</code>
+                  <code className="text-[11px] font-bold text-accent">{tool.name}</code>
                   <span className="badge badge-blue">{tool.kind}</span>
                   {tool.requiresConsent && <span className="badge badge-amber">after consent</span>}
                 </div>
@@ -130,7 +130,7 @@ export function PreviewPanel({ campaignId }: { campaignId: string }) {
 
       <div className="cc-card space-y-2 p-5">
         <div className="flex items-center justify-between">
-          <h3 className="inline-flex items-center gap-2 text-sm font-bold text-t1"><Bot className="h-4 w-4 text-violet-v" aria-hidden="true" /> Generated system prompt</h3>
+          <h3 className="inline-flex items-center gap-2 text-sm font-bold text-t1"><Bot className="h-4 w-4 text-accent" aria-hidden="true" /> Generated system prompt</h3>
           <CopyButton value={result.systemPrompt} label="Copy prompt" />
         </div>
         <pre className="max-h-[480px] overflow-auto whitespace-pre-wrap rounded-xl border border-[var(--b1)] bg-[var(--s3)] p-4 font-mono text-[12px] leading-relaxed text-t2">{result.systemPrompt}</pre>

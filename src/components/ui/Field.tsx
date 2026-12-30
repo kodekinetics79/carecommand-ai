@@ -1,7 +1,7 @@
 import type { ReactNode, SelectHTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes } from 'react';
 
 const inputClass =
-  'w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-sm text-t1 outline-none focus:border-indigo placeholder:text-t3 disabled:opacity-50';
+  'w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-sm text-t1 outline-none focus:border-accent placeholder:text-t3 disabled:opacity-50';
 
 export function Field({ label, hint, children, required }: { label: string; hint?: string; children: ReactNode; required?: boolean }) {
   return (
@@ -33,10 +33,10 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
       type="button"
       onClick={() => onChange(!checked)}
       className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-sm font-medium transition-colors ${
-        checked ? 'border-indigo bg-[var(--indigo-soft)] text-indigo' : 'border-[var(--b1)] bg-[var(--s3)] text-t3'
+        checked ? 'border-accent bg-[var(--accent-soft)] text-accent' : 'border-[var(--b1)] bg-[var(--s3)] text-t3'
       }`}
     >
-      <span className={`relative h-4 w-7 rounded-full transition-colors ${checked ? 'bg-indigo' : 'bg-[var(--b2)]'}`}>
+      <span className={`relative h-4 w-7 rounded-full transition-colors ${checked ? 'bg-accent' : 'bg-[var(--b2)]'}`}>
         <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${checked ? 'left-3.5' : 'left-0.5'}`} />
       </span>
       {label}

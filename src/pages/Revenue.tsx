@@ -24,7 +24,7 @@ interface RevenueProtectionSummary {
   failedPayments: number;
 }
 
-type BarColor = 'blue' | 'violet' | 'emerald' | 'red' | 'teal';
+type BarColor = 'blue' | 'accent' | 'emerald' | 'red' | 'teal';
 interface BranchOption { id: string; name: string }
 
 type RevenueRow = ReturnType<typeof mapRevenueSnapshot>;
@@ -92,7 +92,7 @@ export default function Revenue() {
   ].filter(opportunity => opportunity.value > 0);
   const waterfall: { label: string; value: number; color: BarColor; positive: boolean }[] = [
     { label: 'Recorded revenue', value: latest?.revenue ?? 0, color: 'blue', positive: true },
-    { label: '+ Campaign-associated field', value: latest?.campaigns ?? 0, color: 'violet', positive: true },
+    { label: '+ Campaign-associated field', value: latest?.campaigns ?? 0, color: 'accent', positive: true },
     { label: '+ Other associated-value field', value: latest?.recovered ?? 0, color: 'emerald', positive: true },
     { label: '− Recorded lost-opportunity value', value: latest?.lost ?? 0, color: 'red', positive: false },
     { label: 'Calculated total', value: (latest?.revenue ?? 0) + (latest?.campaigns ?? 0) + (latest?.recovered ?? 0) - (latest?.lost ?? 0), color: 'teal', positive: true },
@@ -111,7 +111,7 @@ export default function Revenue() {
             <button type="button" onClick={exportReport} disabled={!snapshotReady} title={!snapshotReady ? 'Revenue snapshots are unavailable' : undefined} className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-2 text-sm font-semibold text-t1 hover:bg-[var(--s3)] transition disabled:cursor-not-allowed disabled:opacity-50">
               <BarChart3 className="w-4 h-4" /> Export Report
             </button>
-            <button type="button" onClick={() => navigate('/opportunities')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
+            <button type="button" onClick={() => navigate('/opportunities')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
               <Zap className="w-4 h-4" /> Open opportunities
             </button>
           </div>
@@ -129,7 +129,7 @@ export default function Revenue() {
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
         <StatCard title="Monthly Revenue" value={snapshotReady && latest ? formatCurrency(latest.revenue) : '—'} subtitle={snapshotReady ? 'Latest stored snapshot' : 'Unavailable'} trend={snapshotReady && latest && prev ? revGrowth : undefined} icon={<TrendingUp className="w-4 h-4" />} accent="blue" />
         <StatCard title="Net Recorded Collections" value={rpLive && rpSummary ? formatCurrency(rpSummary.revenueProtected) : '—'} subtitle={rpLive ? 'Transactions plus manual deposits' : 'Unavailable'} icon={<ShieldCheck className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Recorded deposits" value={rpLive && rpSummary ? formatCurrency(rpSummary.depositsCollected) : '—'} subtitle={rpLive ? 'Checkout and staff records' : 'Unavailable'} icon={<DollarSign className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Recorded deposits" value={rpLive && rpSummary ? formatCurrency(rpSummary.depositsCollected) : '—'} subtitle={rpLive ? 'Checkout and staff records' : 'Unavailable'} icon={<DollarSign className="w-4 h-4" />} accent="accent" />
         <StatCard title="Open payment requests" value={rpLive && rpSummary ? formatCurrency(rpSummary.unpaidBalances) : '—'} subtitle={rpLive ? 'Recorded request amounts' : 'Unavailable'} icon={<Megaphone className="w-4 h-4" />} accent="cyan" />
         <StatCard title="Value in open alerts" value={rpLive && rpSummary ? formatCurrency(rpSummary.revenueAtRisk) : '—'} subtitle={rpLive ? 'Recorded protection-alert values' : 'Unavailable'} icon={<AlertCircle className="w-4 h-4" />} accent="red" />
         <StatCard title="Failed payment requests" value={rpLive && rpSummary ? String(rpSummary.failedPayments) : '—'} subtitle={rpLive ? 'Recorded items needing follow-up' : 'Unavailable'} icon={<TrendingUp className="w-4 h-4" />} accent="amber" />
@@ -138,7 +138,7 @@ export default function Revenue() {
       {/* Charts row */}
       <div className="grid gap-4 lg:grid-cols-[1.4fr_0.6fr]">
         <BentoCard title="Revenue snapshot trend" subtitle="Six-month revenue and associated-value fields" headerRight={
-          <span className="badge badge-violet">{snapshotReady ? 'Stored revenue snapshots' : 'Unavailable'}</span>
+          <span className="badge badge-accent">{snapshotReady ? 'Stored revenue snapshots' : 'Unavailable'}</span>
         }>
           <RevenueChart data={revenueRecords} />
         </BentoCard>
@@ -234,7 +234,7 @@ export default function Revenue() {
                     <p className="text-xs font-semibold text-t1">{opp.label}</p>
                     <p className="text-xs font-bold text-red-v">{formatCurrency(opp.value)}</p>
                   </div>
-                  <button type="button" onClick={() => navigate(opp.route)} className="shrink-0 inline-flex items-center gap-1 text-[10px] font-semibold text-indigo bg-[var(--indigo-soft)] px-2.5 py-1.5 rounded-lg hover:opacity-80 transition-colors">
+                  <button type="button" onClick={() => navigate(opp.route)} className="shrink-0 inline-flex items-center gap-1 text-[10px] font-semibold text-accent bg-[var(--accent-soft)] px-2.5 py-1.5 rounded-lg hover:opacity-80 transition-colors">
                     <Zap className="w-3 h-3" />
                     {opp.action}
                   </button>
@@ -270,7 +270,7 @@ export default function Revenue() {
                   <td className="py-2.5 px-3 text-xs font-semibold text-t2">{row.month}</td>
                   <td className="py-2.5 px-3 text-xs font-bold text-t1">{formatCurrency(row.revenue)}</td>
                   <td className="py-2.5 px-3 text-xs font-semibold text-emerald-v">+{formatCurrency(row.recovered)}</td>
-                  <td className="py-2.5 px-3 text-xs font-semibold text-violet-v">+{formatCurrency(row.campaigns)}</td>
+                  <td className="py-2.5 px-3 text-xs font-semibold text-accent">+{formatCurrency(row.campaigns)}</td>
                   <td className="py-2.5 px-3 text-xs font-semibold text-red-v">−{formatCurrency(row.lost)}</td>
                   <td className="py-2.5 px-3 text-xs font-bold text-t1">{formatCurrency(row.revenue + row.campaigns + row.recovered - row.lost)}</td>
                 </tr>
@@ -283,8 +283,8 @@ export default function Revenue() {
       {/* Revenue Action Plan */}
       <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-5">
         <div className="flex items-start gap-4">
-          <div className="w-9 h-9 rounded-xl bg-[var(--indigo-soft)] flex items-center justify-center shrink-0">
-            <TrendingUp className="w-5 h-5 text-indigo" />
+          <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] flex items-center justify-center shrink-0">
+            <TrendingUp className="w-5 h-5 text-accent" />
           </div>
           <div className="flex-1">
             <div className="flex items-center gap-2 mb-1">
@@ -299,7 +299,7 @@ export default function Revenue() {
                 goal — so the handoff says only where the click came from. */}
             <button type="button" onClick={() => navigate('/campaigns', { state: {
               source: 'Revenue', contextLabel: 'Revenue Action Plan',
-            } satisfies CampaignHandoff })} className="inline-flex items-center gap-1.5 text-sm font-semibold text-indigo hover:opacity-80 transition-colors">
+            } satisfies CampaignHandoff })} className="inline-flex items-center gap-1.5 text-sm font-semibold text-accent hover:opacity-80 transition-colors">
               Review campaign setup <ArrowRight className="w-4 h-4" />
             </button>
           </div>

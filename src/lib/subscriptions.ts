@@ -63,6 +63,6 @@ export const subscriptionApi = {
 export function availabilityLabel(ent: Entitlement): { label: string; cls: string } {
   if (!ent.enabled) return { label: 'Locked', cls: 'badge badge-red' };
   if (ent.limitValue != null) return { label: `Usage limited (${ent.limitValue})`, cls: 'badge badge-amber' };
-  if (ent.source === 'addon') return { label: 'Add-on', cls: 'badge badge-violet' };
+  if (ent.source === 'addon') return { label: 'Add-on', cls: 'badge badge-accent' };
   return { label: 'Included', cls: 'badge badge-emerald' };
 }

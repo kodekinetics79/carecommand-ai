@@ -85,7 +85,7 @@ export default function InsuranceIntakeCard({ appointmentId }: { appointmentId: 
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-indigo" />
+          <ShieldCheck className="w-4 h-4 text-accent" />
           <span className="text-xs font-bold text-t1">Insurance and billing review</span>
         </div>
         <span className={`badge ${risk.badge}`}>{risk.label}{data.denialRiskLevel !== 'NONE' ? ` · ${data.denialRiskScore}` : ''}</span>
@@ -93,7 +93,7 @@ export default function InsuranceIntakeCard({ appointmentId }: { appointmentId: 
 
       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
         <span className={`badge ${elig.badge}`}>{elig.label}</span>
-        {data.priorAuthStatus !== 'not_required' && <span className="badge badge-violet">PA: {data.priorAuthStatus.replace('_', ' ')}</span>}
+        {data.priorAuthStatus !== 'not_required' && <span className="badge badge-accent">PA: {data.priorAuthStatus.replace('_', ' ')}</span>}
         {data.estimatedPatientResponsibility != null && <span className="text-t2">Est. responsibility ${data.estimatedPatientResponsibility.toFixed(2)}</span>}
         {data.staffReviewRequired && <span className="text-red-v font-semibold inline-flex items-center gap-1"><FileWarning className="w-3 h-3" /> Staff review</span>}
       </div>
@@ -114,7 +114,7 @@ export default function InsuranceIntakeCard({ appointmentId }: { appointmentId: 
 
       <div className="flex flex-wrap items-center gap-2">
         {data.allowedActions.includes('run_eligibility_check') && (
-          <button type="button" disabled={busy} onClick={runCheck} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
+          <button type="button" disabled={busy} onClick={runCheck} className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} Run eligibility check
           </button>
         )}

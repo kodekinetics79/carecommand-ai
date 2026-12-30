@@ -125,16 +125,16 @@ export default function CommandPalette({ isOpen, onClose, user }: CommandPalette
                 <button
                   key={cmd.id}
                   onClick={() => handleSelect(cmd)}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-[var(--indigo-soft)] transition-colors text-left group"
+                  className="w-full flex items-center gap-3 px-4 py-2.5 hover:bg-[var(--accent-soft)] transition-colors text-left group"
                 >
-                  <div className="w-7 h-7 rounded-lg bg-[var(--s3)] group-hover:bg-[var(--indigo-soft)] flex items-center justify-center text-t3 group-hover:text-indigo transition-colors shrink-0">
+                  <div className="w-7 h-7 rounded-lg bg-[var(--s3)] group-hover:bg-[var(--accent-soft)] flex items-center justify-center text-t3 group-hover:text-accent transition-colors shrink-0">
                     {cmd.icon}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-t1 group-hover:text-indigo">{cmd.label}</p>
+                    <p className="text-sm font-semibold text-t1 group-hover:text-accent">{cmd.label}</p>
                     <p className="text-xs text-t3 truncate">{cmd.description}</p>
                   </div>
-                  <ArrowRight className="w-3.5 h-3.5 text-t3 group-hover:text-indigo opacity-0 group-hover:opacity-100 transition-all" />
+                  <ArrowRight className="w-3.5 h-3.5 text-t3 group-hover:text-accent opacity-0 group-hover:opacity-100 transition-all" />
                 </button>
               ))}
             </div>

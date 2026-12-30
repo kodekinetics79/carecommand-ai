@@ -46,7 +46,7 @@ export default function ActionDrawer({ action, onClose, onNavigate }: { action: 
 
         <footer className="p-5 border-t border-[var(--b1)] bg-[var(--s1)] space-y-2">
           <button type="button" onClick={() => onNavigate(action.cta.route)}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--indigo)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-90 transition">
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-90 transition">
             <Megaphone className="w-4 h-4" /> {action.cta.label} <ArrowRight className="w-4 h-4" />
           </button>
         </footer>

@@ -119,7 +119,7 @@ export default function Insurance() {
         ) : (
           <span className="badge badge-red">Insurer summary unavailable</span>
         )}
-        <button type="button" onClick={() => navigate('/revenue-protection')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
+        <button type="button" onClick={() => navigate('/revenue-protection')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
           <BadgeCheck className="w-4 h-4" /> Request eligibility response
         </button>
       </div>
@@ -128,7 +128,7 @@ export default function Insurance() {
         <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
           <StatCard title="Accepted Insurers" value={summary.acceptedPayers} subtitle={`of ${summary.totalPayers} configured`} icon={<ShieldCheck className="w-4 h-4" />} accent="emerald" />
           <StatCard title="Policies on File" value={summary.totalPolicies} subtitle="Patient coverage records" icon={<FileText className="w-4 h-4" />} accent="blue" />
-          <StatCard title="Policies Checked" value={`${summary.verifiedPct}%`} subtitle={`${summary.verifiedPolicies} with a recorded check`} icon={<CheckCircle2 className="w-4 h-4" />} accent="violet" />
+          <StatCard title="Policies Checked" value={`${summary.verifiedPct}%`} subtitle={`${summary.verifiedPolicies} with a recorded check`} icon={<CheckCircle2 className="w-4 h-4" />} accent="accent" />
           <StatCard title="Patient Policy Records" value={summary.totalPolicies} subtitle="Not a coverage guarantee" icon={<Users className="w-4 h-4" />} accent="amber" />
         </div>
       ) : (
@@ -196,12 +196,12 @@ export default function Insurance() {
                 {PAYER_VERIFICATION.map(p => <option key={String(p.value)} value={String(p.value)}>{p.label}</option>)}
               </select>
               <div className="flex gap-2">
-                <button type="button" disabled={pendingId === 'new'} onClick={addPayer} className="flex-1 py-2 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">{pendingId === 'new' ? 'Adding…' : 'Accept insurer'}</button>
+                <button type="button" disabled={pendingId === 'new'} onClick={addPayer} className="flex-1 py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">{pendingId === 'new' ? 'Adding…' : 'Accept insurer'}</button>
                 <button type="button" onClick={() => setShowForm(false)} className="px-3 py-2 rounded-lg border border-[var(--b1)] text-t2 text-xs font-semibold hover:bg-[var(--s3)]">Cancel</button>
               </div>
             </div>
           ) : (
-            <button type="button" onClick={() => setShowForm(true)} className="mt-3 w-full py-2 border border-dashed border-[var(--b2)] rounded-xl text-xs font-semibold text-t3 hover:text-indigo hover:bg-[var(--s3)] inline-flex items-center justify-center gap-1"><Plus className="w-3.5 h-3.5" /> Accept a new insurer</button>
+            <button type="button" onClick={() => setShowForm(true)} className="mt-3 w-full py-2 border border-dashed border-[var(--b2)] rounded-xl text-xs font-semibold text-t3 hover:text-accent hover:bg-[var(--s3)] inline-flex items-center justify-center gap-1"><Plus className="w-3.5 h-3.5" /> Accept a new insurer</button>
           )}
         </BentoCard>
 
@@ -224,11 +224,11 @@ export default function Insurance() {
           {/* Eligibility CTA */}
           <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
             <div className="flex items-center gap-2 mb-1">
-              <BadgeCheck className="w-4 h-4 text-violet-v" />
+              <BadgeCheck className="w-4 h-4 text-accent" />
               <p className="text-xs font-bold text-t1">Eligibility checks</p>
             </div>
             <p className="text-[11px] text-t3 mb-3">Request a payer response, record reported benefit amounts, and track prior-authorization work. Results are point-in-time information, not a payment guarantee.</p>
-            <button type="button" onClick={() => navigate('/revenue-protection')} className="w-full py-2 rounded-xl bg-[var(--s3)] hover:bg-[var(--indigo-soft)] text-t1 hover:text-indigo text-xs font-semibold transition-colors flex items-center justify-center gap-1.5">
+            <button type="button" onClick={() => navigate('/revenue-protection')} className="w-full py-2 rounded-xl bg-[var(--s3)] hover:bg-[var(--accent-soft)] text-t1 hover:text-accent text-xs font-semibold transition-colors flex items-center justify-center gap-1.5">
               Open verification queue <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>

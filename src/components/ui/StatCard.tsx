@@ -9,7 +9,7 @@ interface StatCardProps {
   trendLabel?: string;
   icon?: ReactNode;
   iconColor?: string;
-  accent?: 'blue' | 'emerald' | 'violet' | 'amber' | 'red' | 'cyan' | 'indigo';
+  accent?: 'blue' | 'emerald' | 'accent' | 'amber' | 'red' | 'cyan';
   onClick?: () => void;
   size?: 'sm' | 'md' | 'lg';
   className?: string;

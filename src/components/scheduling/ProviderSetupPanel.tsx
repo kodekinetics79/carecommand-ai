@@ -197,7 +197,7 @@ export default function ProviderSetupPanel({ user, providers, loading, error, br
               <button
                 type="button"
                 onClick={() => { setNotice(null); setAddOpen(true); }}
-                className="flex w-full items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--b2)] py-2 text-xs font-semibold text-indigo transition-colors hover:bg-[var(--s3)]"
+                className="flex w-full items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--b2)] py-2 text-xs font-semibold text-accent transition-colors hover:bg-[var(--s3)]"
               >
                 <UserPlus className="h-3.5 w-3.5" /> Add provider
               </button>
@@ -329,7 +329,7 @@ function AddProviderModal({ branches, onClose, onCreated }: {
               aria-label="Clinician"
               value={userId}
               onChange={e => setUserId(e.target.value)}
-              className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 font-medium"
+              className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 font-medium"
             >
               <option value="">Select clinician…</option>
               {selectable.map(c => <option key={c.userId} value={c.userId}>{c.displayName} · {c.role}</option>)}
@@ -346,7 +346,7 @@ function AddProviderModal({ branches, onClose, onCreated }: {
               value={effectiveBranchId}
               disabled={!selected}
               onChange={e => setBranchId(e.target.value)}
-              className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 font-medium disabled:opacity-40"
+              className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 font-medium disabled:opacity-40"
             >
               <option value="">{selected ? 'Select clinic branch…' : 'Pick a clinician first'}</option>
               {branchChoices.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
@@ -368,7 +368,7 @@ function AddProviderModal({ branches, onClose, onCreated }: {
               value={specialty}
               onChange={e => setSpecialty(e.target.value)}
               placeholder="Specialty (e.g. Primary Care, Family Medicine)"
-              className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3"
+              className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3"
             />
             <p className="mt-1 text-[11px] text-t3">A new provider has no working hours yet, so no open slots are offered until configured.</p>
           </div>
@@ -386,7 +386,7 @@ function AddProviderModal({ branches, onClose, onCreated }: {
               type="button"
               disabled={saving || !selected || !effectiveBranchId || !specialty.trim()}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo)] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 transition disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 transition disabled:opacity-40"
             >
               {saving ? 'Adding…' : 'Add provider'}
             </button>
@@ -540,7 +540,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
 
           <div className="space-y-2">
             {rows.map(row => (
-              <div key={row.key} className="flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-2.5 transition focus-within:border-[var(--indigo)]">
+              <div key={row.key} className="flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-2.5 transition focus-within:border-[var(--accent)]">
                 <div className="flex-1 min-w-[110px]">
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-t3 mb-1">Day</label>
                   <select
@@ -548,7 +548,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
                     value={row.dayOfWeek}
                     disabled={!canManageSchedule}
                     onChange={e => setRows(current => (current ?? []).map(r => (r.key === row.key ? { ...r, dayOfWeek: Number(e.target.value) } : r)))}
-                    className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs font-medium text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 disabled:opacity-60"
+                    className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs font-medium text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 disabled:opacity-60"
                   >
                     {DAY_LABELS.map((label, index) => <option key={label} value={index}>{label}</option>)}
                   </select>
@@ -561,7 +561,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
                     value={row.start}
                     disabled={!canManageSchedule}
                     onChange={e => setRows(current => (current ?? []).map(r => (r.key === row.key ? { ...r, start: e.target.value } : r)))}
-                    className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 disabled:opacity-60"
+                    className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 disabled:opacity-60"
                   />
                 </div>
                 <div className="w-24 sm:w-28">
@@ -572,7 +572,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
                     value={row.end}
                     disabled={!canManageSchedule}
                     onChange={e => setRows(current => (current ?? []).map(r => (r.key === row.key ? { ...r, end: e.target.value } : r)))}
-                    className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 disabled:opacity-60"
+                    className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 disabled:opacity-60"
                   />
                 </div>
                 <div className="w-20 sm:w-24">
@@ -582,7 +582,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
                     value={row.slotMinutes}
                     disabled={!canManageSchedule}
                     onChange={e => setRows(current => (current ?? []).map(r => (r.key === row.key ? { ...r, slotMinutes: Number(e.target.value) } : r)))}
-                    className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 disabled:opacity-60"
+                    className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 disabled:opacity-60"
                   >
                     {SLOT_CHOICES.map(choice => <option key={choice} value={choice}>{choice}m</option>)}
                   </select>
@@ -637,7 +637,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
               type="button"
               disabled={saving}
               onClick={() => void save()}
-              className="w-full rounded-xl bg-[var(--indigo)] py-2.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-90 disabled:opacity-40"
+              className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-90 disabled:opacity-40"
             >
               {saving ? 'Saving changes…' : 'Save working hours'}
             </button>
@@ -650,7 +650,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
       {/* ----- Time off ----- */}
       <div className="mt-6 border-t border-[var(--b1)] pt-4">
         <p className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-t2">
-          <CalendarOff className="h-4 w-4 text-indigo" /> Upcoming time off
+          <CalendarOff className="h-4 w-4 text-accent" /> Upcoming time off
         </p>
         {timeOffError && (
           <div role="alert" className="mb-3 flex items-center gap-2 rounded-xl border border-red-500/40 bg-[var(--red-soft)] px-3 py-2 text-xs font-semibold text-red-v">
@@ -697,7 +697,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
                   aria-label="Time off starts"
                   value={timeOffForm.startsAt}
                   onChange={e => setTimeOffForm(form => ({ ...form, startsAt: e.target.value }))}
-                  className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20"
+                  className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
                 />
               </div>
               <div>
@@ -707,7 +707,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
                   aria-label="Time off ends"
                   value={timeOffForm.endsAt}
                   onChange={e => setTimeOffForm(form => ({ ...form, endsAt: e.target.value }))}
-                  className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20"
+                  className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
                 />
               </div>
             </div>
@@ -717,7 +717,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
                 value={timeOffForm.reason}
                 placeholder="Reason (e.g. Vacation, CME conference)"
                 onChange={e => setTimeOffForm(form => ({ ...form, reason: e.target.value }))}
-                className="flex-1 rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3"
+                className="flex-1 rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2.5 py-1.5 text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3"
               />
               <button
                 type="button"
@@ -775,7 +775,7 @@ function ModalShell({
         <div className="flex items-start justify-between gap-3 border-b border-[var(--b1)] p-5 shrink-0">
           <div className="flex items-center gap-3">
             {icon && (
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--indigo-soft)] text-indigo">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-accent">
                 {icon}
               </div>
             )}
@@ -788,7 +788,7 @@ function ModalShell({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="rounded-lg p-1.5 text-t3 hover:bg-[var(--s2)] hover:text-t1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--indigo)]"
+            className="rounded-lg p-1.5 text-t3 hover:bg-[var(--s2)] hover:text-t1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>

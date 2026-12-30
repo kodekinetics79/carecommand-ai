@@ -4,12 +4,12 @@ import { useCountUp } from '../../hooks/useCountUp';
 import type { MetricAccent } from './PremiumMetricCard';
 
 const ICON_BG: Record<MetricAccent, string> = {
-  emerald: 'stat-icon-emerald', blue: 'stat-icon-blue', violet: 'stat-icon-violet',
-  amber: 'stat-icon-amber', red: 'stat-icon-red', cyan: 'stat-icon-cyan', indigo: 'stat-icon-indigo',
+  emerald: 'stat-icon-emerald', blue: 'stat-icon-blue', accent: 'stat-icon-accent',
+  amber: 'stat-icon-amber', red: 'stat-icon-red', cyan: 'stat-icon-cyan',
 };
 const METER_FILL: Record<MetricAccent, string> = {
-  emerald: 'pf-emerald', blue: 'pf-blue', violet: 'pf-violet',
-  amber: 'pf-amber', red: 'pf-red', cyan: 'pf-cyan', indigo: 'pf-indigo',
+  emerald: 'pf-emerald', blue: 'pf-blue', accent: 'pf-accent',
+  amber: 'pf-amber', red: 'pf-red', cyan: 'pf-cyan',
 };
 
 export interface StatTileProps {
@@ -34,7 +34,7 @@ export interface StatTileProps {
  * "this goes somewhere" affordance.
  */
 export default function StatTile({
-  label, value, format = n => String(Math.round(n)), subtitle, icon, accent = 'indigo', trend = null, meter, onClick,
+  label, value, format = n => String(Math.round(n)), subtitle, icon, accent = 'accent', trend = null, meter, onClick,
 }: StatTileProps) {
   const animated = useCountUp(value);
   const TrendIcon = trend == null ? Minus : trend > 0 ? TrendingUp : trend < 0 ? TrendingDown : Minus;

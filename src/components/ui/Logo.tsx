@@ -9,9 +9,9 @@ export default function Logo({ size = 28, className = '', glow = false }: { size
     <svg width={size} height={size} viewBox="0 0 32 32" fill="none" role="img" aria-label="CareCommand" className={className}>
       <defs>
         <linearGradient id={`${id}-bg`} x1="4" y1="2" x2="28" y2="30" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#6366F1" />
-          <stop offset="0.55" stopColor="#4F46E5" />
-          <stop offset="1" stopColor="#7C3AED" />
+          <stop stopColor="#0D9488" />
+          <stop offset="0.55" stopColor="#0F766E" />
+          <stop offset="1" stopColor="#0F766E" />
         </linearGradient>
         <linearGradient id={`${id}-sheen`} x1="6" y1="3" x2="20" y2="18" gradientUnits="userSpaceOnUse">
           <stop stopColor="#FFFFFF" stopOpacity="0.45" />

@@ -203,7 +203,7 @@ export function AgentEditor({
             <p className="text-[11px] text-t3">{VOICE.publish} from the Go live tab. CareCommand runs a {VOICE.checkLower} against the live line before it answers a call.</p>
           </div>
           <div className="flex items-center gap-2">
-            {providerMode === 'mock' && <span className="badge badge-violet">mock mode</span>}
+            {providerMode === 'mock' && <span className="badge badge-accent">mock mode</span>}
             <span className={`badge ${agent.providerStatus === 'VERIFIED' ? 'badge-emerald' : agent.providerStatus === 'INVALID' ? 'badge-red' : 'badge-amber'}`}>{agent.providerStatus}</span>
           </div>
         </div>

@@ -190,7 +190,7 @@ export default function DeviceIntegration() {
             <RefreshCw className="w-3.5 h-3.5 text-t3" /> Refresh
           </button>
           {canManage && (
-            <button type="button" onClick={() => setShowForm(v => !v)} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
+            <button type="button" onClick={() => setShowForm(v => !v)} className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
               <Plus className="w-4 h-4" /> Register device
             </button>
           )}
@@ -199,7 +199,7 @@ export default function DeviceIntegration() {
 
       {/* KPI summary */}
       <div className="grid gap-2.5 grid-cols-2 lg:grid-cols-5">
-        <StatCard title="Total Devices" value={s.total} subtitle="Registered" icon={<Cpu className="w-4 h-4" />} accent="indigo" />
+        <StatCard title="Total Devices" value={s.total} subtitle="Registered" icon={<Cpu className="w-4 h-4" />} accent="accent" />
         {/* Subtitles say what was measured. "Connected now" asserted a live
             link the product never tested; these describe observed activity. */}
         <StatCard title="Reporting" value={s.reporting} subtitle="Sent data recently" icon={<Wifi className="w-4 h-4" />} accent="emerald" />
@@ -224,7 +224,7 @@ export default function DeviceIntegration() {
 
       <BentoCard title="Provider connections" subtitle="Secure the intake path before enrolling a patient or device">
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-[12px] text-t2">
-          <ShieldCheck className="h-4 w-4 text-indigo" />
+          <ShieldCheck className="h-4 w-4 text-accent" />
           <span><strong className="text-t1">Activation path:</strong> save sandbox credentials and signing secret → register device → enroll patient → verify signed readings and alerts.</span>
         </div>
         {providersError && (
@@ -284,7 +284,7 @@ export default function DeviceIntegration() {
                       ))}
                       <p className="text-[11px] leading-4 text-t3">Secrets are encrypted at rest and never returned. Saving proves only local setup and signed-webhook readiness; it does not claim the vendor is reachable.</p>
                       <div className="flex gap-2">
-                        <button type="button" disabled={providerBusy === provider.key} onClick={() => void saveProvider(provider)} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50">{providerBusy === provider.key ? 'Saving…' : 'Save setup'}</button>
+                        <button type="button" disabled={providerBusy === provider.key} onClick={() => void saveProvider(provider)} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50">{providerBusy === provider.key ? 'Saving…' : 'Save setup'}</button>
                         <button type="button" onClick={() => setOpenProvider(null)} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2">Cancel</button>
                       </div>
                     </div>
@@ -299,7 +299,7 @@ export default function DeviceIntegration() {
       {/* Register form */}
       {canManage && showForm && (
         <div className="rounded-xl border border-[var(--b2)] bg-[var(--s2)] p-4 space-y-3">
-          <p className="text-[13px] font-bold text-t1 inline-flex items-center gap-1.5"><Plug className="w-4 h-4 text-indigo" /> Register a new device</p>
+          <p className="text-[13px] font-bold text-t1 inline-flex items-center gap-1.5"><Plug className="w-4 h-4 text-accent" /> Register a new device</p>
           {formError && <p className="text-[12px] text-red-v">{formError}</p>}
           <div className="grid gap-2.5 sm:grid-cols-2">
             <Field label="Device name"><input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Triage Vitals Monitor" className={inputCls} /></Field>
@@ -325,7 +325,7 @@ export default function DeviceIntegration() {
             </Field>
           </div>
           <div className="flex gap-2">
-            <button type="button" disabled={busy === 'new'} onClick={register} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === 'new' ? 'Registering…' : 'Register device'}</button>
+            <button type="button" disabled={busy === 'new'} onClick={register} className="rounded-lg bg-[var(--accent)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === 'new' ? 'Registering…' : 'Register device'}</button>
             <button type="button" onClick={() => { setShowForm(false); setFormError(null); }} className="rounded-lg border border-[var(--b1)] px-4 py-2 text-[13px] font-semibold text-t2 hover:bg-[var(--s3)]">Cancel</button>
           </div>
         </div>
@@ -344,7 +344,7 @@ export default function DeviceIntegration() {
             <FilterSelect label="Type" value={fType} onChange={setFType} options={[['all', 'All types'], ...TYPES.map(t => [t, TYPE_META[t].label] as [string, string])]} />
             <FilterSelect label="Vendor" value={fVendor} onChange={setFVendor} options={[['all', 'All vendors'], ...vendors.map(v => [v, v] as [string, string])]} />
             {filtersActive && (
-              <button type="button" onClick={() => { setFBranch('all'); setFStatus('all'); setFType('all'); setFVendor('all'); }} className="text-[11px] font-semibold text-indigo hover:underline">Clear</button>
+              <button type="button" onClick={() => { setFBranch('all'); setFStatus('all'); setFType('all'); setFVendor('all'); }} className="text-[11px] font-semibold text-accent hover:underline">Clear</button>
             )}
           </div>
         )}
@@ -381,7 +381,7 @@ export default function DeviceIntegration() {
                       className="cursor-pointer hover:bg-[var(--s2)] focus-visible:bg-[var(--s2)] outline-none transition-colors">
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-3 min-w-0">
-                          <span className="w-8 h-8 rounded-lg bg-[var(--indigo-soft)] grid place-items-center shrink-0"><TIcon className="w-4 h-4 text-indigo" /></span>
+                          <span className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] grid place-items-center shrink-0"><TIcon className="w-4 h-4 text-accent" /></span>
                           <div className="min-w-0">
                             <p className="text-[13px] font-semibold text-t1 truncate">{d.name}</p>
                             <p className="text-[11px] text-t3 truncate">{[d.vendor, d.model].filter(Boolean).join(' · ') || 'No model info'}{d.serialNumber ? ` · SN ${d.serialNumber}` : ''}</p>
@@ -414,7 +414,7 @@ const thCls = 'px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide tex
 function FilterSelect({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][] }) {
   return (
     <select aria-label={`Filter by ${label}`} value={value} onChange={e => onChange(e.target.value)}
-      className={`rounded-lg border px-2.5 py-1.5 text-[12px] font-medium outline-none cursor-pointer transition-colors ${value !== 'all' ? 'border-[var(--indigo-mid)] bg-[var(--indigo-soft)] text-indigo' : 'border-[var(--b1)] bg-white text-t2 hover:bg-[var(--s2)]'}`}>
+      className={`rounded-lg border px-2.5 py-1.5 text-[12px] font-medium outline-none cursor-pointer transition-colors ${value !== 'all' ? 'border-[var(--accent-mid)] bg-[var(--accent-soft)] text-accent' : 'border-[var(--b1)] bg-white text-t2 hover:bg-[var(--s2)]'}`}>
       {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
     </select>
   );

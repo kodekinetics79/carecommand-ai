@@ -34,9 +34,9 @@ const STATUS_META: Record<string, { label: string; cls: string; icon: ElementTyp
   pending: { label: 'Pending', cls: 'badge-amber', icon: Clock },
 };
 const EVENT_META: Record<string, { label: string; icon: ElementType; tone: string }> = {
-  registered: { label: 'Registered', icon: Plus, tone: 'text-indigo' },
+  registered: { label: 'Registered', icon: Plus, tone: 'text-accent' },
   status_changed: { label: 'Status changed', icon: Activity, tone: 'text-blue-v' },
-  config_updated: { label: 'Config updated', icon: Settings, tone: 'text-violet-v' },
+  config_updated: { label: 'Config updated', icon: Settings, tone: 'text-accent' },
   connection_test: { label: 'Connection test', icon: CheckCircle2, tone: 'text-emerald-v' },
   deactivated: { label: 'Deactivated', icon: Trash2, tone: 'text-red-v' },
 };
@@ -131,7 +131,7 @@ export default function DeviceDetailDrawer({ deviceId, onClose, onChanged }: { d
       <div className="relative w-full max-w-md glass-surface h-full overflow-y-auto animate-fade-up flex flex-col z-10 shadow-2xl">
         <header className="sticky top-0 z-10 flex items-start justify-between gap-3 px-5 py-4 border-b border-[var(--b1)] glass-surface-head">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="w-10 h-10 rounded-xl bg-[var(--indigo-soft)] grid place-items-center shrink-0"><TIcon className="w-5 h-5 text-indigo" /></span>
+            <span className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] grid place-items-center shrink-0"><TIcon className="w-5 h-5 text-accent" /></span>
             <div className="min-w-0">
               <p className="text-base font-bold text-t1 leading-tight truncate">{d?.name ?? 'Device'}</p>
               <p className="text-[11px] text-t3">{d ? (TYPE_META[d.deviceType]?.label ?? d.deviceType) : ''}</p>
@@ -188,7 +188,7 @@ export default function DeviceDetailDrawer({ deviceId, onClose, onChanged }: { d
                 <textarea value={notes} onChange={e => setNotes(e.target.value)} placeholder="Maintenance notes, integration details…" rows={3} className={`${inputCls} resize-none`} />
               </label>
               <button type="button" disabled={!dirty || busy === 'save'} onClick={saveConfig}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-40">
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-40">
                 {busy === 'save' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} Save configuration
               </button>
             </div>

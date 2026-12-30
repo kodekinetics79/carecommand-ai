@@ -59,7 +59,7 @@ export default function PriorityActionRail({
           if (f.id !== 'all' && n === 0) return null;
           return (
             <button key={f.id} type="button" aria-pressed={on} onClick={() => setFilter(f.id)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${on ? 'bg-[var(--indigo)] text-white' : 'bg-[var(--s3)] text-t2 hover:bg-[var(--s4)]'}`}>
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${on ? 'bg-[var(--accent)] text-white' : 'bg-[var(--s3)] text-t2 hover:bg-[var(--s4)]'}`}>
               {f.label}{f.id === 'all' ? ` ${counts.all}` : ` ${n}`}
             </button>
           );
@@ -102,12 +102,12 @@ export function PriorityActionCard({ action, onOpen, onCta }: { action: Priority
       {action.description && <p className="text-[11px] text-t3 mt-1 leading-relaxed line-clamp-2">{action.description}</p>}
       <div className="flex items-center justify-between gap-2 mt-2">
         <span className="text-[10px] text-t3 inline-flex items-center gap-1 min-w-0">
-          <CircleDot className="w-3 h-3 text-violet-v shrink-0" aria-hidden="true" />
+          <CircleDot className="w-3 h-3 text-accent shrink-0" aria-hidden="true" />
           <span className="truncate">Owner: {action.owner}</span>
         </span>
         <span className="flex items-center gap-1.5 shrink-0">
           <button type="button" onClick={() => onCta(action)}
-            className="inline-flex items-center gap-1 rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 transition">
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 transition">
             {action.cta.label}
           </button>
           <button type="button" onClick={() => onOpen(action)} aria-label="View details"

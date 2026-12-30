@@ -59,12 +59,12 @@ export function HoursEditor({
         <div className="flex flex-wrap items-center gap-2">
           {canInherit && (
             <div className="inline-flex rounded-lg border border-[var(--b1)] p-0.5" role="group" aria-label="Hours source">
-              <button type="button" aria-pressed={inheriting} onClick={() => onChange(null)} className={`rounded-md px-2 py-1 text-[11px] font-semibold ${inheriting ? 'bg-[var(--indigo-soft)] text-indigo' : 'text-t3 hover:text-t2'}`}>Use clinic hours</button>
-              <button type="button" aria-pressed={!inheriting} onClick={() => { if (inheriting) onChange(inheritedFrom ?? standardWeek()); }} className={`rounded-md px-2 py-1 text-[11px] font-semibold ${!inheriting ? 'bg-[var(--indigo-soft)] text-indigo' : 'text-t3 hover:text-t2'}`}>Custom hours</button>
+              <button type="button" aria-pressed={inheriting} onClick={() => onChange(null)} className={`rounded-md px-2 py-1 text-[11px] font-semibold ${inheriting ? 'bg-[var(--accent-soft)] text-accent' : 'text-t3 hover:text-t2'}`}>Use clinic hours</button>
+              <button type="button" aria-pressed={!inheriting} onClick={() => { if (inheriting) onChange(inheritedFrom ?? standardWeek()); }} className={`rounded-md px-2 py-1 text-[11px] font-semibold ${!inheriting ? 'bg-[var(--accent-soft)] text-accent' : 'text-t3 hover:text-t2'}`}>Custom hours</button>
             </div>
           )}
           {!readOnly && !value && !canInherit && (
-            <button type="button" onClick={() => onChange(standardWeek())} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s3)]">Set Mon–Fri 9 to 5</button>
+            <button type="button" onClick={() => onChange(standardWeek())} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-[var(--s3)]">Set Mon–Fri 9 to 5</button>
           )}
           {!readOnly && shown.monday?.open && (
             <button type="button" onClick={copyMondayToWeekdays} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)]">Copy Monday to weekdays</button>

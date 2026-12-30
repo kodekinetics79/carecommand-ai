@@ -5,7 +5,7 @@ interface PageHeaderProps {
   subtitle?: string;
   actions?: ReactNode;
   badge?: string;
-  badgeColor?: 'blue' | 'emerald' | 'amber' | 'red' | 'violet';
+  badgeColor?: 'blue' | 'emerald' | 'amber' | 'red' | 'accent';
 }
 
 export default function PageHeader({ title, subtitle, actions, badge, badgeColor = 'blue' }: PageHeaderProps) {

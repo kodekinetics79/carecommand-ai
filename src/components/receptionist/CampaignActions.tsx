@@ -60,7 +60,7 @@ export function CampaignActions({ campaign, readiness, onChanged }: {
           disabled={busy || !canActivate}
           title={activateTitle}
           onClick={() => run('Campaign activated', () => deploymentApi.activate(campaign.id))}
-          className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
+          className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
         >
           {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Play className="h-4 w-4" aria-hidden="true" />} Activate
         </button>
@@ -102,7 +102,7 @@ export function CampaignActions({ campaign, readiness, onChanged }: {
           <ul className="mt-1 list-disc pl-4">
             {blockedBy.map(row => (
               <li key={row.campaignId}>
-                <Link to={`/receptionist-studio?tab=outbound&campaign=${encodeURIComponent(row.campaignId)}`} className="font-semibold text-indigo hover:underline">{row.name}</Link>
+                <Link to={`/receptionist-studio?tab=outbound&campaign=${encodeURIComponent(row.campaignId)}`} className="font-semibold text-accent hover:underline">{row.name}</Link>
               </li>
             ))}
           </ul>

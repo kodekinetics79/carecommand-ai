@@ -27,7 +27,7 @@ export default function LeadScoreExplanationDrawer({ lead, onClose }: { lead: Cr
       <button type="button" aria-label="Close" title="Close" onClick={onClose} className="fixed inset-0 bg-black/45 backdrop-blur-sm animate-fade-in" />
       <div className="relative w-full max-w-sm glass-surface h-full overflow-y-auto animate-fade-up z-10 shadow-2xl">
         <header className="sticky top-0 z-10 flex items-center justify-between px-5 py-4 border-b border-[var(--b1)] glass-surface-head">
-          <div className="flex items-center gap-2"><Sparkles className="w-4 h-4 text-violet-v" /><h2 className="text-sm font-bold text-t1">Why this score?</h2></div>
+          <div className="flex items-center gap-2"><Sparkles className="w-4 h-4 text-accent" /><h2 className="text-sm font-bold text-t1">Why this score?</h2></div>
           <button type="button" onClick={onClose} aria-label="Close" className="text-t3 hover:text-t1"><X className="w-5 h-5" /></button>
         </header>
         <div className="p-5 space-y-4">
@@ -50,8 +50,8 @@ export default function LeadScoreExplanationDrawer({ lead, onClose }: { lead: Cr
             {negatives.length ? negatives.map((d, i) => <DriverRow key={i} label={d.label} weight={d.weight} positive={false} />) : <p className="text-[12px] text-t2">Nothing in this lead is pulling the score down.</p>}
           </Section>
 
-          <div className="rounded-xl border border-[var(--indigo-mid)] bg-[var(--indigo-soft)] p-3">
-            <p className="text-[10px] font-bold uppercase tracking-wide text-indigo mb-1">Suggested next step · rule-based</p>
+          <div className="rounded-xl border border-[var(--accent-mid)] bg-[var(--accent-soft)] p-3">
+            <p className="text-[10px] font-bold uppercase tracking-wide text-accent mb-1">Suggested next step · rule-based</p>
             <p className="text-[13px] font-semibold text-t1">
               {lead.nextBestAction?.label ?? 'No suggestion: this lead\u2019s recorded stage is not one the ranking rules cover.'}
             </p>

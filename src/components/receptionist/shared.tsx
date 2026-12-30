@@ -35,7 +35,7 @@ export function EmptyState({ text, onAction, actionLabel }: { text: string; onAc
     <div className="cc-card p-10 text-center">
       <p className="text-sm text-t3 mb-3">{text}</p>
       {onAction && actionLabel && (
-        <button type="button" onClick={onAction} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+        <button type="button" onClick={onAction} className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
           <Plus className="w-4 h-4" /> {actionLabel}
         </button>
       )}
@@ -61,7 +61,7 @@ export function ConfirmedButton({
   dialogTitle: string;
   message: string;
   confirmLabel: string;
-  tone?: 'indigo' | 'red' | 'amber';
+  tone?: 'accent' | 'red' | 'amber';
   requireReason?: boolean;
   reasonLabel?: string;
   disabled?: boolean;
@@ -99,7 +99,7 @@ export function SaveBar({ dirty, busy, onSave, savedAt }: { dirty: boolean; busy
         type="button"
         disabled={!dirty || busy}
         onClick={onSave}
-        className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
+        className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
       >
         {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} Save changes
       </button>

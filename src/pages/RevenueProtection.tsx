@@ -458,7 +458,7 @@ export default function RevenueProtection() {
           {canOpenCrm && <button type="button" onClick={() => navigate('/crm')} className="inline-flex items-center gap-2 rounded-lg border border-[var(--b1)] bg-white px-3 py-1.5 text-[13px] font-semibold text-t1 hover:bg-[var(--s2)] transition">
             <ExternalLink className="w-4 h-4 text-t3" /> Open CRM
           </button>}
-          {canOpenOpportunities && <button type="button" onClick={() => navigate('/opportunities')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[13px] font-semibold text-white hover:opacity-90 transition">
+          {canOpenOpportunities && <button type="button" onClick={() => navigate('/opportunities')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[13px] font-semibold text-white hover:opacity-90 transition">
             <AlertTriangle className="w-4 h-4" /> Revenue Leaks
           </button>}
         </div>
@@ -467,7 +467,7 @@ export default function RevenueProtection() {
       {/* Compact status + scope bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-          <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-t1"><ShieldCheck className="w-4 h-4 text-indigo" /> Revenue protection</span>
+          <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-t1"><ShieldCheck className="w-4 h-4 text-accent" /> Revenue protection</span>
           <span className="text-[12px] text-t3">{capabilityLine(capabilities)} · {loading ? 'loading scoped alert evidence' : error ? 'scoped alerts unavailable' : `${openAlerts} open alert${openAlerts === 1 ? '' : 's'}`}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -486,7 +486,7 @@ export default function RevenueProtection() {
         </div>
       </div>
       {(message || error || actionError) && (
-        <p className={`text-xs font-semibold ${error || actionError ? 'text-red-v' : 'text-indigo'}`}>{actionError ?? error ?? message}</p>
+        <p className={`text-xs font-semibold ${error || actionError ? 'text-red-v' : 'text-accent'}`}>{actionError ?? error ?? message}</p>
       )}
       {!canMutate && (
         <p className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-2.5 text-xs text-t3">Read-only revenue access. Payment, eligibility, deposit-rule, and recovery-task changes require billing write access.</p>
@@ -495,7 +495,7 @@ export default function RevenueProtection() {
       <div className="grid gap-3 grid-cols-2 xl:grid-cols-7">
         <StatCard title="Payments Due Today" value={dataReady ? overview?.summary.paymentsDueToday ?? 0 : '—'} subtitle={dataReady ? 'Copay / deposit queue' : 'Loading scoped records'} icon={<CreditCard className="w-4 h-4" />} accent="blue" />
         <StatCard title="Open Payment Requests" value={dataReady ? formatCurrency(overview?.summary.copaysExpected ?? 0) : '—'} subtitle={dataReady ? 'Not final patient balances' : 'Loading scoped records'} icon={<DollarSign className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Deposits Recorded" value={dataReady ? formatCurrency(overview?.summary.depositsCollected ?? 0) : '—'} subtitle={dataReady ? 'Provider or staff status' : 'Loading scoped records'} icon={<Wallet className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Deposits Recorded" value={dataReady ? formatCurrency(overview?.summary.depositsCollected ?? 0) : '—'} subtitle={dataReady ? 'Provider or staff status' : 'Loading scoped records'} icon={<Wallet className="w-4 h-4" />} accent="accent" />
         <StatCard title="Unpaid Balances" value={dataReady ? formatCurrency(overview?.summary.unpaidBalances ?? 0) : '—'} subtitle={dataReady ? 'At risk balances' : 'Loading scoped records'} icon={<AlertTriangle className="w-4 h-4" />} accent="red" />
         <StatCard title="Failed Payments" value={dataReady ? overview?.summary.failedPayments ?? 0 : '—'} subtitle={dataReady ? 'Needs follow-up' : 'Loading scoped records'} icon={<FileBadge2 className="w-4 h-4" />} accent="amber" />
         <StatCard title="Net Recorded Collections" value={dataReady ? formatCurrency(overview?.summary.revenueProtected ?? 0) : '—'} subtitle={dataReady ? 'Transactions plus manual deposits' : 'Loading scoped records'} icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
@@ -583,7 +583,7 @@ export default function RevenueProtection() {
                                 disabled={!canMutate || actionBusy === `verify-${row.id}`}
                                 title={canMutate ? undefined : 'Billing write access is required'}
                                 onClick={() => void handleVerifyInsurance(row)}
-                                className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
+                                className="rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
                               >
                                 {actionBusy === `verify-${row.id}` ? 'Requesting…' : 'Request Payer Response'}
                               </button>
@@ -663,7 +663,7 @@ export default function RevenueProtection() {
                         <td className="px-4 py-3 text-t2">{policy.payerName}</td>
                         <td className="px-4 py-3"><span className={riskBadgeClass(policy.verificationStatus)}>{policy.verificationStatus}</span></td>
                         <td className="px-4 py-3">
-                          <button type="button" disabled={!canMutate || actionBusy === `eligibility-${policy.id}`} title={canMutate ? undefined : 'Billing write access is required'} onClick={() => void handleRunEligibility(policy)} className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--indigo-soft)] transition disabled:opacity-50">
+                          <button type="button" disabled={!canMutate || actionBusy === `eligibility-${policy.id}`} title={canMutate ? undefined : 'Billing write access is required'} onClick={() => void handleRunEligibility(policy)} className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--accent-soft)] transition disabled:opacity-50">
                             <RefreshCw className="w-3.5 h-3.5" /> {actionBusy === `eligibility-${policy.id}` ? 'Running…' : 'Run Eligibility Check'}
                           </button>
                         </td>
@@ -711,7 +711,7 @@ export default function RevenueProtection() {
                               <button type="button" disabled={!canMutate || actionBusy === `verified-${row.id}`} title={canMutate ? undefined : 'Billing write access is required'} onClick={() => void handleMarkVerified(row)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition disabled:opacity-50">
                                 {actionBusy === `verified-${row.id}` ? 'Saving…' : 'Record Staff Review'}
                               </button>
-                              <button type="button" disabled={!canMutate || actionBusy === `deposit-${row.id}`} title={canMutate ? undefined : 'Billing write access is required'} onClick={() => void handleRequestDeposit(row)} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50">
+                              <button type="button" disabled={!canMutate || actionBusy === `deposit-${row.id}`} title={canMutate ? undefined : 'Billing write access is required'} onClick={() => void handleRequestDeposit(row)} className="rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50">
                                 {actionBusy === `deposit-${row.id}` ? 'Creating…' : 'Create Payment Link'}
                               </button>
                               <button type="button" onClick={() => navigate(`/patients/${row.patientId}`)} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs font-semibold text-t1 hover:bg-[var(--s2)] transition">
@@ -817,7 +817,7 @@ export default function RevenueProtection() {
                             disabled={!canMutate || actionBusy === `link-${row.id}`}
                             title={canMutate ? undefined : 'Billing write access is required'}
                             onClick={() => void handleSendPaymentLink(row)}
-                            className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
+                            className="rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
                           >
                             {actionBusy === `link-${row.id}` ? 'Creating…' : 'Create Payment Link'}
                           </button>
@@ -924,7 +924,7 @@ export default function RevenueProtection() {
               <input aria-label="Deposit rule description" disabled={!canMutate} value={ruleDraft.description} onChange={e => setRuleDraft(prev => ({ ...prev, description: e.target.value }))} className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-sm text-t1 outline-none disabled:opacity-60" placeholder="Description" />
               <div className="grid gap-2 sm:grid-cols-[1fr_140px]">
                 <input aria-label="Deposit amount" disabled={!canMutate} type="number" min="0" value={ruleDraft.amountValue} onChange={e => setRuleDraft(prev => ({ ...prev, amountValue: Number(e.target.value) }))} className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-sm text-t1 outline-none disabled:opacity-60" placeholder="Amount" />
-                <button type="button" disabled={!canMutate || actionBusy === 'create-rule'} title={canMutate ? undefined : 'Billing write access is required'} onClick={() => void handleCreateRule()} className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-sm font-semibold text-white hover:opacity-90 transition disabled:opacity-50">
+                <button type="button" disabled={!canMutate || actionBusy === 'create-rule'} title={canMutate ? undefined : 'Billing write access is required'} onClick={() => void handleCreateRule()} className="rounded-xl bg-[var(--accent)] px-3 py-2 text-sm font-semibold text-white hover:opacity-90 transition disabled:opacity-50">
                   {actionBusy === 'create-rule' ? 'Saving…' : 'Create Rule'}
                 </button>
               </div>
@@ -992,7 +992,7 @@ export default function RevenueProtection() {
                       disabled={!canMutate || actionBusy === `followup-${row.id}`}
                       title={canMutate ? undefined : 'Billing write access is required'}
                       onClick={() => void handleFlagFollowUp(row)}
-                      className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
+                      className="rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
                     >
                       {actionBusy === `followup-${row.id}` ? 'Saving…' : 'Flag Front Desk Follow-Up'}
                     </button>
@@ -1047,7 +1047,7 @@ export default function RevenueProtection() {
                         providerReference: undefined,
                         dueAt: row.dueAt ?? undefined,
                       })}
-                      className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
+                      className="rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
                     >
                       Create Payment Link
                     </button>
@@ -1110,7 +1110,7 @@ export default function RevenueProtection() {
                       disabled={!canMutate || actionBusy === `alert-${row.id}`}
                       title={canMutate ? undefined : 'Billing write access is required'}
                       onClick={() => void handleUpdateAlert(row)}
-                      className="rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
+                      className="rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
                     >
                       {actionBusy === `alert-${row.id}` ? 'Saving…' : 'Convert Leak to Recovery Task'}
                     </button>
@@ -1143,7 +1143,7 @@ export default function RevenueProtection() {
                     <p className="text-sm font-semibold text-t1">{prompt.label}</p>
                     <p className="mt-1 text-xs text-t3 leading-relaxed">Open the Advisory Room with live revenue protection context.</p>
                   </div>
-                  <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-indigo" />
+                  <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-accent" />
                 </button>
               ))}
             </div>

@@ -22,7 +22,7 @@ interface RevenueChartProps {
 }
 
 const SERIES = [
-  { key: 'revenue' as const, label: 'Revenue', color: '#4F46E5', swatch: 'bg-[var(--indigo)]' },
+  { key: 'revenue' as const, label: 'Revenue', color: '#0F766E', swatch: 'bg-[var(--accent)]' },
   { key: 'recovered' as const, label: 'Associated value field', color: '#059669', swatch: 'bg-[var(--emerald)]' },
 ];
 

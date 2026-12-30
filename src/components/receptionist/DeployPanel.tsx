@@ -203,9 +203,9 @@ export function DeployPanel({ campaignId, config, campaignStatus = null, onDeplo
     <div className="space-y-4">
       <div className="cc-card space-y-3 p-5" data-deploy-state={view}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="inline-flex items-center gap-2 text-sm font-bold text-t1"><Rocket className="h-4 w-4 text-indigo" aria-hidden="true" /> Go live</h3>
+          <h3 className="inline-flex items-center gap-2 text-sm font-bold text-t1"><Rocket className="h-4 w-4 text-accent" aria-hidden="true" /> Go live</h3>
           <div className="flex items-center gap-2">
-            {mock && <span className="badge badge-violet">mock mode</span>}
+            {mock && <span className="badge badge-accent">mock mode</span>}
             {status?.providerMode === 'unconfigured' && <span className="badge badge-amber">not connected</span>}
           </div>
         </div>
@@ -230,7 +230,7 @@ export function DeployPanel({ campaignId, config, campaignStatus = null, onDeplo
         {view === 'no-agent' && (
           <div role="status" className="rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t2">
             <p className="font-semibold text-t1">No receptionist is assigned to this campaign.</p>
-            <p className="mt-0.5">Create or assign one in the <Link to="/receptionist-studio?tab=campaign" className="font-semibold text-indigo hover:underline">Agent &amp; Campaign</Link> tab, then publish it here.</p>
+            <p className="mt-0.5">Create or assign one in the <Link to="/receptionist-studio?tab=campaign" className="font-semibold text-accent hover:underline">Agent &amp; Campaign</Link> tab, then publish it here.</p>
           </div>
         )}
 
@@ -254,7 +254,7 @@ export function DeployPanel({ campaignId, config, campaignStatus = null, onDeplo
               const state = index < current ? 'done' : index === current ? 'running' : 'waiting';
               return (
                 <li key={step.key} className="flex items-center gap-2 text-xs text-t2" data-step={step.key} data-step-state={state}>
-                  {state === 'done' ? <CircleCheck className="h-4 w-4 text-emerald-v" aria-hidden="true" /> : state === 'running' ? <Loader2 className="h-4 w-4 animate-spin text-indigo" aria-hidden="true" /> : <CircleDashed className="h-4 w-4 text-t3" aria-hidden="true" />}
+                  {state === 'done' ? <CircleCheck className="h-4 w-4 text-emerald-v" aria-hidden="true" /> : state === 'running' ? <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" /> : <CircleDashed className="h-4 w-4 text-t3" aria-hidden="true" />}
                   {step.label}
                 </li>
               );
@@ -316,7 +316,7 @@ export function DeployPanel({ campaignId, config, campaignStatus = null, onDeplo
             {deployFailure.code && <p className="font-mono text-[10px] text-t3">code: {deployFailure.code}</p>}
             <p className="text-t2">Pause these campaigns, then deploy again:</p>
             <ul className="list-disc pl-4">
-              {blockedBy.map(row => <li key={row.campaignId}><Link to={`/receptionist-studio?tab=campaign&campaign=${encodeURIComponent(row.campaignId)}`} className="font-semibold text-indigo hover:underline">{row.name}</Link></li>)}
+              {blockedBy.map(row => <li key={row.campaignId}><Link to={`/receptionist-studio?tab=campaign&campaign=${encodeURIComponent(row.campaignId)}`} className="font-semibold text-accent hover:underline">{row.name}</Link></li>)}
             </ul>
           </div>
         )}
@@ -344,7 +344,7 @@ export function DeployPanel({ campaignId, config, campaignStatus = null, onDeplo
             disabled={!canDeploy}
             onClick={deploy}
             title={view === 'no-agent' ? 'Assign a receptionist first.' : cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : undefined}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
+            className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
           >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Rocket className="h-4 w-4" aria-hidden="true" />}
             {outboundOnly ? (cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : 'Publish for outbound calls only') : view === 'deployed-stale' ? 'Publish changes' : view === 'deploy-failed' || view === 'drift-blocked' ? (cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : 'Retry') : view === 'deployed-current' ? VOICE.publishAgain : VOICE.publish}
@@ -360,12 +360,12 @@ export function DeployPanel({ campaignId, config, campaignStatus = null, onDeplo
 
       {config && providerMechanicsPresent(config) && (
         <details className="cc-card p-5" data-testid="byo-checklist">
-          <summary className="cursor-pointer text-sm font-bold text-t1"><ListChecks className="mr-1.5 inline h-4 w-4 text-indigo" aria-hidden="true" /> Manual setup — CareCommand support only</summary>
+          <summary className="cursor-pointer text-sm font-bold text-t1"><ListChecks className="mr-1.5 inline h-4 w-4 text-accent" aria-hidden="true" /> Manual setup — CareCommand support only</summary>
           <p className="mt-2 text-xs text-t3">Configure the agent in the provider console in this order, then paste its agent id in the Agent tab and verify. Source: {config.agentSource ?? 'local'} configuration.</p>
           <ol className="mt-3 space-y-1.5" aria-label="Manual deploy checklist">
             {deployChecklistOf(config).map(item => (
               <li key={item.key} className="flex items-start gap-2 rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2" data-checklist-key={item.key}>
-                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--indigo-soft)] text-[10px] font-bold text-indigo">{item.step}</span>
+                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[10px] font-bold text-accent">{item.step}</span>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-semibold text-t1">{item.label}</p>
                   <p className="break-words font-mono text-[11px] text-t2">{item.value}</p>
@@ -383,7 +383,7 @@ export function DeployPanel({ campaignId, config, campaignStatus = null, onDeplo
                   return (
                     <li key={`${summary.name}-${index}`} className="flex items-start gap-2 rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2" data-tool={summary.name}>
                       <div className="min-w-0 flex-1">
-                        <p className="font-mono text-[11px] font-bold text-indigo">{summary.name}</p>
+                        <p className="font-mono text-[11px] font-bold text-accent">{summary.name}</p>
                         {summary.url && <p className="break-all font-mono text-[10px] text-t3">{summary.url}</p>}
                         {summary.required.length > 0 && <p className="text-[10px] text-t3">required: {summary.required.join(', ')}</p>}
                       </div>

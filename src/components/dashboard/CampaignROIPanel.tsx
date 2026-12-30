@@ -5,7 +5,7 @@ import EmptyStatePremium from '../ui/EmptyStatePremium';
 
 const STATUS_BADGE: Record<string, string> = {
   active: 'badge-emerald', running: 'badge-emerald', completed: 'badge-blue',
-  draft: 'badge-amber', scheduled: 'badge-violet', approval_required: 'badge-amber', paused: 'badge-blue',
+  draft: 'badge-amber', scheduled: 'badge-accent', approval_required: 'badge-amber', paused: 'badge-blue',
 };
 
 export default function CampaignROIPanel({ campaigns, onViewAll, onCreate }: { campaigns: CampaignROI[]; onViewAll: () => void; onCreate: () => void }) {
@@ -67,7 +67,7 @@ export default function CampaignROIPanel({ campaigns, onViewAll, onCreate }: { c
           </div>
         );
       })}
-      <button type="button" onClick={onViewAll} className="w-full inline-flex items-center justify-center gap-1 text-[12px] font-semibold text-indigo py-2 hover:opacity-80 transition">
+      <button type="button" onClick={onViewAll} className="w-full inline-flex items-center justify-center gap-1 text-[12px] font-semibold text-accent py-2 hover:opacity-80 transition">
         View all campaigns <ArrowRight className="w-3.5 h-3.5" />
       </button>
     </div>

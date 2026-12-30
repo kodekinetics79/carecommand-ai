@@ -1,7 +1,7 @@
 interface ProgressBarProps {
   value: number;
   max?: number;
-  color?: 'emerald' | 'amber' | 'red' | 'blue' | 'violet' | 'teal' | 'cyan' | 'indigo';
+  color?: 'emerald' | 'amber' | 'red' | 'blue' | 'accent' | 'teal' | 'cyan';
   size?: 'xs' | 'sm' | 'md';
   className?: string;
 }

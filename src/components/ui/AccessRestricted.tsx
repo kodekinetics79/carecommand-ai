@@ -23,7 +23,7 @@ export default function AccessRestricted({ section, role, workspace }: {
       />
       <div className="cc-card">
         <div className="bento-body flex flex-col items-start gap-4 sm:flex-row sm:items-start">
-          <div className="w-11 h-11 shrink-0 rounded-2xl bg-[var(--indigo-soft)] grid place-items-center text-indigo">
+          <div className="w-11 h-11 shrink-0 rounded-2xl bg-[var(--accent-soft)] grid place-items-center text-accent">
             <ShieldCheck className="w-5 h-5" aria-hidden="true" />
           </div>
           <div className="min-w-0 space-y-2">
@@ -36,7 +36,7 @@ export default function AccessRestricted({ section, role, workspace }: {
             <p className="text-[12px] leading-relaxed text-t3 max-w-xl">
               If your work needs it, ask an owner or administrator{place} to update your role. Nothing is missing from your account and nothing went wrong here.
             </p>
-            <Link to="/" className="inline-flex items-center gap-1.5 pt-1 text-[12px] font-semibold text-indigo hover:underline">
+            <Link to="/" className="inline-flex items-center gap-1.5 pt-1 text-[12px] font-semibold text-accent hover:underline">
               Back to Command Center <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
             </Link>
           </div>

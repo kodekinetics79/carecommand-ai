@@ -55,7 +55,7 @@ export function LocalePackPanel({ clinic }: { clinic: ClinicRow }) {
   return (
     <div className="cc-card p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Globe2 className="w-4 h-4 text-indigo" aria-hidden="true" /> Locale packs</h3>
+        <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Globe2 className="w-4 h-4 text-accent" aria-hidden="true" /> Locale packs</h3>
         {!canApprove && <span className="badge badge-blue">Owner or Admin approval required</span>}
       </div>
       <p className="text-[11px] text-t3">Every caller-facing sentence, per language and country — the recording disclosure, the emergency instruction and the emergency number itself. An approved pack cannot be edited; changes create a new version to approve.</p>
@@ -96,7 +96,7 @@ function MissingPackRow({ language, country, defaultPack, busy, onAdopt }: { lan
         <p className="text-sm font-semibold text-t1">{language} · {country} <span className="badge badge-amber">Missing</span></p>
         <p className="text-[11px] text-t3">No pack for this language and country, so a campaign in it cannot be activated.{defaultPack ? ` A platform default (v${defaultPack.version}, emergency number ${defaultPack.strings.emergencyNumber}) is available.` : ' A platform default is available.'}</p>
       </div>
-      <button type="button" disabled={busy} onClick={onAdopt} className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-indigo hover:bg-[var(--s3)] disabled:opacity-40">
+      <button type="button" disabled={busy} onClick={onAdopt} className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-accent hover:bg-[var(--s3)] disabled:opacity-40">
         {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />} Adopt platform default
       </button>
     </div>
@@ -146,7 +146,7 @@ function PackRow({ pack, clinic, canApprove, onChanged }: { pack: LocalePackView
         <div className="space-y-2">
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="Message keys">
             {orderedKeys(messages).map(key => (
-              <button key={key} type="button" aria-pressed={key === activeKey} onClick={() => setActiveKey(key)} className={`rounded-lg border px-2 py-1 font-mono text-[10px] ${key === activeKey ? 'border-indigo bg-[var(--indigo-soft)] text-indigo' : 'border-[var(--b1)] text-t3 hover:text-t2'}`}>{key}</button>
+              <button key={key} type="button" aria-pressed={key === activeKey} onClick={() => setActiveKey(key)} className={`rounded-lg border px-2 py-1 font-mono text-[10px] ${key === activeKey ? 'border-accent bg-[var(--accent-soft)] text-accent' : 'border-[var(--b1)] text-t3 hover:text-t2'}`}>{key}</button>
             ))}
           </div>
 
@@ -162,7 +162,7 @@ function PackRow({ pack, clinic, canApprove, onChanged }: { pack: LocalePackView
                 disabled={!editable}
                 aria-pressed={template.includes(`{{${placeholder}}}`)}
                 onClick={() => setMessages(previous => ({ ...previous, [activeKey]: `${previous[activeKey] ?? ''}{{${placeholder}}}` }))}
-                className={`rounded-full border px-2 py-0.5 font-mono text-[10px] disabled:opacity-40 ${template.includes(`{{${placeholder}}}`) ? 'border-indigo bg-[var(--indigo-soft)] text-indigo' : 'border-[var(--b1)] text-t3'}`}
+                className={`rounded-full border px-2 py-0.5 font-mono text-[10px] disabled:opacity-40 ${template.includes(`{{${placeholder}}}`) ? 'border-accent bg-[var(--accent-soft)] text-accent' : 'border-[var(--b1)] text-t3'}`}
               >{`{{${placeholder}}}`}</button>
             ))}
           </div>
@@ -197,7 +197,7 @@ function PackRow({ pack, clinic, canApprove, onChanged }: { pack: LocalePackView
                   disabled={!canApprove || dirty || isBusy(approveState.state)}
                   title={!canApprove ? 'Owner or Admin approval required' : dirty ? 'Save the wording before approving it' : undefined}
                   onClick={approve}
-                  className="inline-flex items-center gap-2 rounded-xl bg-indigo px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40"
+                  className="inline-flex items-center gap-2 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40"
                 >
                   {isBusy(approveState.state) ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />} Approve pack
                 </button>

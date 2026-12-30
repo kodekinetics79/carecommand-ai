@@ -250,7 +250,7 @@ export function CampaignDetail({ campaign, status, outboundStopped, onChanged, m
                   disabled={campaignActionPending || !campaign.policyVersion}
                   buttonTitle={!campaign.policyVersion ? 'Configure a policy version before approval.' : 'Approve the recorded authority for manual calling.'}
                   onConfirm={approveForManualCalling}
-                  className="rounded-lg bg-indigo px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                  className="rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
                 >Approve list</ConfirmedButton>}
           </div>
         </div>
@@ -288,7 +288,7 @@ export function CampaignDetail({ campaign, status, outboundStopped, onChanged, m
         <MutationNotice state={campaignAction.state} />
         {mode === 'setup' && <p className="text-xs text-t3 whitespace-pre-wrap">{campaign.script}</p>}
         <div className="flex flex-wrap gap-1.5">
-          {campaign.requiredFields.map(f => <span key={f} className="badge badge-violet">{f}</span>)}
+          {campaign.requiredFields.map(f => <span key={f} className="badge badge-accent">{f}</span>)}
           <span className="badge badge-blue">{campaign.bookingMode === 'DIRECT_BOOKING_IF_SLOT_AVAILABLE' ? 'Direct booking' : 'Request only'}</span>
         </div>
       </div>
@@ -300,7 +300,7 @@ export function CampaignDetail({ campaign, status, outboundStopped, onChanged, m
       */}
       {campaign.purpose === 'APPOINTMENT_REMINDER' && <div className="cc-card p-5 space-y-2">
         <h4 className="text-sm font-bold text-t1 flex items-center gap-2">
-          <UserCheck className="w-4 h-4 text-indigo" aria-hidden="true" /> Who has said they’re coming
+          <UserCheck className="w-4 h-4 text-accent" aria-hidden="true" /> Who has said they’re coming
         </h4>
         {confirmations.status === 'loading' && <p className="text-xs text-t3">Checking who has confirmed…</p>}
         {confirmations.status === 'error' && (
@@ -366,7 +366,7 @@ export function CampaignDetail({ campaign, status, outboundStopped, onChanged, m
 
       {/* Launch test call */}
       {mode === 'setup' && <div className="cc-card p-5 space-y-3">
-        <h4 className="text-sm font-bold text-t1 flex items-center gap-2"><PhoneCall className="w-4 h-4 text-indigo" /> Launch a call</h4>
+        <h4 className="text-sm font-bold text-t1 flex items-center gap-2"><PhoneCall className="w-4 h-4 text-accent" /> Launch a call</h4>
         {outboundStopped && (
           <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-v/40 bg-[var(--red-soft)] px-3 py-2 text-xs font-semibold text-red-v">
             <PhoneOff className="w-4 h-4" /> Launch disabled: tenant emergency-stop status is active or unavailable.
@@ -388,7 +388,7 @@ export function CampaignDetail({ campaign, status, outboundStopped, onChanged, m
               tone="amber"
               disabled={launching || outboundStopped || reconciliationBlocksLaunch || !phone || campaign.status !== 'RUNNING' || !configured}
               onConfirm={() => launch()}
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50 h-[38px]"
+              className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50 h-[38px]"
             >
               {launching ? <Loader2 className="w-4 h-4 animate-spin" /> : <PhoneOutgoing className="w-4 h-4" />} Place test call
             </ConfirmedButton>
@@ -404,7 +404,7 @@ export function CampaignDetail({ campaign, status, outboundStopped, onChanged, m
 
       {/* Call logs */}
       <div className="cc-card p-5">
-        <h4 className="text-sm font-bold text-t1 mb-3 flex items-center gap-2"><Activity className="w-4 h-4 text-indigo" /> Call logs</h4>
+        <h4 className="text-sm font-bold text-t1 mb-3 flex items-center gap-2"><Activity className="w-4 h-4 text-accent" /> Call logs</h4>
         {logs.length === 0 ? <p className="text-xs text-t3">No calls placed yet.</p> : (
           <div className="space-y-1.5">
             {logs.map(l => (
@@ -422,7 +422,7 @@ export function CampaignDetail({ campaign, status, outboundStopped, onChanged, m
                   disabled={!l.providerCallRef || syncingCallId === l.id}
                   title={!l.providerCallRef ? 'Call status is unavailable until the voice line has reported this call.' : 'Refresh the latest call state from the voice line.'}
                   onClick={() => void syncProviderCall(l.id)}
-                  className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo disabled:opacity-50"
+                  className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-accent disabled:opacity-50"
                 >
                   {syncingCallId === l.id ? 'Refreshing…' : 'Refresh provider status'}
                 </button>}

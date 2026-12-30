@@ -290,7 +290,7 @@ export default function PlatformPilot() {
   return (
     <div className="space-y-6">
       <section className="overflow-hidden rounded-[2rem] border border-[var(--b1)] bg-[linear-gradient(135deg,rgba(255,255,255,0.94),rgba(247,249,255,0.92))] p-5 shadow-[0_18px_55px_rgba(15,23,42,0.08)]">
-        <div className="h-1 bg-[linear-gradient(90deg,var(--indigo),rgba(37,99,235,0.64),rgba(8,145,178,0.72))]" />
+        <div className="h-1 bg-[linear-gradient(90deg,var(--accent),rgba(37,99,235,0.64),rgba(8,145,178,0.72))]" />
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-t3">Clinic onboarding</p>
@@ -344,7 +344,7 @@ export default function PlatformPilot() {
                       setSupportBusy(false);
                     }
                   }}
-                  className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                  className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
                 >
                   {supportBusy ? 'Opening…' : 'Open 60-minute support session'}
                 </button>
@@ -463,7 +463,7 @@ export default function PlatformPilot() {
                     <input type="password" autoComplete="new-password" value={ownerPassword} onChange={e => setOwnerPassword(e.target.value)} className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-sm text-t1 outline-none" placeholder="Set an initial password" />
                   </label>
                 </div>
-                <button type="button" disabled={busy === 'create' || companyName.trim().length < 2 || companySlug.trim().length < 2 || ownerName.trim().length < 2 || ownerEmail.trim().length < 5 || ownerPassword.length < 8} onClick={() => void createTenant()} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
+                <button type="button" disabled={busy === 'create' || companyName.trim().length < 2 || companySlug.trim().length < 2 || ownerName.trim().length < 2 || ownerEmail.trim().length < 5 || ownerPassword.length < 8} onClick={() => void createTenant()} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
                   {busy === 'create' ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserRoundPlus className="w-4 h-4" />} Create company
                 </button>
               </div>
@@ -480,7 +480,7 @@ export default function PlatformPilot() {
               </div>
               <div className="rounded-full border border-[var(--b1)] bg-[var(--s2)] p-1">
                 {ENTITY_ORDER.map(key => (
-                  <button key={key} type="button" onClick={() => { setEntityType(key); setPreview(null); setMapping({}); setImportResult(null); }} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${entityType === key ? 'bg-[var(--indigo)] text-white' : 'text-t2 hover:text-t1'}`}>
+                  <button key={key} type="button" onClick={() => { setEntityType(key); setPreview(null); setMapping({}); setImportResult(null); }} className={`rounded-full px-3 py-1.5 text-xs font-semibold ${entityType === key ? 'bg-[var(--accent)] text-white' : 'text-t2 hover:text-t1'}`}>
                     {ENTITY_LABELS[key]}
                   </button>
                 ))}
@@ -499,7 +499,7 @@ export default function PlatformPilot() {
                   <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Mapping presets</p>
                   <h4 className="text-sm font-bold text-t1">Reuse the clinic’s saved column map</h4>
                 </div>
-                <button type="button" onClick={() => void savePreset()} disabled={!presetName.trim() || !selectedTenantId} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
+                <button type="button" onClick={() => void savePreset()} disabled={!presetName.trim() || !selectedTenantId} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
                   <Save className="w-4 h-4" /> Save preset
                 </button>
               </div>
@@ -526,7 +526,7 @@ export default function PlatformPilot() {
 
             <label className="mt-4 block rounded-2xl border-2 border-dashed border-[var(--b1)] bg-[var(--s2)] p-4 hover:border-[var(--b2)]">
               <div className="flex items-center gap-3">
-                <Upload className="w-5 h-5 text-indigo" />
+                <Upload className="w-5 h-5 text-accent" />
                 <div>
                   <p className="text-sm font-semibold text-t1">Drop a CSV or choose a file</p>
                   <p className="text-xs text-t3">We only need the raw file contents. The import stays operator-only and auditable.</p>
@@ -535,7 +535,7 @@ export default function PlatformPilot() {
               <input
                 type="file"
                 accept=".csv,text/csv"
-                className="mt-3 block w-full text-sm text-t2 file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--indigo)] file:px-3 file:py-2 file:text-sm file:font-semibold file:text-white"
+                className="mt-3 block w-full text-sm text-t2 file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent)] file:px-3 file:py-2 file:text-sm file:font-semibold file:text-white"
                 onChange={async e => {
                   const file = e.target.files?.[0];
                   if (!file) return;

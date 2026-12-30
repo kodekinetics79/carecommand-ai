@@ -240,7 +240,7 @@ export interface CampaignDelivery {
 export const CAMPAIGN_STATUS_META: Record<string, { label: string; badge: string }> = {
   DRAFT: { label: 'Draft', badge: 'badge-blue' },
   APPROVAL_REQUIRED: { label: 'Approval required', badge: 'badge-amber' },
-  SCHEDULED: { label: 'Scheduled', badge: 'badge-violet' },
+  SCHEDULED: { label: 'Scheduled', badge: 'badge-accent' },
   ACTIVE: { label: 'Running', badge: 'badge-emerald' },
   PAUSED: { label: 'Paused', badge: 'badge-amber' },
   COMPLETED: { label: 'Completed', badge: 'badge-emerald' },
@@ -255,7 +255,7 @@ export const DELIVERY_STATUS_META: Record<string, { label: string; badge: string
   queued: { label: 'Queued', badge: 'badge-amber' },
   delivered: { label: 'Delivered', badge: 'badge-emerald' },
   delivery_unknown: { label: 'Delivery unknown', badge: 'badge-amber' },
-  suppressed: { label: 'Suppressed', badge: 'badge-violet' },
+  suppressed: { label: 'Suppressed', badge: 'badge-accent' },
   skipped: { label: 'Skipped', badge: 'badge-blue' },
   setup_required: { label: 'Setup required', badge: 'badge-red' },
   failed: { label: 'Failed', badge: 'badge-red' },

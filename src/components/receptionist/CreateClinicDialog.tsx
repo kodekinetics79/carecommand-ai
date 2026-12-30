@@ -136,7 +136,7 @@ export function CreateClinicDialog({ onClose, onCreated }: { onClose: () => void
           <MutationNotice state={createState.state} showSaved={false} />
 
           <div className="flex gap-2 pt-1">
-            <button type="submit" disabled={noBranch || isBusy(createState.state)} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">
+            <button type="submit" disabled={noBranch || isBusy(createState.state)} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">
               {isBusy(createState.state) && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />} Create clinic
             </button>
             <button type="button" disabled={isBusy(createState.state)} onClick={onClose} className="rounded-xl border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50">Cancel</button>

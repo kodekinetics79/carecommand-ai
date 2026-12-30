@@ -145,7 +145,7 @@ export default function Campaigner() {
               Revenue reporting
             </button>
             {canManage && (
-              <button type="button" onClick={() => openCreator({})} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
+              <button type="button" onClick={() => openCreator({})} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
                 <Plus className="w-4 h-4" /> New campaign
               </button>
             )}
@@ -172,7 +172,7 @@ export default function Campaigner() {
         >
           {rows => (
             <>
-              <StatCard title="Recorded campaigns" value={rows.length} subtitle="In this workspace" icon={<Megaphone className="w-4 h-4" />} accent="indigo" />
+              <StatCard title="Recorded campaigns" value={rows.length} subtitle="In this workspace" icon={<Megaphone className="w-4 h-4" />} accent="accent" />
               <StatCard title="Awaiting approval" value={rows.filter(c => c.requiresApprovalPending).length} subtitle="Cannot dispatch until authorized" icon={<CheckCircle2 className="w-4 h-4" />} accent="amber" />
               <StatCard title="Running" value={rows.filter(c => c.status === 'ACTIVE').length} subtitle="Currently active campaigns" icon={<Send className="w-4 h-4" />} accent="emerald" />
             </>
@@ -202,15 +202,15 @@ export default function Campaigner() {
       {attributionRecords && <AttributionBasisNote basis={attributionRecords.basis} windows={attributionWindowsObserved(attributionRecords.campaigns)} />}
 
       {handoff?.contextLabel && (
-        <div className="rounded-xl border border-[var(--b2)] bg-[var(--indigo-soft)] px-3 py-2 text-xs text-t1">
-          <span className="font-semibold text-indigo">Carried over{handoff.source ? ` from ${handoff.source}` : ''}:</span> {handoff.contextLabel}
+        <div className="rounded-xl border border-[var(--b2)] bg-[var(--accent-soft)] px-3 py-2 text-xs text-t1">
+          <span className="font-semibold text-accent">Carried over{handoff.source ? ` from ${handoff.source}` : ''}:</span> {handoff.contextLabel}
         </div>
       )}
 
       {/* Goal selector — every objective here maps to a campaign type AND to an
           audience the server can actually preview, so choosing one opens the
           creator already carrying that decision rather than asking again. */}
-      {canManage ? <BentoCard title="Campaign Goal Selector" subtitle="Each goal opens a draft with its audience source selected" headerRight={<Sparkles className="w-4 h-4 text-violet-v" />}>
+      {canManage ? <BentoCard title="Campaign Goal Selector" subtitle="Each goal opens a draft with its audience source selected" headerRight={<Sparkles className="w-4 h-4 text-accent" />}>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {GOAL_ORDER.map(goalId => {
             const goal = CAMPAIGN_GOALS[goalId];
@@ -221,11 +221,11 @@ export default function Campaigner() {
                 type="button"
                 onClick={() => openCreator({ goal: goalId, source: 'Goal selector' })}
                 className={`relative text-left p-4 rounded-2xl border-2 transition-all hover:shadow-md ${
-                  active ? 'border-indigo bg-[var(--indigo-soft)] shadow-md' : 'border-[var(--b2)] bg-[var(--s2)]'
+                  active ? 'border-accent bg-[var(--accent-soft)] shadow-md' : 'border-[var(--b2)] bg-[var(--s2)]'
                 }`}
               >
                 {active && (
-                  <div className="absolute top-3 right-3 w-5 h-5 rounded-full bg-[var(--indigo)] flex items-center justify-center">
+                  <div className="absolute top-3 right-3 w-5 h-5 rounded-full bg-[var(--accent)] flex items-center justify-center">
                     <CheckCircle2 className="w-3 h-3 text-white" />
                   </div>
                 )}
@@ -298,7 +298,7 @@ export default function Campaigner() {
                         type="button"
                         aria-current={active ? 'true' : undefined}
                         onClick={() => { setCreatorDefaults(null); setChosenId(row.id); }}
-                        className={`w-full rounded-xl px-3 py-2.5 text-left transition-colors border ${active ? 'border-indigo bg-[var(--s2)]' : 'border-[var(--b1)] hover:bg-[var(--s3)]'}`}
+                        className={`w-full rounded-xl px-3 py-2.5 text-left transition-colors border ${active ? 'border-accent bg-[var(--s2)]' : 'border-[var(--b1)] hover:bg-[var(--s3)]'}`}
                       >
                         <span className="flex items-center justify-between gap-2">
                           <span className="text-sm font-semibold text-t1 truncate">{row.name}</span>
@@ -503,13 +503,13 @@ function CampaignCreator({ defaults, branches, branchError, user, onCreated, onC
     }
   }
 
-  const inputCls = 'w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-sm text-t1 outline-none focus:border-indigo';
+  const inputCls = 'w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-sm text-t1 outline-none focus:border-accent';
   return (
     <div className="cc-card p-5 space-y-4">
-      <h3 className="text-sm font-bold text-t1 flex items-center gap-2"><Megaphone className="w-4 h-4 text-indigo" /> New campaign draft</h3>
+      <h3 className="text-sm font-bold text-t1 flex items-center gap-2"><Megaphone className="w-4 h-4 text-accent" /> New campaign draft</h3>
       {goal && (
-        <p className="rounded-lg border border-[var(--b2)] bg-[var(--indigo-soft)] px-3 py-2 text-[11px] text-t2">
-          <span className="font-semibold text-indigo">Goal:</span> {goal.label}. The campaign type and audience below are set from it and can be changed before you create the draft.
+        <p className="rounded-lg border border-[var(--b2)] bg-[var(--accent-soft)] px-3 py-2 text-[11px] text-t2">
+          <span className="font-semibold text-accent">Goal:</span> {goal.label}. The campaign type and audience below are set from it and can be changed before you create the draft.
         </p>
       )}
       <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Name</span>
@@ -544,7 +544,7 @@ function CampaignCreator({ defaults, branches, branchError, user, onCreated, onC
       <p className="text-[11px] text-t3">The audience decides who is contacted, so it is never assumed. The draft is created as approval-required; nothing is sent until an exact server preview is authorized.</p>
       {err && <p className="text-xs text-red-v">{err}</p>}
       <div className="flex gap-2">
-        <button type="button" disabled={busy || !ready} onClick={create} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Create</button>
+        <button type="button" disabled={busy || !ready} onClick={create} className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Create</button>
         <button type="button" onClick={onCancel} className="rounded-xl border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s2)]">Cancel</button>
       </div>
     </div>
@@ -690,7 +690,7 @@ function CampaignDetail({ campaign, canManage, onChanged, onDeleted }: { campaig
         </div>
         <div className="flex flex-wrap gap-1.5 text-[11px]">
           <span className="badge badge-blue">{displayLabel(campaign.campaignType)}</span>
-          <span className="badge badge-violet">{displayLabel(campaign.audienceType)}</span>
+          <span className="badge badge-accent">{displayLabel(campaign.audienceType)}</span>
           <span className="badge badge-blue">{displayLabel(campaign.channel)}</span>
           <span className="badge badge-blue">{campaign.branchId ? 'Single-clinic scope' : 'All-clinic scope'}</span>
           {campaign.requiresApprovalPending && <span className="badge badge-amber">Approval required</span>}
@@ -715,10 +715,10 @@ function CampaignDetail({ campaign, canManage, onChanged, onDeleted }: { campaig
             <button type="button" disabled={busy} onClick={() => run(async () => { const d = await crmApi.generateDraft(campaign.id); setDraft(d); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><Sparkles className="w-3.5 h-3.5" /> Generate draft (rule-based)</button>
           )}
           {actions.includes('approve') && !unavailableChannel && (
-            <button type="button" disabled={busy} onClick={() => void prepareConfirmation('approve')} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3.5 h-3.5" /> Review and approve</button>
+            <button type="button" disabled={busy} onClick={() => void prepareConfirmation('approve')} className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3.5 h-3.5" /> Review and approve</button>
           )}
           {actions.includes('launch') && !unavailableChannel && (
-            <button type="button" disabled={busy} onClick={() => void prepareConfirmation('launch')} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><Send className="w-3.5 h-3.5" /> Review and launch</button>
+            <button type="button" disabled={busy} onClick={() => void prepareConfirmation('launch')} className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><Send className="w-3.5 h-3.5" /> Review and launch</button>
           )}
           {actions.includes('pause') && (
             <button type="button" disabled={busy} onClick={() => run(async () => { await crmApi.pause(campaign.id); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><Pause className="w-3.5 h-3.5" /> Pause</button>
@@ -770,11 +770,11 @@ function CampaignDetail({ campaign, canManage, onChanged, onDeleted }: { campaig
       {audienceError && <div role="alert" className="rounded-xl border border-red-v/30 bg-[var(--red-soft)] p-3 text-xs text-red-v">{audienceError} <button type="button" onClick={() => void loadAux()} className="ml-2 font-semibold underline">Try again</button></div>}
       {preview && (
         <div className="cc-card p-5">
-          <h4 className="text-sm font-bold text-t1 mb-3 flex items-center gap-2"><Users className="w-4 h-4 text-indigo" /> Audience preview</h4>
+          <h4 className="text-sm font-bold text-t1 mb-3 flex items-center gap-2"><Users className="w-4 h-4 text-accent" /> Audience preview</h4>
           <div className="grid grid-cols-4 gap-3 text-center">
             <Stat label="Total" value={preview.total} />
             <Stat label="Contactable*" value={preview.eligible} accent="emerald" />
-            <Stat label="Suppressed" value={preview.suppressed} accent="violet" />
+            <Stat label="Suppressed" value={preview.suppressed} accent="accent" />
             <Stat label="No contact" value={preview.missingContact} accent="amber" />
           </div>
           <p className="mt-2 text-[11px] text-t3">*Contact and suppression check only. This count is not live outreach authority; the exact purpose, versioned evidence, provider mode, and activation boundary are checked again before submission.</p>
@@ -787,7 +787,7 @@ function CampaignDetail({ campaign, canManage, onChanged, onDeleted }: { campaig
       )}
 
       <div className="cc-card p-5">
-        <h4 className="text-sm font-bold text-t1 mb-1 flex items-center gap-2"><ShieldAlert className="w-4 h-4 text-indigo" /> Dispatch evidence ({deliveries.length})</h4>
+        <h4 className="text-sm font-bold text-t1 mb-1 flex items-center gap-2"><ShieldAlert className="w-4 h-4 text-accent" /> Dispatch evidence ({deliveries.length})</h4>
         <p className="mb-3 text-[11px] text-t3">Provider acceptance is not confirmed delivery. Delivery receipts require separate provider evidence.</p>
         {!deliveryEvidenceLoaded && !deliveryError ? (
           <p role="status" aria-live="polite" className="text-xs text-t3">Loading dispatch evidence…</p>
@@ -893,7 +893,7 @@ function CampaignEditForm({ campaign, onSaved, onError }: { campaign: Campaign; 
     }
   }
 
-  const inputCls = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-sm text-t1 outline-none focus:border-indigo';
+  const inputCls = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-sm text-t1 outline-none focus:border-accent';
   return (
     <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-3">
       <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Edit campaign</p>
@@ -916,7 +916,7 @@ function CampaignEditForm({ campaign, onSaved, onError }: { campaign: Campaign; 
         <span className="block text-[10px] text-t3">The scheduler will run only after you review and authorize the exact server preview. Any eligibility, template, channel, or provider-mode change requires a new authorization.</span>
       </label>
       <div className="flex gap-2">
-        <button type="button" disabled={saving || name.trim().length < 2 || channel === 'voice' || channel === 'whatsapp'} onClick={save} title={channel === 'voice' || channel === 'whatsapp' ? 'Choose SMS or email before saving.' : undefined} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save changes</button>
+        <button type="button" disabled={saving || name.trim().length < 2 || channel === 'voice' || channel === 'whatsapp'} onClick={save} title={channel === 'voice' || channel === 'whatsapp' ? 'Choose SMS or email before saving.' : undefined} className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save changes</button>
         <button type="button" onClick={() => onSaved()} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)]"><X className="w-3.5 h-3.5" /> Close</button>
       </div>
     </div>
@@ -924,7 +924,7 @@ function CampaignEditForm({ campaign, onSaved, onError }: { campaign: Campaign; 
 }
 
 function Stat({ label, value, accent }: { label: string; value: number; accent?: string }) {
-  const color = accent === 'emerald' ? 'text-emerald-v' : accent === 'violet' ? 'text-violet-v' : accent === 'amber' ? 'text-amber-v' : 'text-t1';
+  const color = accent === 'emerald' ? 'text-emerald-v' : accent === 'accent' ? 'text-accent' : accent === 'amber' ? 'text-amber-v' : 'text-t1';
   return (
     <div className="rounded-xl border border-[var(--b1)] py-2.5">
       <p className={`text-lg font-bold ${color}`}>{value}</p>

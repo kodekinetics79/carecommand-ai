@@ -55,10 +55,10 @@ export function GoLivePanel({ campaignId, campaignStatus = null, onDeployingChan
 
       {config && typeof config.webhookUrl === 'string' && (
         <details className="space-y-4" data-testid="export-configuration">
-          <summary className="cursor-pointer text-sm font-bold text-t1"><Code2 className="mr-1.5 inline h-4 w-4 text-indigo" aria-hidden="true" /> Provider export (CareCommand support only) — not deployed</summary>
+          <summary className="cursor-pointer text-sm font-bold text-t1"><Code2 className="mr-1.5 inline h-4 w-4 text-accent" aria-hidden="true" /> Provider export (CareCommand support only) — not deployed</summary>
           <div className="cc-card mt-4 p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Code2 className="w-4 h-4 text-indigo" /> Provider export — not deployed</h3>
+              <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Code2 className="w-4 h-4 text-accent" /> Provider export — not deployed</h3>
               <CopyButton value={fullJson} label="Copy full JSON" />
             </div>
             <p role="note" className="text-xs text-t3">Copying this JSON does not change the live line. Run the line check above before campaign activation.</p>
@@ -80,7 +80,7 @@ export function GoLivePanel({ campaignId, campaignStatus = null, onDeployingChan
             <div className="grid gap-2 md:grid-cols-2">
               {Object.entries(config.dynamicVariables ?? {}).map(([k, v]) => (
                 <div key={k} className="flex items-center justify-between gap-2 rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-1.5">
-                  <code className="text-[11px] font-semibold text-violet-v">{`{{${k}}}`}</code>
+                  <code className="text-[11px] font-semibold text-accent">{`{{${k}}}`}</code>
                   <span className="text-[11px] text-t2 truncate">{v || '—'}</span>
                 </div>
               ))}
@@ -101,7 +101,7 @@ export function GoLivePanel({ campaignId, campaignStatus = null, onDeployingChan
                 {(config.callOutcomeFields ?? []).map((f, i) => (
                   <div key={i} className="rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2">
                     <div className="flex items-center gap-2">
-                      <code className="text-[11px] font-bold text-indigo">{String(f.name)}</code>
+                      <code className="text-[11px] font-bold text-accent">{String(f.name)}</code>
                       <span className="badge badge-blue">{String(f.type)}</span>
                     </div>
                     <p className="text-[11px] text-t3 mt-0.5">{String(f.description)}</p>

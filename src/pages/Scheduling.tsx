@@ -595,7 +595,7 @@ export default function Scheduling() {
         badgeColor={loadError ? 'red' : source === 'live' ? 'emerald' : 'blue'}
         actions={
           <div className="flex gap-2">
-            <button ref={bookingTriggerRef} type="button" onClick={openBooking} disabled={!scheduleScopeReady} title={!scheduleScopeReady ? 'Clinic timezone data must load before booking' : undefined} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition disabled:cursor-not-allowed disabled:opacity-40">
+            <button ref={bookingTriggerRef} type="button" onClick={openBooking} disabled={!scheduleScopeReady} title={!scheduleScopeReady ? 'Clinic timezone data must load before booking' : undefined} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition disabled:cursor-not-allowed disabled:opacity-40">
               <CalendarDays className="w-4 h-4" /> Book appointment
             </button>
           </div>
@@ -627,7 +627,7 @@ export default function Scheduling() {
           >
             <div className="flex items-start justify-between gap-3 border-b border-[var(--b1)] p-5 shrink-0">
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--indigo-soft)] text-indigo">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-accent">
                   <CalendarPlus className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div>
@@ -639,7 +639,7 @@ export default function Scheduling() {
                 type="button"
                 aria-label="Close booking dialog"
                 onClick={closeBooking}
-                className="rounded-lg p-1.5 text-t3 hover:bg-[var(--s2)] hover:text-t1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--indigo)]"
+                className="rounded-lg p-1.5 text-t3 hover:bg-[var(--s2)] hover:text-t1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -667,7 +667,7 @@ export default function Scheduling() {
                       value={patientQuery}
                       onChange={e => setPatientQuery(e.target.value)}
                       placeholder="Search patients by name, phone, or email…"
-                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3 font-medium"
+                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3 font-medium"
                     />
                   </div>
                   <select
@@ -680,7 +680,7 @@ export default function Scheduling() {
                       setPinnedPatient(chosen);
                       setBooking(b => ({ ...b, patientId: e.target.value, providerId: '', slotStart: '', slotEnd: '' }));
                     }}
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 font-medium"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 font-medium"
                   >
                     <option value="">Select patient…</option>
                     {pinnedPatient && !patientRecords.some(p => p.id === pinnedPatient.id) && (
@@ -707,7 +707,7 @@ export default function Scheduling() {
                     title="Service"
                     value={booking.service}
                     onChange={e => setBooking(b => ({ ...b, service: e.target.value, slotStart: '', slotEnd: '' }))}
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 font-medium"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 font-medium"
                   >
                     <option value="">Select service…</option>
                     {bookableServices.map(item => (
@@ -721,7 +721,7 @@ export default function Scheduling() {
                     value={booking.service}
                     onChange={e => setBooking(b => ({ ...b, service: e.target.value }))}
                     placeholder="Service (e.g. Dermatology Review, Routine Consultation)"
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3 font-medium"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3 font-medium"
                   />
                 )}
               </div>
@@ -738,7 +738,7 @@ export default function Scheduling() {
                     disabled={!booking.patientId}
                     value={booking.providerId}
                     onChange={e => setBooking(b => ({ ...b, providerId: e.target.value, slotStart: '', slotEnd: '' }))}
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 disabled:opacity-40 font-medium"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 disabled:opacity-40 font-medium"
                   >
                     <option value="">{booking.patientId ? 'Select provider…' : 'Pick patient first'}</option>
                     {bookableProviders.map(p => <option key={p.id} value={p.id}>{p.name} · {p.specialty}</option>)}
@@ -754,7 +754,7 @@ export default function Scheduling() {
                     aria-label="Date"
                     value={booking.date}
                     onChange={e => setBooking(b => ({ ...b, date: e.target.value, slotStart: '', slotEnd: '' }))}
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 font-medium"
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 font-medium"
                   />
                 </div>
               </div>
@@ -769,7 +769,7 @@ export default function Scheduling() {
                   title="Channel"
                   value={booking.channel}
                   onChange={e => setBooking(b => ({ ...b, channel: e.target.value }))}
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 font-medium"
+                  className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 font-medium"
                 >
                   {['WHATSAPP', 'SMS', 'EMAIL', 'CALL', 'VIDEO'].map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
@@ -784,7 +784,7 @@ export default function Scheduling() {
                       key={option.value}
                       className={`flex min-h-[52px] cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition ${
                         booking.reminderMode === option.value
-                          ? 'border-[var(--indigo)] bg-[var(--indigo-soft)] ring-1 ring-[var(--indigo)]/30'
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]/30'
                           : 'border-[var(--b1)] bg-[var(--s2)] hover:bg-[var(--s3)]'
                       }`}
                     >
@@ -795,7 +795,7 @@ export default function Scheduling() {
                         value={option.value}
                         checked={booking.reminderMode === option.value}
                         onChange={() => setBooking(current => ({ ...current, reminderMode: option.value }))}
-                        className="mt-0.5 accent-[var(--indigo)]"
+                        className="mt-0.5 accent-[var(--accent)]"
                       />
                       <div className="min-w-0 flex-1">
                         <span className="block text-xs font-semibold text-t1">{option.label}</span>
@@ -812,7 +812,7 @@ export default function Scheduling() {
                   <div className="flex items-center justify-between">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-t3">Available slots</p>
                     {slots.length > 0 && (
-                      <span className="text-[10px] font-semibold text-indigo">{slots.length} available</span>
+                      <span className="text-[10px] font-semibold text-accent">{slots.length} available</span>
                     )}
                   </div>
                   {slotsLoading ? (
@@ -829,7 +829,7 @@ export default function Scheduling() {
                             onClick={() => setBooking(b => ({ ...b, slotStart: s.startsAt, slotEnd: s.endsAt }))}
                             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                               active
-                                ? 'bg-[var(--indigo)] text-white shadow-sm ring-2 ring-[var(--indigo)]/30'
+                                ? 'bg-[var(--accent)] text-white shadow-sm ring-2 ring-[var(--accent)]/30'
                                 : 'bg-[var(--s1)] border border-[var(--b1)] text-t2 hover:bg-[var(--s3)] hover:text-t1'
                             }`}
                           >
@@ -873,7 +873,7 @@ export default function Scheduling() {
                 type="button"
                 disabled={saving || !booking.patientId || !booking.providerId || !booking.slotStart || !booking.service.trim()}
                 onClick={bookAppointment}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo)] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 transition disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 transition disabled:opacity-40"
               >
                 <CalendarPlus className="h-4 w-4" aria-hidden="true" />
                 {saving ? 'Booking…' : 'Book appointment'}
@@ -888,7 +888,7 @@ export default function Scheduling() {
         <StatCard title="Appointments" value={scheduleScopeReady ? todayAppts.length : '—'} subtitle={scheduleScopeReady ? 'Selected date and branches' : 'Clinic scope unavailable'} icon={<CalendarDays className="w-4 h-4" />} accent="blue" />
         <StatCard title="Booked or arrived" value={scheduleScopeReady ? bookedCount : '—'} subtitle={scheduleScopeReady ? "The clinic's own booking status" : 'Clinic scope unavailable'} icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
         <StatCard title="Risk flagged" value={scheduleScopeReady ? riskyCount : '—'} subtitle={scheduleScopeReady ? 'Stored no-show score' : 'Clinic scope unavailable'} icon={<AlertCircle className="w-4 h-4" />} accent="red" />
-        <StatCard title="Recorded value" value={scheduleScopeReady ? formatCurrency(totalValue) : '—'} subtitle={scheduleScopeReady ? 'Selected appointments' : 'Clinic scope unavailable'} icon={<DollarSign className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Recorded value" value={scheduleScopeReady ? formatCurrency(totalValue) : '—'} subtitle={scheduleScopeReady ? 'Selected appointments' : 'Clinic scope unavailable'} icon={<DollarSign className="w-4 h-4" />} accent="accent" />
       </div>
 
       {loadError && (
@@ -903,7 +903,7 @@ export default function Scheduling() {
         <div className="relative z-[1] flex flex-col gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-indigo">Schedule scope</p>
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-accent">Schedule scope</p>
               <p className="mt-1 text-sm font-bold text-t1">
                 {!scheduleScopeReady ? 'Loading clinic scope' : selectedBranch === 'all' ? `All ${branchRecords.length} clinics` : branchDisplayNames.get(selectedBranch) ?? 'Selected clinic'}
                 <span className="font-medium text-t3"> · {clinicDateLabel(activeDate, clinicTimezone, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</span>
@@ -920,9 +920,9 @@ export default function Scheduling() {
           <div className="flex items-center gap-3 flex-wrap">
             <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-white/70 bg-white/60 p-1 shadow-sm">
               {dateOptions.map(opt => (
-                <button key={opt.value} type="button" onClick={() => setSelectedDate(opt.value)} className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${activeDate === opt.value ? 'bg-[var(--indigo)] text-white' : 'text-t3 hover:text-t1'}`}>{opt.label}</button>
+                <button key={opt.value} type="button" onClick={() => setSelectedDate(opt.value)} className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${activeDate === opt.value ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:text-t1'}`}>{opt.label}</button>
               ))}
-              <input type="date" aria-label="Pick a date" value={activeDate} onChange={e => setSelectedDate(e.target.value || todayDate)} className={`px-2 py-1.5 rounded-lg text-xs font-semibold bg-transparent outline-none ${dateOptions.some(o => o.value === activeDate) ? 'text-t3' : 'bg-[var(--indigo)] text-white'}`} />
+              <input type="date" aria-label="Pick a date" value={activeDate} onChange={e => setSelectedDate(e.target.value || todayDate)} className={`px-2 py-1.5 rounded-lg text-xs font-semibold bg-transparent outline-none ${dateOptions.some(o => o.value === activeDate) ? 'text-t3' : 'bg-[var(--accent)] text-white'}`} />
             </div>
             <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-white/70 bg-white/60 p-1 shadow-sm">
               <button type="button" onClick={() => setSelectedBranch('all')} className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedBranch === 'all' ? 'bg-[var(--s3)] text-t1' : 'text-t3 hover:text-t1'}`}>All branches</button>
@@ -1138,7 +1138,7 @@ export default function Scheduling() {
                               type="button"
                               disabled={intakeBusy === appt.id}
                               onClick={() => void createAndCopyIntake(appt)}
-                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-v bg-[var(--violet-soft)] hover:bg-violet-500/20 px-3 py-1.5 rounded-xl transition-all disabled:opacity-40"
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent bg-[var(--accent-soft)] hover:bg-teal-500/20 px-3 py-1.5 rounded-xl transition-all disabled:opacity-40"
                             >
                               <Zap className="w-3 h-3" /> {intakeBusy === appt.id ? 'Creating…' : 'Create & copy intake link'}
                             </button>
@@ -1159,7 +1159,7 @@ export default function Scheduling() {
                             <div className="mt-3 p-3 rounded-xl bg-[var(--s3)] border border-[var(--b1)] flex items-center gap-2 flex-wrap">
                               <input type="date" aria-label="New date" value={rescheduleForm.date ?? todayDate} onChange={e => setRescheduleForm(f => ({ ...f, date: e.target.value }))} className="px-2.5 py-1.5 rounded-lg border border-[var(--b1)] bg-[var(--s1)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
                               <input type="time" aria-label="New time" value={rescheduleForm.time} onChange={e => setRescheduleForm(f => ({ ...f, time: e.target.value }))} className="px-2.5 py-1.5 rounded-lg border border-[var(--b1)] bg-[var(--s1)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
-                              <button type="button" disabled={busy} onClick={() => void submitReschedule(appt.id)} className="px-3 py-1.5 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Confirm'}</button>
+                              <button type="button" disabled={busy} onClick={() => void submitReschedule(appt.id)} className="px-3 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Confirm'}</button>
                             </div>
                           )}
                         </>
@@ -1242,7 +1242,7 @@ export default function Scheduling() {
                               type="button"
                               disabled={queueBusy === row.id}
                               onClick={() => void verifyInsurance(row)}
-                              className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
+                              className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-50"
                             >
                               <RefreshCw className="w-3.5 h-3.5" />
                               {queueBusy === row.id ? 'Requesting…' : row.eligibilityStatus === 'Active' ? 'Request updated response' : 'Request eligibility response'}
@@ -1283,7 +1283,7 @@ export default function Scheduling() {
                 <div key={doc.id}>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <div className="flex items-center gap-2">
-                      <div className="w-6 h-6 rounded-full bg-[var(--indigo-soft)] flex items-center justify-center text-indigo text-[9px] font-bold shrink-0">
+                      <div className="w-6 h-6 rounded-full bg-[var(--accent-soft)] flex items-center justify-center text-accent text-[9px] font-bold shrink-0">
                         {doc.name.split(' ').slice(-1)[0][0]}
                       </div>
                       <p className="text-xs font-semibold text-t1 truncate max-w-[120px]">{doc.name}</p>
@@ -1301,7 +1301,7 @@ export default function Scheduling() {
                   </div>
                 </div>
               ))}
-              <button type="button" onClick={() => navigate('/doctor-workspace')} className="w-full text-xs font-semibold text-indigo flex items-center justify-center gap-1 py-2 border border-dashed border-[var(--b2)] rounded-xl hover:bg-[var(--s3)] transition-colors">
+              <button type="button" onClick={() => navigate('/doctor-workspace')} className="w-full text-xs font-semibold text-accent flex items-center justify-center gap-1 py-2 border border-dashed border-[var(--b2)] rounded-xl hover:bg-[var(--s3)] transition-colors">
                 <Users className="w-3.5 h-3.5" /> View all providers
               </button>
             </div>

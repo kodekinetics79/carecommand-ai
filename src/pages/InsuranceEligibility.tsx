@@ -224,7 +224,7 @@ export default function InsuranceEligibility() {
     <div className="space-y-4 pb-6">
       {/* Capability strip — one sentence, no supplier, and the next step is us. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-4 py-2.5">
-        <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-t1"><ShieldCheck className="w-4 h-4 text-indigo" /> Eligibility checks</span>
+        <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-t1"><ShieldCheck className="w-4 h-4 text-accent" /> Eligibility checks</span>
         <span className="text-[11.5px] text-t3">
           {loading
             ? 'Checking whether this clinic can run eligibility checks…'
@@ -276,7 +276,7 @@ export default function InsuranceEligibility() {
                       }))}
                       className={`px-2.5 py-1 text-xs rounded-lg border transition ${
                         form.memberId === pol.memberId
-                          ? 'border-[var(--indigo)] bg-[var(--indigo-soft)] text-indigo font-semibold'
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-accent font-semibold'
                           : 'border-[var(--b1)] bg-[var(--s2)] text-t2 hover:bg-[var(--s3)]'
                       }`}
                     >
@@ -306,7 +306,7 @@ export default function InsuranceEligibility() {
             <Field label="Requested service (optional)"><input value={form.serviceType} onChange={e => setForm(f => ({ ...f, serviceType: e.target.value }))} placeholder="e.g. Office visit" className={inputCls} /></Field>
             <Field label="Date of service (optional)"><input type="date" value={form.serviceDate} onChange={e => setForm(f => ({ ...f, serviceDate: e.target.value }))} className={inputCls} /></Field>
             {error && <p role="alert" className="rounded-lg bg-[var(--red-soft)] px-3 py-2 text-[12px] font-semibold text-red-v">{error}</p>}
-            <button type="button" disabled={!valid || busy || !canCheck} onClick={check} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
+            <button type="button" disabled={!valid || busy || !canCheck} onClick={check} className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />} Request eligibility response
             </button>
             {/* Only shown while the capability really is on test data. Printed
@@ -356,7 +356,7 @@ export default function InsuranceEligibility() {
           <select value={reconciliationFilter} onChange={event => { const state = event.target.value as typeof reconciliationFilter; setReconciliationFilter(state); void loadReconciliations(state); }} className={inputCls} aria-label="Reconciliation filter">
             <option value="unresolved">Unresolved</option><option value="in_flight">Provider in flight</option><option value="manual_pending">Manual evidence pending</option><option value="reconciled">Reconciled</option><option value="terminal">Terminal</option><option value="all">All</option>
           </select>
-          <button type="button" onClick={() => void loadReconciliations()} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-indigo">Reload from server</button>
+          <button type="button" onClick={() => void loadReconciliations()} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-accent">Reload from server</button>
         </div>
         <p className="mb-3 rounded-lg bg-[var(--amber-soft)] px-3 py-2 text-[11px] text-amber-v">Do not submit a new payer request for these rows. Verify the existing attempt with the payer, then record only the evidence actually returned. Eligibility is not a payment guarantee.</p>
         {reconciliations.length === 0 ? <p className="py-4 text-center text-xs text-t3">No reconciliation work matches this filter.</p> : (
@@ -396,8 +396,8 @@ export default function InsuranceEligibility() {
                 )}
                 {row.canReconcile && row.status === 'MANUAL_EVIDENCE_PENDING' && (
                   <div className="mt-3 flex flex-wrap gap-2">
-                    {!row.reconciliationTask?.assignedToId ? <button type="button" onClick={() => void claimReconciliation(row)} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white">Claim task</button> : <>
-                      <button type="button" onClick={() => { setEvidence(emptyEvidence()); setEvidenceExecutionId(row.id); }} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white">Record payer evidence</button>
+                    {!row.reconciliationTask?.assignedToId ? <button type="button" onClick={() => void claimReconciliation(row)} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white">Claim task</button> : <>
+                      <button type="button" onClick={() => { setEvidence(emptyEvidence()); setEvidenceExecutionId(row.id); }} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white">Record payer evidence</button>
                       <button type="button" onClick={() => void resolveWithoutCoverage(row, 'confirmed_not_submitted')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold">Not submitted</button>
                       <button type="button" onClick={() => void resolveWithoutCoverage(row, 'confirmed_failed')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-red-v">Confirmed failed</button>
                     </>}
@@ -424,7 +424,7 @@ export default function InsuranceEligibility() {
                         ['serviceAndDateMatch', 'Service and date of service match this request'],
                       ] as const).map(([key, label]) => <label key={key} className="flex items-center gap-2 text-[11px] text-t2"><input type="checkbox" checked={evidence[key]} onChange={event => setEvidence(value => ({ ...value, [key]: event.target.checked }))} />{label}</label>)}
                     </fieldset>
-                    <div className="sm:col-span-2 flex gap-2"><button type="button" disabled={!evidence.reference || !evidence.verifiedAt || !evidence.patientMatches || !evidence.policyMatches || !evidence.payerMatches || !evidence.serviceAndDateMatch} onClick={() => void submitManualEvidence(row)} className="rounded-lg bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Attest matches and save</button><button type="button" onClick={() => setEvidenceExecutionId(null)} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs">Cancel</button></div>
+                    <div className="sm:col-span-2 flex gap-2"><button type="button" disabled={!evidence.reference || !evidence.verifiedAt || !evidence.patientMatches || !evidence.policyMatches || !evidence.payerMatches || !evidence.serviceAndDateMatch} onClick={() => void submitManualEvidence(row)} className="rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Attest matches and save</button><button type="button" onClick={() => setEvidenceExecutionId(null)} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs">Cancel</button></div>
                   </div>
                 )}
               </div>

@@ -48,9 +48,9 @@ interface ConversationReplyResult {
 
 const channelIcon: Record<string, React.ReactNode> = {
   whatsapp: <MessageSquare className="w-3.5 h-3.5 text-emerald-v" />,
-  phone: <Phone className="w-3.5 h-3.5 text-indigo" />,
-  call: <Phone className="w-3.5 h-3.5 text-indigo" />,
-  sms: <MessageSquare className="w-3.5 h-3.5 text-violet-v" />,
+  phone: <Phone className="w-3.5 h-3.5 text-accent" />,
+  call: <Phone className="w-3.5 h-3.5 text-accent" />,
+  sms: <MessageSquare className="w-3.5 h-3.5 text-accent" />,
   email: <Mail className="w-3.5 h-3.5 text-amber-v" />,
 };
 
@@ -58,7 +58,7 @@ const channelBg: Record<string, string> = {
   whatsapp: 'bg-[var(--emerald-soft)] border-[var(--b1)]',
   phone: 'bg-[var(--blue-soft)] border-[var(--b1)]',
   call: 'bg-[var(--blue-soft)] border-[var(--b1)]',
-  sms: 'bg-[var(--violet-soft)] border-[var(--b1)]',
+  sms: 'bg-[var(--accent-soft)] border-[var(--b1)]',
   email: 'bg-[var(--amber-soft)] border-[var(--b1)]',
 };
 
@@ -208,7 +208,7 @@ export default function AIReceptionist() {
               Settings
             </button>
             {canOpenStudio && (
-              <button type="button" onClick={() => navigate('/receptionist-studio')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
+              <button type="button" onClick={() => navigate('/receptionist-studio')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
                 <Bot className="w-4 h-4" /> Open receptionist studio
               </button>
             )}
@@ -226,14 +226,14 @@ export default function AIReceptionist() {
       <section aria-label="Communication scope" className="glass-card overflow-hidden p-4 sm:p-5">
         <div className="relative z-[1] flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-indigo">Communication scope</p>
+            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-accent">Communication scope</p>
             <p className="mt-1 text-sm font-bold text-t1">{selectedScopeName}</p>
             <p className="mt-1 text-xs text-t3">Messages follow the selected clinic. Calls on a shared line without durable per-call location evidence appear only in All clinics, never in a branch-scoped view.</p>
           </div>
           <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-white/70 bg-white/60 p-1 shadow-sm">
-            <button type="button" onClick={() => { setSelectedBranch('all'); setSelectedId(''); }} className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold ${selectedBranch === 'all' ? 'bg-[var(--indigo)] text-white' : 'text-t3 hover:text-t1'}`}>All clinics</button>
+            <button type="button" onClick={() => { setSelectedBranch('all'); setSelectedId(''); }} className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold ${selectedBranch === 'all' ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:text-t1'}`}>All clinics</button>
             {branchOptions.filter(branch => branch.active).map(branch => (
-              <button key={branch.id} type="button" onClick={() => { setSelectedBranch(branch.id); setSelectedId(''); }} className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold ${selectedBranch === branch.id ? 'bg-[var(--indigo)] text-white' : 'text-t3 hover:text-t1'}`}>{branch.name}</button>
+              <button key={branch.id} type="button" onClick={() => { setSelectedBranch(branch.id); setSelectedId(''); }} className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold ${selectedBranch === branch.id ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:text-t1'}`}>{branch.name}</button>
             ))}
           </div>
         </div>
@@ -243,7 +243,7 @@ export default function AIReceptionist() {
         <StatCard title="Stored voice calls" value={recordsReady ? String(receptionistCallLogs.length) : '—'} subtitle={recordsReady ? 'All loaded canonical call logs in scope' : 'Loading scoped call evidence'} icon={<Phone className="w-4 h-4" />} accent="red" />
         <StatCard title="Reviewed voice calls" value={recordsReady ? `${reviewedCallCount}/${receptionistCallLogs.length}` : '—'} subtitle={recordsReady ? 'Reviewed or manager-signed call records' : 'Loading scoped call evidence'} icon={<Bot className="w-4 h-4" />} accent="emerald" />
         <StatCard title="Avg voice duration" value={!recordsReady ? '—' : avgCallSeconds === null ? 'n/a' : `${Math.floor(avgCallSeconds / 60)}m ${avgCallSeconds % 60}s`} subtitle={recordsReady ? 'From canonical receptionist call logs' : 'Loading scoped call evidence'} icon={<Clock className="w-4 h-4" />} accent="blue" />
-        <StatCard title="Open conversations" value={recordsReady ? String(unresolved) : '—'} subtitle={recordsReady ? 'Latest 100 records · needs action' : 'Loading scoped message evidence'} icon={<Calendar className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Open conversations" value={recordsReady ? String(unresolved) : '—'} subtitle={recordsReady ? 'Latest 100 records · needs action' : 'Loading scoped message evidence'} icon={<Calendar className="w-4 h-4" />} accent="accent" />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[1fr_380px]">
@@ -271,7 +271,7 @@ export default function AIReceptionist() {
                   ? <p className="px-4 py-6 text-sm text-t3">No canonical receptionist call logs were returned.</p>
                   : receptionistCallLogs.map(call => (
                     <button key={call.id} type="button" disabled={!canOpenStudio} title={canOpenStudio ? 'Open manager call review' : 'Manager call-review access is required'} onClick={() => canOpenStudio && navigate(`/receptionist-studio?tab=activity&clinicId=${encodeURIComponent(call.clinicId)}&callId=${encodeURIComponent(call.id)}`)} className="w-full flex items-start gap-3 px-4 py-3.5 text-left hover:bg-[var(--s3)] transition-colors disabled:cursor-default disabled:hover:bg-transparent">
-                      <div className="w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 bg-[var(--blue-soft)] border-[var(--b1)]"><Phone className="w-3.5 h-3.5 text-indigo" /></div>
+                      <div className="w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 bg-[var(--blue-soft)] border-[var(--b1)]"><Phone className="w-3.5 h-3.5 text-accent" /></div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
                           <p className="truncate text-sm font-semibold text-t1">{call.callerName || 'Caller identity not recorded'}</p>
@@ -290,7 +290,7 @@ export default function AIReceptionist() {
                 <div className="px-4 py-6">
                   <p className="text-sm text-t3">No stored {activeChannel === 'all' ? 'non-voice conversation' : activeChannel} records were returned.</p>
                   {activeChannel === 'all' && receptionistCallLogs.length > 0 && (
-                    <button type="button" onClick={() => setActiveChannel('call')} className="mt-3 inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--blue-soft)] px-3 py-2 text-xs font-semibold text-indigo hover:bg-[var(--s3)]">
+                    <button type="button" onClick={() => setActiveChannel('call')} className="mt-3 inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--blue-soft)] px-3 py-2 text-xs font-semibold text-accent hover:bg-[var(--s3)]">
                       <Phone className="h-3.5 w-3.5" /> Review {receptionistCallLogs.length} stored voice {receptionistCallLogs.length === 1 ? 'call' : 'calls'}
                     </button>
                   )}
@@ -309,7 +309,7 @@ export default function AIReceptionist() {
                       setSendError(null);
                       setClientAttemptKey('');
                     }}
-                    className={`w-full flex items-start gap-3 px-4 py-3.5 text-left hover:bg-[var(--s3)] transition-colors ${isSelected ? 'bg-[var(--blue-soft)] border-l-2 border-l-indigo' : ''}`}
+                    className={`w-full flex items-start gap-3 px-4 py-3.5 text-left hover:bg-[var(--s3)] transition-colors ${isSelected ? 'bg-[var(--blue-soft)] border-l-2 border-l-accent' : ''}`}
                   >
                     <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${channelBg[conv.channel] ?? 'bg-[var(--s3)] border-[var(--b1)]'}`}>
                       {channelIcon[conv.channel] ?? <MessageSquare className="w-3.5 h-3.5 text-t3" />}
@@ -342,12 +342,12 @@ export default function AIReceptionist() {
         </div>
 
         <div className="space-y-4">
-          <BentoCard title={activeChannel === 'call' ? 'Voice Call Review' : 'Conversation Review'} subtitle="Recorded context and server authorization evidence" headerRight={<Sparkles className="w-4 h-4 text-violet-v" />}>
+          <BentoCard title={activeChannel === 'call' ? 'Voice Call Review' : 'Conversation Review'} subtitle="Recorded context and server authorization evidence" headerRight={<Sparkles className="w-4 h-4 text-accent" />}>
             {activeChannel === 'call' ? (
               <div className="space-y-3">
                 <p className="text-sm text-t2">Voice rows now come from the canonical voice-line call log instead of the generic conversation inbox.</p>
                 {canOpenStudio ? (
-                  <button type="button" onClick={() => navigate('/receptionist-studio?tab=activity')} className="w-full rounded-xl border border-dashed border-[var(--b2)] px-3 py-2 text-xs font-semibold text-indigo hover:bg-[var(--s3)]">
+                  <button type="button" onClick={() => navigate('/receptionist-studio?tab=activity')} className="w-full rounded-xl border border-dashed border-[var(--b2)] px-3 py-2 text-xs font-semibold text-accent hover:bg-[var(--s3)]">
                     Open call review, recordings and provider evidence
                   </button>
                 ) : (
@@ -357,7 +357,7 @@ export default function AIReceptionist() {
             ) : selectedConv ? (
               <div className="space-y-3">
                 <div className="flex items-center gap-3 p-3 rounded-xl bg-[var(--s3)] border border-[var(--b1)]">
-                  <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-400 to-violet-500 flex items-center justify-center text-white text-[11px] font-bold shrink-0">
+                  <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-400 to-teal-500 flex items-center justify-center text-white text-[11px] font-bold shrink-0">
                     {selectedConv.name.split(' ').map(name => name[0]).join('')}
                   </div>
                   <div>
@@ -429,13 +429,13 @@ export default function AIReceptionist() {
                   </div>
                 )}
                 {selectedConv.suggestedSlot && (
-                  <div className="p-3 rounded-xl border border-[var(--b2)] bg-[var(--violet-soft)]">
+                  <div className="p-3 rounded-xl border border-[var(--b2)] bg-[var(--accent-soft)]">
                     <div className="flex items-center gap-2 mb-1">
-                      <Calendar className="w-3.5 h-3.5 text-violet-v" />
-                      <p className="text-[10px] font-bold text-violet-v uppercase tracking-wide">Suggested time — not booked</p>
+                      <Calendar className="w-3.5 h-3.5 text-accent" />
+                      <p className="text-[10px] font-bold text-accent uppercase tracking-wide">Suggested time — not booked</p>
                     </div>
                     <p className="text-sm font-bold text-t1">{selectedConv.suggestedSlot}</p>
-                    <button type="button" onClick={() => navigate('/scheduling')} className="mt-2 w-full py-1.5 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 transition-colors">
+                    <button type="button" onClick={() => navigate('/scheduling')} className="mt-2 w-full py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 transition-colors">
                       Review in scheduling
                     </button>
                   </div>
@@ -450,7 +450,7 @@ export default function AIReceptionist() {
                       setClientAttemptKey('');
                     }}
                     rows={4}
-                    className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t2 leading-relaxed outline-none focus:border-indigo"
+                    className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t2 leading-relaxed outline-none focus:border-accent"
                     aria-label="Reviewed reply text"
                     placeholder="Review and edit the rule-based draft"
                   />
@@ -464,7 +464,7 @@ export default function AIReceptionist() {
                         setClientAttemptKey(crypto.randomUUID());
                         setConfirmReplyOpen(true);
                       }}
-                      className="flex items-center justify-center gap-1.5 py-2 rounded-xl border border-dashed border-[var(--b2)] text-xs font-semibold text-indigo hover:bg-[var(--s3)] transition-colors disabled:opacity-60"
+                      className="flex items-center justify-center gap-1.5 py-2 rounded-xl border border-dashed border-[var(--b2)] text-xs font-semibold text-accent hover:bg-[var(--s3)] transition-colors disabled:opacity-60"
                     >
                       <Zap className="w-3 h-3" /> {isSending ? 'Submitting…' : 'Submit reviewed reply'}
                     </button>

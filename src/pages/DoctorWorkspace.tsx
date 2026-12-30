@@ -29,7 +29,7 @@ export default function DoctorWorkspace() {
         badge={loadError ? 'Data unavailable' : `${source === 'live' ? 'Stored provider records' : 'Loading'} · ${providerRecords.length} providers`}
         badgeColor={loadError ? 'red' : 'emerald'}
         actions={
-          <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
+          <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
             <Sparkles className="w-4 h-4" /> Generate Productivity Report
           </button>
         }
@@ -44,7 +44,7 @@ export default function DoctorWorkspace() {
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <StatCard title="Total Providers" value={metricsReady ? providerRecords.length : '—'} subtitle={metricsReady ? 'Across all branches' : 'Unavailable'} icon={<Users className="w-4 h-4" />} accent="blue" />
         <StatCard title="Avg Utilisation" value={metricsReady ? `${avgUtilization}%` : '—'} subtitle={metricsReady ? 'Network capacity' : 'Unavailable'} icon={<CalendarDays className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Network Revenue" value={metricsReady ? formatCurrency(totalRevenue) : '—'} subtitle={metricsReady ? 'This month' : 'Unavailable'} icon={<CalendarDays className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Network Revenue" value={metricsReady ? formatCurrency(totalRevenue) : '—'} subtitle={metricsReady ? 'This month' : 'Unavailable'} icon={<CalendarDays className="w-4 h-4" />} accent="accent" />
         <StatCard title="Avg Rating" value={metricsReady ? avgRating : '—'} subtitle={metricsReady ? 'Patient reviews' : 'Unavailable'} icon={<Star className="w-4 h-4" />} accent="amber" />
       </div>
 
@@ -66,11 +66,11 @@ export default function DoctorWorkspace() {
                   <tr key={doc.id} className="hover:bg-[var(--s3)] transition-colors group">
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-400 to-violet-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">
+                        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-400 to-teal-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">
                           {doc.name.split(' ').slice(-1)[0][0]}
                         </div>
                         <div>
-                          <p className="text-xs font-bold text-t1 group-hover:text-indigo transition-colors">{doc.name}</p>
+                          <p className="text-xs font-bold text-t1 group-hover:text-accent transition-colors">{doc.name}</p>
                           <p className="text-[10px] text-t3">{doc.specialty}</p>
                         </div>
                       </div>
@@ -144,7 +144,7 @@ export default function DoctorWorkspace() {
           </div>
         </BentoCard>
 
-        <BentoCard title="Follow-Up Opportunities" subtitle="Providers with low review request rates" headerRight={<Sparkles className="w-4 h-4 text-violet-500" />}>
+        <BentoCard title="Follow-Up Opportunities" subtitle="Providers with low review request rates" headerRight={<Sparkles className="w-4 h-4 text-teal-500" />}>
           <div className="space-y-3">
             {providerRecords.filter(d => d.followUpRate < 80).map((doc) => (
               <div key={doc.id} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--b1)] bg-[var(--amber-soft)]">
@@ -154,7 +154,7 @@ export default function DoctorWorkspace() {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-bold text-amber-v">{doc.followUpRate}%</span>
-                  <button type="button" onClick={() => navigate('/reviews')} className="text-[10px] font-semibold text-indigo bg-[var(--indigo-soft)] px-2 py-1 rounded-lg hover:bg-[var(--s3)] transition-colors flex items-center gap-1">
+                  <button type="button" onClick={() => navigate('/reviews')} className="text-[10px] font-semibold text-accent bg-[var(--accent-soft)] px-2 py-1 rounded-lg hover:bg-[var(--s3)] transition-colors flex items-center gap-1">
                     <Clock className="w-3 h-3" /> Request reviews
                   </button>
                 </div>
@@ -166,7 +166,7 @@ export default function DoctorWorkspace() {
           </div>
           <button type="button" onClick={() => navigate('/campaigns', { state: {
             goal: 'reviews', source: 'Provider Productivity', contextLabel: 'Review campaign for all providers',
-          } satisfies CampaignHandoff })} className="mt-3 w-full flex items-center justify-center gap-1 text-xs font-semibold text-indigo py-2 border border-dashed border-[var(--b2)] rounded-xl hover:bg-[var(--s3)] transition-colors">
+          } satisfies CampaignHandoff })} className="mt-3 w-full flex items-center justify-center gap-1 text-xs font-semibold text-accent py-2 border border-dashed border-[var(--b2)] rounded-xl hover:bg-[var(--s3)] transition-colors">
             Launch review campaign for all providers <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </BentoCard>

@@ -114,7 +114,7 @@ export default function MonitoringThresholds() {
             <button type="button" onClick={reload} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] bg-white px-3 py-1.5 text-[13px] font-semibold text-t1 hover:bg-[var(--s2)] transition">
               <RefreshCw className="w-3.5 h-3.5 text-t3" /> Refresh
             </button>
-            <button type="button" onClick={() => setShowForm(v => !v)} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
+            <button type="button" onClick={() => setShowForm(v => !v)} className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
               <Plus className="w-4 h-4" /> Add a rule
             </button>
           </div>
@@ -170,7 +170,7 @@ export default function MonitoringThresholds() {
                   Leave a value blank to keep the built-in default for it. Setting <strong>Missed after</strong> is what makes the system watch for a patient who stops reporting — without it, nothing is looking.
                 </p>
                 <div className="flex gap-2">
-                  <button type="button" disabled={busy === 'new'} onClick={() => void save()} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
+                  <button type="button" disabled={busy === 'new'} onClick={() => void save()} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
                     {busy === 'new' ? <Loader2 className="w-4 h-4 animate-spin" /> : <SlidersHorizontal className="w-4 h-4" />} Save rule
                   </button>
                   <button type="button" onClick={() => setShowForm(false)} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-[13px] font-semibold text-t2 hover:bg-[var(--s3)]">Cancel</button>
@@ -185,7 +185,7 @@ export default function MonitoringThresholds() {
                   <p className="text-[12px] text-t2 mt-1">
                     Your clinic is running entirely on the defaults below. Nothing is watching for missed readings until you set a <strong>Missed after</strong> value on at least one reading type.
                   </p>
-                  <button type="button" onClick={() => setShowForm(true)} className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">
+                  <button type="button" onClick={() => setShowForm(true)} className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">
                     <Plus className="w-3.5 h-3.5" /> Add your first rule
                   </button>
                 </div>

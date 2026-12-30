@@ -14,9 +14,9 @@ import { useApiResource } from '../hooks/useApiResource';
 interface ApiBranchOption { id: string; name: string }
 
 const lifecycleConfig: Record<string, { label: string; color: string; bg: string }> = {
-  new:      { label: 'New',      color: 'text-indigo',    bg: 'badge badge-blue' },
+  new:      { label: 'New',      color: 'text-accent',    bg: 'badge badge-blue' },
   active:   { label: 'Active',   color: 'text-emerald-v', bg: 'badge badge-emerald' },
-  retained: { label: 'Retained', color: 'text-violet-v',  bg: 'badge badge-violet' },
+  retained: { label: 'Retained', color: 'text-accent',  bg: 'badge badge-accent' },
   'at-risk':{ label: 'At Risk',  color: 'text-amber-v',   bg: 'badge badge-amber' },
   inactive: { label: 'Inactive', color: 'text-red-v',     bg: 'badge badge-red' },
 };
@@ -296,7 +296,7 @@ export default function PatientProfile() {
           <AlertCircle className="w-8 h-8 text-red-v mx-auto mb-2" />
           <p className="text-sm font-semibold text-red-v">{profileLoadError}</p>
           <div className="mt-3 flex justify-center gap-2">
-            <button type="button" onClick={() => { setProfileLoadError(null); setLoadedId(null); setProfileLoadAttempt(value => value + 1); }} className="rounded-lg bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white">Try again</button>
+            <button type="button" onClick={() => { setProfileLoadError(null); setLoadedId(null); setProfileLoadAttempt(value => value + 1); }} className="rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white">Try again</button>
             <button type="button" onClick={() => navigate('/patients')} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t2">Return to Patients</button>
           </div>
         </div>
@@ -339,14 +339,14 @@ export default function PatientProfile() {
         </button>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-3 flex-wrap">
-            <div className="w-10 h-10 rounded-full bg-[var(--indigo-soft)] flex items-center justify-center text-indigo text-sm font-bold shrink-0">
+            <div className="w-10 h-10 rounded-full bg-[var(--accent-soft)] flex items-center justify-center text-accent text-sm font-bold shrink-0">
               {patient.name.split(' ').map(n => n[0]).join('')}
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-xl font-bold text-t1">{patient.name}</h1>
                 <span className={lc?.bg}>{lc?.label}</span>
-                {patient.familyAccountId && <span className="badge badge-violet">Family Account</span>}
+                {patient.familyAccountId && <span className="badge badge-accent">Family Account</span>}
               </div>
               <p className="text-xs text-t3 mt-0.5">{patient.age === null ? 'Date of birth not recorded' : `Age ${patient.age}`} · {branch?.name ?? 'Assigned branch'}</p>
             </div>
@@ -356,13 +356,13 @@ export default function PatientProfile() {
           <button type="button" onClick={() => setShowEdit(true)} className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)] transition">
             <Pencil className="w-3.5 h-3.5" /> Edit record
           </button>
-          <button type="button" disabled={intakeState === 'saving'} onClick={() => void sendIntake()} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--violet-soft)] border border-[var(--b2)] px-3 py-2 text-xs font-semibold text-violet-v hover:bg-[var(--s3)] transition disabled:opacity-50">
+          <button type="button" disabled={intakeState === 'saving'} onClick={() => void sendIntake()} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--b2)] px-3 py-2 text-xs font-semibold text-accent hover:bg-[var(--s3)] transition disabled:opacity-50">
             <ClipboardList className="w-3.5 h-3.5" /> {intakeState === 'saving' ? 'Creating link…' : intakeState === 'saved' ? 'Intake link created' : 'Create intake link'}
           </button>
-          <button type="button" onClick={() => void createFollowUpTask()} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo-soft)] border border-[var(--b2)] px-3 py-2 text-xs font-semibold text-indigo hover:bg-[var(--s3)] transition">
+          <button type="button" onClick={() => void createFollowUpTask()} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--b2)] px-3 py-2 text-xs font-semibold text-accent hover:bg-[var(--s3)] transition">
             <Zap className="w-3.5 h-3.5" /> {taskState === 'saving' ? 'Creating task…' : taskState === 'saved' ? 'Task created' : 'Create follow-up task'}
           </button>
-          <button type="button" onClick={() => navigate('/scheduling')} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition">
+          <button type="button" onClick={() => navigate('/scheduling')} className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition">
             <CalendarDays className="w-3.5 h-3.5" /> Open scheduling
           </button>
         </div>
@@ -423,7 +423,7 @@ export default function PatientProfile() {
                 {visibleVisitHistory.map((visit) => (
                   <div key={visit.id} className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">
                     <div className="flex items-center gap-3">
-                      <div className="w-2 h-2 rounded-full bg-[var(--indigo)] shrink-0 mt-1" />
+                      <div className="w-2 h-2 rounded-full bg-[var(--accent)] shrink-0 mt-1" />
                       <div>
                         <p className="text-sm font-bold text-t1">{visit.service}</p>
                         <p className="text-[11px] text-t3">{formatDate(visit.date)} · {visit.doctorName}</p>
@@ -516,7 +516,7 @@ export default function PatientProfile() {
                     <input value={policyForm.planName} onChange={e => setPolicyForm(f => ({ ...f, planName: e.target.value }))} placeholder="Plan name" className="px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s1)] text-xs text-t1 outline-none focus:border-[var(--b3)]" />
                   </div>
                   <div className="flex gap-2">
-                    <button type="button" disabled={policySaving} onClick={() => void savePolicy()} className="flex-1 py-2 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">{policySaving ? 'Saving…' : 'Save policy details'}</button>
+                    <button type="button" disabled={policySaving} onClick={() => void savePolicy()} className="flex-1 py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">{policySaving ? 'Saving…' : 'Save policy details'}</button>
                     <button type="button" onClick={() => setShowPolicyForm(false)} className="px-3 py-2 rounded-lg border border-[var(--b1)] text-t2 text-xs font-semibold hover:bg-[var(--s3)]">Cancel</button>
                   </div>
                 </div>
@@ -526,7 +526,7 @@ export default function PatientProfile() {
                 </button>
               )}
 
-              <button type="button" onClick={() => void verifyNow()} className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition">
+              <button type="button" onClick={() => void verifyNow()} className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:opacity-90 transition">
                 <ShieldCheck className="w-3.5 h-3.5" />
                 {insuranceAction === 'saving' ? 'Checking…' : insuranceAction === 'saved' ? 'Eligibility response recorded' : 'Run Eligibility Check'}
               </button>
@@ -582,13 +582,13 @@ export default function PatientProfile() {
           )}
 
           {/* Fact-based snapshot */}
-          <BentoCard title="Engagement Snapshot" subtitle="Recorded profile facts; no outreach recommendation" headerRight={<Sparkles className="w-4 h-4 text-violet-v" />}>
+          <BentoCard title="Engagement Snapshot" subtitle="Recorded profile facts; no outreach recommendation" headerRight={<Sparkles className="w-4 h-4 text-accent" />}>
             <p className="text-xs text-t2 leading-relaxed mb-3">
               {patient.name} has a recorded lifecycle stage of <strong className="text-t1">{patient.lifecycleStage.replace('-', ' ')}</strong>, {patient.visitCount} recorded visit{patient.visitCount === 1 ? '' : 's'}, and a stored lifetime value of {formatCurrency(patient.lifetimeValue)}.
             </p>
             <div className="space-y-2">
               <div className="flex items-center gap-2 text-[11px] text-t2"><AlertCircle className="w-3.5 h-3.5 text-amber-v shrink-0" /> Historical channel settings are listed above. Verify current purpose-specific authority and suppression status before contact.</div>
-              <div className="flex items-center gap-2 text-[11px] text-t2"><CalendarDays className="w-3.5 h-3.5 text-indigo shrink-0" /> This page does not infer whether follow-up is clinically or operationally appropriate.</div>
+              <div className="flex items-center gap-2 text-[11px] text-t2"><CalendarDays className="w-3.5 h-3.5 text-accent shrink-0" /> This page does not infer whether follow-up is clinically or operationally appropriate.</div>
               {patient.churnRisk >= 60 && (
                 <div className="flex items-center gap-2 text-[11px] text-amber-v"><AlertCircle className="w-3.5 h-3.5 shrink-0" /> Stored churn score is high. Review purpose, appropriateness, and contact authority before taking action.</div>
               )}
@@ -596,7 +596,7 @@ export default function PatientProfile() {
                 <div className="flex items-center gap-2 text-[11px] text-amber-v"><AlertCircle className="w-3.5 h-3.5 shrink-0" /> No affirmative marketing record is shown. This does not authorize another message type.</div>
               )}
             </div>
-            <button type="button" onClick={() => navigate('/reviews')} className="mt-3 w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[var(--violet-soft)] border border-[var(--b2)] text-xs font-semibold text-violet-v hover:bg-[var(--s3)] transition-colors">
+            <button type="button" onClick={() => navigate('/reviews')} className="mt-3 w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[var(--accent-soft)] border border-[var(--b2)] text-xs font-semibold text-accent hover:bg-[var(--s3)] transition-colors">
               <Star className="w-3.5 h-3.5" /> Open review workflow
             </button>
           </BentoCard>

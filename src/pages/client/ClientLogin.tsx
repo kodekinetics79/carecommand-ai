@@ -47,12 +47,12 @@ export default function ClientLogin() {
     finally { setBusy(false); }
   }
 
-  const field = 'flex items-center gap-2.5 rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3.5 py-3 focus-within:border-[var(--indigo)] focus-within:ring-2 focus-within:ring-[var(--indigo-soft)] transition';
+  const field = 'flex items-center gap-2.5 rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3.5 py-3 focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] transition';
   const input = 'w-full bg-transparent text-sm text-t1 outline-none placeholder:text-t3';
 
   return (
-    <div className="relative min-h-screen overflow-hidden bg-[radial-gradient(circle_at_top_left,_rgba(99,102,241,0.12),_transparent_34%),radial-gradient(circle_at_bottom_right,_rgba(14,165,233,0.10),_transparent_28%),linear-gradient(180deg,var(--bg),var(--s2))] p-4">
-      <div className="pointer-events-none absolute -left-16 top-8 h-48 w-48 rounded-full bg-[rgba(99,102,241,0.10)] blur-3xl" />
+    <div className="relative min-h-screen overflow-hidden bg-[radial-gradient(circle_at_top_left,_rgba(15,118,110,0.12),_transparent_34%),radial-gradient(circle_at_bottom_right,_rgba(14,165,233,0.10),_transparent_28%),linear-gradient(180deg,var(--bg),var(--s2))] p-4">
+      <div className="pointer-events-none absolute -left-16 top-8 h-48 w-48 rounded-full bg-[rgba(15,118,110,0.10)] blur-3xl" />
       <div className="pointer-events-none absolute -right-10 bottom-8 h-56 w-56 rounded-full bg-[rgba(14,165,233,0.09)] blur-3xl" />
       <div className="relative z-10 mx-auto grid min-h-[calc(100vh-2rem)] w-full max-w-md place-items-center">
         <div className="w-full">
@@ -70,7 +70,7 @@ export default function ClientLogin() {
 
           {step === 'link' ? (
             <div className="mt-5 space-y-3">
-              <button type="button" disabled={busy} onClick={() => verify(linkToken)} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
+              <button type="button" disabled={busy} onClick={() => verify(linkToken)} className="w-full rounded-xl bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
                 {busy ? <Loader2 className="inline w-4 h-4 animate-spin" /> : 'Sign in'}
               </button>
               {error && <button type="button" onClick={() => { setStep('request'); setError(null); }} className="w-full min-h-11 text-center text-xs font-semibold text-t3 hover:text-t1 transition">Send a new link</button>}
@@ -85,10 +85,10 @@ export default function ClientLogin() {
               )}
               <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Email</span>
                 <div className={field}><Mail className="w-4 h-4 text-t3" /><input className={input} type="email" value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => e.key === 'Enter' && email && request()} placeholder="you@email.com" autoComplete="email" /></div></label>
-              <button type="button" disabled={busy || !email.trim() || !clinicSlug.trim()} onClick={request} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
+              <button type="button" disabled={busy || !email.trim() || !clinicSlug.trim()} onClick={request} className="w-full rounded-xl bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
                 {busy ? <Loader2 className="inline w-4 h-4 animate-spin" /> : mode === 'signup' ? 'Create account' : 'Send sign-in link'}
               </button>
-              <button type="button" onClick={() => { setMode(m => m === 'signup' ? 'signin' : 'signup'); setError(null); setMsg(null); }} className="w-full text-center text-[12px] font-semibold text-t3 hover:text-indigo transition">
+              <button type="button" onClick={() => { setMode(m => m === 'signup' ? 'signin' : 'signup'); setError(null); setMsg(null); }} className="w-full text-center text-[12px] font-semibold text-t3 hover:text-accent transition">
                 {mode === 'signup' ? 'Already have an account? Sign in' : 'New patient? Create an account'}
               </button>
             </div>
@@ -96,7 +96,7 @@ export default function ClientLogin() {
             <div className="mt-5 space-y-3">
               <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Sign-in code</span>
                 <div className={field}><KeyRound className="w-4 h-4 text-t3" /><input className={input} value={token} onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token && verify()} placeholder="paste your code" autoFocus /></div></label>
-              <button type="button" disabled={busy || !token.trim()} onClick={() => verify()} className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
+              <button type="button" disabled={busy || !token.trim()} onClick={() => verify()} className="w-full rounded-xl bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
                 {busy ? <Loader2 className="inline w-4 h-4 animate-spin" /> : 'Verify and sign in'}
               </button>
               <button type="button" onClick={() => { setStep('request'); setToken(''); setError(null); }} className="w-full text-center text-xs font-semibold text-t3 hover:text-t1 transition">Use a different email</button>

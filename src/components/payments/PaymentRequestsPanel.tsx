@@ -4,7 +4,7 @@ import BentoCard from '../ui/BentoCard';
 import { paymentsApi, type PaymentRequestRow } from '../../lib/payments';
 
 const STATUS_BADGE: Record<string, string> = {
-  collected: 'badge-emerald', link_sent: 'badge-violet', pending: 'badge-amber',
+  collected: 'badge-emerald', link_sent: 'badge-accent', pending: 'badge-amber',
   failed: 'badge-red', expired: 'badge-red',
 };
 
@@ -49,7 +49,7 @@ export default function PaymentRequestsPanel() {
                 {r.followUpNeeded && <span className="text-[10px] font-semibold text-red-v">Follow up</span>}
                 <span className={`badge ${STATUS_BADGE[r.status] ?? 'badge-blue'}`}>{r.status.replace('_', ' ')}</span>
                 {r.paymentUrl && (
-                  <a href={r.paymentUrl} target="_blank" rel="noreferrer" className="text-t3 hover:text-indigo" aria-label="Open payment link"><ExternalLink className="w-3.5 h-3.5" /></a>
+                  <a href={r.paymentUrl} target="_blank" rel="noreferrer" className="text-t3 hover:text-accent" aria-label="Open payment link"><ExternalLink className="w-3.5 h-3.5" /></a>
                 )}
               </div>
             </div>

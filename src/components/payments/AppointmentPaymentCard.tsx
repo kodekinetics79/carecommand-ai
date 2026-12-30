@@ -108,7 +108,7 @@ export default function AppointmentPaymentCard({ appointmentId, currency = 'USD'
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <CreditCard className="w-4 h-4 text-indigo" />
+          <CreditCard className="w-4 h-4 text-accent" />
           <span className="text-xs font-bold text-t1">Deposit & Checkout</span>
         </div>
         <span className={`badge ${meta.badge}`}>{meta.label}</span>
@@ -139,7 +139,7 @@ export default function AppointmentPaymentCard({ appointmentId, currency = 'USD'
           </button>
         )}
         {(actions.includes('generate_link') || actions.includes('resend_link')) && (
-          <button type="button" disabled={busy} onClick={generateLink} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
+          <button type="button" disabled={busy} onClick={generateLink} className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
             {actions.includes('resend_link') ? 'Resend link' : 'Generate payment link'}
           </button>

@@ -201,7 +201,7 @@ export default function RemoteMonitoring() {
                 value={selectedClinicId}
                 disabled={clinicsLoading || Boolean(clinicError)}
                 onChange={event => changeClinic(event.target.value)}
-                className="min-w-40 rounded-lg border border-[var(--b1)] bg-white px-2.5 py-1.5 text-[12px] font-semibold text-t1 outline-none focus:border-indigo disabled:opacity-60"
+                className="min-w-40 rounded-lg border border-[var(--b1)] bg-white px-2.5 py-1.5 text-[12px] font-semibold text-t1 outline-none focus:border-accent disabled:opacity-60"
               >
                 <option value="all">All clinics</option>
                 {clinicOptions.map(clinic => <option key={clinic.id} value={clinic.id}>{clinic.name}</option>)}
@@ -229,16 +229,16 @@ export default function RemoteMonitoring() {
         <StatCard title="Readings Today" value={s?.readingsToday ?? '—'} subtitle={dataUnavailable ? 'Data unavailable' : dataLoading ? 'Loading current scope' : s?.dayDefinition ?? 'Captured'} icon={<Activity className="w-4 h-4" />} accent="blue" />
         <StatCard title="Open Alerts" value={s?.openAlerts ?? '—'} subtitle={dataUnavailable ? 'Data unavailable' : dataLoading ? 'Loading current scope' : 'Need action'} icon={<Bell className="w-4 h-4" />} accent="amber" />
         <StatCard title="Critical-Priority Alerts" value={s?.criticalAlerts ?? '—'} subtitle={dataUnavailable ? 'Data unavailable' : dataLoading ? 'Loading current scope' : 'Needs clinician review'} icon={<AlertOctagon className="w-4 h-4" />} accent="red" />
-        <StatCard title="Missed Readings" value={s?.missedReadings ?? '—'} subtitle={dataUnavailable ? 'Data unavailable' : dataLoading ? 'Loading current scope' : 'Operational data gaps'} icon={<CalendarX className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Missed Readings" value={s?.missedReadings ?? '—'} subtitle={dataUnavailable ? 'Data unavailable' : dataLoading ? 'Loading current scope' : 'Operational data gaps'} icon={<CalendarX className="w-4 h-4" />} accent="accent" />
         <StatCard title="Offline Devices" value={s?.offlineDevices ?? '—'} subtitle={dataUnavailable ? 'Data unavailable' : dataLoading ? 'Loading current scope' : 'Impacting monitoring'} icon={<WifiOff className="w-4 h-4" />} accent="cyan" />
         <StatCard title="Patients Flagged" value={s?.patientsAtRisk ?? '—'} subtitle={dataUnavailable ? 'Data unavailable' : dataLoading ? 'Loading current scope' : 'Operational review queue'} icon={<HeartPulse className="w-4 h-4" />} accent="red" />
       </div>
 
       {/* 7 · Morning briefing */}
       {briefing && (
-        <div className="rounded-xl border border-[var(--b1)] bg-gradient-to-br from-[#F5F6FE] to-white p-5">
+        <div className="rounded-xl border border-[var(--b1)] bg-gradient-to-br from-[#F8FAFA] to-white p-5">
           <div className="flex items-center gap-2 mb-3">
-            <span className="w-7 h-7 rounded-lg bg-[var(--indigo-soft)] grid place-items-center"><Sunrise className="w-4 h-4 text-indigo" /></span>
+            <span className="w-7 h-7 rounded-lg bg-[var(--accent-soft)] grid place-items-center"><Sunrise className="w-4 h-4 text-accent" /></span>
             <p className="text-[13px] font-bold text-t1">Morning Briefing</p>
             <span className="text-[11px] text-t3">· generated {relTime(briefing.generatedAt)}{briefing.dayDefinition ? ` · ${briefing.dayDefinition}` : ''}</span>
           </div>
@@ -252,7 +252,7 @@ export default function RemoteMonitoring() {
                   <div className="min-w-0">
                     <p className="text-[12.5px] font-semibold text-t1 leading-tight">{sig.title}</p>
                     {sig.detail && <p className="text-[11px] text-t3 leading-snug mt-0.5">{sig.detail}</p>}
-                    {sig.patientName && <p className="text-[10.5px] text-indigo font-medium mt-0.5">{sig.patientName}</p>}
+                    {sig.patientName && <p className="text-[10.5px] text-accent font-medium mt-0.5">{sig.patientName}</p>}
                   </div>
                 </div>
               );
@@ -304,7 +304,7 @@ export default function RemoteMonitoring() {
                             {users.filter(u => u.branchId === null || u.branchId === a.branchId).map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                           </select>
                         </div>
-                        <button type="button" disabled={busy === a.id} onClick={() => act(a.id, 'resolve')} className="inline-flex items-center gap-1 rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3 h-3" /> Close workflow alert</button>
+                        <button type="button" disabled={busy === a.id} onClick={() => act(a.id, 'resolve')} className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3 h-3" /> Close workflow alert</button>
                       </div>}
                     </div>
                   ))}
@@ -352,7 +352,7 @@ export default function RemoteMonitoring() {
                       <div className="min-w-0 flex-1">
                         <p className="text-[13px] font-bold text-t1">{r.patientName}</p>
                         <p className="text-[11px] text-t3 leading-snug">{r.reasons.join(' · ') || 'Monitoring'}</p>
-                        <p className="text-[11px] text-t2 mt-1"><span className="font-semibold text-indigo">Action:</span> {r.recommendedAction}</p>
+                        <p className="text-[11px] text-t2 mt-1"><span className="font-semibold text-accent">Action:</span> {r.recommendedAction}</p>
                         <p className="text-[10.5px] text-t3 mt-0.5">{r.lastReadingType ? `Last: ${READING_LABEL[r.lastReadingType] ?? r.lastReadingType} ${relTime(r.lastReadingAt)}` : 'No recent reading'}{r.assignedTo ? ` · ${r.assignedTo}` : ' · unassigned'}{r.missedReadings > 0 ? ` · ${r.missedReadings} missed` : ''}</p>
                       </div>
                     </div>

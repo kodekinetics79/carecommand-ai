@@ -167,7 +167,7 @@ export default function ConsentModal({ patientId, patientName, canWrite, onClose
               </button>
             ) : (
               <button type="button" disabled={busy || !acknowledged} onClick={() => void save(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
                 {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />} Record consent
               </button>
             )}

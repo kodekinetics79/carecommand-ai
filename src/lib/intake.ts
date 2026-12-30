@@ -67,8 +67,8 @@ export const INTAKE_STATUS_META: Record<string, { label: string; badge: string }
   draft: { label: 'Draft', badge: 'badge-blue' },
   // The module has no delivery mechanism, so a packet is never 'Sent'. The
   // label states what is true and what the desk still has to do.
-  link_issued: { label: 'Link ready to share', badge: 'badge-violet' },
-  sent: { label: 'Sent', badge: 'badge-violet' },
+  link_issued: { label: 'Link ready to share', badge: 'badge-accent' },
+  sent: { label: 'Sent', badge: 'badge-accent' },
   in_progress: { label: 'In progress', badge: 'badge-amber' },
   submitted: { label: 'Submitted', badge: 'badge-blue' },
   needs_review: { label: 'Needs review', badge: 'badge-amber' },

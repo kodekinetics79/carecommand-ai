@@ -60,7 +60,7 @@ export default function OpportunityCenter() {
         title="Revenue Recovery Engine"
         subtitle="Detected leaks → ranked recovery actions → governed execution"
         actions={
-          <button type="button" onClick={() => navigate('/revenue-protection')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-[rgba(99,102,241,0.25)] hover:opacity-90 transition">
+          <button type="button" onClick={() => navigate('/revenue-protection')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-[rgba(15,118,110,0.25)] hover:opacity-90 transition">
             <TrendingUp className="w-4 h-4" /> Revenue Protection
           </button>
         }
@@ -70,7 +70,7 @@ export default function OpportunityCenter() {
       {loading ? <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton-line h-24 rounded-xl" />)}</div> : !loadError && <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
         <OpportunityMetricCard primary label="Recorded potential value" value={metrics.recoverable} format={formatCurrency} subtitle="Backend estimates; not a forecast" icon={<CircleDollarSign className="w-4 h-4" />} accent="emerald" />
         <OpportunityMetricCard label="Detected leaks" value={metrics.openLeaks} subtitle="Open problems" icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
-        <OpportunityMetricCard label="Ranked opportunities" value={metrics.ranked} subtitle={`${metrics.pendingApproval} need approval`} icon={<Target className="w-4 h-4" />} accent="violet" />
+        <OpportunityMetricCard label="Ranked opportunities" value={metrics.ranked} subtitle={`${metrics.pendingApproval} need approval`} icon={<Target className="w-4 h-4" />} accent="accent" />
         <OpportunityMetricCard label="Avg recorded confidence" value={metrics.avgConfidence} format={n => `${Math.round(n)}%`} subtitle="Source-provided; not recalculated here" icon={<Gauge className="w-4 h-4" />} accent="cyan" />
       </div>}
 
@@ -84,7 +84,7 @@ export default function OpportunityCenter() {
       {!loadError && <div className="grid gap-4 xl:grid-cols-[400px_1fr] items-start">
         {/* LEFT — Detected leaks (the problem) */}
         <BentoCard title="Detected Leaks" subtitle="Where revenue is escaping"
-          headerRight={selectedLeak ? <button type="button" onClick={() => setSelectedLeak(null)} className="text-[11px] font-semibold text-indigo hover:opacity-80">Clear filter</button> : <span className="badge badge-amber">{metrics.openLeaks} open</span>}>
+          headerRight={selectedLeak ? <button type="button" onClick={() => setSelectedLeak(null)} className="text-[11px] font-semibold text-accent hover:opacity-80">Clear filter</button> : <span className="badge badge-amber">{metrics.openLeaks} open</span>}>
           {loading ? (
             <div className="space-y-2.5">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton-line h-24 rounded-xl" />)}</div>
           ) : leaks.length === 0 ? (
@@ -99,7 +99,7 @@ export default function OpportunityCenter() {
         {/* RIGHT — Ranked recovery actions (opportunity → workflow) */}
         <div className="sticky-rail">
           <BentoCard title="Ranked Recovery Actions" subtitle={leakCategory ? `Filtered to: ${leakCategory.replace(/-/g, ' ')}` : 'Ordered by backend-provided potential value'}
-            headerRight={<span className="inline-flex items-center gap-1 text-[11px] font-bold text-violet-v"><Sparkles className="w-3.5 h-3.5" /> Recorded signals</span>}>
+            headerRight={<span className="inline-flex items-center gap-1 text-[11px] font-bold text-accent"><Sparkles className="w-3.5 h-3.5" /> Recorded signals</span>}>
             <OpportunityRankingPanel
               opportunities={rankedShown}
               loading={loading}

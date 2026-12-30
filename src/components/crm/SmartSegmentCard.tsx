@@ -63,7 +63,7 @@ export default function SmartSegmentCard({
       <div className="flex items-center justify-between gap-2 mt-3">
         <span className="text-[11px] font-semibold leading-snug text-amber-v">Consent, suppression, and purpose-specific authority are all checked in the governed campaign workflow before anything is sent.</span>
         {canCreateCampaign && <button type="button" onClick={() => onCreateCampaign(s)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 transition">
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 transition">
           <Megaphone className="w-3.5 h-3.5" aria-hidden="true" /> Create campaign
         </button>}
       </div>

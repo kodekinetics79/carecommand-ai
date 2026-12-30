@@ -109,8 +109,8 @@ export function ClosuresEditor({ clinicId, locations, timezone, locale = 'en-US'
   return (
     <div className="cc-card p-5 space-y-3">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><CalendarOff className="w-4 h-4 text-indigo" aria-hidden="true" /> Closures</h3>
-        <button type="button" onClick={editingId === 'new' ? () => setEditingId(null) : beginCreate} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s3)]">
+        <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><CalendarOff className="w-4 h-4 text-accent" aria-hidden="true" /> Closures</h3>
+        <button type="button" onClick={editingId === 'new' ? () => setEditingId(null) : beginCreate} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-[var(--s3)]">
           <Plus className="w-3 h-3" aria-hidden="true" /> Add closure
         </button>
       </div>
@@ -131,7 +131,7 @@ export function ClosuresEditor({ clinicId, locations, timezone, locale = 'en-US'
                 {closure.internalNote && <p className="text-[10px] text-t3 truncate">Staff note: {closure.internalNote}</p>}
               </div>
               <div className="flex gap-2">
-                <button type="button" aria-label={`Edit closure ${closure.reason}`} title="Edit closure" onClick={() => beginEdit(closure)} className="text-t3 hover:text-indigo shrink-0"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
+                <button type="button" aria-label={`Edit closure ${closure.reason}`} title="Edit closure" onClick={() => beginEdit(closure)} className="text-t3 hover:text-accent shrink-0"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
                 <ConfirmedButton
                   dialogTitle="Delete closure?"
                   message={`Delete the closure “${closure.reason}” (${dateRange(closure)})? The agent will treat those days as normal opening days.`}
@@ -171,7 +171,7 @@ export function ClosuresEditor({ clinicId, locations, timezone, locale = 'en-US'
           <MutationNotice state={saveState.state} showSaved={false} className="md:col-span-2" />
           <div className="md:col-span-2 flex items-center justify-end gap-2">
             <button type="button" onClick={() => setEditingId(null)} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm font-semibold text-t2">Cancel</button>
-            <button type="button" disabled={isBusy(saveState.state)} onClick={save} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
+            <button type="button" disabled={isBusy(saveState.state)} onClick={save} className="inline-flex items-center gap-2 rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
               {isBusy(saveState.state) && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}{isBusy(saveState.state) ? 'Saving…' : editingId === 'new' ? 'Create closure' : 'Save closure'}
             </button>
           </div>

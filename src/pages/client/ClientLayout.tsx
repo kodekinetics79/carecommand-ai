@@ -33,14 +33,14 @@ export default function ClientLayout() {
 
   async function logout() { try { await portalClient.logout(); } catch { /* ignore */ } setPortalToken(null); navigate(me?.clinicSlug ? `/client/login?clinic=${encodeURIComponent(me.clinicSlug)}` : '/client/login'); }
 
-  if (loading) return <div className="min-h-screen grid place-items-center bg-[radial-gradient(circle_at_top,_rgba(99,102,241,0.12),_transparent_34%),linear-gradient(180deg,var(--bg),var(--s2))]"><Loader2 className="w-6 h-6 animate-spin text-indigo" /></div>;
+  if (loading) return <div className="min-h-screen grid place-items-center bg-[radial-gradient(circle_at_top,_rgba(15,118,110,0.12),_transparent_34%),linear-gradient(180deg,var(--bg),var(--s2))]"><Loader2 className="w-6 h-6 animate-spin text-accent" /></div>;
 
   return (
-    <div className="min-h-screen bg-[radial-gradient(circle_at_top,_rgba(99,102,241,0.08),_transparent_32%),linear-gradient(180deg,var(--bg),var(--s2))] flex flex-col">
+    <div className="min-h-screen bg-[radial-gradient(circle_at_top,_rgba(15,118,110,0.08),_transparent_32%),linear-gradient(180deg,var(--bg),var(--s2))] flex flex-col">
       <header className="sticky top-0 z-30 bg-[rgba(255,255,255,0.82)] supports-[backdrop-filter]:backdrop-blur-xl border-b border-[var(--b1)] px-4 sm:px-6 h-14 flex items-center justify-between">
         <div className="flex items-center gap-2.5 min-w-0">
           <BackButton home="/client" className="min-h-11 min-w-11 justify-center" />
-          <div className="w-8 h-8 rounded-lg bg-[var(--indigo)] grid place-items-center shrink-0"><HeartPulse className="w-4 h-4 text-white" /></div>
+          <div className="w-8 h-8 rounded-lg bg-[var(--accent)] grid place-items-center shrink-0"><HeartPulse className="w-4 h-4 text-white" /></div>
           <div className="min-w-0 leading-tight">
             <p className="text-sm font-bold text-t1 truncate">{me?.clinicName ?? 'Patient Portal'}</p>
             <p className="text-[10px] text-t3">Patient portal · clinic-managed workspace</p>
@@ -57,7 +57,7 @@ export default function ClientLayout() {
         <div className="flex gap-1 py-2 min-w-max">
           {NAV.map(item => (
             <NavLink key={item.to} to={item.to} end={item.end}
-              className={({ isActive }) => `inline-flex min-h-11 items-center gap-1.5 px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${isActive ? 'bg-[var(--indigo)] text-white' : 'text-t3 hover:text-t1 hover:bg-[var(--s3)]'}`}>
+              className={({ isActive }) => `inline-flex min-h-11 items-center gap-1.5 px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${isActive ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:text-t1 hover:bg-[var(--s3)]'}`}>
               <item.icon className="w-3.5 h-3.5" /> {item.label}
             </NavLink>
           ))}

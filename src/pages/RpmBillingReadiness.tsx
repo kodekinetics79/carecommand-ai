@@ -190,7 +190,7 @@ export default function RpmBillingReadiness() {
                             <button
                               type="button"
                               onClick={() => (remedy.kind === 'review' ? setReviewing(r) : navigate(remedy.to!))}
-                              className="text-[11px] font-semibold text-[var(--indigo)] hover:underline"
+                              className="text-[11px] font-semibold text-[var(--accent)] hover:underline"
                             >
                               {remedy.label}
                             </button>
@@ -221,7 +221,7 @@ export default function RpmBillingReadiness() {
                       disabled={busy === `${r.patientId}-signoff` || !!r.providerSignoffAt || r.status === 'MISSING_REQUIREMENTS'}
                       title={r.status === 'MISSING_REQUIREMENTS' ? 'Attestation opens once every requirement is recorded' : undefined}
                       onClick={() => setPendingSignoff(r)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
                     >
                       {busy === `${r.patientId}-signoff` ? <Loader2 className="w-3 h-3 animate-spin" /> : <PenLine className="w-3 h-3" />} Review and attest
                     </button>

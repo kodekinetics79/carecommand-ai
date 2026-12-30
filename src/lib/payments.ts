@@ -59,7 +59,7 @@ export type GenerateLinkResult =
 export const PAYMENT_STATUS_META: Record<AppointmentPaymentStatus, { label: string; badge: string }> = {
   not_required: { label: 'No deposit', badge: 'badge-blue' },
   required_unpaid: { label: 'Deposit due', badge: 'badge-amber' },
-  link_created: { label: 'Link sent', badge: 'badge-violet' },
+  link_created: { label: 'Link sent', badge: 'badge-accent' },
   paid: { label: 'Paid', badge: 'badge-emerald' },
   failed: { label: 'Payment failed', badge: 'badge-red' },
   expired: { label: 'Link expired', badge: 'badge-red' },

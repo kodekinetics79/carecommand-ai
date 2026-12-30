@@ -559,7 +559,7 @@ export default function FrontDesk() {
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <StatCard title="Emergencies" value={emergencyTotal ?? '—'} subtitle={emergencyTotal === null ? 'Unavailable' : 'Open and unresolved'} icon={<Siren className="h-4 w-4" />} accent="red" />
         <StatCard title="Callbacks due" value={callbackTotal ?? '—'} subtitle={callbackTotal === null ? 'Unavailable' : 'Messages and handoffs'} icon={<Phone className="h-4 w-4" />} accent="amber" />
-        <StatCard title="Booking requests" value={requestTotal ?? '—'} subtitle={requestTotal === null ? 'Unavailable' : 'Waiting on review'} icon={<CalendarCheck2 className="h-4 w-4" />} accent="violet" />
+        <StatCard title="Booking requests" value={requestTotal ?? '—'} subtitle={requestTotal === null ? 'Unavailable' : 'Waiting on review'} icon={<CalendarCheck2 className="h-4 w-4" />} accent="accent" />
         <StatCard title="Unreviewed calls" value={unreviewedTotal ?? '—'} subtitle={unreviewedTotal === null ? 'Unavailable' : 'Inbound, not yet read'} icon={<PhoneIncoming className="h-4 w-4" />} accent="blue" />
       </div>
 
@@ -631,7 +631,7 @@ export default function FrontDesk() {
                 {canBook ? (
                   <div className="flex flex-wrap gap-2">
                     <button type="button" onClick={() => setBookingRequest(request)} aria-label={`Book it for ${request.collectedName ?? 'this caller'}`}
-                      className="rounded-lg bg-indigo px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90">Book it</button>
+                      className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90">Book it</button>
                     <button type="button" onClick={() => { setRejectingId(current => current === request.id ? null : request.id); setRejectReason(''); rejectState.reset(); }}
                       aria-expanded={rejectingId === request.id} aria-label={`Reject request from ${request.collectedName ?? 'this caller'}`}
                       className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s3)]">Reject</button>
@@ -649,7 +649,7 @@ export default function FrontDesk() {
                       <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Reason <span className="text-red-v">*</span></span>
                       <textarea value={rejectReason} onChange={event => setRejectReason(event.target.value)} rows={2} maxLength={1000}
                         aria-label={`Reason for rejecting ${request.collectedName ?? 'this request'}`}
-                        className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t1 outline-none focus:border-indigo" />
+                        className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t1 outline-none focus:border-accent" />
                     </label>
                     <button type="submit" disabled={isBusy(rejectState.state) || rejectReason.trim().length < 5}
                       className="rounded-lg bg-red-v px-3 py-1 text-[11px] font-semibold text-white disabled:opacity-50">Reject request</button>
@@ -753,18 +753,18 @@ function CallRow({ call, timezone, onOpen }: { call: CallLogListRow; timezone: s
       type="button"
       onClick={() => onOpen(call.id)}
       aria-label={`Call with ${name}`}
-      className="flex w-full items-start justify-between gap-3 rounded-xl border border-[var(--b1)] px-3 py-2.5 text-left hover:bg-[var(--s3)] focus:outline-none focus:ring-2 focus:ring-indigo"
+      className="flex w-full items-start justify-between gap-3 rounded-xl border border-[var(--b1)] px-3 py-2.5 text-left hover:bg-[var(--s3)] focus:outline-none focus:ring-2 focus:ring-accent"
     >
       <div className="min-w-0">
         <div className="flex items-center gap-1.5">
-          {inbound ? <PhoneIncoming className="h-3.5 w-3.5 shrink-0 text-indigo" aria-label="Inbound" /> : <PhoneOutgoing className="h-3.5 w-3.5 shrink-0 text-violet-v" aria-label="Outbound" />}
+          {inbound ? <PhoneIncoming className="h-3.5 w-3.5 shrink-0 text-accent" aria-label="Inbound" /> : <PhoneOutgoing className="h-3.5 w-3.5 shrink-0 text-accent" aria-label="Outbound" />}
           <p className="truncate text-sm font-semibold text-t1">{name}</p>
           {call.patient && <span className="badge badge-emerald shrink-0">Patient</span>}
         </div>
         <p className="mt-0.5 truncate text-[11px] text-t3">{call.transcriptSummary ?? 'No summary recorded.'}</p>
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           <span className="badge badge-blue">{formatEnumLabel(call.outcome)}</span>
-          {call.recordingConsentStatus && <span className="badge badge-violet">Consent: {formatEnumLabel(call.recordingConsentStatus)}</span>}
+          {call.recordingConsentStatus && <span className="badge badge-accent">Consent: {formatEnumLabel(call.recordingConsentStatus)}</span>}
           {call.openHandoffCount > 0 && <span className="badge badge-red">{call.openHandoffCount} open handoff{call.openHandoffCount === 1 ? '' : 's'}</span>}
           {call.reviewStatus !== 'SIGNED_OFF' && <span className="badge badge-amber">{formatEnumLabel(call.reviewStatus)}</span>}
         </div>

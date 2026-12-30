@@ -195,14 +195,14 @@ export function TargetList({ campaign, targets, onAdded, onCall, canCall, onConf
     <div className="cc-card overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--b1)] px-5 py-4">
         <div>
-          <h4 className="flex items-center gap-2 text-sm font-bold text-t1"><Phone className="h-4 w-4 text-indigo" /> People to contact</h4>
+          <h4 className="flex items-center gap-2 text-sm font-bold text-t1"><Phone className="h-4 w-4 text-accent" /> People to contact</h4>
           <p className="mt-1 text-xs text-t3">{targets.length} {targets.length === 1 ? 'person' : 'people'} saved to this call list</p>
         </div>
         <button
           type="button"
           disabled={policyMissing}
           onClick={() => setPickerOpen(open => !open)}
-          className="inline-flex items-center gap-2 rounded-xl bg-indigo px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+          className="inline-flex items-center gap-2 rounded-xl bg-accent px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
         >
           <UsersRound className="h-4 w-4" aria-hidden="true" /> {pickerOpen ? 'Close patient picker' : 'Add patients'}
         </button>
@@ -238,10 +238,10 @@ export function TargetList({ campaign, targets, onAdded, onCall, canCall, onConf
             <label className="relative block flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-t3" aria-hidden="true" />
               <span className="sr-only">Search patients</span>
-              <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search by name or phone" className="h-10 w-full rounded-xl border border-[var(--b1)] bg-[var(--s1)] pl-9 pr-3 text-sm text-t1 outline-none transition focus:border-indigo focus:ring-2 focus:ring-[var(--indigo)]/20" />
+              <input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search by name or phone" className="h-10 w-full rounded-xl border border-[var(--b1)] bg-[var(--s1)] pl-9 pr-3 text-sm text-t1 outline-none transition focus:border-accent focus:ring-2 focus:ring-[var(--accent)]/20" />
             </label>
-            <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-indigo hover:bg-[var(--indigo-soft)]">
-              <input ref={selectAllRef} type="checkbox" checked={allVisibleSelected} disabled={selectableVisible.length === 0} onChange={toggleAllVisible} className="h-5 w-5 rounded border-[var(--b2)] text-indigo focus:ring-indigo" />
+            <label className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-accent hover:bg-[var(--accent-soft)]">
+              <input ref={selectAllRef} type="checkbox" checked={allVisibleSelected} disabled={selectableVisible.length === 0} onChange={toggleAllVisible} className="h-5 w-5 rounded border-[var(--b2)] text-accent focus:ring-accent" />
               {allVisibleSelected ? 'Clear all shown' : `Select all shown (${selectableVisible.length})`}
             </label>
           </div>
@@ -261,9 +261,9 @@ export function TargetList({ campaign, targets, onAdded, onCall, canCall, onConf
                     ? 'No upcoming appointment'
                     : null;
               return (
-                <div key={key} className={`border-b border-[var(--b1)] px-3 py-3 last:border-b-0 ${selected ? 'bg-[var(--indigo-soft)]' : ''}`}>
+                <div key={key} className={`border-b border-[var(--b1)] px-3 py-3 last:border-b-0 ${selected ? 'bg-[var(--accent-soft)]' : ''}`}>
                   <div className="flex items-start gap-3">
-                    <input type="checkbox" aria-label={`Select ${candidate.name}`} checked={selected} disabled={!selectable} onChange={() => toggleCandidate(candidate)} className="mt-0.5 h-5 w-5 shrink-0 rounded border-[var(--b2)] text-indigo focus:ring-indigo" />
+                    <input type="checkbox" aria-label={`Select ${candidate.name}`} checked={selected} disabled={!selectable} onChange={() => toggleCandidate(candidate)} className="mt-0.5 h-5 w-5 shrink-0 rounded border-[var(--b2)] text-accent focus:ring-accent" />
                     <div className="min-w-0 flex-1 text-left">
                       <span className="block text-sm font-semibold text-t1">{candidate.name}</span>
                       <span className="mt-0.5 block text-xs text-t3">{maskedPhone(candidate.phone)} · Patient</span>
@@ -284,7 +284,7 @@ export function TargetList({ campaign, targets, onAdded, onCall, canCall, onConf
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--b1)] bg-[var(--s2)] p-3">
             <p className="text-xs font-semibold text-t2">{selectedRows.length} selected</p>
-            <button type="button" disabled={addDisabled} onClick={addSelected} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">
+            <button type="button" disabled={addDisabled} onClick={addSelected} className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">
               Save to list
             </button>
           </div>
@@ -303,7 +303,7 @@ export function TargetList({ campaign, targets, onAdded, onCall, canCall, onConf
               <div className="flex items-start justify-between gap-3"><div><p className="text-sm font-semibold text-t1">{displayName}</p><p className="text-xs text-t3">{maskedPhone(t.phone)}</p></div><span className="badge badge-blue">{formatEnumLabel(t.status)}</span></div>
               <p className="mt-2 text-xs text-t3">{t.appointmentId ? 'Appointment linked' : 'No visit linked'}</p>
               <div className="mt-3 flex gap-2">
-                <button type="button" disabled={!canCall || t.status !== 'PENDING' || !consentReady} title={callTitle} onClick={() => onCall(t)} className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-2 text-xs font-semibold text-indigo disabled:opacity-50"><PhoneOutgoing className="h-3.5 w-3.5" /> Call</button>
+                <button type="button" disabled={!canCall || t.status !== 'PENDING' || !consentReady} title={callTitle} onClick={() => onCall(t)} className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-2 text-xs font-semibold text-accent disabled:opacity-50"><PhoneOutgoing className="h-3.5 w-3.5" /> Call</button>
                 <ConfirmedButton dialogTitle="Remove outbound target?" message={`Remove ${displayName} from this campaign? No call is placed by this action.`} confirmLabel="Remove target" tone="red" disabled={busy || deletingId === t.id} onConfirm={() => remove(t)} className="flex-1 rounded-lg border border-[var(--b1)] px-2.5 py-2 text-xs font-semibold text-red-v disabled:opacity-50">{deletingId === t.id ? 'Removing…' : 'Remove'}</ConfirmedButton>
               </div>
             </div>;
@@ -324,7 +324,7 @@ export function TargetList({ campaign, targets, onAdded, onCall, canCall, onConf
                   <td className="px-3 py-3"><span className="badge badge-blue">{formatEnumLabel(t.status)}</span></td>
                   <td className="px-3 py-3 text-t3">{t.appointmentId ? 'Appointment linked' : '—'}</td>
                   <td className="px-3 py-3"><div className="flex justify-end gap-2">
-                    <button type="button" disabled={!canCall || t.status !== 'PENDING' || !consentReady} title={!consentReady ? `Target is not authorized for this exact campaign (${t.voiceAuthorizationReason ?? candidate?.voiceAuthorizationReason ?? 'authorization evidence unavailable'})` : !canCall ? 'List must be approved, provider-ready, and not emergency-stopped' : t.status !== 'PENDING' ? `Target is ${t.status}` : 'Call target'} onClick={() => onCall(t)} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 font-semibold text-indigo hover:bg-[var(--s2)] disabled:opacity-50">
+                    <button type="button" disabled={!canCall || t.status !== 'PENDING' || !consentReady} title={!consentReady ? `Target is not authorized for this exact campaign (${t.voiceAuthorizationReason ?? candidate?.voiceAuthorizationReason ?? 'authorization evidence unavailable'})` : !canCall ? 'List must be approved, provider-ready, and not emergency-stopped' : t.status !== 'PENDING' ? `Target is ${t.status}` : 'Call target'} onClick={() => onCall(t)} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 font-semibold text-accent hover:bg-[var(--s2)] disabled:opacity-50">
                       <PhoneOutgoing className="w-3 h-3" /> Call
                     </button>
                     <ConfirmedButton

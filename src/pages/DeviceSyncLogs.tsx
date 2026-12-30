@@ -131,7 +131,7 @@ function SyncLogDetailDrawer({
       <div className="relative flex h-full w-full max-w-xl flex-col border-l border-[var(--b1)] bg-white dark:bg-slate-900 shadow-2xl animate-fade-up outline-none overflow-hidden z-10">
         <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-[var(--b1)] bg-[var(--s2)]/95 px-6 py-4 backdrop-blur-md">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--indigo-soft)] text-indigo">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-accent">
               <FileJson className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
@@ -200,7 +200,7 @@ function SyncLogDetailDrawer({
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <p className="text-[11px] font-bold uppercase tracking-wider text-t3 inline-flex items-center gap-1.5">
-                <FileJson className="w-3.5 h-3.5 text-indigo" /> Raw payload
+                <FileJson className="w-3.5 h-3.5 text-accent" /> Raw payload
               </p>
               <button
                 type="button"

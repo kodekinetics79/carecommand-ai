@@ -62,8 +62,8 @@ export default function PlatformLogin() {
       <aside className="platform-brand relative hidden lg:flex flex-col justify-between overflow-hidden p-12">
         <div className="platform-brand-glow pointer-events-none absolute inset-0" />
         <div className="relative flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[var(--indigo-soft)] ring-1 ring-[var(--indigo-mid)] grid place-items-center">
-            <ShieldCheck className="w-5 h-5 text-indigo" />
+          <div className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] ring-1 ring-[var(--accent-mid)] grid place-items-center">
+            <ShieldCheck className="w-5 h-5 text-accent" />
           </div>
           <div>
             <p className="text-sm font-bold tracking-tight text-t1">CareCommand</p>
@@ -85,7 +85,7 @@ export default function PlatformLogin() {
               { icon: Activity, label: 'Platform status', sub: 'Review recorded usage, health, and audit events' },
             ].map(f => (
               <div key={f.label} className="flex items-start gap-3 rounded-xl border border-[var(--b1)] bg-white/70 backdrop-blur px-4 py-3 shadow-sm">
-                <div className="w-8 h-8 rounded-lg bg-[var(--indigo-soft)] ring-1 ring-[var(--indigo-mid)] grid place-items-center shrink-0"><f.icon className="w-4 h-4 text-indigo" /></div>
+                <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] ring-1 ring-[var(--accent-mid)] grid place-items-center shrink-0"><f.icon className="w-4 h-4 text-accent" /></div>
                 <div>
                   <p className="text-[13px] font-semibold text-t1">{f.label}</p>
                   <p className="text-[11px] text-t3">{f.sub}</p>
@@ -102,7 +102,7 @@ export default function PlatformLogin() {
       <main className="flex items-center justify-center p-6 sm:p-10">
         <div className="w-full max-w-sm">
           <div className="lg:hidden mb-8 flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo grid place-items-center"><ShieldCheck className="w-5 h-5 text-white" /></div>
+            <div className="w-10 h-10 rounded-xl bg-accent grid place-items-center"><ShieldCheck className="w-5 h-5 text-white" /></div>
             <div><p className="text-base font-bold text-t1">CareCommand</p><p className="text-[11px] text-t3">Operator Control Plane</p></div>
           </div>
 
@@ -140,7 +140,7 @@ export default function PlatformLogin() {
                   <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3 text-xs text-t2">
                     <p className="font-semibold text-t1">Authenticator setup key</p>
                     <p className="mt-1 break-all font-mono select-all" aria-label="Authenticator setup key">{mfaEnrollment.secret}</p>
-                    <a className="mt-2 inline-flex font-semibold text-indigo hover:underline" href={mfaEnrollment.otpauthUri}>Open in an authenticator app</a>
+                    <a className="mt-2 inline-flex font-semibold text-accent hover:underline" href={mfaEnrollment.otpauthUri}>Open in an authenticator app</a>
                   </div>
                 )}
                 <Field label="Authentication code" icon={<KeyRound className="w-4 h-4 text-t3" />}>
@@ -152,7 +152,7 @@ export default function PlatformLogin() {
             )}
 
             <button type="submit" disabled={busy}
-              className="w-full rounded-xl bg-[var(--indigo)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
+              className="w-full rounded-xl bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-white shadow-sm hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50">
               {busy ? <Loader2 className="inline w-4 h-4 animate-spin" /> : mfaToken ? 'Verify & continue' : 'Sign in'}
             </button>
 
@@ -176,7 +176,7 @@ function Field({ label, icon, children }: { label: string; icon: React.ReactNode
   return (
     <label className="block">
       <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-t3">{label}</span>
-      <div className="flex items-center gap-2.5 rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3.5 py-3 focus-within:border-[var(--indigo)] focus-within:ring-2 focus-within:ring-[var(--indigo-soft)] transition">
+      <div className="flex items-center gap-2.5 rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3.5 py-3 focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] transition">
         {icon}{children}
       </div>
     </label>

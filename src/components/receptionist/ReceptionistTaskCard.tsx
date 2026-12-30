@@ -147,7 +147,7 @@ export function ReceptionistTaskCard({ task, timezone, can, variant = 'full', on
           </p>
           {!restricted && !isDeployment && callerName && <p className="text-[11px] text-t3 truncate">{task.title}</p>}
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            {kindLabel && <span className={isEmergency ? 'badge badge-red' : 'badge badge-indigo'}>{isUrgentClinical ? 'Urgent (clinical)' : kindLabel}</span>}
+            {kindLabel && <span className={isEmergency ? 'badge badge-red' : 'badge badge-accent'}>{isUrgentClinical ? 'Urgent (clinical)' : kindLabel}</span>}
             {full?.reasonCategory && !isUrgentClinical && <span className="badge badge-amber">{formatEnumLabel(full.reasonCategory)}</span>}
             <span className={priorityBadge[task.priority.toLowerCase()] ?? 'badge badge-blue'}>{task.priority.toLowerCase()}</span>
             {live && (
@@ -201,7 +201,7 @@ export function ReceptionistTaskCard({ task, timezone, can, variant = 'full', on
           )}
           {earlier.length > 0 && (
             <div>
-              <button type="button" onClick={() => setEarlierOpen(open => !open)} aria-expanded={earlierOpen} className="text-[11px] font-semibold text-indigo hover:underline">
+              <button type="button" onClick={() => setEarlierOpen(open => !open)} aria-expanded={earlierOpen} className="text-[11px] font-semibold text-accent hover:underline">
                 {earlierOpen ? 'Hide earlier messages' : `${earlier.length} earlier message${earlier.length === 1 ? '' : 's'}`}
               </button>
               {earlierOpen && (
@@ -270,7 +270,7 @@ export function ReceptionistTaskCard({ task, timezone, can, variant = 'full', on
           )}
           {!restricted && can.book && full?.appointmentRequestId && onBookIt && (
             <button type="button" disabled={busy} onClick={() => onBookIt(task, full.appointmentRequestId!)} aria-label={`Book it for ${ariaSubject}`}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
+              className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
               <CalendarPlus className="h-3 w-3" aria-hidden="true" /> Book it
             </button>
           )}
@@ -303,10 +303,10 @@ export function ReceptionistTaskCard({ task, timezone, can, variant = 'full', on
           <label className="block">
             <span className="sr-only">Note for {ariaSubject}</span>
             <textarea value={noteText} onChange={event => setNoteText(event.target.value)} maxLength={500} rows={2} placeholder="Minimum-necessary operational note (no card data, no clinical detail)."
-              className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t1 outline-none focus:border-indigo" />
+              className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t1 outline-none focus:border-accent" />
           </label>
           <div className="flex gap-2">
-            <button type="submit" disabled={busy || noteText.trim().length === 0} className="rounded-lg bg-indigo px-3 py-1 text-[11px] font-semibold text-white disabled:opacity-50">Save note</button>
+            <button type="submit" disabled={busy || noteText.trim().length === 0} className="rounded-lg bg-accent px-3 py-1 text-[11px] font-semibold text-white disabled:opacity-50">Save note</button>
             <button type="button" disabled={busy} onClick={() => setNoteOpen(false)} className="rounded-lg border border-[var(--b1)] px-3 py-1 text-[11px] font-semibold text-t2">Cancel</button>
           </div>
         </form>
@@ -325,10 +325,10 @@ export function ReceptionistTaskCard({ task, timezone, can, variant = 'full', on
           <label className="block space-y-1">
             <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Note (optional)</span>
             <textarea value={outcomeNote} onChange={event => setOutcomeNote(event.target.value)} maxLength={500} rows={2}
-              className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none focus:border-indigo" />
+              className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none focus:border-accent" />
           </label>
           <div className="flex gap-2">
-            <button type="submit" disabled={busy || !outcomeCode} className="rounded-lg bg-indigo px-3 py-1 text-[11px] font-semibold text-white disabled:opacity-50">Mark done</button>
+            <button type="submit" disabled={busy || !outcomeCode} className="rounded-lg bg-accent px-3 py-1 text-[11px] font-semibold text-white disabled:opacity-50">Mark done</button>
             <button type="button" disabled={busy} onClick={() => setDoneOpen(false)} className="rounded-lg border border-[var(--b1)] px-3 py-1 text-[11px] font-semibold text-t2">Cancel</button>
           </div>
           {!outcomeCode && <p className="text-[10px] text-t3">An outcome is required to close a receptionist task.</p>}

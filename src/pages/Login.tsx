@@ -195,7 +195,7 @@ export default function Login() {
 
             <header className="mb-7">
               <div className="flex items-center justify-between">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-indigo">{copy.eyebrow}</p>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-accent">{copy.eyebrow}</p>
                 {copy.step && (
                   <div className="auth-rail flex gap-1.5" aria-hidden="true">
                     <span className="on" /><span className={copy.step === 2 ? 'on' : ''} />
@@ -227,11 +227,11 @@ export default function Login() {
                 <div className="flex items-center justify-between gap-3 pt-0.5">
                   <label className="inline-flex cursor-pointer select-none items-center gap-2">
                     <input type="checkbox" checked={rememberMe} onChange={e => setRememberMe(e.target.checked)}
-                      className="h-[15px] w-[15px] rounded border-[var(--b2)] accent-[var(--indigo)] focus-visible:outline-2 focus-visible:outline-[var(--indigo)]" />
+                      className="h-[15px] w-[15px] rounded border-[var(--b2)] accent-[var(--accent)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]" />
                     {/* Say exactly what is stored: the email only, never a session. */}
                     <span className="text-[13px] text-t2">Remember email on this device</span>
                   </label>
-                  <button type="button" onClick={() => { setError(null); setInfo(null); setMode('reset'); }} className="min-h-11 rounded px-1 text-[13px] font-semibold text-indigo hover:underline">Forgot password?</button>
+                  <button type="button" onClick={() => { setError(null); setInfo(null); setMode('reset'); }} className="min-h-11 rounded px-1 text-[13px] font-semibold text-accent hover:underline">Forgot password?</button>
                 </div>
 
                 <Submit loading={loading} label="Sign in" busyLabel="Signing in…" />
@@ -242,7 +242,7 @@ export default function Login() {
               <form onSubmit={onMfaVerify} className="space-y-4">
                 {mode === 'mfaSetup' && mfaSetupData && (
                   <div className="rounded-xl border border-[var(--b1)] bg-white p-4">
-                    <p className="inline-flex items-center gap-2 text-[12px] font-semibold text-t1"><Smartphone className="h-3.5 w-3.5 text-indigo" aria-hidden="true" /> Add this key to your authenticator</p>
+                    <p className="inline-flex items-center gap-2 text-[12px] font-semibold text-t1"><Smartphone className="h-3.5 w-3.5 text-accent" aria-hidden="true" /> Add this key to your authenticator</p>
                     <code aria-label="Authenticator setup key" className="mt-2.5 block break-all rounded-lg bg-[var(--s3)] px-2.5 py-2 font-mono text-[11.5px] text-t1">{mfaSetupData.secret}</code>
                     <p id="mfa-setup-help" className="mt-2.5 text-[11.5px] leading-relaxed text-t3">Then enter the 6-digit code it generates. Keep the setup key private.</p>
                   </div>
@@ -360,7 +360,7 @@ function BackLink({ onClick }: { onClick: () => void }) {
 
 function PwReveal({ shown, onToggle }: { shown: boolean; onToggle: () => void }) {
   return (
-    <button type="button" onClick={onToggle} className="shrink-0 rounded text-t3 transition hover:text-t1 focus-visible:outline-2 focus-visible:outline-[var(--indigo)]"
+    <button type="button" onClick={onToggle} className="shrink-0 rounded text-t3 transition hover:text-t1 focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
       aria-label={shown ? 'Hide password' : 'Show password'} title={shown ? 'Hide password' : 'Show password'}>
       {shown ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
     </button>

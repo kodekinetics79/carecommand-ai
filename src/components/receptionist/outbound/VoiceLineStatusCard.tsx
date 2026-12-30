@@ -45,7 +45,7 @@ export function VoiceLineStatusCard({ status, onRefresh }: { status: VoiceLineSt
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-bold text-t1">Outbound voice setup {ok ? '— configured' : '— needs attention'}</h3>
-            {view.providerMode === 'mock' && <span className="badge badge-violet">mock mode</span>}
+            {view.providerMode === 'mock' && <span className="badge badge-accent">mock mode</span>}
             {view.providerMode === 'unconfigured' && <span className="badge badge-amber">not connected</span>}
             {onRefresh && (
               <button type="button" onClick={onRefresh} className="ml-auto inline-flex items-center gap-1 rounded-lg border border-[var(--b1)] px-2 py-1 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)]">

@@ -74,7 +74,7 @@ export function IntakeBuilder({ campaign, onChanged }: { campaign: Campaign; cli
     <div className="grid gap-4 lg:grid-cols-[1fr_240px]">
       <div className="cc-card p-5 space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><ListChecks className="w-4 h-4 text-indigo" /> Intake fields ({fields.length})</h3>
+          <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><ListChecks className="w-4 h-4 text-accent" /> Intake fields ({fields.length})</h3>
           <span className="text-[10px] text-t3">Collected in this order during the call</span>
         </div>
         {loadFailure && <LoadFailureNotice what="Intake fields" message={loadFailure.message} onRetry={() => void loadFields()} />}
@@ -108,7 +108,7 @@ export function IntakeBuilder({ campaign, onChanged }: { campaign: Campaign; cli
               const disabled = busy || Boolean(loadFailure) || (!isCustom && usedTypes.has(f.type));
               return (
                 <button key={f.type} type="button" disabled={disabled} onClick={() => addField(f.type)}
-                  className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-left text-[11px] font-semibold text-t2 hover:bg-[var(--s3)] hover:text-indigo disabled:opacity-30 disabled:hover:bg-transparent">
+                  className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-left text-[11px] font-semibold text-t2 hover:bg-[var(--s3)] hover:text-accent disabled:opacity-30 disabled:hover:bg-transparent">
                   {f.label}
                   <Plus className="w-3 h-3 shrink-0" />
                 </button>
@@ -159,15 +159,15 @@ function IntakeFieldRow({ field, isFirst, isLast, moveDisabled, onMoveUp, onMove
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)]">
       <div className="flex items-center gap-2 px-3 py-2.5">
         <div className="flex flex-col">
-          <button type="button" aria-label="Move field up" title="Move up" disabled={isFirst || moveDisabled || busy} onClick={onMoveUp} className="text-t3 hover:text-indigo disabled:opacity-20"><ChevronUp className="w-3.5 h-3.5" /></button>
-          <button type="button" aria-label="Move field down" title="Move down" disabled={isLast || moveDisabled || busy} onClick={onMoveDown} className="text-t3 hover:text-indigo disabled:opacity-20"><ChevronDown className="w-3.5 h-3.5" /></button>
+          <button type="button" aria-label="Move field up" title="Move up" disabled={isFirst || moveDisabled || busy} onClick={onMoveUp} className="text-t3 hover:text-accent disabled:opacity-20"><ChevronUp className="w-3.5 h-3.5" /></button>
+          <button type="button" aria-label="Move field down" title="Move down" disabled={isLast || moveDisabled || busy} onClick={onMoveDown} className="text-t3 hover:text-accent disabled:opacity-20"><ChevronDown className="w-3.5 h-3.5" /></button>
         </div>
         <GripVertical className="w-3.5 h-3.5 text-t3 shrink-0" />
         <button type="button" onClick={() => setExpanded(e => !e)} className="flex-1 min-w-0 text-left">
           <div className="flex items-center gap-2">
             <p className="text-sm font-semibold text-t1 truncate">{field.label}</p>
             {field.required ? <span className="badge badge-red">Required</span> : <span className="badge badge-blue">Optional</span>}
-            {field.confirmationRequired && <span className="badge badge-violet">Confirm</span>}
+            {field.confirmationRequired && <span className="badge badge-accent">Confirm</span>}
           </div>
           <p className="text-[11px] text-t3 truncate mt-0.5">“{field.aiQuestion}”</p>
         </button>
@@ -202,7 +202,7 @@ function IntakeFieldRow({ field, isFirst, isLast, moveDisabled, onMoveUp, onMove
           </div>
           <MutationNotice state={saveState.state} showSaved={false} onRetry={dirty ? save : undefined} />
           <div className="flex justify-end">
-            <button type="button" disabled={!dirty || busy} onClick={save} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
+            <button type="button" disabled={!dirty || busy} onClick={save} className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
               {isBusy(saveState.state) ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} Save field
             </button>
           </div>
