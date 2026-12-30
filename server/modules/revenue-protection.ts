@@ -3,6 +3,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { env } from '../config/env';
 import { providerValue } from '../lib/providerCredentials';
+import { decryptSecret } from '../lib/security';
 import { db } from '../lib/db';
 import { audit } from '../lib/audit';
 import { assertBranchAccess } from '../lib/scope';
@@ -92,6 +93,32 @@ export class ProviderOperationError extends Error {
     super(`${provider} ${operation} is unavailable`);
     this.name = 'ProviderOperationError';
   }
+}
+/** The inquiry cannot be built until these are on record, so nothing was sent. */
+export class EligibilityInformationRequiredError extends ProviderOperationError {
+  constructor(provider: string, public readonly missing: string[]) {
+    super(provider, 'eligibility check');
+    this.message = `${provider} eligibility check needs: ${missing.join(', ')}`;
+  }
+}
+const ELIGIBILITY_FIELD_LABELS: Record<string, string> = {
+  'patient.firstName': 'patient first name',
+  'patient.lastName': 'patient last name',
+  'patient.dateOfBirth': 'patient date of birth',
+  'policy.memberId': 'insurance member ID',
+  'payer.tradingPartnerServiceId': 'payer ID',
+  'clinic.npi': 'clinic NPI',
+  'clinic.organizationName': 'clinic organisation name',
+};
+export function eligibilityInformationRequired(provider: string, missing: string[]) {
+  const labels = missing.map(field => ELIGIBILITY_FIELD_LABELS[field] ?? field);
+  return {
+    status: 'setup_required' as const,
+    setupRequired: true,
+    provider,
+    missing,
+    message: `Add the missing details before checking eligibility: ${labels.join(', ')}.`,
+  };
 }
 type EligibilityPayload = {
   [key: string]: unknown;
@@ -720,6 +747,12 @@ class MockEligibilityProvider {
     };
   }
 
+  /** What must still be recorded before a real inquiry can be sent. A simulator needs nothing. */
+  async missingRequirements(context: EligibilityCheckContext): Promise<string[]> {
+    void context;
+    return [];
+  }
+
   async runEligibilityCheck(input: EligibilityCheckContext): Promise<EligibilityOutcome> {
     // Resolve the tenant's configured risk thresholds unless the caller
     // already did. This keeps every caller of the provider contract —
@@ -755,52 +788,93 @@ export class StediEligibilityProvider extends MockEligibilityProvider {
   displayName = 'Stedi Eligibility';
   mode: ProviderMode = env.STEDI_TEST_MODE ? 'sandbox' : 'live';
 
+  override async missingRequirements(context: EligibilityCheckContext): Promise<string[]> {
+    return (await this.buildInquiry(context)).missing;
+  }
+
+  /**
+   * The inquiry is built only from what is on record: the patient's own identity,
+   * the clinic's identifiers (its `stedi` insurance provider settings) and the
+   * payer's trading partner id. There are no placeholder values. A made-up date
+   * of birth or provider number asks the payer about somebody else.
+   */
+  private async buildInquiry(context: EligibilityCheckContext) {
+    const patientFields = { id: true, firstName: true, lastName: true, dateOfBirth: true } as const;
+    const read = async (tx: TenantTxClient) => ({
+      tenant: await tx.tenant.findUnique({ where: { id: context.tenantId }, select: { legalName: true } }),
+      settings: await tx.insuranceProvider.findFirst({ where: { tenantId: context.tenantId, providerKey: 'stedi' }, select: { encryptedConfig: true } }),
+      patient: context.patient?.id
+        ? await tx.patient.findFirst({ where: { id: context.patient.id, tenantId: context.tenantId }, select: patientFields })
+        : context.policy?.id
+          ? (await tx.patientInsurancePolicy.findFirst({ where: { id: context.policy.id, tenantId: context.tenantId }, select: { patient: { select: patientFields } } }))?.patient
+          : null,
+    });
+    const { tenant, settings, patient } = getTenantContext()
+      ? await runWithTenantContext(context.tenantId, read)
+      : await runWithJobTenantContext(context.tenantId, read, 'worker:eligibility-inquiry');
+
+    let config: Record<string, string> = {};
+    try {
+      if (settings?.encryptedConfig) config = JSON.parse(decryptSecret(settings.encryptedConfig) ?? '{}') as Record<string, string>;
+    } catch {
+      // Settings that cannot be read count as not configured.
+    }
+    const npi = config.npi?.trim() ?? '';
+    const values = {
+      'patient.firstName': patient?.firstName?.trim(),
+      'patient.lastName': patient?.lastName?.trim(),
+      'patient.dateOfBirth': patient?.dateOfBirth?.toISOString().slice(0, 10).replace(/-/g, ''),
+      'policy.memberId': context.policy?.memberId?.trim(),
+      'payer.tradingPartnerServiceId': context.payer?.tradingPartnerServiceId?.trim(),
+      'clinic.npi': /^\d{10}$/.test(npi) ? npi : undefined,
+      'clinic.organizationName': config.organizationName?.trim() || tenant?.legalName?.trim(),
+    };
+    const missing = Object.entries(values).filter(([, value]) => !value).map(([field]) => field);
+    if (missing.length || !patient) return { missing, inquiry: null };
+
+    return {
+      missing,
+      inquiry: {
+        tradingPartnerServiceId: values['payer.tradingPartnerServiceId']!,
+        provider: { organizationName: values['clinic.organizationName']!, npi },
+        subscriber: {
+          firstName: values['patient.firstName']!,
+          lastName: values['patient.lastName']!,
+          dateOfBirth: values['patient.dateOfBirth']!,
+          memberId: values['policy.memberId']!,
+        },
+        // 30 is the general "health benefit plan coverage" inquiry. It says
+        // nothing about what the patient is being seen for.
+        encounter: { serviceTypeCodes: [config.serviceTypeCode?.trim() || '30'] },
+        externalPatientId: patient.id,
+      },
+    };
+  }
+
   async runEligibilityCheck(context: EligibilityCheckContext): Promise<EligibilityOutcome> {
     const stediApiKey = providerValue('insurance', 'apiKey');
     if (!stediApiKey) {
       throw new Error('Stedi eligibility is not configured');
     }
+    const { missing, inquiry } = await this.buildInquiry(context);
+    if (!inquiry) throw new EligibilityInformationRequiredError(this.displayName, missing);
 
-    try {
-      const payer = context.payer ?? (await db.insurancePayer.findFirst({
-        where: { tenantId: context.tenantId, active: true },
-        orderBy: { sortOrder: 'asc' },
-      }));
-      const subscriber = {
-        firstName: context.patient?.firstName ?? 'Jane',
-        lastName: context.patient?.lastName ?? 'Doe',
-        dateOfBirth: '19850101',
-        memberId: context.policy?.memberId ?? `TEST-${randomUUID().slice(0, 8).toUpperCase()}`,
-      };
-      const requestBody = {
+    const { response, body: payload } = await fetchJsonWithTimeout(`${env.STEDI_BASE_URL}/2024-04-01/change/medicalnetwork/eligibility/v3`, {
+      method: 'POST',
+      headers: {
+        Authorization: stediApiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
         controlNumber: (context.providerExecutionKey ?? randomUUID()).replace(/-/g, '').slice(0, 12),
-        tradingPartnerServiceId: payer?.tradingPartnerServiceId ?? 'TEST',
-        provider: {
-          organizationName: 'CareCommand Clinic',
-          npi: '1999999984',
-        },
-        subscriber,
-        encounter: {
-          serviceTypeCodes: ['MH'],
-        },
-        externalPatientId: context.patient?.id ?? `PAT-${randomUUID().slice(0, 8)}`,
-      };
-      const { response, body: payload } = await fetchJsonWithTimeout(`${env.STEDI_BASE_URL}/2024-04-01/change/medicalnetwork/eligibility/v3`, {
-        method: 'POST',
-        headers: {
-          Authorization: stediApiKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(requestBody),
-      });
-      if (!response.ok) {
-        throw new Error(`Stedi eligibility request failed with status ${response.status}`);
-      }
-
-      return this.normalizeEligibilityResponse(payload, context);
-    } catch (error) {
-      throw error instanceof Error ? error : new Error('Stedi eligibility request failed');
+        ...inquiry,
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`Stedi eligibility request failed with status ${response.status}`);
     }
+
+    return this.normalizeEligibilityResponse(payload, context);
   }
 
   normalizeEligibilityResponse(response: unknown, context: EligibilityCheckContext): EligibilityOutcome {
@@ -983,6 +1057,10 @@ class MockPaymentProvider {
   }
 }
 
+// What Stripe shows the payer and keeps on the object. A request's reason is free
+// text that can carry health information, so neither it nor the patient's name is sent.
+const STRIPE_PRODUCT_LABEL = 'CareCommand payment';
+
 export class StripePaymentProvider extends MockPaymentProvider {
   providerKey = 'stripe';
   displayName = 'Stripe Payments';
@@ -1014,13 +1092,11 @@ export class StripePaymentProvider extends MockPaymentProvider {
         cancel_url: env.STRIPE_CANCEL_URL,
         client_reference_id: input.patient?.id ?? input.appointment?.id ?? randomUUID(),
         'line_items[0][price_data][currency]': 'usd',
-        'line_items[0][price_data][product_data][name]': input.reason || 'CareCommand Payment Request',
-        'line_items[0][price_data][product_data][description]': input.patient ? `${input.patient.firstName} ${input.patient.lastName}` : 'Patient payment request',
+        'line_items[0][price_data][product_data][name]': STRIPE_PRODUCT_LABEL,
         'line_items[0][price_data][unit_amount]': toMinorUnits(amount),
         'line_items[0][quantity]': '1',
         'metadata[tenantId]': input.tenantId,
         'metadata[branchId]': input.branchId ?? '',
-        'metadata[reason]': input.reason,
       });
       if (!payload) throw new ProviderOperationError(this.displayName, 'checkout session creation');
       return {
@@ -1047,15 +1123,13 @@ export class StripePaymentProvider extends MockPaymentProvider {
       const amount = roundMoney(input.amount);
       const payload = await this.stripeForm('/v1/payment_links', {
         'line_items[0][price_data][currency]': 'usd',
-        'line_items[0][price_data][product_data][name]': input.reason || 'CareCommand Deposit',
-        'line_items[0][price_data][product_data][description]': input.patient ? `${input.patient.firstName} ${input.patient.lastName}` : 'Patient deposit request',
+        'line_items[0][price_data][product_data][name]': STRIPE_PRODUCT_LABEL,
         'line_items[0][price_data][unit_amount]': toMinorUnits(amount),
         'line_items[0][quantity]': '1',
         'after_completion[type]': 'redirect',
         'after_completion[redirect][url]': env.STRIPE_SUCCESS_URL,
         'metadata[tenantId]': input.tenantId,
         'metadata[branchId]': input.branchId ?? '',
-        'metadata[reason]': input.reason,
       });
       if (!payload) throw new ProviderOperationError(this.displayName, 'payment link creation');
       return {
@@ -2096,6 +2170,25 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
     const rawIdempotencyKey = eligibilityIdempotencyKey(request);
     const requestedServiceType = body.serviceType ?? entities.appointment?.service ?? null;
     const requestedServiceAt = entities.appointment?.startsAt ?? new Date();
+    const inquiryContext = {
+      tenantId: request.auth.tenantId,
+      branchId: entities.branchId,
+      patient: entities.patient ?? undefined,
+      appointment: entities.appointment ?? undefined,
+      payer: { id: selectedPayer.id, name: selectedPayer.name, tradingPartnerServiceId: selectedPayer.tradingPartnerServiceId, sourceProvider: selectedPayer.sourceProvider },
+      policy: {
+        id: policy.id,
+        planName: policy.planName,
+        memberId: policy.memberId,
+        groupNumber: policy.groupNumber,
+        subscriberName: policy.subscriberName,
+      },
+      serviceType: body.serviceType ?? entities.appointment?.service,
+    };
+    // Checked before an execution is claimed: nothing is sent, so there is no
+    // payer outcome to reconcile.
+    const missing = await provider.missingRequirements(inquiryContext);
+    if (missing.length) return reply.code(200).send(eligibilityInformationRequired(provider.providerKey, missing));
 
     try {
       const execution = await runEligibilityExecution({
@@ -2131,22 +2224,7 @@ export const revenueProtectionRoutes: FastifyPluginAsync = async app => {
         requestContract: 'revenue_protection_v1',
         providerKey: provider.providerKey,
         providerMode: provider.mode,
-        executeProvider: providerExecutionKey => provider.runEligibilityCheck({
-          tenantId: request.auth.tenantId,
-          branchId: entities.branchId,
-          providerExecutionKey,
-          patient: entities.patient ?? undefined,
-          appointment: entities.appointment ?? undefined,
-          payer: { id: selectedPayer.id, name: selectedPayer.name, tradingPartnerServiceId: selectedPayer.tradingPartnerServiceId, sourceProvider: selectedPayer.sourceProvider },
-          policy: {
-            id: policy.id,
-            planName: policy.planName,
-            memberId: policy.memberId,
-            groupNumber: policy.groupNumber,
-            subscriberName: policy.subscriberName,
-          },
-          serviceType: body.serviceType ?? entities.appointment?.service,
-        }),
+        executeProvider: providerExecutionKey => provider.runEligibilityCheck({ ...inquiryContext, providerExecutionKey }),
         finalize: async (tx, outcome, executionId) => {
           const verifiedAt = new Date();
           const missing = new Set(outcome.missingBenefitFields);

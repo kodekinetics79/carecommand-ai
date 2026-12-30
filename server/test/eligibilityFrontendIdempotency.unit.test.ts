@@ -36,6 +36,16 @@ describe('eligibility frontend idempotency contract', () => {
     expect(new Headers(eligibilityCalls[1]?.[1]?.headers).get('Idempotency-Key')).toBe('elig_stable-user-action-key');
   });
 
+  it('reports a setup_required answer as a failure, so no screen shows the check as done', async () => {
+    vi.stubGlobal('window', { dispatchEvent: vi.fn() });
+    setAccessTokenOnly('unit-access');
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      status: 'setup_required', setupRequired: true, message: 'Add the missing details before checking eligibility: clinic NPI.',
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+
+    await expect(checkEligibility({ patientId: 'patient' })).rejects.toThrow('clinic NPI');
+  });
+
   it('adds a fresh durable key for an insurance intake eligibility action', async () => {
     vi.stubGlobal('window', { dispatchEvent: vi.fn() });
     setAccessTokenOnly('unit-access');
