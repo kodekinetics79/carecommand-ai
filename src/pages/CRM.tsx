@@ -176,7 +176,7 @@ export default function CRM() {
             <button type="button" onClick={() => void reload()} className="mt-3 rounded-lg border border-[var(--b1)] bg-white px-3 py-1.5 text-xs font-semibold text-t1 hover:bg-[var(--s2)]">Retry</button>
           </div>
         </BentoCard>
-      ) : loading || !metrics || !pipeline || !segments ? <div className="space-y-3" aria-label="Loading CRM data">{Array.from({ length: 5 }).map((_, i) => <div key={i} className="skeleton-line h-16 rounded-xl" />)}</div> : <div className="animate-fade-up">
+      ) : loading || !metrics || !pipeline || !segments ? <div className="space-y-3" role="status" aria-label="Loading CRM data">{Array.from({ length: 5 }).map((_, i) => <div key={i} className="skeleton-line h-16 rounded-xl" />)}</div> : <div className="animate-fade-up">
         {tab === 'command' && (
           <div className="space-y-4">
             <CRMMetricsStrip m={metrics} onNavigate={navigate} />
@@ -246,7 +246,7 @@ export default function CRM() {
                 Showing the first {PATIENT_PAGE_SIZE} matching records. Sorting reorders these {PATIENT_PAGE_SIZE} only — narrow the search to see the rest.
               </p>
             )}
-            {patientsLoading ? <div className="space-y-2" aria-label="Loading patients">{Array.from({ length: 5 }).map((_, i) => <div key={i} className="skeleton-line h-12 rounded-lg" />)}</div>
+            {patientsLoading ? <div className="space-y-2" role="status" aria-label="Loading patients">{Array.from({ length: 5 }).map((_, i) => <div key={i} className="skeleton-line h-12 rounded-lg" />)}</div>
               : patientsSorted.length === 0 ? (patientSearch
                 ? <EmptyStatePremium icon={<Users className="w-5 h-5" />} title="No patients found" description={`No patient in this workspace matches “${patientSearch}”. Try a shorter search, or part of a phone number or email.`} />
                 : <EmptyStatePremium icon={<Users className="w-5 h-5" />} title="No patient records yet" description="The patient list loaded and this workspace has no patient records. They appear here as patients are created from a booking, an intake form, or an import." />)

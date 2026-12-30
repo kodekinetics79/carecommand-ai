@@ -403,7 +403,7 @@ export default function Patients() {
                   }`}
                 >
                   {lc === 'all' ? 'All' : lifecycleConfig[lc]?.label ?? lc}
-                  {lc !== 'all' && summary && <span className="ml-1 opacity-70">({summary.lifecycleCounts[lc.toUpperCase().replace('-', '_')] ?? 0})</span>}
+                  {lc !== 'all' && summary && <span className="ml-1">({summary.lifecycleCounts[lc.toUpperCase().replace('-', '_')] ?? 0})</span>}
                 </button>
               ))}
             </div>
