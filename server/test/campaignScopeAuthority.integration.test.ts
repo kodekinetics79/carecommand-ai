@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { DAYTIME_ZONE } from './helpers/daytimeZone';
 
 // ===========================================================================
 // Campaign authority is scoped by campaign CLASS, not granted wholesale.
@@ -57,7 +58,7 @@ async function makeTenant(): Promise<TenantFixture> {
   for (const featureKey of ['campaign_automation', 'patient_crm', 'payments_deposits']) {
     await db.tenantFeatureEntitlement.create({ data: { tenantId: id, featureKey, enabled: true, source: 'test' } });
   }
-  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'Main St' } });
+  const branch = await db.branch.create({ data: { tenantId: id, name: 'Main', location: 'Main St', timezone: DAYTIME_ZONE } });
   const users = {} as Record<Role, string>;
   for (const role of ALL_ROLES) {
     const user = await db.user.create({

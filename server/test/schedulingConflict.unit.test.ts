@@ -14,4 +14,10 @@ describe('double-book database error normalization', () => {
   it('does not turn an unrelated uniqueness failure into a double-book response', () => {
     expect(isDoubleBookConflictError({ code: 'P2002', message: 'Unique constraint failed' })).toBe(false);
   });
+
+  it('treats a deadlock between two bookings as the losing booking, not a server error', () => {
+    // Shape seen in CI: two inserts under the exclusion constraint, no code or meta, only the message.
+    expect(isDoubleBookConflictError({ message: 'Database error. Code: `40P01`. Message: `deadlock detected`' })).toBe(true);
+    expect(isDoubleBookConflictError({ code: '40P01' })).toBe(true);
+  });
 });
