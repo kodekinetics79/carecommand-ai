@@ -22,7 +22,7 @@ function readBaseline(): Baseline {
 }
 
 export async function scanScreen(page: Page, screen: string, testInfo: TestInfo) {
-  await expect(page.locator('.skeleton')).toHaveCount(0);
+  await expect(page.locator('[class*="skeleton"]')).toHaveCount(0);
   await page.waitForLoadState('networkidle');
 
   const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
