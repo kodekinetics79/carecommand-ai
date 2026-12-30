@@ -376,7 +376,7 @@ export function DeployPanel({ campaignId, config, campaignStatus = null, onDeplo
           </ol>
           {(config.tools ?? []).length > 0 && (
             <div className="mt-4 space-y-1.5">
-              <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Custom tools ({(config.tools ?? []).length})</p>
+              <p className="text-[11px] font-bold text-t3">Custom tools ({(config.tools ?? []).length})</p>
               <ul className="space-y-1.5" aria-label="Exported tools">
                 {(config.tools ?? []).map((tool, index) => {
                   const summary = toolSummary(tool);

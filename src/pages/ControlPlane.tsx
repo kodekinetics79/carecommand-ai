@@ -595,7 +595,7 @@ export default function ControlPlane() {
                           <span className={`badge shrink-0 ${userRecord.active ? 'badge-emerald' : 'badge-red'}`}>{userRecord.active ? 'Active' : 'Inactive'}</span>
                         </div>
                         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                          <label className="text-[11px] font-semibold uppercase tracking-[0.08em] text-t3">
+                          <label className="text-[11px] font-semibold text-t3">
                             Role
                             {roleOptions ? (
                               <select
@@ -609,13 +609,13 @@ export default function ControlPlane() {
                             ) : <span className="mt-1.5 block text-xs normal-case tracking-normal text-t1">{userRecord.role}</span>}
                           </label>
                           <div>
-                            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-t3">Session</p>
+                            <p className="text-[11px] font-semibold text-t3">Session</p>
                             <p className="mt-1.5 text-xs font-semibold text-t1">{userRecord.sessionActive ? 'Active session' : 'No active session'}</p>
                             <p className="mt-0.5 text-[11px] text-t3">Last login {formatDateTime(userRecord.lastLoginAt)}</p>
                           </div>
                         </div>
                         <div className="mt-3 rounded-xl bg-[var(--s2)] px-3 py-2.5">
-                          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-t3">Clinic access</p>
+                          <p className="text-[11px] font-semibold text-t3">Clinic access</p>
                           <p className={`mt-1 text-xs ${userRecord.accessBranches.length === 0 && roleRequiresClinic(userRecord.role) ? 'font-semibold text-red-v' : 'text-t1'}`}>
                                   {roleRequiresClinic(userRecord.role)
                                     ? userRecord.accessBranches.map(branch => branch.name).join(', ') || 'Assignment missing — sign-in blocked'
@@ -898,7 +898,7 @@ export default function ControlPlane() {
                       <div key={row.role} className="rounded-2xl border border-[var(--b1)] p-4">
                         <p className="text-sm font-semibold text-t1">{row.role}</p>
                         <p className="mt-1 text-xs text-t3">{row.scope}</p>
-                        <p className="mt-2 text-[10px] font-bold uppercase tracking-widest text-t3">{row.permissionSource === 'tenant-override' ? 'Tenant override' : 'Built-in default'}</p>
+                        <p className="mt-2 text-[10px] font-bold text-t3">{row.permissionSource === 'tenant-override' ? 'Tenant override' : 'Built-in default'}</p>
                         <div className="mt-2 flex flex-wrap gap-1.5">
                           {row.modules.map(module => <span key={module} className="badge badge-accent">{module}</span>)}
                         </div>

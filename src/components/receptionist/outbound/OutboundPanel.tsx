@@ -164,7 +164,7 @@ export function OutboundPanel({ clinic }: { clinic: Clinic }) {
         {/* Campaign list */}
         <div className="cc-card p-3 space-y-1.5 h-max">
           <div className="flex items-center justify-between px-1 pb-1">
-            <span className="text-[11px] font-bold uppercase tracking-wide text-t3">{workspace === 'appointments' ? 'Manual reminder lists' : 'Patient call lists'}</span>
+            <span className="text-[11px] font-bold text-t3">{workspace === 'appointments' ? 'Manual reminder lists' : 'Patient call lists'}</span>
             <button type="button" onClick={() => { setDraftPurpose(workspace === 'appointments' ? 'APPOINTMENT_REMINDER' : 'CARE_COORDINATION'); setCreating(true); setSelectedId(''); }} className="inline-flex min-h-11 items-center gap-1 text-xs font-semibold text-accent hover:opacity-80"><Plus className="w-4 h-4" /> New list</button>
           </div>
           {operationalCampaigns.length === 0 && loadErrors.length === 0 && <div className="px-1 py-4"><p className="text-xs font-semibold text-t2">No {workspace === 'appointments' ? 'appointment reminder lists' : 'calling lists'} yet.</p><button type="button" onClick={() => { setDraftPurpose(workspace === 'appointments' ? 'APPOINTMENT_REMINDER' : 'CARE_COORDINATION'); setCreating(true); setSelectedId(''); }} className="mt-2 min-h-11 text-xs font-semibold text-accent">Create a list</button></div>}
@@ -215,7 +215,7 @@ export function OutboundPanel({ clinic }: { clinic: Clinic }) {
         <OutboundStopCard control={control} result={stopResult} canStop={canStop} stopping={stopping} error={stopError} onStop={stopOutbound} onRetry={reload} />
         <div className="grid gap-5 lg:grid-cols-[260px_1fr]">
           <div className="cc-card h-max space-y-1.5 p-3">
-            <div className="px-1 pb-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Advanced list settings</span></div>
+            <div className="px-1 pb-1"><span className="text-[11px] font-bold text-t3">Advanced list settings</span></div>
             {campaigns.map(campaign => <button key={campaign.id} type="button" onClick={() => { setSelectedId(campaign.id); setCreating(false); }} className={`w-full rounded-lg px-2.5 py-2 text-left text-sm ${selected?.id === campaign.id && !creating ? 'bg-[var(--s2)] text-t1' : 'text-t2 hover:bg-[var(--s2)]'}`}><span className="block truncate font-semibold">{campaign.name}</span><span className="text-[10px] text-t3">{formatEnumLabel(campaign.status)} · {campaign._count?.targets ?? 0} people</span></button>)}
           </div>
           <div className="space-y-5">

@@ -119,7 +119,7 @@ export default function CommandPalette({ isOpen, onClose, user }: CommandPalette
           {Object.entries(grouped).map(([category, items]) => (
             <div key={category}>
               <div className="px-4 py-1.5">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-t3">{category}</p>
+                <p className="text-[10px] font-bold text-t3">{category}</p>
               </div>
               {items.map((cmd) => (
                 <button
@@ -134,7 +134,7 @@ export default function CommandPalette({ isOpen, onClose, user }: CommandPalette
                     <p className="text-sm font-semibold text-t1 group-hover:text-accent">{cmd.label}</p>
                     <p className="text-xs text-t3 truncate">{cmd.description}</p>
                   </div>
-                  <ArrowRight className="w-3.5 h-3.5 text-t3 group-hover:text-accent opacity-0 group-hover:opacity-100 transition-all" />
+                  <ArrowRight className="w-3.5 h-3.5 text-t3 group-hover:text-accent opacity-0 group-hover:opacity-100 transition" />
                 </button>
               ))}
             </div>

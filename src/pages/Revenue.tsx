@@ -229,7 +229,7 @@ export default function Revenue() {
             <div className="space-y-2.5">
               {(!rpLive || !snapshotReady) ? <p className="text-xs text-t3 py-2">Opportunity totals are unavailable.</p> : liveLostOpportunities.length === 0 && <p className="text-xs text-t3 py-2">No lost-revenue opportunities are currently recorded.</p>}
               {rpLive && snapshotReady && liveLostOpportunities.map((opp) => (
-                <div key={opp.label} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)] transition-all">
+                <div key={opp.label} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)] transition">
                   <div className="flex-1 min-w-0">
                     <p className="text-xs font-semibold text-t1">{opp.label}</p>
                     <p className="text-xs font-bold text-red-v">{formatCurrency(opp.value)}</p>
@@ -252,7 +252,7 @@ export default function Revenue() {
             <thead>
               <tr className="border-b border-[var(--b1)]">
                 {['Month', 'Revenue', 'Associated value', 'Campaign-associated', 'Lost-opportunity value', 'Calculated total'].map(h => (
-                  <th key={h} className="text-left py-2 px-3 text-[10px] font-bold uppercase tracking-widest text-t3">{h}</th>
+                  <th key={h} className="text-left py-2 px-3 text-[10px] font-bold text-t3">{h}</th>
                 ))}
               </tr>
             </thead>
@@ -288,7 +288,7 @@ export default function Revenue() {
           </div>
           <div className="flex-1">
             <div className="flex items-center gap-2 mb-1">
-              <p className="text-xs font-bold uppercase tracking-widest text-blue-v">Revenue Action Plan</p>
+              <p className="text-xs font-bold text-blue-v">Revenue Action Plan</p>
               <span className="badge badge-amber">Illustrative example</span>
             </div>
             <p className="text-t1 font-semibold leading-relaxed mb-3">

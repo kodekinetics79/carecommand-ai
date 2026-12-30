@@ -193,7 +193,7 @@ export default function Autopilot() {
           <div>
             <div className="mb-2 flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-accent" />
-              <p className="text-xs font-bold uppercase tracking-widest text-accent">Automation overview</p>
+              <p className="text-xs font-bold text-accent">Automation overview</p>
             </div>
             {/* The headline used to read "…include N runs and $X in associated
                 outcome value", where both figures were summed straight out of
@@ -220,7 +220,7 @@ export default function Autopilot() {
             </p>
           </div>
           <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-5 py-4">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-accent">Configured execution level</p>
+            <p className="text-[10px] font-bold text-accent">Configured execution level</p>
             <ResourceSection
               label="Execution level"
               state={playbooks.state}
@@ -313,7 +313,7 @@ export default function Autopilot() {
                         key={pb.id}
                         type="button"
                         onClick={() => setSelectedId(pb.id)}
-                        className={`text-left rounded-2xl border p-4 transition-all ${
+                        className={`text-left rounded-2xl border p-4 transition ${
                           isSelected ? 'border-[var(--accent)] bg-[var(--accent-soft)] shadow-sm' : 'border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)]'
                         }`}
                       >
@@ -327,7 +327,7 @@ export default function Autopilot() {
                             typed into the playbook by an operator; no run of
                             this automation ever updates them. */}
                         <div className="mt-3 border-t border-[var(--b1)] pt-3">
-                          <p className="mb-1.5 text-[10px] font-bold uppercase tracking-widest text-t3">Operator settings · not measured results</p>
+                          <p className="mb-1.5 text-[10px] font-bold text-t3">Operator settings · not measured results</p>
                           <div className="grid grid-cols-3 gap-2">
                             <div><p className="text-xs font-bold text-t1">{outcome}</p><p className="text-[10px] text-t3">Value setting</p></div>
                             <div><p className="text-xs font-bold text-t1">{pb.config.runs ?? 'Not set'}</p><p className="text-[10px] text-t3">Runs setting</p></div>

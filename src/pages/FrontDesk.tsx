@@ -646,7 +646,7 @@ export default function FrontDesk() {
                 {rejectingId === request.id && (
                   <form onSubmit={event => { event.preventDefault(); void rejectRequest(request.id); }} className="space-y-1.5">
                     <label className="block space-y-1">
-                      <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Reason <span className="text-red-v">*</span></span>
+                      <span className="text-[10px] font-bold text-t3">Reason <span className="text-red-v">*</span></span>
                       <textarea value={rejectReason} onChange={event => setRejectReason(event.target.value)} rows={2} maxLength={1000}
                         aria-label={`Reason for rejecting ${request.collectedName ?? 'this request'}`}
                         className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t1 outline-none focus:border-accent" />

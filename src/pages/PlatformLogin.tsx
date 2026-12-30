@@ -60,20 +60,19 @@ export default function PlatformLogin() {
     <div className="min-h-screen grid lg:grid-cols-2 bg-[var(--bg)]">
       {/* ── Brand / intelligence panel ─────────────────────────── */}
       <aside className="platform-brand relative hidden lg:flex flex-col justify-between overflow-hidden p-12">
-        <div className="platform-brand-glow pointer-events-none absolute inset-0" />
         <div className="relative flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] ring-1 ring-[var(--accent-mid)] grid place-items-center">
             <ShieldCheck className="w-5 h-5 text-accent" />
           </div>
           <div>
             <p className="text-sm font-bold tracking-tight text-t1">CareCommand</p>
-            <p className="text-[11px] text-t3 font-medium tracking-wide uppercase">Operator Control Plane</p>
+            <p className="text-[11px] text-t3 font-medium">Operator Control Plane</p>
           </div>
         </div>
 
         <div className="relative space-y-6 max-w-md">
           <h1 className="text-3xl font-bold leading-tight tracking-tight text-t1">
-            The command center for your entire clinic network.
+            Manage every clinic from one account
           </h1>
           <p className="text-sm text-t2 leading-relaxed">
             Provision clinic workspaces, govern subscriptions and entitlements, and review the platform status and audit records available to operators.
@@ -175,7 +174,7 @@ export default function PlatformLogin() {
 function Field({ label, icon, children }: { label: string; icon: React.ReactNode; children: React.ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-t3">{label}</span>
+      <span className="mb-1.5 block text-[11px] font-bold text-t3">{label}</span>
       <div className="flex items-center gap-2.5 rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3.5 py-3 focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] transition">
         {icon}{children}
       </div>

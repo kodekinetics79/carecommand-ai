@@ -159,7 +159,7 @@ export default function RpmBillingReadiness() {
                   <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] p-3 mb-3">
                     {r.billing.candidates.length > 0 ? (
                       <>
-                        <p className="text-[10px] font-semibold uppercase tracking-wide text-t3 mb-1.5">Codes the recorded evidence could support</p>
+                        <p className="text-[10px] font-semibold text-t3 mb-1.5">Codes the recorded evidence could support</p>
                         <div className="flex flex-wrap gap-1.5 mb-1.5">
                           {r.billing.candidates.map(c => (
                             <span key={c.code} title={c.rationale} className="inline-flex items-center gap-1 rounded-md border border-[var(--b2)] bg-white px-2 py-0.5 text-[11px] font-semibold text-t1">

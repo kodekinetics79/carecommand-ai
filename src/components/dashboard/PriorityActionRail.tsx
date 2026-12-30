@@ -46,7 +46,7 @@ export default function PriorityActionRail({
         {atStake > 0 && (
           <div className="text-right shrink-0">
             <p className="text-[15px] font-bold text-t1 leading-none">{formatCurrency(atStake)}</p>
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-t3 mt-0.5">at stake</p>
+            <p className="text-[10px] font-semibold text-t3 mt-0.5">at stake</p>
           </div>
         )}
       </div>
@@ -88,14 +88,14 @@ export function PriorityActionCard({ action, onOpen, onCta }: { action: Priority
         <button type="button" onClick={() => onOpen(action)} className="text-left min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <SevIcon className={`w-3.5 h-3.5 shrink-0 ${sev.dot}`} aria-hidden="true" />
-            <span className="text-[10px] font-bold uppercase tracking-wide text-t3">{sev.label}</span>
+            <span className="text-[10px] font-bold text-t3">{sev.label}</span>
           </div>
           <p className="text-[13px] font-bold text-t1 leading-tight mt-1">{action.title}</p>
         </button>
         {action.revenueImpact != null && (
           <div className="text-right shrink-0">
             <p className="text-[13px] font-bold text-t1 leading-none">{formatCurrency(action.revenueImpact)}</p>
-            <p className="text-[9.5px] font-semibold uppercase tracking-wide text-t3 mt-0.5">impact</p>
+            <p className="text-[9.5px] font-semibold text-t3 mt-0.5">impact</p>
           </div>
         )}
       </div>

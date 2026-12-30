@@ -137,7 +137,7 @@ export default function AdvisoryRoom() {
                     key={advisorType}
                     type="button"
                     onClick={() => focusAdvisor(advisorType)}
-                    className={`rounded-2xl border p-4 text-left transition-all hover:bg-[var(--s3)] ${selected ? 'border-[var(--accent)] bg-[var(--accent-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'}`}
+                    className={`rounded-2xl border p-4 text-left transition hover:bg-[var(--s3)] ${selected ? 'border-[var(--accent)] bg-[var(--accent-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'}`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${meta.accent === 'emerald' ? 'bg-[var(--emerald-soft)] text-emerald-v' : meta.accent === 'blue' ? 'bg-[var(--blue-soft)] text-blue-v' : meta.accent === 'accent' ? 'bg-[var(--accent-soft)] text-accent' : meta.accent === 'amber' ? 'bg-[var(--amber-soft)] text-amber-v' : 'bg-[var(--cyan-soft)] text-cyan-v'}`}>
@@ -240,13 +240,13 @@ export default function AdvisoryRoom() {
                 </div>
 
                 <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                  <p className="text-xs font-bold uppercase tracking-widest text-t3 mb-2">Operational assessment</p>
+                  <p className="text-xs font-bold text-t3 mb-2">Operational assessment</p>
                   <p className="text-sm text-t1 leading-relaxed">{currentAnswer.diagnosis}</p>
                 </div>
 
                 <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
                   <div className="flex items-center justify-between gap-3 mb-2">
-                    <p className="text-xs font-bold uppercase tracking-widest text-t3">Rule-based planning estimate</p>
+                    <p className="text-xs font-bold text-t3">Rule-based planning estimate</p>
                     <span className="text-sm font-bold text-emerald-v">{formatCurrency(currentAnswer.expectedImpact)}</span>
                   </div>
                   <ProgressBar value={currentAnswer.confidence} color={currentAnswer.confidence >= 85 ? 'emerald' : currentAnswer.confidence >= 70 ? 'amber' : 'blue'} />
@@ -255,7 +255,7 @@ export default function AdvisoryRoom() {
 
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                    <p className="text-xs font-bold uppercase tracking-widest text-t3 mb-3">Evidence</p>
+                    <p className="text-xs font-bold text-t3 mb-3">Evidence</p>
                     <div className="space-y-2">
                       {currentAnswer.evidence.map(item => (
                         <div key={item} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t2 leading-relaxed">
@@ -266,7 +266,7 @@ export default function AdvisoryRoom() {
                   </div>
 
                   <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                    <p className="text-xs font-bold uppercase tracking-widest text-t3 mb-3">Recommendations</p>
+                    <p className="text-xs font-bold text-t3 mb-3">Recommendations</p>
                     <div className="space-y-2">
                       {currentAnswer.recommendations.map(item => (
                         <div key={item} className="flex items-start gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t2 leading-relaxed">

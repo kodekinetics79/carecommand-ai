@@ -522,17 +522,17 @@ export default function RevenueProtection() {
             {queueError && <p className="mb-3 text-xs text-red-v">{queueError}</p>}
             <div className="grid gap-3 md:grid-cols-3">
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                <p className="text-xs font-bold uppercase tracking-widest text-t3">Queue status</p>
+                <p className="text-xs font-bold text-t3">Queue status</p>
                 <p className="mt-2 text-sm font-semibold text-t1">{queueError ? 'Queue unavailable' : !queueReady ? 'Loading queue…' : `${queueActiveCoverageCount}/${scopedAppointmentQueue.length} with an active response`}</p>
                 <p className="mt-1 text-xs text-t3">This table reflects the same saved insurance workflow used in Scheduling and Patient Profile.</p>
               </div>
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                <p className="text-xs font-bold uppercase tracking-widest text-t3">Eligibility checks</p>
+                <p className="text-xs font-bold text-t3">Eligibility checks</p>
                 <p className="mt-2 text-sm font-semibold text-t1">{capabilities ? CAPABILITY_WORD[capabilities.eligibility.state] : '—'}</p>
                 <p className="mt-1 text-xs text-t3">{capabilities?.eligibility.detail ?? 'We cannot read this right now.'}</p>
               </div>
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                <p className="text-xs font-bold uppercase tracking-widest text-t3">Open alerts</p>
+                <p className="text-xs font-bold text-t3">Open alerts</p>
                 <p className="mt-2 text-sm font-semibold text-t1">{openAlerts}</p>
                 <p className="mt-1 text-xs text-t3">An inactive payer response creates an operational follow-up alert. It is not a final coverage or claim decision.</p>
               </div>
@@ -541,7 +541,7 @@ export default function RevenueProtection() {
             <div className="mt-4 overflow-hidden rounded-2xl border border-[var(--b1)]">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-[var(--s3)] text-xs uppercase tracking-widest text-t3">
+                  <thead className="bg-[var(--s3)] text-xs text-t3">
                     <tr>
                       <th className="px-4 py-3">Patient</th>
                       <th className="px-4 py-3">Appointment</th>
@@ -618,14 +618,14 @@ export default function RevenueProtection() {
             <div className="grid gap-3 md:grid-cols-2">
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <p className="text-xs font-bold uppercase tracking-widest text-t3">Latest payer responses</p>
+                  <p className="text-xs font-bold text-t3">Latest payer responses</p>
                   <span className="badge badge-emerald">{recordedActiveCoverageCount}/{overview?.eligibilityVerifications.length ?? 0} active responses</span>
                 </div>
                 <ProgressBar value={Math.min(100, Math.round((recordedActiveCoverageCount / Math.max(overview?.eligibilityVerifications.length ?? 1, 1)) * 100))} color="emerald" />
                 <p className="mt-2 text-xs text-t3">Policies with a recorded verification status: {verifiedPolicies}. Eligibility is not a payment guarantee.</p>
               </div>
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                <p className="text-xs font-bold uppercase tracking-widest text-t3 mb-2">Accepted payers</p>
+                <p className="text-xs font-bold text-t3 mb-2">Accepted payers</p>
                 <div className="flex flex-wrap gap-2">
                   {overview?.insurancePayers.map(payer => (
                     <span key={payer.id} className="badge badge-blue">
@@ -640,7 +640,7 @@ export default function RevenueProtection() {
             <div className="mt-4 overflow-hidden rounded-2xl border border-[var(--b1)]">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-[var(--s3)] text-xs uppercase tracking-widest text-t3">
+                  <thead className="bg-[var(--s3)] text-xs text-t3">
                     <tr>
                       <th className="px-4 py-3">Patient</th>
                       <th className="px-4 py-3">Policy</th>
@@ -682,7 +682,7 @@ export default function RevenueProtection() {
             <div className="overflow-hidden rounded-2xl border border-[var(--b1)]">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-[var(--s3)] text-xs uppercase tracking-widest text-t3">
+                  <thead className="bg-[var(--s3)] text-xs text-t3">
                     <tr>
                       <th className="px-4 py-3">Patient</th>
                       <th className="px-4 py-3">Coverage</th>
@@ -740,7 +740,7 @@ export default function RevenueProtection() {
             <div className="overflow-hidden rounded-2xl border border-[var(--b1)]">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-[var(--s3)] text-xs uppercase tracking-widest text-t3">
+                  <thead className="bg-[var(--s3)] text-xs text-t3">
                     <tr>
                       <th className="px-4 py-3">Patient</th>
                       <th className="px-4 py-3">Service</th>
@@ -790,7 +790,7 @@ export default function RevenueProtection() {
             <div className="overflow-hidden rounded-2xl border border-[var(--b1)]">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-[var(--s3)] text-xs uppercase tracking-widest text-t3">
+                  <thead className="bg-[var(--s3)] text-xs text-t3">
                     <tr>
                       <th className="px-4 py-3">Patient</th>
                       <th className="px-4 py-3">Estimate</th>
@@ -843,14 +843,14 @@ export default function RevenueProtection() {
             )}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                <p className="text-xs font-bold uppercase tracking-widest text-t3">Card payments</p>
+                <p className="text-xs font-bold text-t3">Card payments</p>
                 <div className="mt-2 space-y-2 text-sm text-t1">
                   <p>{capabilities ? CAPABILITY_WORD[capabilities.cardPayments.state] : '—'}</p>
                   <p className="text-xs text-t3">{capabilities?.cardPayments.detail ?? 'We cannot read this right now.'}</p>
                 </div>
               </div>
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                <p className="text-xs font-bold uppercase tracking-widest text-t3">Summary</p>
+                <p className="text-xs font-bold text-t3">Summary</p>
                 <div className="mt-2 space-y-1 text-sm text-t1">
                   <p>{paymentLinkCount} payment requests with links</p>
                   <p>{depositCollectedCount} deposits recorded as collected</p>

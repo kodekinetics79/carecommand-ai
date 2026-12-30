@@ -47,7 +47,7 @@ export default function SmartSegmentCard({
       {s.costUnavailableReason && <p className="text-[11px] text-t2 mt-1">{s.costUnavailableReason}</p>}
 
       <div className="mt-3 rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2">
-        <p className="text-[10px] uppercase tracking-wide text-t3">Suggested offer</p>
+        <p className="text-[10px] text-t3">Suggested offer</p>
         <p className="text-[12px] font-semibold text-t1">{s.planningOffer}</p>
         <p className="text-[11px] leading-snug text-amber-v mt-1">{s.assumptionNotice}</p>
       </div>
@@ -81,7 +81,7 @@ function formatMinor(minor: number, currency: string | null): string {
 function Stat({ label, value, accent, muted, icon }: { label: string; value: string; accent?: boolean; muted?: boolean; icon?: React.ReactNode }) {
   return (
     <div>
-      <p className="text-[10px] uppercase tracking-wide text-t3 flex items-center gap-1">{icon}{label}</p>
+      <p className="text-[10px] text-t3 flex items-center gap-1">{icon}{label}</p>
       <p className={`text-[12px] font-bold ${muted ? 'text-t3' : accent ? 'text-emerald-v' : 'text-t1'}`}>{value}</p>
     </div>
   );

@@ -91,7 +91,7 @@ export default function Labs() {
               const branch = branchOptions.find(b => b.id === order.branchId);
               const isUrgent = order.urgency === 'urgent';
               return (
-                <div key={order.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
+                <div key={order.id} className={`p-4 rounded-2xl border transition hover:bg-[var(--s3)] ${
                   isUrgent ? 'border-[var(--b2)] bg-[var(--red-soft)]' :
                   order.status === 'result-received' ? 'border-[var(--b1)] bg-[var(--emerald-soft)]' :
                   'border-[var(--b1)]'
@@ -148,7 +148,7 @@ export default function Labs() {
             <div className="space-y-3">
               {actionNotes.length === 0 && <p className="text-xs text-t3">{metricsReady ? 'No report workflow actions require attention.' : 'Workflow action notes are unavailable.'}</p>}
               {actionNotes.map((note) => (
-                <div key={note.title} className={`p-3.5 rounded-xl border transition-all ${note.urgency === 'high' ? 'border-[var(--b2)] bg-[var(--red-soft)]' : 'border-[var(--b1)] bg-[var(--amber-soft)]'}`}>
+                <div key={note.title} className={`p-3.5 rounded-xl border transition ${note.urgency === 'high' ? 'border-[var(--b2)] bg-[var(--red-soft)]' : 'border-[var(--b1)] bg-[var(--amber-soft)]'}`}>
                   <p className="text-xs font-bold text-t1 mb-1 leading-tight">{note.title}</p>
                   <p className="text-[11px] text-t3 mb-2">{note.desc}</p>
                 </div>

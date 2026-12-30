@@ -35,7 +35,7 @@ export default function AutomationRulesPanel({ onNavigate }: { onNavigate: (rout
 
       {adding && (
         <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-2">
-          <p className="text-[10px] font-bold uppercase tracking-wide text-t3">Add from catalog</p>
+          <p className="text-[10px] font-bold text-t3">Add from catalog</p>
           {available.map(t => (
             <button key={t.key} type="button" disabled={busy === t.key} onClick={() => add(t.key)} className="w-full flex items-center justify-between gap-3 rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-left hover:border-[var(--b2)] disabled:opacity-50">
               <span className="text-[12px] text-t2">{t.description}</span>
@@ -61,7 +61,7 @@ export default function AutomationRulesPanel({ onNavigate }: { onNavigate: (rout
               </button>
               <button type="button" role="switch" aria-checked={r.enabled ? 'true' : 'false'} aria-label={`${r.enabled ? 'Disable' : 'Enable'} ${r.name}`} onClick={() => toggle(r)} disabled={busy === r.id}
                 className={`relative w-9 h-5 rounded-full shrink-0 transition-colors ${r.enabled ? 'bg-[var(--accent)]' : 'bg-[var(--b2)]'}`}>
-                <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${r.enabled ? 'left-[18px]' : 'left-0.5'}`} />
+                <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition ${r.enabled ? 'left-[18px]' : 'left-0.5'}`} />
               </button>
               <button type="button" onClick={() => remove(r)} disabled={busy === r.id} aria-label={`Delete ${r.name}`} className="text-t3 hover:text-red-v"><Trash2 className="w-3.5 h-3.5" /></button>
             </div>

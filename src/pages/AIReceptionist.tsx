@@ -226,7 +226,7 @@ export default function AIReceptionist() {
       <section aria-label="Communication scope" className="glass-card overflow-hidden p-4 sm:p-5">
         <div className="relative z-[1] flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-accent">Communication scope</p>
+            <p className="text-[10px] font-bold text-accent">Communication scope</p>
             <p className="mt-1 text-sm font-bold text-t1">{selectedScopeName}</p>
             <p className="mt-1 text-xs text-t3">Messages follow the selected clinic. Calls on a shared line without durable per-call location evidence appear only in All clinics, never in a branch-scoped view.</p>
           </div>
@@ -252,7 +252,7 @@ export default function AIReceptionist() {
             <div className="px-4 pt-4 pb-3 border-b border-[var(--b1)]">
               <div className="flex items-center justify-between gap-3 mb-3">
                 <div>
-                  <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-0.5">Conversation Inbox</p>
+                  <p className="text-[10px] font-bold text-t3 mb-0.5">Conversation Inbox</p>
                   <h3 className="text-sm font-bold text-t1">{activeChannel === 'call' ? 'Canonical voice call records' : 'Stored messaging enquiries'}</h3>
                 </div>
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-emerald-v bg-[var(--emerald-soft)] px-2.5 py-1 rounded-full border border-[var(--b1)]">
@@ -357,7 +357,7 @@ export default function AIReceptionist() {
             ) : selectedConv ? (
               <div className="space-y-3">
                 <div className="flex items-center gap-3 p-3 rounded-xl bg-[var(--s3)] border border-[var(--b1)]">
-                  <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-400 to-teal-500 flex items-center justify-center text-white text-[11px] font-bold shrink-0">
+                  <div className="w-9 h-9 rounded-full bg-[var(--accent)] flex items-center justify-center text-white text-[11px] font-bold shrink-0">
                     {selectedConv.name.split(' ').map(name => name[0]).join('')}
                   </div>
                   <div>
@@ -367,18 +367,18 @@ export default function AIReceptionist() {
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="p-2.5 rounded-xl bg-[var(--blue-soft)] border border-[var(--b1)]">
-                    <p className="text-[10px] font-bold text-blue-v uppercase tracking-wide mb-0.5">Intent</p>
+                    <p className="text-[10px] font-bold text-blue-v mb-0.5">Intent</p>
                     <p className="text-xs font-semibold text-t1">{selectedConv.intent}</p>
                   </div>
                   <div className="p-2.5 rounded-xl bg-[var(--emerald-soft)] border border-[var(--b1)]">
-                    <p className="text-[10px] font-bold text-emerald-v uppercase tracking-wide mb-0.5">Recorded value</p>
+                    <p className="text-[10px] font-bold text-emerald-v mb-0.5">Recorded value</p>
                     <p className="text-xs font-bold text-emerald-v">{selectedConv.value}</p>
                     <p className="text-[9px] text-t3">{selectedConv.valueEvidence}</p>
                   </div>
                 </div>
                 <div className="space-y-2 rounded-xl border border-[var(--b1)] bg-[var(--s3)] p-3" aria-label="Reply readiness evidence">
                   <div className="flex items-center justify-between gap-3">
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Reply authorization</p>
+                    <p className="text-[10px] font-bold text-t3">Reply authorization</p>
                     <span className={`badge ${selectedConv.replyReadiness.ready ? 'badge-emerald' : 'badge-red'}`}>
                       {selectedConv.replyReadiness.ready ? 'Ready for server recheck' : 'Not ready'}
                     </span>
@@ -423,7 +423,7 @@ export default function AIReceptionist() {
                 </div>
                 {selectedConv.lastAgentMessage && (
                   <div className="p-3 rounded-xl bg-[var(--s3)] border border-[var(--b1)]">
-                    <p className="text-[10px] font-bold text-t3 uppercase tracking-widest mb-1">Last staff-submitted outbound message request</p>
+                    <p className="text-[10px] font-bold text-t3 mb-1">Last staff-submitted outbound message request</p>
                     <p className="text-sm text-t1 leading-relaxed">{selectedConv.lastAgentMessage}</p>
                     {selectedConv.lastAgentMessageAt && <p className="text-[10px] text-t3 mt-1">{new Date(selectedConv.lastAgentMessageAt).toLocaleString()}</p>}
                   </div>
@@ -432,7 +432,7 @@ export default function AIReceptionist() {
                   <div className="p-3 rounded-xl border border-[var(--b2)] bg-[var(--accent-soft)]">
                     <div className="flex items-center gap-2 mb-1">
                       <Calendar className="w-3.5 h-3.5 text-accent" />
-                      <p className="text-[10px] font-bold text-accent uppercase tracking-wide">Suggested time — not booked</p>
+                      <p className="text-[10px] font-bold text-accent">Suggested time — not booked</p>
                     </div>
                     <p className="text-sm font-bold text-t1">{selectedConv.suggestedSlot}</p>
                     <button type="button" onClick={() => navigate('/scheduling')} className="mt-2 w-full py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 transition-colors">
@@ -441,7 +441,7 @@ export default function AIReceptionist() {
                   </div>
                 )}
                 {canReply ? <div className="space-y-1.5">
-                  <p className="text-[10px] font-bold text-t3 uppercase tracking-widest">Rule-based draft · staff review required</p>
+                  <p className="text-[10px] font-bold text-t3">Rule-based draft · staff review required</p>
                   <textarea
                     key={selectedConv?.id ?? 'none'}
                     defaultValue={replyPreview}

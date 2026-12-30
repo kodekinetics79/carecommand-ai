@@ -55,7 +55,7 @@ export default function DoctorWorkspace() {
             <thead>
               <tr className="border-b border-[var(--b1)]">
                 {['Provider', 'Branch', 'Utilisation', 'Appts Today', 'Monthly Revenue', 'Repeat Rate', 'Rating', 'Follow-up Rate'].map(h => (
-                  <th key={h} className="text-left py-2 px-3 text-[10px] font-bold uppercase tracking-widest text-t3 whitespace-nowrap">{h}</th>
+                  <th key={h} className="text-left py-2 px-3 text-[10px] font-bold text-t3 whitespace-nowrap">{h}</th>
                 ))}
               </tr>
             </thead>
@@ -66,7 +66,7 @@ export default function DoctorWorkspace() {
                   <tr key={doc.id} className="hover:bg-[var(--s3)] transition-colors group">
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-400 to-teal-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">
+                        <div className="w-8 h-8 rounded-full bg-[var(--accent)] flex items-center justify-center text-white text-[10px] font-bold shrink-0">
                           {doc.name.split(' ').slice(-1)[0][0]}
                         </div>
                         <div>

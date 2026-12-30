@@ -55,7 +55,7 @@ export function HoursEditor({
   return (
     <fieldset className="space-y-2" aria-labelledby={`${id}-legend`} disabled={disabled}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <legend id={`${id}-legend`} className="text-[11px] font-bold uppercase tracking-wide text-t3">{label}</legend>
+        <legend id={`${id}-legend`} className="text-[11px] font-bold text-t3">{label}</legend>
         <div className="flex flex-wrap items-center gap-2">
           {canInherit && (
             <div className="inline-flex rounded-lg border border-[var(--b1)] p-0.5" role="group" aria-label="Hours source">

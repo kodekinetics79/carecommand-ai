@@ -88,7 +88,7 @@ export default function ModuleTabs({ tabs, activeTab, onChange, variant = 'pills
         <button
           key={tab.id}
           {...tabButtonProps(tab, index)}
-          className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-semibold transition-all ${
+          className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-semibold transition ${
             activeTab === tab.id
               ? 'bg-[var(--s2)] text-t1 shadow-sm'
               : 'text-t3 hover:text-t2'

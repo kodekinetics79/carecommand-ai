@@ -467,7 +467,7 @@ export default function InsuranceEligibility() {
 }
 
 const inputCls = 'w-full px-3 py-2 rounded-lg border border-[var(--b1)] bg-[var(--s1)] text-xs text-t1 outline-none focus:border-[var(--b3)]';
-const thCls = 'px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-t3';
+const thCls = 'px-4 py-2 text-[11px] font-semibold text-t3';
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return <label className="block space-y-1"><span className="text-[11px] font-semibold text-t2">{label}</span>{children}</label>;

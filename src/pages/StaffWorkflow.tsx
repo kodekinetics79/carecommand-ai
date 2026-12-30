@@ -296,7 +296,7 @@ export default function StaffWorkflow() {
               <div className="flex flex-wrap gap-1">
                 {QUEUE_FILTERS.map(f => (
                   <button key={f.id} type="button" onClick={() => setFilter(f.id)} aria-pressed={filter === f.id}
-                    className={`rounded-lg px-2 py-1 text-[10px] font-bold uppercase tracking-wide transition ${filter === f.id ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:bg-[var(--s3)]'}`}>
+                    className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${filter === f.id ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:bg-[var(--s3)]'}`}>
                     {f.label}
                   </button>
                 ))}
@@ -437,7 +437,7 @@ export default function StaffWorkflow() {
                 <thead>
                   <tr className="border-b border-[var(--b1)]">
                     {['Staff Member', 'Clinic', 'Response Time', 'Conversion', 'Missed Calls', 'Follow-up', 'Last stored'].map(header => (
-                      <th key={header} className="text-left py-2 px-2 text-[10px] font-bold uppercase tracking-widest text-t3 whitespace-nowrap">{header}</th>
+                      <th key={header} className="text-left py-2 px-2 text-[10px] font-bold text-t3 whitespace-nowrap">{header}</th>
                     ))}
                   </tr>
                 </thead>
@@ -582,12 +582,12 @@ function NewTaskForm({ assignees: initialAssignees, branches, initialBranchId, o
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr]">
         <label className="block">
-          <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Task</span>
+          <span className="text-[10px] font-bold text-t3">Task</span>
           <input value={title} onChange={e => setTitle(e.target.value)} maxLength={240} placeholder="Call back the Tuesday no-shows"
             className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none focus:border-accent" />
         </label>
         <label className="block">
-          <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Priority</span>
+          <span className="text-[10px] font-bold text-t3">Priority</span>
           <select value={priority} onChange={e => setPriority(e.target.value)}
             className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none">
             <option value="high">high</option>
@@ -596,7 +596,7 @@ function NewTaskForm({ assignees: initialAssignees, branches, initialBranchId, o
           </select>
         </label>
         <label className="block">
-          <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Clinic</span>
+          <span className="text-[10px] font-bold text-t3">Clinic</span>
           <select value={branchId} onChange={e => void changeBranch(e.target.value)} required
             className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none">
             <option value="">Select clinic</option>
@@ -604,7 +604,7 @@ function NewTaskForm({ assignees: initialAssignees, branches, initialBranchId, o
           </select>
         </label>
         <label className="block">
-          <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Assign to</span>
+          <span className="text-[10px] font-bold text-t3">Assign to</span>
           <select value={assignedToId} onChange={e => setAssignedToId(e.target.value)}
             className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none">
             <option value="">Leave unassigned</option>
@@ -612,7 +612,7 @@ function NewTaskForm({ assignees: initialAssignees, branches, initialBranchId, o
           </select>
         </label>
         <label className="block">
-          <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Due</span>
+          <span className="text-[10px] font-bold text-t3">Due</span>
           <input type="datetime-local" value={dueAt} onChange={e => setDueAt(e.target.value)}
             className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none" />
           {selectedBranch && <span className="mt-1 block text-[9.5px] text-t3">{selectedBranch.timezone}</span>}

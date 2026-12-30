@@ -542,7 +542,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
             {rows.map(row => (
               <div key={row.key} className="flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-2.5 transition focus-within:border-[var(--accent)]">
                 <div className="flex-1 min-w-[110px]">
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-t3 mb-1">Day</label>
+                  <label className="block text-[10px] font-bold text-t3 mb-1">Day</label>
                   <select
                     aria-label="Day"
                     value={row.dayOfWeek}
@@ -554,7 +554,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
                   </select>
                 </div>
                 <div className="w-24 sm:w-28">
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-t3 mb-1">From</label>
+                  <label className="block text-[10px] font-bold text-t3 mb-1">From</label>
                   <input
                     type="time"
                     aria-label={`${DAY_LABELS[row.dayOfWeek]} start`}
@@ -565,7 +565,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
                   />
                 </div>
                 <div className="w-24 sm:w-28">
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-t3 mb-1">To</label>
+                  <label className="block text-[10px] font-bold text-t3 mb-1">To</label>
                   <input
                     type="time"
                     aria-label={`${DAY_LABELS[row.dayOfWeek]} end`}
@@ -576,7 +576,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
                   />
                 </div>
                 <div className="w-20 sm:w-24">
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-t3 mb-1">Slot</label>
+                  <label className="block text-[10px] font-bold text-t3 mb-1">Slot</label>
                   <select
                     aria-label={`${DAY_LABELS[row.dayOfWeek]} appointment length`}
                     value={row.slotMinutes}
@@ -649,7 +649,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
 
       {/* ----- Time off ----- */}
       <div className="mt-6 border-t border-[var(--b1)] pt-4">
-        <p className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-t2">
+        <p className="mb-2.5 flex items-center gap-2 text-xs font-bold text-t2">
           <CalendarOff className="h-4 w-4 text-accent" /> Upcoming time off
         </p>
         {timeOffError && (
@@ -688,7 +688,7 @@ function ProviderHoursModal({ provider, canManageSchedule, onClose, onSaved }: {
 
         {canManageSchedule && (
           <div className="mt-3 space-y-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-t3">Schedule time off</p>
+            <p className="text-[10px] font-bold text-t3">Schedule time off</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div>
                 <label className="block text-[10px] font-semibold text-t3 mb-1">Starts</label>

@@ -44,7 +44,7 @@ export default function Platform() {
 
       <div className="cc-card p-4 flex flex-wrap items-end gap-3">
         <label className="flex-1 min-w-[260px]">
-          <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-t3">Platform operator token</span>
+          <span className="mb-1.5 block text-[11px] font-bold text-t3">Platform operator token</span>
           <div className="flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2">
             <KeyRound className="w-4 h-4 text-t3 shrink-0" />
             <input type="password" value={token} onChange={e => setToken(e.target.value)} placeholder="Held in memory only — never stored" className="w-full bg-transparent text-sm text-t1 outline-none placeholder:text-t3" />

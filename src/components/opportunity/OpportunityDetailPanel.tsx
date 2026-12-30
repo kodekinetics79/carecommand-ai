@@ -36,7 +36,7 @@ export default function OpportunityDetailPanel({ opportunity }: { opportunity: O
 
       {o.steps.length > 0 && (
         <div>
-          <p className="text-[10px] uppercase tracking-wide text-t3 mb-1.5">Execution path</p>
+          <p className="text-[10px] text-t3 mb-1.5">Execution path</p>
           <ol className="flex flex-wrap items-center gap-1.5">
             {o.steps.map((s, i) => (
               <li key={i} className="inline-flex items-center gap-1.5">
@@ -54,7 +54,7 @@ export default function OpportunityDetailPanel({ opportunity }: { opportunity: O
 function Field({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
   return (
     <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2">
-      <p className="text-[10px] uppercase tracking-wide text-t3">{label}</p>
+      <p className="text-[10px] text-t3">{label}</p>
       <p className={`${strong ? 'text-sm font-bold text-emerald-v' : 'text-[13px] font-semibold text-t1'} truncate`}>{value}</p>
     </div>
   );
@@ -62,7 +62,7 @@ function Field({ label, value, strong }: { label: string; value: string; strong?
 function FieldNode({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2">
-      <p className="text-[10px] uppercase tracking-wide text-t3 mb-1">{label}</p>
+      <p className="text-[10px] text-t3 mb-1">{label}</p>
       {children}
     </div>
   );
@@ -72,7 +72,7 @@ function Signal({ icon, label, value, cls }: { icon: React.ReactNode; label: str
     <div className="flex items-center gap-2 rounded-lg border border-[var(--b1)] px-3 py-2">
       <span className="text-t3">{icon}</span>
       <div className="min-w-0">
-        <p className="text-[10px] uppercase tracking-wide text-t3">{label}</p>
+        <p className="text-[10px] text-t3">{label}</p>
         <p className={`text-[12px] font-bold ${cls}`}>{value}</p>
       </div>
     </div>

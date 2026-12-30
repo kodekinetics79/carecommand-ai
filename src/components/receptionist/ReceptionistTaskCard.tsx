@@ -315,7 +315,7 @@ export function ReceptionistTaskCard({ task, timezone, can, variant = 'full', on
       {doneOpen && can.work && (
         <form onSubmit={event => { event.preventDefault(); void complete(); }} className="space-y-1.5 rounded-xl border border-[var(--b1)] bg-[var(--s3)] p-3">
           <label className="block space-y-1">
-            <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Outcome <span className="text-red-v">*</span></span>
+            <span className="text-[10px] font-bold text-t3">Outcome <span className="text-red-v">*</span></span>
             <select value={outcomeCode} onChange={event => setOutcomeCode(event.target.value as TaskOutcomeCode | '')} aria-label={`Outcome for ${ariaSubject}`}
               className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-2 py-1.5 text-xs text-t1">
               <option value="">Choose an outcome…</option>
@@ -323,7 +323,7 @@ export function ReceptionistTaskCard({ task, timezone, can, variant = 'full', on
             </select>
           </label>
           <label className="block space-y-1">
-            <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Note (optional)</span>
+            <span className="text-[10px] font-bold text-t3">Note (optional)</span>
             <textarea value={outcomeNote} onChange={event => setOutcomeNote(event.target.value)} maxLength={500} rows={2}
               className="w-full rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none focus:border-accent" />
           </label>

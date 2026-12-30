@@ -36,7 +36,7 @@ export default function CampaignROIPanel({ campaigns, onViewAll, onCreate }: { c
               {/* An attributed amount, or the absence of one — never
                   formatCurrency(0), which reads as a measured zero. */}
               {c.attributedRevenue != null
-                ? <div className="shrink-0 text-right"><p className="text-[9px] uppercase tracking-wide text-t3">Attributed revenue</p><p className="text-sm font-bold text-t1 tabular-nums">{formatCurrency(c.attributedRevenue)}</p></div>
+                ? <div className="shrink-0 text-right"><p className="text-[9px] text-t3">Attributed revenue</p><p className="text-sm font-bold text-t1 tabular-nums">{formatCurrency(c.attributedRevenue)}</p></div>
                 : hasRecordedResults
                   ? <span className="text-[10px] text-t3 shrink-0 text-right">No attributed payment yet</span>
                   : <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-v shrink-0"><Sparkles className="w-3 h-3" /> {c.nextAction}</span>}
@@ -77,7 +77,7 @@ export default function CampaignROIPanel({ campaigns, onViewAll, onCreate }: { c
 function Stat({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
   return (
     <div>
-      <p className="text-[10px] uppercase tracking-wide text-t3">{label}</p>
+      <p className="text-[10px] text-t3">{label}</p>
       <p className={`text-[12px] font-bold ${accent ? 'text-emerald-v' : 'text-t1'}`}>{value}</p>
     </div>
   );

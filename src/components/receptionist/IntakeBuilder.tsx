@@ -99,7 +99,7 @@ export function IntakeBuilder({ campaign, onChanged }: { campaign: Campaign; cli
       </div>
 
       <div className="cc-card p-4 space-y-3 lg:sticky lg:top-4 self-start">
-        <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Field catalog</p>
+        <p className="text-[10px] font-bold text-t3">Field catalog</p>
         {['Identity', 'Contact', 'Scheduling', 'Clinical', 'Compliance', 'Custom'].map(group => (
           <div key={group} className="space-y-1.5">
             <p className="text-[10px] font-semibold text-t3">{group}</p>

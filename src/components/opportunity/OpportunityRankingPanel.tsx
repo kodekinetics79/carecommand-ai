@@ -13,7 +13,7 @@ export function OpportunityRankingCard({ opportunity, rank, selected, onOpen }: 
   return (
     <button
       type="button" onClick={() => onOpen(o)} aria-pressed={selected ? 'true' : 'false'}
-      className={`hover-lift w-full text-left rounded-xl border p-3.5 transition-all focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2 ${
+      className={`hover-lift w-full text-left rounded-xl border p-3.5 transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2 ${
         selected ? 'border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent-mid)]' : 'border-[var(--b1)] bg-[var(--s1)] hover:border-[var(--b2)]'
       }`}
     >

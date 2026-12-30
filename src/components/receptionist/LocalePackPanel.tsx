@@ -79,7 +79,7 @@ export function LocalePackPanel({ clinic }: { clinic: ClinicRow }) {
 
       {groups.map(group => (
         <section key={group.key} className="space-y-2 rounded-xl border border-[var(--b1)] p-3" aria-label={`Locale pack ${group.language} ${group.country}`}>
-          <h4 className="text-xs font-bold uppercase tracking-wide text-t3">{group.language} · {group.country}</h4>
+          <h4 className="text-xs font-bold text-t3">{group.language} · {group.country}</h4>
           {group.packs.map(pack => (
             <PackRow key={pack.id} pack={pack} clinic={clinic} canApprove={canApprove} onChanged={resource.reload} />
           ))}
@@ -172,7 +172,7 @@ function PackRow({ pack, clinic, canApprove, onChanged }: { pack: LocalePackView
           )}
 
           <div className="rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2">
-            <p className="text-[10px] font-bold uppercase tracking-wide text-t3">Preview — what the caller hears</p>
+            <p className="text-[10px] font-bold text-t3">Preview — what the caller hears</p>
             <p className="mt-0.5 text-xs text-t1" data-testid={`preview-${pack.id}`}>{renderPackTemplate(template, values) || '—'}</p>
           </div>
 

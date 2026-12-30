@@ -126,7 +126,7 @@ export default function PatientGrowthDrawer({ lead, patient, onClose, onNavigate
 function Block({ icon, title, children }: { icon: React.ReactNode; title: string; children: React.ReactNode }) {
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3">
-      <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">{icon} {title}</p>
+      <p className="flex items-center gap-1.5 text-[11px] font-bold text-t3 mb-2">{icon} {title}</p>
       {children}
     </div>
   );
@@ -142,7 +142,7 @@ function Row({ icon, label, value }: { icon: React.ReactNode; label: string; val
 function Metric({ label, value, accent, danger }: { label: string; value: string; accent?: boolean; danger?: boolean }) {
   return (
     <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2">
-      <p className="text-[10px] uppercase tracking-wide text-t3">{label}</p>
+      <p className="text-[10px] text-t3">{label}</p>
       <p className={`text-[13px] font-bold capitalize ${danger ? 'text-red-v' : accent ? 'text-emerald-v' : 'text-t1'}`}>{value}</p>
     </div>
   );

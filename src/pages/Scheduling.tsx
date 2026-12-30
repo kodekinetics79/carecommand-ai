@@ -62,7 +62,7 @@ const statusConfig: Record<string, { label: string; dot: string; bg: string; tex
   // answer are different facts and now say so.
   confirmed:  { label: 'Booked',     dot: 'bg-emerald-500', bg: 'bg-[var(--emerald-soft)]',  text: 'text-emerald-v' },
   arrived:    { label: 'Arrived',    dot: 'bg-blue-500',    bg: 'bg-[var(--blue-soft)]',     text: 'text-blue-v' },
-  risky:      { label: 'High Risk',  dot: 'bg-red-500 animate-pulse', bg: 'bg-[var(--red-soft)]', text: 'text-red-v' },
+  risky:      { label: 'High Risk',  dot: 'bg-red-500', bg: 'bg-[var(--red-soft)]', text: 'text-red-v' },
   'no-show':  { label: 'No-Show',   dot: 'bg-[var(--b2)]',   bg: 'bg-[var(--s3)]',   text: 'text-t3' },
   completed:  { label: 'Completed', dot: 'bg-teal-500',     bg: 'bg-[var(--emerald-soft)]',     text: 'text-emerald-v' },
   canceled:   { label: 'Canceled',  dot: 'bg-[var(--b1)]',   bg: 'bg-[var(--s2)]',    text: 'text-t3' },
@@ -810,7 +810,7 @@ export default function Scheduling() {
               {booking.providerId && (
                 <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3.5 space-y-2">
                   <div className="flex items-center justify-between">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-t3">Available slots</p>
+                    <p className="text-[10px] font-bold text-t3">Available slots</p>
                     {slots.length > 0 && (
                       <span className="text-[10px] font-semibold text-accent">{slots.length} available</span>
                     )}
@@ -903,7 +903,7 @@ export default function Scheduling() {
         <div className="relative z-[1] flex flex-col gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-accent">Schedule scope</p>
+              <p className="text-[10px] font-bold text-accent">Schedule scope</p>
               <p className="mt-1 text-sm font-bold text-t1">
                 {!scheduleScopeReady ? 'Loading clinic scope' : selectedBranch === 'all' ? `All ${branchRecords.length} clinics` : branchDisplayNames.get(selectedBranch) ?? 'Selected clinic'}
                 <span className="font-medium text-t3"> · {clinicDateLabel(activeDate, clinicTimezone, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</span>
@@ -920,14 +920,14 @@ export default function Scheduling() {
           <div className="flex items-center gap-3 flex-wrap">
             <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-white/70 bg-white/60 p-1 shadow-sm">
               {dateOptions.map(opt => (
-                <button key={opt.value} type="button" onClick={() => setSelectedDate(opt.value)} className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${activeDate === opt.value ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:text-t1'}`}>{opt.label}</button>
+                <button key={opt.value} type="button" onClick={() => setSelectedDate(opt.value)} className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition ${activeDate === opt.value ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:text-t1'}`}>{opt.label}</button>
               ))}
               <input type="date" aria-label="Pick a date" value={activeDate} onChange={e => setSelectedDate(e.target.value || todayDate)} className={`px-2 py-1.5 rounded-lg text-xs font-semibold bg-transparent outline-none ${dateOptions.some(o => o.value === activeDate) ? 'text-t3' : 'bg-[var(--accent)] text-white'}`} />
             </div>
             <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-white/70 bg-white/60 p-1 shadow-sm">
-              <button type="button" onClick={() => setSelectedBranch('all')} className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedBranch === 'all' ? 'bg-[var(--s3)] text-t1' : 'text-t3 hover:text-t1'}`}>All branches</button>
+              <button type="button" onClick={() => setSelectedBranch('all')} className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition ${selectedBranch === 'all' ? 'bg-[var(--s3)] text-t1' : 'text-t3 hover:text-t1'}`}>All branches</button>
               {branchRecords.map(b => (
-                <button key={b.id} type="button" aria-label={`${branchDisplayNames.get(b.id) ?? b.name}, ${resolveTimezone(b.timezone)}`} onClick={() => setSelectedBranch(b.id)} className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${selectedBranch === b.id ? 'bg-[var(--s3)] text-t1' : 'text-t3 hover:text-t1'}`}>
+                <button key={b.id} type="button" aria-label={`${branchDisplayNames.get(b.id) ?? b.name}, ${resolveTimezone(b.timezone)}`} onClick={() => setSelectedBranch(b.id)} className={`whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition ${selectedBranch === b.id ? 'bg-[var(--s3)] text-t1' : 'text-t3 hover:text-t1'}`}>
                   {branchDisplayNames.get(b.id) ?? b.name}
                 </button>
               ))}
@@ -988,7 +988,7 @@ export default function Scheduling() {
                   <div
                     key={appt.id}
                     data-appointment-id={appt.id}
-                    className={`p-4 rounded-2xl border transition-all duration-150 hover:border-[var(--b3)] hover:shadow-sm ${
+                    className={`p-4 rounded-2xl border transition duration-150 hover:border-[var(--b3)] hover:shadow-sm ${
                       isRisky ? 'border-red-500/30 bg-[var(--red-soft)]/40' : 'border-[var(--b1)] bg-[var(--s2)]/40'
                     }`}
                   >
@@ -1009,7 +1009,7 @@ export default function Scheduling() {
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <p className="text-sm font-bold text-t1 truncate">{appt.patientName}</p>
-                            <span className="text-[10px] font-medium px-2 py-0.5 rounded-full uppercase tracking-wider bg-[var(--s3)] text-t3 border border-[var(--b1)] shrink-0">
+                            <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[var(--s3)] text-t3 border border-[var(--b1)] shrink-0">
                               {appt.channel}
                             </span>
                           </div>
@@ -1083,7 +1083,7 @@ export default function Scheduling() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void setLifecycle(appt.id, 'ARRIVED', 'Checked in.')}
-                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-v bg-[var(--blue-soft)] hover:bg-blue-500/20 px-3 py-1.5 rounded-xl transition-all disabled:opacity-40"
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-v bg-[var(--blue-soft)] hover:bg-blue-500/20 px-3 py-1.5 rounded-xl transition disabled:opacity-40"
                               >
                                 <LogIn className="w-3 h-3" /> Check-in
                               </button>
@@ -1093,7 +1093,7 @@ export default function Scheduling() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void setLifecycle(appt.id, 'COMPLETED', 'Marked completed.')}
-                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-v bg-[var(--emerald-soft)] hover:bg-emerald-500/20 px-3 py-1.5 rounded-xl transition-all disabled:opacity-40"
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-v bg-[var(--emerald-soft)] hover:bg-emerald-500/20 px-3 py-1.5 rounded-xl transition disabled:opacity-40"
                               >
                                 <CheckCheck className="w-3 h-3" /> Complete
                               </button>
@@ -1103,7 +1103,7 @@ export default function Scheduling() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void setLifecycle(appt.id, 'NO_SHOW', 'Marked no-show.')}
-                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-v bg-[var(--amber-soft)] hover:bg-amber-500/20 px-3 py-1.5 rounded-xl transition-all disabled:opacity-40"
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-v bg-[var(--amber-soft)] hover:bg-amber-500/20 px-3 py-1.5 rounded-xl transition disabled:opacity-40"
                               >
                                 <UserX className="w-3 h-3" /> No-show
                               </button>
@@ -1119,7 +1119,7 @@ export default function Scheduling() {
                                     time: clinicTimeInput(appt.startsAt, appointmentTimezone),
                                   });
                                 }}
-                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-t2 bg-[var(--s2)] border border-[var(--b1)] hover:bg-[var(--s3)] px-3 py-1.5 rounded-xl transition-all disabled:opacity-40"
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-t2 bg-[var(--s2)] border border-[var(--b1)] hover:bg-[var(--s3)] px-3 py-1.5 rounded-xl transition disabled:opacity-40"
                               >
                                 <CalendarClock className="w-3 h-3" /> {rescheduleFor === appt.id ? 'Close' : 'Reschedule'}
                               </button>
@@ -1129,7 +1129,7 @@ export default function Scheduling() {
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void cancelAppointment(appt.id)}
-                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-v bg-[var(--red-soft)] hover:bg-red-500/20 px-3 py-1.5 rounded-xl transition-all disabled:opacity-40"
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-v bg-[var(--red-soft)] hover:bg-red-500/20 px-3 py-1.5 rounded-xl transition disabled:opacity-40"
                               >
                                 <XCircle className="w-3 h-3" /> Cancel
                               </button>
@@ -1138,7 +1138,7 @@ export default function Scheduling() {
                               type="button"
                               disabled={intakeBusy === appt.id}
                               onClick={() => void createAndCopyIntake(appt)}
-                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent bg-[var(--accent-soft)] hover:bg-teal-500/20 px-3 py-1.5 rounded-xl transition-all disabled:opacity-40"
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent bg-[var(--accent-soft)] hover:bg-teal-500/20 px-3 py-1.5 rounded-xl transition disabled:opacity-40"
                             >
                               <Zap className="w-3 h-3" /> {intakeBusy === appt.id ? 'Creating…' : 'Create & copy intake link'}
                             </button>
@@ -1146,7 +1146,7 @@ export default function Scheduling() {
                               <button
                                 type="button"
                                 onClick={() => setPaymentApptId(prev => (prev === appt.id ? null : appt.id))}
-                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-t2 bg-[var(--s2)] border border-[var(--b1)] hover:bg-[var(--s3)] px-3 py-1.5 rounded-xl transition-all"
+                                className="inline-flex items-center gap-1.5 text-xs font-semibold text-t2 bg-[var(--s2)] border border-[var(--b1)] hover:bg-[var(--s3)] px-3 py-1.5 rounded-xl transition"
                               >
                                 <CreditCard className="w-3 h-3" /> {paymentApptId === appt.id ? 'Hide deposit' : 'Deposit'}
                               </button>

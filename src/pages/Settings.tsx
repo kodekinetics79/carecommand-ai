@@ -130,7 +130,7 @@ export default function Settings() {
                   type="button"
                   onClick={() => setSection(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${active ? 'bg-[var(--accent)] text-white shadow-sm' : 'text-t2 hover:bg-[var(--s3)]'}`}
+                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition ${active ? 'bg-[var(--accent)] text-white shadow-sm' : 'text-t2 hover:bg-[var(--s3)]'}`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
                   {item.label}
@@ -186,7 +186,7 @@ function SettingsSummary({ overview, posture }: {
 
         <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
           <div className="mb-3">
-            <p className="text-xs font-bold uppercase tracking-widest text-t3">Operational status</p>
+            <p className="text-xs font-bold text-t3">Operational status</p>
             <ResourceSection label="Workspace identity" state={overview.state} onRetry={overview.reload} compact
               loading={<ResourceSkeleton label="workspace identity" lines={1} rowClassName="h-4 w-44 rounded mt-1" />}>
               {data => <p className="text-sm font-semibold text-t1 mt-1">{data.tenant.name} · {data.tenant.slug}</p>}
@@ -254,9 +254,9 @@ function OverviewSection({ overview, canCreate }: { overview: UseResourceResult<
             ) : (
               <div className="space-y-2.5">
                 {data.branches.map(branch => (
-                  <div key={branch.id} className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-all">
+                  <div key={branch.id} className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-500 to-teal-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">{branch.name.charAt(0)}</div>
+                      <div className="w-8 h-8 rounded-xl bg-[var(--accent)] flex items-center justify-center text-white text-[10px] font-bold shrink-0">{branch.name.charAt(0)}</div>
                       <div>
                         <p className="text-xs font-bold text-t1">{branch.name}</p>
                         <p className="text-[11px] text-t3">{branch.location}</p>
@@ -370,9 +370,9 @@ function TeamSection() {
                     const editingAccess = accessEditor?.userId === user.id;
                     const assignedClinics = user.accessBranches ?? [];
                     return (
-                    <div key={user.id} className="rounded-xl border border-[var(--b1)] p-3 transition-all hover:bg-[var(--s3)]">
+                    <div key={user.id} className="rounded-xl border border-[var(--b1)] p-3 transition hover:bg-[var(--s3)]">
                       <div className="flex flex-wrap items-center gap-3">
-                        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-400 to-teal-500 flex items-center justify-center text-white text-[11px] font-bold shrink-0">
+                        <div className="w-9 h-9 rounded-full bg-[var(--accent)] flex items-center justify-center text-white text-[11px] font-bold shrink-0">
                           {user.displayName.split(' ').map(n => n[0]).join('').slice(0, 2)}
                         </div>
                         <div className="flex-1 min-w-[170px]">
@@ -570,7 +570,7 @@ function NotificationsSection() {
         {rows => (
           <div className="space-y-2.5">
             {rows.map(t => (
-              <div key={t.id} className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-all ${t.status === 'PAUSED' ? 'border-[var(--b1)] bg-[var(--s2)]' : 'border-[var(--b1)] hover:border-[var(--b2)]'}`}>
+              <div key={t.id} className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition ${t.status === 'PAUSED' ? 'border-[var(--b1)] bg-[var(--s2)]' : 'border-[var(--b1)] hover:border-[var(--b2)]'}`}>
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-t1">{t.name}</p>
                   <p className="text-[10px] text-t3 mt-0.5">Channel: {t.channel}</p>
@@ -786,7 +786,7 @@ function SecuritySection({ posture }: { posture: UseResourceResult<SecurityPostu
 function Field({ label, value }: { label: string; value: string }) {
   return (
     <div className="p-3 rounded-xl border border-[var(--b1)] bg-[var(--s2)]">
-      <p className="text-[10px] font-bold uppercase tracking-widest text-t3">{label}</p>
+      <p className="text-[10px] font-bold text-t3">{label}</p>
       <p className="text-sm font-semibold text-t1 mt-1 truncate">{value}</p>
     </div>
   );

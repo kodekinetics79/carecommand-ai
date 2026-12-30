@@ -119,7 +119,7 @@ export function SampleCard({ icon, title, text }: { icon: React.ReactNode; title
 export function KV({ label, value, mono = true }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2">
-      <p className="text-[10px] font-bold uppercase tracking-wide text-t3">{label}</p>
+      <p className="text-[10px] font-bold text-t3">{label}</p>
       <p className={`text-xs text-t1 mt-0.5 break-words ${mono ? 'font-mono' : ''}`}>{value}</p>
     </div>
   );

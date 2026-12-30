@@ -220,7 +220,7 @@ export default function Campaigner() {
                 key={goalId}
                 type="button"
                 onClick={() => openCreator({ goal: goalId, source: 'Goal selector' })}
-                className={`relative text-left p-4 rounded-2xl border-2 transition-all hover:shadow-md ${
+                className={`relative text-left p-4 rounded-2xl border-2 transition hover:shadow-md ${
                   active ? 'border-accent bg-[var(--accent-soft)] shadow-md' : 'border-[var(--b2)] bg-[var(--s2)]'
                 }`}
               >
@@ -512,24 +512,24 @@ function CampaignCreator({ defaults, branches, branchError, user, onCreated, onC
           <span className="font-semibold text-accent">Goal:</span> {goal.label}. The campaign type and audience below are set from it and can be changed before you create the draft.
         </p>
       )}
-      <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Name</span>
+      <label className="block space-y-1.5"><span className="text-[11px] font-bold text-t3">Name</span>
         <input className={inputCls} value={name} onChange={e => setName(e.target.value)} placeholder="Q3 reactivation" /></label>
       <div className="grid gap-3 sm:grid-cols-3">
-        <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Type</span>
+        <label className="block space-y-1.5"><span className="text-[11px] font-bold text-t3">Type</span>
           <select aria-label="Campaign type" className={inputCls} value={campaignType} onChange={e => setType(e.target.value as CampaignType | '')}>
             <option value="">Select a type</option>
             {CAMPAIGN_TYPES.map(t => <option key={t} value={t}>{displayLabel(t)}</option>)}
           </select></label>
-        <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Audience</span>
+        <label className="block space-y-1.5"><span className="text-[11px] font-bold text-t3">Audience</span>
           <select aria-label="Audience type" className={inputCls} value={audienceType} onChange={e => setAudience(e.target.value as AudienceType | '')}>
             <option value="">Select an audience</option>
             {AUDIENCE_TYPES.map(t => <option key={t} value={t}>{displayLabel(t)}</option>)}
           </select></label>
-        <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Channel</span>
+        <label className="block space-y-1.5"><span className="text-[11px] font-bold text-t3">Channel</span>
           <select aria-label="Channel" className={inputCls} value={channel} onChange={e => setChannel(e.target.value as CommChannel)}>{MARKETING_CHANNELS.map(c => <option key={c} value={c}>{displayLabel(c)}</option>)}</select></label>
       </div>
       {tenantWideScope ? (
-        <label className="block space-y-1.5"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Clinic scope</span>
+        <label className="block space-y-1.5"><span className="text-[11px] font-bold text-t3">Clinic scope</span>
           <select aria-label="Clinic scope" className={inputCls} value={branchId} onChange={event => setBranchId(event.target.value)}>
             <option value="">All clinics in this workspace</option>
             {branches.map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
@@ -839,7 +839,7 @@ function CampaignOutcomes({ loaded, error, detail, onRetry }: {
   const windows = attributionWindowsObserved([detail]);
   return (
     <div className="rounded-lg border border-[var(--b1)] p-2.5 space-y-1.5">
-      <p className="text-[10px] font-bold uppercase tracking-wide text-t3">Attributed outcomes</p>
+      <p className="text-[10px] font-bold text-t3">Attributed outcomes</p>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-t2">
         <span><span className="font-bold text-t1 tabular-nums">{detail.outcomes.booked}</span> attributed booking{detail.outcomes.booked === 1 ? '' : 's'}</span>
         <span><span className="font-bold text-t1 tabular-nums">{detail.outcomes.attended}</span> attended</span>
@@ -896,7 +896,7 @@ function CampaignEditForm({ campaign, onSaved, onError }: { campaign: Campaign; 
   const inputCls = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-sm text-t1 outline-none focus:border-accent';
   return (
     <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-3">
-      <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Edit campaign</p>
+      <p className="text-[11px] font-bold text-t3">Edit campaign</p>
       <label className="block space-y-1"><span className="text-[10px] font-semibold text-t3">Name</span>
         <input className={inputCls} value={name} onChange={e => setName(e.target.value)} /></label>
       <div className="grid gap-3 sm:grid-cols-2">

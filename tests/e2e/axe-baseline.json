@@ -12,18 +12,15 @@
     "label-content-name-mismatch"
   ],
   "desktop-chromium /campaigns": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "desktop-chromium /compliance": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "desktop-chromium /control-plane": [
     "label-content-name-mismatch"
   ],
   "desktop-chromium /crm": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "desktop-chromium /devices": [
@@ -36,7 +33,6 @@
     "label-content-name-mismatch"
   ],
   "desktop-chromium /front-desk": [
-    "color-contrast",
     "label-content-name-mismatch",
     "target-size"
   ],
@@ -52,7 +48,6 @@
     "target-size"
   ],
   "desktop-chromium /patient-intake": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "desktop-chromium /patients": [
@@ -60,18 +55,13 @@
     "target-size"
   ],
   "desktop-chromium /patients/:id": [
-    "color-contrast",
     "label-content-name-mismatch",
     "target-size"
-  ],
-  "desktop-chromium /platform/login": [
-    "color-contrast"
   ],
   "desktop-chromium /receptionist-studio": [
     "label-content-name-mismatch"
   ],
   "desktop-chromium /revenue-protection": [
-    "color-contrast",
     "label-content-name-mismatch",
     "target-size"
   ],
@@ -90,11 +80,9 @@
     "target-size"
   ],
   "desktop-chromium /staff": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "desktop-chromium /subscription": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "desktop-chromium /sync-logs": [
@@ -112,18 +100,15 @@
     "scrollable-region-focusable"
   ],
   "mobile-chromium /campaigns": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "mobile-chromium /compliance": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "mobile-chromium /control-plane": [
     "label-content-name-mismatch"
   ],
   "mobile-chromium /crm": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "mobile-chromium /devices": [
@@ -137,7 +122,6 @@
     "label-content-name-mismatch"
   ],
   "mobile-chromium /front-desk": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "mobile-chromium /insurance": [
@@ -151,7 +135,6 @@
     "label-content-name-mismatch"
   ],
   "mobile-chromium /patient-intake": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "mobile-chromium /patients": [
@@ -159,17 +142,12 @@
     "label-content-name-mismatch"
   ],
   "mobile-chromium /patients/:id": [
-    "color-contrast",
     "label-content-name-mismatch"
-  ],
-  "mobile-chromium /platform/login": [
-    "color-contrast"
   ],
   "mobile-chromium /receptionist-studio": [
     "label-content-name-mismatch"
   ],
   "mobile-chromium /revenue-protection": [
-    "color-contrast",
     "label-content-name-mismatch",
     "scrollable-region-focusable"
   ],
@@ -186,11 +164,9 @@
     "label-content-name-mismatch"
   ],
   "mobile-chromium /staff": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "mobile-chromium /subscription": [
-    "color-contrast",
     "label-content-name-mismatch"
   ],
   "mobile-chromium /sync-logs": [

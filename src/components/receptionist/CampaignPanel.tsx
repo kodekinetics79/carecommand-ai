@@ -298,7 +298,7 @@ export function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic;
         </Field>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Eligible locations</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Eligible locations</p>
           <div className="flex flex-wrap gap-2">
             {locations.length === 0 && <p className="text-xs text-t3">Add locations in the Clinic Profile tab first.</p>}
             {staleLocationIds.map(id => (
@@ -320,7 +320,7 @@ export function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic;
         </div>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Booking rules</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Booking rules</p>
           <div className="grid gap-3 md:grid-cols-3">
             <Field label="Slot length (min)"><TextInput type="number" value={rules.slotDurationMinutes ?? ''} onChange={e => setRule('slotDurationMinutes', e.target.value ? Number(e.target.value) : undefined)} /></Field>
             <Field label="Lead time (hrs)"><TextInput type="number" value={rules.leadTimeHours ?? ''} onChange={e => setRule('leadTimeHours', e.target.value ? Number(e.target.value) : undefined)} /></Field>
@@ -334,7 +334,7 @@ export function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic;
         </div>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Confirmations</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Confirmations</p>
           {channelsResource.state.status === 'error' && (
             <LoadFailureNotice what="Confirmation channel status" message={channelsResource.state.failure.message} onRetry={channelsResource.reload} className="mb-2" />
           )}

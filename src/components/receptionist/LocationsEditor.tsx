@@ -159,8 +159,8 @@ export function LocationsEditor({ clinic, onChanged }: { clinic: ClinicRow; onCh
           <Field label="Address" required><TextInput value={form.address} onChange={e => setFormValue('address', e.target.value)} /></Field>
           <Field label="Phone (E.164)" hint={fieldErrors.phone?.[0]}><TextInput placeholder="+12125550100" value={form.phone} aria-invalid={Boolean(fieldErrors.phone)} onChange={e => setFormValue('phone', e.target.value)} /></Field>
           <div className="md:col-span-2 rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-[11px] text-t3">
-            <p><span className="font-bold uppercase tracking-wide">Timezone</span> · {selectedBranch ? `Derived from branch ${selectedBranch.name}: ${selectedBranch.timezone}` : 'Derived from the selected scheduling branch'}</p>
-            <p><span className="font-bold uppercase tracking-wide">Hours</span> · Uses clinic hours.</p>
+            <p><span className="font-bold">Timezone</span> · {selectedBranch ? `Derived from branch ${selectedBranch.name}: ${selectedBranch.timezone}` : 'Derived from the selected scheduling branch'}</p>
+            <p><span className="font-bold">Hours</span> · Uses clinic hours.</p>
           </div>
           <div className="md:col-span-2">
             <Field label="Access notes" hint="Spoken to callers who ask about parking or how to get in.">

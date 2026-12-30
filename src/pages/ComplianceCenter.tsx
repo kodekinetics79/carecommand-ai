@@ -99,7 +99,7 @@ export default function ComplianceCenter() {
           const Icon = t.icon;
           return (
             <button key={t.id} type="button" onClick={() => navigate(`/compliance/${t.id}`)}
-              className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${active === t.id ? 'bg-[var(--s2)] text-t1 shadow-sm' : 'text-t3 hover:text-t2'}`}>
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition ${active === t.id ? 'bg-[var(--s2)] text-t1 shadow-sm' : 'text-t3 hover:text-t2'}`}>
               <Icon className="w-3.5 h-3.5" /> {t.label}
             </button>
           );
@@ -481,7 +481,7 @@ function EvidenceVersions({ evidenceId }: { evidenceId: string }) {
   const { data, loading, error } = useAsync(useCallback(() => api.listEvidenceVersions(evidenceId), [evidenceId]));
   return (
     <div className="mt-3 rounded-xl border border-[var(--b1)] bg-[var(--s3)] p-3">
-      <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-2">Tamper-evident version chain</p>
+      <p className="text-[10px] font-bold text-t3 mb-2">Tamper-evident version chain</p>
       {loading && <p className="text-[11px] text-t3">Loading versions…</p>}
       {error && <p className="text-[11px] text-red-v">{error}</p>}
       <div className="space-y-1.5">

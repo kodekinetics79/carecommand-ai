@@ -64,9 +64,9 @@ export default function Subscription() {
       {/* Current plan */}
       <div className="cc-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-500 to-teal-600 flex items-center justify-center text-white shrink-0"><CreditCard className="w-5 h-5" /></div>
+          <div className="w-11 h-11 rounded-2xl bg-[var(--accent)] flex items-center justify-center text-white shrink-0"><CreditCard className="w-5 h-5" /></div>
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Current plan</p>
+            <p className="text-[10px] font-bold text-t3">Current plan</p>
             <p className="text-lg font-bold text-t1">{current?.plan?.name ?? 'No plan assigned'}</p>
             <p className="text-xs text-t3">{current?.plan?.description ?? current?.note ?? ''}</p>
           </div>

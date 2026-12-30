@@ -2,7 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './app/App'
 import './index.css'
-import './demo-experience.css'
+import './shell.css'
 import { initUiPrefs } from './lib/uiPrefs'
 import { installPreloadRecovery } from './lib/preloadRecovery'
 

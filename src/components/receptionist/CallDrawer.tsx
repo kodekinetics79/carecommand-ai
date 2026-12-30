@@ -183,7 +183,7 @@ export function CallDrawer({ callId, timezone, onClose }: {
               {/* Caller Profile Card */}
               <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4 shadow-sm space-y-3">
                 <div className="flex items-center gap-3">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-500/20 to-teal-500/20 border border-[var(--b2)] text-sm font-bold text-t1">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent-soft)] border border-[var(--b2)] text-sm font-bold text-t1">
                     {getInitials(call.callerName)}
                   </div>
                   <div className="min-w-0 flex-1">
@@ -223,7 +223,7 @@ export function CallDrawer({ callId, timezone, onClose }: {
               {/* What the AI recorded */}
               <section aria-label="What the AI recorded" className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4 shadow-sm space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-t3 inline-flex items-center gap-1.5">
+                  <p className="text-[11px] font-bold text-t3 inline-flex items-center gap-1.5">
                     <Sparkles className="h-3.5 w-3.5 text-accent" />
                     What the AI recorded
                   </p>
@@ -243,7 +243,7 @@ export function CallDrawer({ callId, timezone, onClose }: {
               <section aria-label="Transcript" className="rounded-2xl border border-amber-500/30 bg-[var(--amber-soft)] p-4 space-y-1.5">
                 <div className="flex items-center gap-1.5">
                   <ShieldAlert className="h-4 w-4 text-amber-v shrink-0" />
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-amber-v">
+                  <p className="text-[11px] font-bold text-amber-v">
                     Transcript
                   </p>
                 </div>
@@ -256,19 +256,19 @@ export function CallDrawer({ callId, timezone, onClose }: {
 
               {/* Consent and Recording */}
               <section aria-label="Consent and recording" className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4 shadow-sm space-y-2.5">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-t3 inline-flex items-center gap-1.5">
+                <p className="text-[11px] font-bold text-t3 inline-flex items-center gap-1.5">
                   <FileText className="h-3.5 w-3.5 text-t3" />
                   Consent and recording
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12px]">
                   <div className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-2.5">
-                    <p className="text-[10px] uppercase font-semibold text-t3">Recording consent</p>
+                    <p className="text-[10px] font-semibold text-t3">Recording consent</p>
                     <p className="text-t1 font-medium mt-0.5">
                       {call.recordingConsentStatus ? formatEnumLabel(String(call.recordingConsentStatus)) : 'not recorded'}
                     </p>
                   </div>
                   <div className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-2.5">
-                    <p className="text-[10px] uppercase font-semibold text-t3">Recording access</p>
+                    <p className="text-[10px] font-semibold text-t3">Recording access</p>
                     <p className="text-t1 font-medium mt-0.5">
                       {call.recordingAccess === 'available' ? 'an authorized link exists'
                         : call.recordingAccess === 'restricted' ? 'exists, but your role cannot open it'
@@ -281,7 +281,7 @@ export function CallDrawer({ callId, timezone, onClose }: {
 
               {/* What this call produced */}
               <section aria-label="What this call produced" className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4 shadow-sm space-y-2.5">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-t3 inline-flex items-center gap-1.5">
+                <p className="text-[11px] font-bold text-t3 inline-flex items-center gap-1.5">
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-v" />
                   What this call produced
                 </p>

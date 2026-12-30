@@ -236,7 +236,7 @@ export default function RemoteMonitoring() {
 
       {/* 7 · Morning briefing */}
       {briefing && (
-        <div className="rounded-xl border border-[var(--b1)] bg-gradient-to-br from-[#F8FAFA] to-white p-5">
+        <div className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-5">
           <div className="flex items-center gap-2 mb-3">
             <span className="w-7 h-7 rounded-lg bg-[var(--accent-soft)] grid place-items-center"><Sunrise className="w-4 h-4 text-accent" /></span>
             <p className="text-[13px] font-bold text-t1">Morning Briefing</p>
@@ -422,4 +422,4 @@ export default function RemoteMonitoring() {
   );
 }
 
-const thCls = 'px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-t3';
+const thCls = 'px-4 py-2 text-[11px] font-semibold text-t3';

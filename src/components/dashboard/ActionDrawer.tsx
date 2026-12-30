@@ -60,7 +60,7 @@ export default function ActionDrawer({ action, onClose, onNavigate }: { action: 
 function Detail({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2">
-      <p className="text-[10px] uppercase tracking-wide text-t3">{label}</p>
+      <p className="text-[10px] text-t3">{label}</p>
       <p className="text-sm font-semibold text-t1">{value}</p>
     </div>
   );

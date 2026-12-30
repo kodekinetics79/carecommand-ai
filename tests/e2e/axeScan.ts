@@ -46,7 +46,7 @@ export async function scanScreen(page: Page, screen: string, testInfo: TestInfo)
   const known = new Set(readBaseline()[key] ?? []);
   const added = violations
     .filter(v => !known.has(v.id))
-    .map(v => ({ rule: v.id, help: v.helpUrl, elements: v.nodes.map(n => n.target.join(' ')) }));
+    .map(v => ({ rule: v.id, help: v.helpUrl, elements: v.nodes.map(n => `${n.target.join(' ')}: ${n.any[0]?.message ?? n.failureSummary}`) }));
   // Soft, so one run reports every screen that got worse.
   expect.soft(added, `new accessibility violations at ${key}`).toEqual([]);
 }

@@ -151,11 +151,11 @@ export default function DeviceDetailDrawer({ deviceId, onClose, onChanged }: { d
             {/* Status + readiness */}
             <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3.5">
               <div>
-                <p className="text-[10px] uppercase tracking-wide text-t3 font-semibold mb-1">Current status</p>
+                <p className="text-[10px] text-t3 font-semibold mb-1">Current status</p>
                 <span className={`badge ${sm.cls} inline-flex items-center gap-1`}><SIcon className="w-3 h-3" />{sm.label}</span>
               </div>
               <div className="text-right">
-                <p className="text-[10px] uppercase tracking-wide text-t3 font-semibold mb-1">Last readiness test</p>
+                <p className="text-[10px] text-t3 font-semibold mb-1">Last readiness test</p>
                 <p className="text-[12px] font-semibold text-t1">{d.lastTestStatus ? `${d.lastTestStatus === 'passed' ? 'Passed' : 'Failed'} · ${relTime(d.lastTestedAt)}` : 'Never run'}</p>
               </div>
             </div>
@@ -172,7 +172,7 @@ export default function DeviceDetailDrawer({ deviceId, onClose, onChanged }: { d
 
             {/* Config */}
             <div className="space-y-2.5">
-              <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Configuration</p>
+              <p className="text-[11px] font-bold text-t3">Configuration</p>
               <label className="block space-y-1">
                 <span className="text-[11px] font-semibold text-t2">Firmware version</span>
                 <input value={firmware} onChange={e => setFirmware(e.target.value)} placeholder="e.g. 2.41.00" className={inputCls} />
@@ -208,7 +208,7 @@ export default function DeviceDetailDrawer({ deviceId, onClose, onChanged }: { d
 
             {/* Timeline */}
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2 inline-flex items-center gap-1.5"><History className="w-3.5 h-3.5" /> Status &amp; audit timeline</p>
+              <p className="text-[11px] font-bold text-t3 mb-2 inline-flex items-center gap-1.5"><History className="w-3.5 h-3.5" /> Status &amp; audit timeline</p>
               {detail.events.length === 0 ? (
                 <p className="text-xs text-t3">No events recorded yet.</p>
               ) : (

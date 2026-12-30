@@ -293,7 +293,7 @@ export default function PlatformPilot() {
         <div className="h-1 bg-[linear-gradient(90deg,var(--accent),rgba(37,99,235,0.64),rgba(8,145,178,0.72))]" />
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-t3">Clinic onboarding</p>
+            <p className="text-[11px] font-bold text-t3">Clinic onboarding</p>
             <h2 className="mt-1 text-2xl font-black tracking-tight text-t1">Create the clinic, load its data, open the portal</h2>
             <p className="mt-2 max-w-3xl text-sm leading-6 text-t2">Create the clinic, load or update its data, check each module with the clinic team, then turn on patient portal access under the clinic’s own settings.</p>
           </div>
@@ -303,15 +303,15 @@ export default function PlatformPilot() {
         </div>
         <div className="mt-5 grid gap-3 md:grid-cols-3">
           <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 shadow-sm">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-t3">1. Platform admin</p>
+            <p className="text-[11px] font-bold text-t3">1. Platform admin</p>
             <p className="mt-1 text-sm text-t2">Create the clinic tenant, owner login and branch.</p>
           </div>
           <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 shadow-sm">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-t3">2. Client setup</p>
+            <p className="text-[11px] font-bold text-t3">2. Client setup</p>
             <p className="mt-1 text-sm text-t2">Load or update existing clinic data, preview errors, save mappings, and run module tests with the client team.</p>
           </div>
           <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 shadow-sm">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-t3">3. Patient portal</p>
+            <p className="text-[11px] font-bold text-t3">3. Patient portal</p>
             <p className="mt-1 text-sm text-t2">Give the clinic’s patients only the access the clinic chooses, then let them test their own portal flows.</p>
           </div>
         </div>
@@ -360,7 +360,7 @@ export default function PlatformPilot() {
           <div className="rounded-[2rem] border border-[var(--b1)] bg-[var(--s1)] p-5 shadow-sm">
             <div className="flex items-center justify-between gap-3">
               <div>
-            <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Clinic tenant</p>
+            <p className="text-[11px] font-bold text-t3">Clinic tenant</p>
             <h3 className="text-lg font-bold text-t1">Select the client clinic to load or update</h3>
               </div>
               <select aria-label="Clinic tenant" value={selectedTenantId} onChange={e => {
@@ -386,12 +386,12 @@ export default function PlatformPilot() {
             {checklist && selectedTenantId && (
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 <div className="rounded-2xl border border-[var(--b1)] bg-[linear-gradient(135deg,var(--s2),var(--s1))] p-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-t3">Checklist completion</p>
+                  <p className="text-[11px] font-semibold text-t3">Checklist completion</p>
                   <p className="mt-1 text-2xl font-bold text-t1">{checklist.readinessScore}%</p>
                   <p className="mt-1 text-xs text-t3">{checklist.readyCount}/{checklist.itemCount} checklist items complete</p>
                 </div>
                 <div className="rounded-2xl border border-[var(--b1)] bg-[linear-gradient(135deg,var(--s2),var(--s1))] p-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-t3">Current tenant</p>
+                  <p className="text-[11px] font-semibold text-t3">Current tenant</p>
                   <p className="mt-1 text-sm font-semibold text-t1">{checklist.tenant?.name ?? 'Unknown'}</p>
                   <p className="mt-1 text-xs text-t3">{checklist.counts.patients} patients · {checklist.counts.appointments} appointments · {checklist.counts.policies} policies on file</p>
                 </div>
@@ -418,7 +418,7 @@ export default function PlatformPilot() {
           <div className="rounded-[2rem] border border-[var(--b1)] bg-[var(--s1)] p-5 shadow-sm">
             <button type="button" onClick={() => setCompanyOpen(v => !v)} className="flex w-full items-center justify-between gap-3 text-left">
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Clinic onboarding</p>
+                <p className="text-[11px] font-bold text-t3">Clinic onboarding</p>
                 <h3 className="text-lg font-bold text-t1">Provision a new client company</h3>
               </div>
               {companyOpen ? <ChevronDown className="w-4 h-4 text-t3" /> : <ChevronRight className="w-4 h-4 text-t3" />}
@@ -475,7 +475,7 @@ export default function PlatformPilot() {
           <div className="rounded-[2rem] border border-[var(--b1)] bg-[var(--s1)] p-5 shadow-sm">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Data import</p>
+                <p className="text-[11px] font-bold text-t3">Data import</p>
                 <h3 className="text-lg font-bold text-t1">Upload or paste the client’s own CSV data</h3>
               </div>
               <div className="rounded-full border border-[var(--b1)] bg-[var(--s2)] p-1">
@@ -496,7 +496,7 @@ export default function PlatformPilot() {
             <div className="mt-4 rounded-2xl border border-[var(--b1)] bg-[linear-gradient(135deg,var(--s2),var(--s1))] p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Mapping presets</p>
+                  <p className="text-[11px] font-bold text-t3">Mapping presets</p>
                   <h4 className="text-sm font-bold text-t1">Reuse the clinic’s saved column map</h4>
                 </div>
                 <button type="button" onClick={() => void savePreset()} disabled={!presetName.trim() || !selectedTenantId} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
@@ -566,7 +566,7 @@ export default function PlatformPilot() {
             <div className="rounded-2xl border border-[var(--b1)] bg-[var(--bg)] p-5 space-y-4">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Dry run</p>
+                  <p className="text-[11px] font-bold text-t3">Dry run</p>
                   <h3 className="text-lg font-bold text-t1">Validation preview</h3>
                 </div>
                 <span className={`badge ${preview.summary.invalid === 0 ? 'badge-emerald' : 'badge-amber'}`}>{preview.summary.valid}/{preview.summary.total} valid</span>
@@ -625,7 +625,7 @@ export default function PlatformPilot() {
 function MiniStat({ label, value }: { label: string; value: number }) {
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-      <p className="text-[10px] font-semibold uppercase tracking-wide text-t3">{label}</p>
+      <p className="text-[10px] font-semibold text-t3">{label}</p>
       <p className="mt-1 text-lg font-bold text-t1">{value}</p>
     </div>
   );

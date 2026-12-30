@@ -311,7 +311,7 @@ function PacketDetail({ id, onChanged, canWrite }: { id: string; onChanged: () =
         </div>
         {packet.consentRecords.length > 0 && (
           <div className="mt-3 pt-3 border-t border-[var(--b1)]">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-1.5">Consent captured</p>
+            <p className="text-[11px] font-bold text-t3 mb-1.5">Consent captured</p>
             <div className="flex flex-wrap gap-1.5">
               {packet.consentRecords.map((c, i) => <span key={i} className={`badge ${c.status === 'accepted' ? 'badge-emerald' : 'badge-red'}`}>{c.consentType.replace(/_/g, ' ')}: {c.status}</span>)}
             </div>

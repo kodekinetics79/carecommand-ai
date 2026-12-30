@@ -325,7 +325,7 @@ export default function Reviews() {
                     const prefilled = !r.responded && !!r.storedResponse;
                     const rating = r.rating;
                     return (
-                    <div key={r.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
+                    <div key={r.id} className={`p-4 rounded-2xl border transition hover:bg-[var(--s3)] ${
                       r.sentiment === 'negative' ? 'border-[var(--b2)] bg-[var(--red-soft)]' : 'border-[var(--b1)]'
                     }`}>
                       <div className="flex items-start justify-between gap-3 mb-2">
@@ -372,7 +372,7 @@ export default function Reviews() {
                         <span className="text-[10px] font-semibold text-t3">Read-only access · a CRM editor must record the response</span>
                       ) : editorId === r.id ? (
                         <div className="space-y-2">
-                          <label htmlFor={`review-response-${r.id}`} className="block text-[10px] font-bold uppercase tracking-widest text-t3">
+                          <label htmlFor={`review-response-${r.id}`} className="block text-[10px] font-bold text-t3">
                             Your response
                           </label>
                           <textarea
@@ -454,7 +454,7 @@ export default function Reviews() {
                       <p className="text-[11px] text-t3 mt-2">Trend: {item.publicTrend} · NPS {item.npsScore}{item.staffComplaintDetected ? ' · staff issue detected' : ''}</p>
                       <p className="text-[11px] text-accent mt-2 font-semibold">{item.recoveryWorkflow}</p>
                       <div className="mt-2 p-2.5 rounded-lg bg-[var(--s3)] border border-[var(--b1)]">
-                        <p className="text-[10px] font-bold uppercase tracking-wide text-t3 mb-1">Draft message · read it before you use it</p>
+                        <p className="text-[10px] font-bold text-t3 mb-1">Draft message · read it before you use it</p>
                         <p className="text-xs text-t2">{item.suggestedReply}</p>
                       </div>
                     </div>

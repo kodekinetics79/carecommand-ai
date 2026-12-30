@@ -57,7 +57,7 @@ export function ReadinessChecklist({ readiness }: { readiness: ReadinessResponse
   return (
     <section aria-label="Activation readiness" className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Readiness</p>
+        <p className="text-[11px] font-bold text-t3">Readiness</p>
         <span role="status" className={pill.className}>{pill.text}</span>
       </div>
       {readiness.checks.length === 0

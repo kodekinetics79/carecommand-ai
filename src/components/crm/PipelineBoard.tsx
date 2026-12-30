@@ -103,7 +103,7 @@ function PipelineColumn({ stage, label, dot, leads, total, ...h }: {
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--b1)] glass-lane-head">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className={`w-1.5 h-1.5 rounded-full ${dot}`} aria-hidden="true" />
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t2 truncate" title={label}>{label}</p>
+          <p className="text-[11px] font-bold text-t2 truncate" title={label}>{label}</p>
           <span className="text-[10px] font-bold text-t2 bg-[var(--s4)] rounded-full px-1.5 py-0.5 tabular-nums shrink-0">{total.count}</span>
         </div>
         <span className="text-[10px] font-semibold text-t3 tabular-nums shrink-0">{formatCurrency(total.value)}</span>

@@ -364,7 +364,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
                 onChange={event => setFilters(current => ({ ...current, to: event.target.value }))} />
             </Field>
             <fieldset className="sm:col-span-2 lg:col-span-2">
-              <legend className="text-[11px] font-bold uppercase tracking-wide text-t3">Outcome</legend>
+              <legend className="text-[11px] font-bold text-t3">Outcome</legend>
               <div className="mt-1 flex flex-wrap gap-1">
                 {OUTCOMES.map(outcome => {
                   const on = filters.outcome.includes(outcome);
@@ -374,7 +374,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
                         ...current,
                         outcome: on ? current.outcome.filter(value => value !== outcome) : [...current.outcome, outcome],
                       }))}
-                      className={`rounded-lg px-2 py-1 text-[10px] font-bold uppercase tracking-wide transition ${on ? 'bg-accent text-white' : 'text-t3 hover:bg-[var(--s2)]'}`}>
+                      className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${on ? 'bg-accent text-white' : 'text-t3 hover:bg-[var(--s2)]'}`}>
                       {formatEnumLabel(outcome)}
                     </button>
                   );
@@ -382,7 +382,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
               </div>
             </fieldset>
             <fieldset className="sm:col-span-2 lg:col-span-2">
-              <legend className="text-[11px] font-bold uppercase tracking-wide text-t3">Review status</legend>
+              <legend className="text-[11px] font-bold text-t3">Review status</legend>
               <div className="mt-1 flex flex-wrap gap-1">
                 {REVIEW_STATUSES.map(status => {
                   const on = filters.reviewStatus.includes(status);
@@ -392,7 +392,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
                         ...current,
                         reviewStatus: on ? current.reviewStatus.filter(value => value !== status) : [...current.reviewStatus, status],
                       }))}
-                      className={`rounded-lg px-2 py-1 text-[10px] font-bold uppercase tracking-wide transition ${on ? 'bg-accent text-white' : 'text-t3 hover:bg-[var(--s2)]'}`}>
+                      className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${on ? 'bg-accent text-white' : 'text-t3 hover:bg-[var(--s2)]'}`}>
                       {formatEnumLabel(status)}
                     </button>
                   );
@@ -476,12 +476,12 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
 
               <div className="grid gap-3 md:grid-cols-2">
                 <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-t3">Provider call analysis</p>
+                  <p className="text-[10px] font-bold text-t3">Provider call analysis</p>
                   <p className="mt-1 text-xs text-t2">{selectedCall.providerSummary?.text ?? 'No provider-derived summary is stored.'}</p>
                   <p className="mt-2 text-[10px] text-t3">Source: {selectedCall.providerSummary ? 'provider call analysis' : 'not available'}{selectedCall.providerSummary?.sourceCallId ? ` · call ${maskedProviderId(selectedCall.providerSummary.sourceCallId)}` : ''}</p>
                 </div>
                 <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-t3">Recording access</p>
+                  <p className="text-[10px] font-bold text-t3">Recording access</p>
                   <p className="mt-1 text-xs text-t2">
                     {selectedCall.recordingAccess === 'available' ? 'An authorized HTTPS recording link is available.'
                       : selectedCall.recordingAccess === 'restricted' ? 'A recording exists, but your role cannot open it.'
@@ -526,7 +526,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
 
               <div className="grid gap-3 md:grid-cols-3">
                 <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-t3">Appointments</p>
+                  <p className="text-[10px] font-bold text-t3">Appointments</p>
                   {selectedCall.appointments?.length
                     ? selectedCall.appointments.map(item => (
                       <p key={item.id} className="mt-1 text-xs text-t2">
@@ -536,7 +536,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
                     : <p className="mt-1 text-xs text-t3">No canonical appointment linked.</p>}
                 </div>
                 <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-t3">Appointment requests</p>
+                  <p className="text-[10px] font-bold text-t3">Appointment requests</p>
                   {selectedCall.appointmentRequests?.length
                     ? selectedCall.appointmentRequests.map(item => (
                       <p key={item.id} className="mt-1 text-xs text-t2">{item.requestedService ?? 'Unspecified service'} · {formatEnumLabel(item.status)}{item.requestedDateTime ? ` · ${formatClinicDateTime(item.requestedDateTime, tz)}` : ''}</p>
@@ -544,7 +544,7 @@ export function ActivityPanel({ clinicId, initialCallId = null, timezone }: {
                     : <p className="mt-1 text-xs text-t3">No appointment request linked.</p>}
                 </div>
                 <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-t3">Human handoffs</p>
+                  <p className="text-[10px] font-bold text-t3">Human handoffs</p>
                   {/* `staffTasks` is the C4 name; `handoffReferences` stays readable for one cycle. */}
                   {(selectedCall.staffTasks ?? selectedCall.handoffReferences)?.length
                     ? (selectedCall.staffTasks ?? selectedCall.handoffReferences)!.map(item => (

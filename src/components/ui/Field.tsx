@@ -6,7 +6,7 @@ const inputClass =
 export function Field({ label, hint, children, required }: { label: string; hint?: string; children: ReactNode; required?: boolean }) {
   return (
     <label className="block space-y-1.5">
-      <span className="text-[11px] font-bold uppercase tracking-wide text-t3">
+      <span className="text-[11px] font-bold text-t3">
         {label}{required && <span className="text-red-v"> *</span>}
       </span>
       {children}
@@ -37,7 +37,7 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
       }`}
     >
       <span className={`relative h-4 w-7 rounded-full transition-colors ${checked ? 'bg-accent' : 'bg-[var(--b2)]'}`}>
-        <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${checked ? 'left-3.5' : 'left-0.5'}`} />
+        <span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition ${checked ? 'left-3.5' : 'left-0.5'}`} />
       </span>
       {label}
     </button>

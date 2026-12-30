@@ -14,7 +14,7 @@ export default function UrgencyEffortMatrix({ urgency, effort }: { urgency: Urge
   return (
     <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2">
       <div className="flex items-center justify-between">
-        <span className="text-[10px] uppercase tracking-wide text-t3">Urgency × Effort</span>
+        <span className="text-[10px] text-t3">Urgency × Effort</span>
         <span className={`badge ${quadrant.cls}`}>{quadrant.label}</span>
       </div>
       <div className="flex items-center gap-3 mt-1.5 text-[11px]">

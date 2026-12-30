@@ -390,24 +390,24 @@ export default function PatientProfile() {
       {/* KPI strip */}
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <div className="p-4 rounded-2xl border border-[var(--b1)] bg-[var(--s2)]">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-1">Lifetime Value</p>
+          <p className="text-[10px] font-bold text-t3 mb-1">Lifetime Value</p>
           <p className="text-xl font-bold text-t1">{formatCurrency(patient.lifetimeValue)}</p>
           <p className="text-[10px] text-t3">{patient.visitCount} visits total</p>
         </div>
         <div className={`p-4 rounded-2xl border ${patient.churnRisk >= 60 ? 'border-[var(--red-soft)] bg-[var(--red-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'}`}>
-          <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-1">Churn Risk</p>
+          <p className="text-[10px] font-bold text-t3 mb-1">Churn Risk</p>
           <p className={`text-xl font-bold ${patient.churnRisk >= 60 ? 'text-red-v' : patient.churnRisk >= 30 ? 'text-amber-v' : 'text-emerald-v'}`}>{patient.churnRisk}%</p>
           <ProgressBar value={patient.churnRisk} color={patient.churnRisk >= 60 ? 'red' : patient.churnRisk >= 30 ? 'amber' : 'emerald'} size="xs" />
         </div>
         <div className="p-4 rounded-2xl border border-[var(--b1)] bg-[var(--s2)]">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-1">Outstanding</p>
+          <p className="text-[10px] font-bold text-t3 mb-1">Outstanding</p>
           <p className={`text-xl font-bold ${patient.outstandingBalance > 0 ? 'text-red-v' : 'text-emerald-v'}`}>
             {patient.outstandingBalance > 0 ? formatCurrency(patient.outstandingBalance) : 'Clear'}
           </p>
           <p className="text-[10px] text-t3">{patient.outstandingBalance > 0 ? 'Payment pending' : 'No outstanding balance'}</p>
         </div>
         <div className="p-4 rounded-2xl border border-[var(--b1)] bg-[var(--s2)]">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-1">Last Visit</p>
+          <p className="text-[10px] font-bold text-t3 mb-1">Last Visit</p>
           <p className="text-base font-bold text-t1">{patient.lastVisit ? formatDate(patient.lastVisit) : 'No completed visit recorded'}</p>
           {patient.nextVisit && <p className="text-[10px] text-emerald-v font-semibold">Next: {formatDate(patient.nextVisit)}</p>}
         </div>
@@ -531,7 +531,7 @@ export default function PatientProfile() {
                 {insuranceAction === 'saving' ? 'Checking…' : insuranceAction === 'saved' ? 'Eligibility response recorded' : 'Run Eligibility Check'}
               </button>
               <div className="space-y-2 pt-2">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Eligibility History</p>
+                <p className="text-[10px] font-bold text-t3">Eligibility History</p>
                 {eligibilityHistory.length === 0 ? (
                   <p className="text-xs text-t3">No eligibility history yet.</p>
                 ) : (

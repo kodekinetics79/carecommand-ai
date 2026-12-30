@@ -85,13 +85,13 @@ export default function PlatformConsole() {
           <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] ring-1 ring-[var(--accent-mid)] grid place-items-center"><ShieldCheck className="w-4 h-4 text-accent" /></div>
           <div className="leading-tight">
             <p className="text-[13px] font-bold text-t1 tracking-tight">Control Tower</p>
-            <p className="text-[9px] text-t3 font-semibold uppercase tracking-wider">Superadmin</p>
+            <p className="text-[9px] text-t3 font-semibold">Superadmin</p>
           </div>
         </div>
         <nav className="flex-1 px-2 py-3 space-y-3">
           {groups.map(g => (
             <div key={g}>
-              <p className="px-2.5 mb-1 text-[9px] font-bold uppercase tracking-wider text-t3">{g}</p>
+              <p className="px-2.5 mb-1 text-[9px] font-bold text-t3">{g}</p>
               {SECTIONS.filter(s => s.group === g).map(s => {
                 const on = s.id === section;
                 const badge = s.id === 'requests' ? (overview?.pendingRequests || 0) : 0;
@@ -431,7 +431,7 @@ function AddServiceForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
   const valid = label.trim().length >= 2 && fields.some(f => f.label.trim());
   return (
     <div className="mb-4 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-3">
-      <p className="text-[12px] font-bold uppercase tracking-wide text-t3">New integration service</p>
+      <p className="text-[12px] font-bold text-t3">New integration service</p>
       <label className="block space-y-1"><span className="text-[10px] font-semibold text-t3">Service name</span>
         <input className={`${cell} w-full`} value={label} onChange={e => setLabel(e.target.value)} placeholder="e.g. SendGrid, OpenAI, Slack" /></label>
       <div className="space-y-2">
@@ -728,7 +728,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
     <div className="space-y-4">
       {/* Account owner: the one identity the platform plane may see by default. */}
       <section className="space-y-1.5">
-        <h4 className="text-[11px] font-semibold text-t3 uppercase tracking-wide">Account owner</h4>
+        <h4 className="text-[11px] font-semibold text-t3">Account owner</h4>
         {account.accountOwner ? (
           <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 space-y-0.5">
             <p className="text-sm font-semibold text-t1">{account.accountOwner.displayName}</p>
@@ -747,7 +747,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
 
       {/* Seats by role: aggregate counts, never identities. */}
       <section className="space-y-1.5">
-        <h4 className="text-[11px] font-semibold text-t3 uppercase tracking-wide">Seats by role</h4>
+        <h4 className="text-[11px] font-semibold text-t3">Seats by role</h4>
         {account.roleBreakdown.length ? (
           <div className="flex flex-wrap gap-1.5">
             {account.roleBreakdown.map(r => (
@@ -763,7 +763,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
       <RosterSection tid={tid} canManage={canManage} />
 
       <section className="space-y-1.5">
-        <h4 className="text-[11px] font-semibold text-t3 uppercase tracking-wide">Branches ({account.branches.length})</h4>
+        <h4 className="text-[11px] font-semibold text-t3">Branches ({account.branches.length})</h4>
         {account.branches.length ? (
           <div className="space-y-1">
             {account.branches.map(b => (
@@ -778,7 +778,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
 
       <section className="space-y-2">
         <div className="flex items-center justify-between">
-          <h4 className="text-[11px] font-semibold text-t3 uppercase tracking-wide">Company record</h4>
+          <h4 className="text-[11px] font-semibold text-t3">Company record</h4>
           {canManage && !edit && (
             <button type="button" onClick={() => { setDraft({ ...c }); setEdit(true); }} className="text-[11px] font-semibold text-accent hover:underline">Edit</button>
           )}
@@ -793,7 +793,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
           if (!present.length) return null;
           return (
             <div key={g.heading} className="space-y-1">
-              <p className="text-[10px] text-t3 uppercase tracking-wide">{g.heading}</p>
+              <p className="text-[10px] text-t3">{g.heading}</p>
               {present.map(f => (
                 <div key={f.k} className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-1.5">
                   <p className="text-[10px] text-t3">{f.label}</p>
@@ -812,7 +812,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
           <div className="space-y-3">
             {COMPANY_GROUPS.map(g => (
               <div key={g.heading} className="space-y-1.5">
-                <p className="text-[10px] text-t3 uppercase tracking-wide">{g.heading}</p>
+                <p className="text-[10px] text-t3">{g.heading}</p>
                 {g.fields.map(f => (
                   <label key={f.k} className="block space-y-0.5">
                     <span className="text-[10px] text-t3">{f.label}</span>
@@ -875,7 +875,7 @@ function RosterSection({ tid, canManage }: { tid: string; canManage: boolean }) 
 
   return (
     <section className="space-y-1.5">
-      <h4 className="text-[11px] font-semibold text-t3 uppercase tracking-wide">Staff list</h4>
+      <h4 className="text-[11px] font-semibold text-t3">Staff list</h4>
 
       {!opened && (
         <div className="space-y-1">
@@ -937,7 +937,7 @@ function RosterSection({ tid, canManage }: { tid: string; canManage: boolean }) 
 }
 
 function DCard({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2"><p className="text-[10px] text-t3 uppercase tracking-wide">{label}</p><p className="text-sm font-semibold text-t1 capitalize truncate">{value}</p></div>;
+  return <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2"><p className="text-[10px] text-t3">{label}</p><p className="text-sm font-semibold text-t1 capitalize truncate">{value}</p></div>;
 }
 const fieldCls = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
 
@@ -974,7 +974,7 @@ function Toggle({ on, onToggle, label }: { on: boolean; onToggle: () => void; la
   return (
     <button type="button" role="switch" aria-checked={on ? 'true' : 'false'} aria-label={label} onClick={onToggle}
       className={`relative w-9 h-5 rounded-full shrink-0 transition-colors ${on ? 'bg-[var(--accent)]' : 'bg-[var(--b2)]'}`}>
-      <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${on ? 'left-[18px]' : 'left-0.5'}`} />
+      <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition ${on ? 'left-[18px]' : 'left-0.5'}`} />
     </button>
   );
 }
@@ -1074,7 +1074,7 @@ function ProvidersTab({ tid, canManage }: { tid: string; canManage: boolean }) {
       </div>
 
       <section className="space-y-2">
-        <p className="text-[11px] font-bold uppercase tracking-widest text-t3">Provider catalogue</p>
+        <p className="text-[11px] font-bold text-t3">Provider catalogue</p>
         {view.integrations.map(row => (
           <div key={row.key} className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1097,7 +1097,7 @@ function ProvidersTab({ tid, canManage }: { tid: string; canManage: boolean }) {
       </section>
 
       <section className="space-y-2">
-        <p className="text-[11px] font-bold uppercase tracking-widest text-t3">Eligibility rails</p>
+        <p className="text-[11px] font-bold text-t3">Eligibility rails</p>
         {view.insuranceRails.map(rail => (
           <div key={rail.provider} className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1123,7 +1123,7 @@ function ProvidersTab({ tid, canManage }: { tid: string; canManage: boolean }) {
       <ClinicPaymentSettings key={tid} tid={tid} canManage={canManage} onChanged={() => void load()} />
 
       <section className="space-y-2">
-        <p className="text-[11px] font-bold uppercase tracking-widest text-t3">Payment rails</p>
+        <p className="text-[11px] font-bold text-t3">Payment rails</p>
         {view.financeRails.map(rail => (
           <div key={rail.provider} className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1532,7 +1532,7 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
         </label>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Provisioning defaults</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Provisioning defaults</p>
           <div className="grid sm:grid-cols-2 gap-4">
             <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Default plan for new companies</span>
               <select aria-label="Default plan" disabled={!canManage || !plans.length} className={field} value={cfg.defaultPlanKey} onChange={e => patch({ defaultPlanKey: e.target.value, presetKey: 'custom' })}>
@@ -1558,7 +1558,7 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
         </div>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Security floor for new companies</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Security floor for new companies</p>
           <p className="text-[11px] text-t3 mb-2">A floor, not a setting: a clinic can make its own security stricter than this, never weaker.</p>
           <div className="grid sm:grid-cols-2 gap-4">
             <label className="flex items-center gap-2 text-sm text-t2">
@@ -1571,7 +1571,7 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
         </div>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Your own operators</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Your own operators</p>
           <div className="grid gap-2">
             <label className="flex items-start gap-2 text-sm text-t2">
               <input type="checkbox" className="mt-1" disabled={!canManage} checked={cfg.requireOperatorMfa} onChange={e => patch({ requireOperatorMfa: e.target.checked })} />
@@ -1587,7 +1587,7 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
         </div>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Operator branding</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Operator branding</p>
           <div className="grid sm:grid-cols-2 gap-4">
             <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Platform name</span>
               <input disabled={!canManage} className={field} value={cfg.platformName} onChange={e => patch({ platformName: e.target.value })} /></label>
@@ -1920,7 +1920,7 @@ function CreateCompanyForm({ plans, plansError, onCancel, onCreated }: { plans: 
   const canSubmit = issues.length === 0;
   return (
     <div className="mb-4 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-4 space-y-3">
-      <p className="text-[12px] font-bold uppercase tracking-wide text-t3">Create a client company</p>
+      <p className="text-[12px] font-bold text-t3">Create a client company</p>
       {error && <p className="text-xs text-red-v" role="alert">{error}</p>}
       {plansError && <p className="text-xs text-amber-v" role="alert">{plansError}</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2006,7 +2006,7 @@ function TenantFeatureControls({ tenantId, canManage, onChanged }: { tenantId: s
   return (
     <div className="mt-3 ml-12 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
       <div className="flex items-center justify-between mb-2">
-        <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Premium feature entitlements</p>
+        <p className="text-[11px] font-bold text-t3">Premium feature entitlements</p>
         {ents && <p className="text-[10px] text-t3">{ents.filter(e => e.enabled).length}/{ents.length} enabled</p>}
       </div>
       {error && <p className="text-[11px] text-red-v mb-2">{error}</p>}
@@ -2033,7 +2033,7 @@ function TenantFeatureControls({ tenantId, canManage, onChanged }: { tenantId: s
                   className={`relative w-9 h-5 rounded-full shrink-0 transition-colors disabled:opacity-50 ${enabled ? 'bg-[var(--accent)]' : 'bg-[var(--b2)]'}`}>
                   {busyKey === key
                     ? <Loader2 className="w-3 h-3 animate-spin text-white absolute top-1 left-3" />
-                    : <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${enabled ? 'left-[18px]' : 'left-0.5'}`} />}
+                    : <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition ${enabled ? 'left-[18px]' : 'left-0.5'}`} />}
                 </button>
               </div>
             );

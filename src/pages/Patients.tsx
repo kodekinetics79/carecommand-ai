@@ -165,7 +165,7 @@ export default function Patients() {
       <section aria-label="Patient scope" className="glass-card overflow-hidden p-4 sm:p-5">
         <div className="relative z-[1] flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-accent">Patient scope</p>
+            <p className="text-[10px] font-bold text-accent">Patient scope</p>
             <p className="mt-1 text-sm font-bold text-t1">{selectedBranch === 'all' ? `All ${branchOptions.length} clinics` : branchNames.get(selectedBranch) ?? 'Selected clinic'}</p>
             <p className="mt-1 text-xs text-t3">Summary metrics follow this clinic scope. Search and lifecycle filters narrow the records list below.</p>
           </div>
@@ -396,7 +396,7 @@ export default function Patients() {
                   key={lc}
                   type="button"
                   onClick={() => { setActiveLifecycle(lc); resetPage(); }}
-                  className={`text-xs font-semibold px-3 py-1.5 rounded-lg transition-all capitalize ${
+                  className={`text-xs font-semibold px-3 py-1.5 rounded-lg transition capitalize ${
                     activeLifecycle === lc
                       ? 'bg-[var(--accent)] text-white'
                       : 'bg-[var(--s3)] text-t2 hover:bg-[var(--s3)]'
@@ -435,7 +435,7 @@ export default function Patients() {
                     key={patient.id}
                     type="button"
                     onClick={() => navigate(`/patients/${patient.id}`)}
-                    className={`w-full flex items-center gap-3 p-3.5 rounded-xl border transition-all hover:bg-[var(--s3)] text-left ${
+                    className={`w-full flex items-center gap-3 p-3.5 rounded-xl border transition hover:bg-[var(--s3)] text-left ${
                       isHighRisk ? 'border-[var(--red-soft)] hover:border-[var(--red-soft)]' :
                       patient.lifecycleStage === 'inactive' ? 'border-[var(--amber-soft)] hover:border-[var(--amber-soft)]' :
                       'border-[var(--b1)] hover:border-[var(--b2)]'
@@ -495,7 +495,7 @@ export default function Patients() {
           <BentoCard title="Patient Segments" subtitle="Stored segment counts">
             <div className="space-y-2.5">
               {segments.map((seg) => (
-                <div key={seg.label} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-all">
+                <div key={seg.label} className="flex items-center justify-between gap-3 p-3 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition">
                   <div className="flex-1">
                     <p className="text-xs font-semibold text-t1 mb-1">{seg.label}</p>
                     <ProgressBar value={seg.count ?? 0} max={summary?.patientCount || 1} color={seg.color} size="xs" />
@@ -526,7 +526,7 @@ export default function Patients() {
           <div className="rounded-2xl bg-[var(--s2)] border border-[var(--b2)] p-4">
             <div className="flex items-center gap-2 mb-2">
               <Sparkles className="w-4 h-4 text-accent" />
-              <p className="text-[10px] font-bold uppercase tracking-widest text-accent">Outreach Recommendation</p>
+              <p className="text-[10px] font-bold text-accent">Outreach Recommendation</p>
             </div>
             <p className="text-sm font-bold text-t1 mb-1">{summary ? `${summary.highRiskCount} patients are in the risk review queue` : 'Risk queue unavailable'}</p>
             <p className="text-xs text-t2 mb-3">This count uses stored risk scores across the displayed tenant or branch scope. It is a review queue, not an automated outreach decision; consent must be rechecked before contact.</p>

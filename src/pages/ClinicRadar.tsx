@@ -349,17 +349,17 @@ export default function ClinicRadar() {
           {totals => (
             <>
               <div className="bg-[var(--s2)] rounded-2xl border border-[var(--b1)] p-4">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-2">Signals loaded</p>
+                <p className="text-[10px] font-bold text-t3 mb-2">Signals loaded</p>
                 <p className="text-2xl font-bold text-t1 tabular-nums">{totals.total}</p>
                 <p className="text-xs text-t3 mt-0.5">Up to {RADAR_PAGE_SIZE} prioritized reputation cases and {RADAR_PAGE_SIZE} ranked competitor records · {selectedBranchName}</p>
               </div>
               <div className="bg-[var(--red-soft)] rounded-2xl border border-[var(--b1)] p-4">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-red-v mb-2">High Priority</p>
+                <p className="text-[10px] font-bold text-red-v mb-2">High Priority</p>
                 <p className="text-2xl font-bold text-red-v tabular-nums">{totals.high}</p>
                 <p className="text-xs text-red-v/70 mt-0.5">At or past your high-severity threshold</p>
               </div>
               <div className="bg-[var(--amber-soft)] rounded-2xl border border-[var(--b1)] p-4">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-amber-v mb-2">Medium Priority</p>
+                <p className="text-[10px] font-bold text-amber-v mb-2">Medium Priority</p>
                 <p className="text-2xl font-bold text-amber-v tabular-nums">{totals.medium}</p>
                 <p className="text-xs text-amber-v/70 mt-0.5">At or past your medium-severity threshold</p>
               </div>
@@ -378,7 +378,7 @@ export default function ClinicRadar() {
         >
           {data => (
             <div className="bg-[var(--accent-soft)] rounded-2xl border border-[var(--b1)] p-4">
-              <p className="text-[10px] font-bold uppercase tracking-widest text-accent mb-2">Open reputation cases</p>
+              <p className="text-[10px] font-bold text-accent mb-2">Open reputation cases</p>
               <p className="text-2xl font-bold text-accent tabular-nums">{data.summary.unresolvedCases}</p>
               <p className="text-xs text-accent/70 mt-0.5">Recorded as unresolved</p>
             </div>
@@ -392,7 +392,7 @@ export default function ClinicRadar() {
           is not the one being applied is worse. */}
       {receivedPolicy && (
         <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3">
-          <p className="mb-1 text-[10px] font-bold uppercase tracking-widest text-t3">How these are classified</p>
+          <p className="mb-1 text-[10px] font-bold text-t3">How these are classified</p>
           <p className="text-[13px] leading-relaxed text-t2">
             Reputation cases count as high at a recorded risk ≥ {receivedPolicy.reputationRiskHigh} and medium at ≥ {receivedPolicy.reputationRiskMedium}.
             {' '}Competitors count as high at a rating ≤ {formatRatingThreshold(receivedPolicy.competitorRatingHighSeverityMax)} or more than {receivedPolicy.competitorReviewVolumeHigh} reviews, and medium at a rating ≤ {formatRatingThreshold(receivedPolicy.competitorRatingMediumSeverityMax)}.
@@ -430,7 +430,7 @@ export default function ClinicRadar() {
                     key={cat.id}
                     type="button"
                     onClick={() => setActiveCategory(cat.id)}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition ${
                       activeCategory === cat.id
                         ? 'bg-[var(--accent)] text-white'
                         : 'bg-[var(--s3)] text-t2 hover:bg-[var(--s3)] hover:text-t1'
@@ -490,7 +490,7 @@ export default function ClinicRadar() {
                       const severityClass = severityConfig[alert.severity];
                       const actionPath = alert.category === 'reputation' ? '/reviews' : '/campaigns';
                       return (
-                        <div key={alert.id} className={`rounded-2xl border border-[var(--b1)] p-4 hover:bg-[var(--s3)] transition-all ${severityClass}`}>
+                        <div key={alert.id} className={`rounded-2xl border border-[var(--b1)] p-4 hover:bg-[var(--s3)] transition ${severityClass}`}>
                           <div className="flex items-start gap-3">
                             <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${cat.bg}`}>
                               <span className={`w-2.5 h-2.5 rounded-full ${cat.dot}`} />
@@ -502,7 +502,7 @@ export default function ClinicRadar() {
                               </div>
 
                               <div className="flex items-center gap-2 mb-2">
-                                <span className={`text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full ${cat.bg} ${cat.text}`}>
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${cat.bg} ${cat.text}`}>
                                   {alert.category}
                                 </span>
                                 {alert.branchName && (
@@ -705,10 +705,10 @@ export default function ClinicRadar() {
                 { label: 'Review scheduling gaps', path: '/scheduling', icon: <AlertCircle className="w-3.5 h-3.5" /> },
                 { label: 'Review missed-call queue', path: '/ai-receptionist', icon: <TrendingUp className="w-3.5 h-3.5" /> },
               ].filter(a => canOpenPath(user, a.path)).map((a) => (
-                <button key={a.label} type="button" onClick={() => navigate(a.path)} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl border border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)] transition-all text-left group">
+                <button key={a.label} type="button" onClick={() => navigate(a.path)} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl border border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)] transition text-left group">
                   <div className="text-t3 group-hover:text-accent transition-colors">{a.icon}</div>
                   <span className="text-xs font-semibold text-t2 group-hover:text-t1 transition-colors flex-1">{a.label}</span>
-                  <ArrowRight className="w-3.5 h-3.5 text-t3 group-hover:text-accent transition-all" />
+                  <ArrowRight className="w-3.5 h-3.5 text-t3 group-hover:text-accent transition" />
                 </button>
               ))}
             </div>

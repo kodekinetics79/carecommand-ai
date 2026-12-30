@@ -160,9 +160,9 @@ export default function Insurance() {
           <div className="space-y-2.5">
             {loading && <div className="skeleton h-16 rounded-xl" />}
             {!loading && data && data.payers.map(payer => (
-              <div key={payer.id} className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-all ${payer.active ? 'border-[var(--b1)] hover:border-[var(--b2)]' : 'border-[var(--b1)] bg-[var(--s2)] opacity-70'}`}>
+              <div key={payer.id} className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition ${payer.active ? 'border-[var(--b1)] hover:border-[var(--b2)]' : 'border-[var(--b1)] bg-[var(--s2)] opacity-70'}`}>
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-blue-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">
+                  <div className="w-9 h-9 rounded-xl bg-[var(--accent)] flex items-center justify-center text-white text-[10px] font-bold shrink-0">
                     {payer.name.split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase()}
                   </div>
                   <div className="min-w-0">

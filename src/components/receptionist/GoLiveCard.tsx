@@ -103,7 +103,7 @@ export function GoLiveCard({
 
       {rail.prerequisites.length > 0 && (
         <div className="space-y-1.5" data-testid="clinic-prerequisites">
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Clinic prerequisites</p>
+          <p className="text-[11px] font-bold text-t3">Clinic prerequisites</p>
           <ul className="space-y-1.5" aria-label="Clinic prerequisites">
             {rail.prerequisites.map(item => (
               <li key={item.code} className="flex items-start gap-2.5 rounded-lg border border-amber-v/40 bg-[var(--s3)] px-3 py-2" data-prerequisite={item.code}>
@@ -136,7 +136,7 @@ export function GoLiveCard({
       </ol>
 
       <div className="rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2" data-testid="dial-this-number">
-        <p className="text-[10px] font-bold uppercase tracking-widest text-t3">The number a patient dials</p>
+        <p className="text-[10px] font-bold text-t3">The number a patient dials</p>
         {rail.boundNumber
           ? (
             <p className="mt-0.5 inline-flex items-center gap-2 text-2xl font-bold tabular-nums tracking-tight text-t1">

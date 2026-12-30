@@ -255,8 +255,8 @@ export default function CRM() {
                   <thead>
                     <tr className="bg-[var(--s2)] border-b border-[var(--b1)]">
                       <SortableTh label="Patient" active={sort.key === 'name'} dir={sort.dir} onClick={() => toggleSort('name')} />
-                      <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-t3">Lifecycle</th>
-                      <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-t3">Consent</th>
+                      <th className="px-4 py-2.5 text-[11px] font-semibold text-t3">Lifecycle</th>
+                      <th className="px-4 py-2.5 text-[11px] font-semibold text-t3">Consent</th>
                       <SortableTh label="Lifetime value" align="right" active={sort.key === 'value'} dir={sort.dir} onClick={() => toggleSort('value')} />
                       <SortableTh label="Churn risk" align="right" active={sort.key === 'churn'} dir={sort.dir} onClick={() => toggleSort('churn')} />
                     </tr>
@@ -331,7 +331,7 @@ function SortableTh({ label, active, dir, onClick, align = 'left' }: { label: st
   return (
     <th className="px-4 py-2.5">
       <button type="button" onClick={onClick}
-        className={`inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide transition-colors ${active ? 'text-t1' : 'text-t3 hover:text-t2'} ${align === 'right' ? 'flex-row-reverse w-full justify-start' : ''}`}>
+        className={`inline-flex items-center gap-1 text-[11px] font-semibold transition-colors ${active ? 'text-t1' : 'text-t3 hover:text-t2'} ${align === 'right' ? 'flex-row-reverse w-full justify-start' : ''}`}>
         {label}
         {active
           ? (dir === 'asc' ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />)

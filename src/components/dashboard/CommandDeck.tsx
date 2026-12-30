@@ -47,14 +47,13 @@ export default function CommandDeck({
 
   return (
     <section className="command-deck px-5 py-4 h-full" aria-label="Today's briefing">
-      <div className="command-deck-grid" aria-hidden="true" />
 
       <div className="relative grid gap-x-8 gap-y-4 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-center">
         {/* Narrative + actions */}
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 mb-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-[var(--emerald)] live-dot" aria-hidden="true" />
-            <p className="text-[10.5px] font-bold uppercase tracking-[0.18em] text-accent">Today's briefing</p>
+            <p className="text-[10.5px] font-bold text-accent">Today's briefing</p>
             <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ring-1 ${riskStyles[risk.level]}`}>
               <RiskIcon className="w-3 h-3" aria-hidden="true" /> Planning signal: {risk.label}
             </span>
@@ -78,7 +77,7 @@ export default function CommandDeck({
         <button type="button" onClick={() => onNavigate('/revenue')}
           className="text-left xl:text-right xl:border-l xl:border-[var(--b1)] xl:pl-6 group cursor-pointer"
           aria-label={`Network revenue this month: ${recorded(summary.networkRevenue)} — open full report`}>
-          <p className="text-[10.5px] font-semibold uppercase tracking-wider text-t3 group-hover:text-t2 transition">
+          <p className="text-[10.5px] font-semibold text-t3 group-hover:text-t2 transition">
             Network revenue · this month <ArrowUpRight className="w-3 h-3 inline-block opacity-0 group-hover:opacity-100 transition" aria-hidden="true" />
           </p>
           <div className="flex items-baseline gap-2 xl:justify-end mt-1">

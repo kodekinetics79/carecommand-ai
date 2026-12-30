@@ -51,7 +51,7 @@ export default function LeadScoreExplanationDrawer({ lead, onClose }: { lead: Cr
           </Section>
 
           <div className="rounded-xl border border-[var(--accent-mid)] bg-[var(--accent-soft)] p-3">
-            <p className="text-[10px] font-bold uppercase tracking-wide text-accent mb-1">Suggested next step · rule-based</p>
+            <p className="text-[10px] font-bold text-accent mb-1">Suggested next step · rule-based</p>
             <p className="text-[13px] font-semibold text-t1">
               {lead.nextBestAction?.label ?? 'No suggestion: this lead\u2019s recorded stage is not one the ranking rules cover.'}
             </p>
@@ -74,7 +74,7 @@ export default function LeadScoreExplanationDrawer({ lead, onClose }: { lead: Cr
 function Section({ title, icon, children }: { title: string; icon: React.ReactNode; children: React.ReactNode }) {
   return (
     <div>
-      <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-t3 mb-1.5">{icon} {title}</p>
+      <p className="flex items-center gap-1.5 text-[11px] font-bold text-t3 mb-1.5">{icon} {title}</p>
       <div className="space-y-1.5">{children}</div>
     </div>
   );
@@ -90,7 +90,7 @@ function DriverRow({ label, weight, positive }: { label: string; weight: number;
 function Fact({ label, value, icon }: { label: string; value: string; icon?: React.ReactNode }) {
   return (
     <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2">
-      <p className="text-[10px] uppercase tracking-wide text-t3 flex items-center gap-1">{icon}{label}</p>
+      <p className="text-[10px] text-t3 flex items-center gap-1">{icon}{label}</p>
       <p className="text-[12px] font-semibold text-t1 mt-0.5">{value}</p>
     </div>
   );

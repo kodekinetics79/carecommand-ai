@@ -100,7 +100,7 @@ export function KnowledgePanel({ clinic }: { clinic: ClinicRow }) {
           <>
             <section className="space-y-2" aria-labelledby="knowledge-payers">
               <div className="flex items-center justify-between">
-                <h4 id="knowledge-payers" className="text-xs font-bold uppercase tracking-wide text-t3">Accepted plans</h4>
+                <h4 id="knowledge-payers" className="text-xs font-bold text-t3">Accepted plans</h4>
                 <button type="button" onClick={() => set('acceptedPayers', [...draft.acceptedPayers, { id: newId('payer'), name: '', plans: [], source: 'manual' }])} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-[var(--s3)]"><Plus className="w-3 h-3" aria-hidden="true" /> Add plan</button>
               </div>
               {draft.acceptedPayers.length === 0 && <p className="text-xs text-t3">No plans listed. The agent will say it cannot confirm coverage over the phone.</p>}
@@ -125,7 +125,7 @@ export function KnowledgePanel({ clinic }: { clinic: ClinicRow }) {
             </div>
 
             <section className="space-y-2 rounded-xl border border-[var(--b1)] p-3" aria-labelledby="knowledge-urgent">
-              <h4 id="knowledge-urgent" className="text-xs font-bold uppercase tracking-wide text-t3">Urgent care</h4>
+              <h4 id="knowledge-urgent" className="text-xs font-bold text-t3">Urgent care</h4>
               <p className="text-[11px] text-t3">Clinically urgent, not life-threatening. A life-threatening call is routed to the emergency number in the approved locale pack, never to these words.</p>
               <div className="grid gap-3 md:grid-cols-2">
                 <Field label="What counts as urgent" hint="Used to decide whether to offer the soonest slot or the on-call number.">
@@ -142,7 +142,7 @@ export function KnowledgePanel({ clinic }: { clinic: ClinicRow }) {
 
             <section className="space-y-2" aria-labelledby="knowledge-faq">
               <div className="flex items-center justify-between">
-                <h4 id="knowledge-faq" className="text-xs font-bold uppercase tracking-wide text-t3">FAQ ({draft.faq.length}/{faqMax})</h4>
+                <h4 id="knowledge-faq" className="text-xs font-bold text-t3">FAQ ({draft.faq.length}/{faqMax})</h4>
                 <button
                   type="button"
                   disabled={draft.faq.length >= faqMax}

@@ -144,23 +144,22 @@ export default function Login() {
           <Logo size={40} className="shrink-0" />
           <div className="leading-none">
             <p className="text-[17px] font-bold tracking-[-0.01em]">CareCommand <span style={{ color: 'var(--ink-accent)' }}>AI</span></p>
-            <p className="mt-2 text-[10px] font-semibold uppercase tracking-[0.2em]" style={{ color: 'var(--ink-t3)' }}>Clinic Operating System</p>
+            <p className="mt-2 text-[10px] font-semibold" style={{ color: 'var(--ink-t3)' }}>Clinic Operating System</p>
           </div>
         </div>
 
         <div className="relative max-w-[30rem] py-10">
           <h1 className="auth-in auth-d1 text-[2.5rem] font-bold leading-[1.08] tracking-[-0.03em] xl:text-[2.85rem]">
-            Every clinic decision,
+            Your clinic’s day,
             <br />
-            <span style={{ color: 'var(--ink-accent)' }}>one command center.</span>
+            <span style={{ color: 'var(--ink-accent)' }}>in one place</span>
           </h1>
           <p className="auth-in auth-d2 mt-5 max-w-[26rem] text-[14px] leading-relaxed" style={{ color: 'var(--ink-t2)' }}>
-            Scheduling, patient engagement, insurance and front-office work — held in a single
-            workspace instead of six browser tabs.
+            Schedule, patients, insurance, follow-ups and payments for the front desk.
           </p>
 
           <div className="auth-in auth-d3 mt-11">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.2em]" style={{ color: 'var(--ink-t3)' }}>In the workspace</p>
+            <p className="text-[10px] font-semibold" style={{ color: 'var(--ink-t3)' }}>In the workspace</p>
             <ul className="mt-4 grid grid-cols-2 gap-x-10">
               {MODULES.map(m => (
                 <li key={m.name} className="auth-module auth-rule py-3">
@@ -186,7 +185,7 @@ export default function Login() {
           <Logo size={32} className="shrink-0" />
           <div className="leading-none">
             <p className="text-[14px] font-bold tracking-[-0.01em]">CareCommand <span style={{ color: 'var(--ink-accent)' }}>AI</span></p>
-            <p className="mt-1.5 text-[9.5px] font-semibold uppercase tracking-[0.18em]" style={{ color: 'var(--ink-t3)' }}>Clinic Operating System</p>
+            <p className="mt-1.5 text-[9.5px] font-semibold" style={{ color: 'var(--ink-t3)' }}>Clinic Operating System</p>
           </div>
         </div>
 
@@ -195,7 +194,7 @@ export default function Login() {
 
             <header className="mb-7">
               <div className="flex items-center justify-between">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-accent">{copy.eyebrow}</p>
+                <p className="text-[11px] font-semibold text-accent">{copy.eyebrow}</p>
                 {copy.step && (
                   <div className="auth-rail flex gap-1.5" aria-hidden="true">
                     <span className="on" /><span className={copy.step === 2 ? 'on' : ''} />

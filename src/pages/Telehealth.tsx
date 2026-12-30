@@ -78,12 +78,12 @@ export default function Telehealth() {
             ) : sessions.map((session) => {
               const sc = statusColors[session.status];
               return (
-                <div key={session.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
+                <div key={session.id} className={`p-4 rounded-2xl border transition hover:bg-[var(--s3)] ${
                   session.status === 'Confirmed' ? 'border-[var(--b1)] bg-[var(--emerald-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'
                 }`}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-400 to-teal-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-[var(--accent)] flex items-center justify-center text-white text-[10px] font-bold shrink-0">
                         {session.initials}
                       </div>
                       <div>

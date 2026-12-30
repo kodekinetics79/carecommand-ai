@@ -107,7 +107,7 @@ export default function ConsentModal({ patientId, patientName, canWrite, onClose
 
         <div className="p-4 space-y-4">
           <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-t3 mb-1">Current state</p>
+            <p className="text-[10px] font-semibold text-t3 mb-1">Current state</p>
             {loading ? (
               <p className="text-[12px] text-t3">Reading current consent…</p>
             ) : loadError ? (

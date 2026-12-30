@@ -236,7 +236,7 @@ export default function ReceptionistStudio() {
         badge={`${clinics.length} clinic${clinics.length === 1 ? '' : 's'}`}
         badgeColor="accent"
         actions={
-          <button type="button" onClick={handleCreateClinic} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-teal-600 px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+          <button type="button" onClick={handleCreateClinic} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
             <Plus className="w-4 h-4" /> New Clinic
           </button>
         }
@@ -346,7 +346,7 @@ export default function ReceptionistStudio() {
           <div className="min-w-0 space-y-4">
             <div className="cc-card p-3 space-y-2">
               <div className="flex items-center justify-between px-1">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Clinics</p>
+                <p className="text-[10px] font-bold text-t3">Clinics</p>
                 <button type="button" aria-label="Add clinic" title="Add clinic" onClick={handleCreateClinic} className="text-t3 hover:text-accent"><Plus className="w-3.5 h-3.5" /></button>
               </div>
               {clinics.map(clinic => (
@@ -356,7 +356,7 @@ export default function ReceptionistStudio() {
                   onClick={() => setActiveClinicId(clinic.id)}
                   className={`w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${clinic.id === activeClinicId ? 'bg-[var(--accent-soft)] border border-[var(--b1)]' : 'hover:bg-[var(--s3)]'}`}
                 >
-                  <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-400 to-teal-500 flex items-center justify-center text-white shrink-0">
+                  <div className="w-7 h-7 rounded-lg bg-[var(--accent)] flex items-center justify-center text-white shrink-0">
                     <Building2 className="w-3.5 h-3.5" />
                   </div>
                   <div className="min-w-0">
@@ -376,7 +376,7 @@ export default function ReceptionistStudio() {
 
             <div className="cc-card p-3 space-y-2">
               <div className="flex items-center justify-between px-1">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Campaigns</p>
+                <p className="text-[10px] font-bold text-t3">Campaigns</p>
                 <button type="button" aria-label="Add campaign" title="Add campaign" onClick={handleCreateCampaign} className="text-t3 hover:text-accent"><Plus className="w-3.5 h-3.5" /></button>
               </div>
               {campaigns.length === 0 && !error && <p className="px-1 text-[11px] text-t3">No campaigns yet.</p>}
@@ -475,7 +475,7 @@ export default function ReceptionistStudio() {
                       selectTab(TABS[nextIndex].id);
                       tabRefs.current[nextIndex]?.focus();
                     }}
-                    className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-glow)] ${tab === t.id ? 'bg-[var(--s0)] text-t1 shadow-[0_1px_2px_rgba(15,23,42,0.06),0_4px_10px_rgba(15,23,42,0.05)]' : 'text-t3 hover:bg-[var(--s2)] hover:text-t2'}`}
+                    className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-glow)] ${tab === t.id ? 'bg-[var(--s0)] text-t1 shadow-[0_1px_2px_rgba(15,23,42,0.06),0_4px_10px_rgba(15,23,42,0.05)]' : 'text-t3 hover:bg-[var(--s2)] hover:text-t2'}`}
                   >
                     <Icon className="w-3.5 h-3.5" /> {t.label}
                     {/*

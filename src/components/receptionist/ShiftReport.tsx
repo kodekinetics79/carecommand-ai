@@ -39,7 +39,7 @@ function Metric({ label, value, definition, tone = 'plain' }: {
   const unavailable = value === KPI_UNAVAILABLE;
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2">
-      <p className="text-[10px] font-bold uppercase tracking-wide text-t3">{label}</p>
+      <p className="text-[10px] font-bold text-t3">{label}</p>
       <p className={`mt-0.5 text-lg font-bold tabular-nums leading-none ${
         unavailable ? 'text-t3' : tone === 'attention' ? 'text-red-v' : 'text-t1'
       }`}>
@@ -109,7 +109,7 @@ export function ShiftReport({ kpis, state, failure, refreshFailure, summary, tim
       {state === 'ready' && kpis && (
         <>
           <div>
-            <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-t3">What the AI handled</p>
+            <p className="mb-1.5 text-[10px] font-bold text-t3">What the AI handled</p>
             <div className="grid gap-2 grid-cols-2 lg:grid-cols-3">
               <Metric label="Answered inbound" value={formatKpiCount(kpis.counts.answeredInbound)} definition={definitions.answeredInbound} />
               <Metric label="Handled without a human" value={formatKpiRate(kpis.rates.containedPct)} definition={definitions.containedPct} />
@@ -121,7 +121,7 @@ export function ShiftReport({ kpis, state, failure, refreshFailure, summary, tim
           </div>
 
           <div>
-            <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-t3">What is still open</p>
+            <p className="mb-1.5 text-[10px] font-bold text-t3">What is still open</p>
             <div className="grid gap-2 grid-cols-2 lg:grid-cols-3">
               <Metric
                 label="Network callers waiting on a person"
@@ -134,7 +134,7 @@ export function ShiftReport({ kpis, state, failure, refreshFailure, summary, tim
           </div>
 
           <div>
-            <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-t3">What needs a human now</p>
+            <p className="mb-1.5 text-[10px] font-bold text-t3">What needs a human now</p>
             <div className="grid gap-2 grid-cols-2 lg:grid-cols-3">
               <Metric
                 label="Network emergencies open"

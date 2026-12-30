@@ -23,7 +23,7 @@ function Transcript({ icon, title, turns, emptyText }: { icon: React.ReactNode; 
             const speaker = SPEAKER[turn.speaker] ?? SPEAKER.caller;
             return (
               <li key={index} className="flex gap-2.5 text-sm text-t2">
-                <span className={`mt-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${speaker.className}`}>{speaker.label}</span>
+                <span className={`mt-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${speaker.className}`}>{speaker.label}</span>
                 <span className="min-w-0">
                   <span className={turn.speaker === 'tool' ? 'font-mono text-[12px]' : ''}>{turn.text}</span>
                   {turn.note && <span className="block text-[11px] text-t3">{turn.note}</span>}
@@ -94,11 +94,11 @@ export function PreviewPanel({ campaignId }: { campaignId: string }) {
         <p className="text-sm leading-relaxed text-t2">{result.disclosure.composed}</p>
         <div className="grid gap-2 md:grid-cols-2">
           <div className="rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2">
-            <p className="text-[10px] font-bold uppercase tracking-wide text-t3">Baseline (required)</p>
+            <p className="text-[10px] font-bold text-t3">Baseline (required)</p>
             <p className="text-xs text-t2">{result.disclosure.baseline}</p>
           </div>
           <div className="rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2">
-            <p className="text-[10px] font-bold uppercase tracking-wide text-t3">Clinic addition</p>
+            <p className="text-[10px] font-bold text-t3">Clinic addition</p>
             <p className="text-xs text-t2">{result.disclosure.additional.trim() ? result.disclosure.additional : 'None — the baseline disclosure is used on its own.'}</p>
           </div>
         </div>

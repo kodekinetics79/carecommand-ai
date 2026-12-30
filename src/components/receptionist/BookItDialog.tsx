@@ -227,7 +227,7 @@ export function BookItDialog({ request, timezone, onClose, onBooked }: {
         </div>
 
         <fieldset className="space-y-2">
-          <legend className="text-[11px] font-bold uppercase tracking-wide text-t3">Patient</legend>
+          <legend className="text-[11px] font-bold text-t3">Patient</legend>
           {request.patientId && (
             <label className="flex items-center gap-2 text-xs text-t2">
               <input type="radio" name="patient-mode" checked={patientMode === 'linked'} onChange={() => { setPatientMode('linked'); setSelectedPatientId(request.patientId ?? ''); }} />
