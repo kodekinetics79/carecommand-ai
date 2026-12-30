@@ -57,7 +57,7 @@ export default function Labs() {
   return (
     <div className="space-y-6 pb-8">
       <PageHeader
-        title="Documents & Partner Reports"
+        title="Partner Reports"
         subtitle="Document and partner-report workflow status; results require review by an authorized clinician."
         badge={loadError ? 'Data unavailable' : `${urgentCount} Priority flagged · ${source === 'live' ? 'Stored clinic records' : 'Loading'}`}
         badgeColor="red"

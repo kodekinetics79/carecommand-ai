@@ -10,7 +10,7 @@ const SUBROUTE_PARENTS: Record<string, string> = {
   '/alert-thresholds': '/monitoring',
   '/enrollments': '/monitoring',
   '/rpm-readiness': '/monitoring',
-  '/receptionist-studio': '/ai-receptionist',
+  '/receptionist-studio': '/front-desk',
   '/campaigns': '/crm',
 };
 

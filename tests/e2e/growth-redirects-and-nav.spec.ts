@@ -17,7 +17,7 @@ import { createGrowthTenant, fixtureDb as db, GROWTH_PASSWORD, type GrowthTenant
 //     restricted state — not a raw 403, "Forbidden", or a permission key.
 // ===========================================================================
 
-const GROWTH_GROUP_PATHS = ['/crm', '/campaigns', '/autopilot', '/reviews', '/clinic-radar'];
+const GROWTH_GROUP_PATHS = ['/crm', '/campaigns', '/reviews'];
 const RETIRED_PATHS = ['/campaigner', '/reactivation'];
 
 test.describe('growth navigation and retired campaign paths', () => {
@@ -35,10 +35,10 @@ test.describe('growth navigation and retired campaign paths', () => {
     await db.$disconnect();
   });
 
-  test('owner: Growth offers five entries and every retired path redirects into /campaigns', async ({ page }) => {
+  test('owner: Growth offers three entries and every retired path redirects into /campaigns', async ({ page }) => {
     await signIn(page, tenant.emails.OWNER!, GROWTH_PASSWORD);
 
-    // --- Sidebar: daily Insights plus the four specialist Growth entries ----
+    // --- Sidebar: the three finished Growth entries -------------------------
     const offered = await readNavDestinations(page);
     for (const path of GROWTH_GROUP_PATHS) {
       expect(offered, `owner navigation offers ${path}`).toContain(path);
@@ -52,8 +52,8 @@ test.describe('growth navigation and retired campaign paths', () => {
     const growthHrefs = await growthSection
       .locator('a')
       .evaluateAll(anchors => anchors.map(a => a.getAttribute('href')));
-    expect(growthHrefs, 'the specialist Growth group contains the four non-daily destinations, in order')
-      .toEqual(GROWTH_GROUP_PATHS.filter(path => path !== '/clinic-radar'));
+    expect(growthHrefs, 'the specialist Growth group contains its destinations, in order')
+      .toEqual(GROWTH_GROUP_PATHS);
 
     // --- Cold loads of the retired paths (bookmark / shared link case) ------
     for (const retired of RETIRED_PATHS) {
@@ -84,7 +84,7 @@ test.describe('growth navigation and retired campaign paths', () => {
     await signIn(page, tenant.emails.PROVIDER!, GROWTH_PASSWORD);
 
     const offered = await readNavDestinations(page);
-    for (const path of [...GROWTH_GROUP_PATHS.filter(p => p !== '/autopilot'), ...RETIRED_PATHS]) {
+    for (const path of [...GROWTH_GROUP_PATHS, ...RETIRED_PATHS]) {
       expect(offered, `provider navigation must not offer ${path}`).not.toContain(path);
     }
 

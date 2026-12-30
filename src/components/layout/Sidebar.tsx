@@ -10,7 +10,7 @@ import { useSession } from '../../hooks/useSession';
 import { useEntitlements } from '../../hooks/useEntitlements';
 import { useFrontDeskPoll } from '../../hooks/useFrontDeskPoll';
 import { summarizeNeedsAction } from '../../lib/frontDesk';
-import { canOpenPath, type RoutePath } from '../../lib/access';
+import { canOpenPath, isOfferedInNav, type RoutePath } from '../../lib/access';
 import { useUiPrefs } from '../../lib/uiPrefs';
 import Logo from '../ui/Logo';
 
@@ -118,7 +118,7 @@ const capabilityNav: NavSection[] = [
       { label: 'Revenue Protection', path: '/revenue-protection', icon: ShieldCheck },
       { label: 'Insurance', path: '/insurance', icon: BadgeCheck },
       { label: 'Insurance Eligibility', path: '/insurance-eligibility', icon: BadgeCheck },
-      { label: 'Provider Performance', path: '/doctor-workspace', icon: ClipboardList },
+      { label: 'Provider Productivity', path: '/doctor-workspace', icon: ClipboardList },
       { label: 'Benchmarking', path: '/benchmarking', icon: Radar },
     ],
   },
@@ -215,7 +215,7 @@ export default function Sidebar({ mobileOpen = false, onNavigate }: { mobileOpen
     .map(section => ({
       ...section,
       items: section.items
-        .filter(item => canOpenPath(user, item.path) && (!q || item.label.toLowerCase().includes(q)))
+        .filter(item => canOpenPath(user, item.path) && isOfferedInNav(item.path) && (!q || item.label.toLowerCase().includes(q)))
         .map(item => item.path === '/front-desk' ? { ...item, ...frontDeskBadge } : item),
     }))
     .filter(section => section.items.length > 0);
@@ -223,7 +223,7 @@ export default function Sidebar({ mobileOpen = false, onNavigate }: { mobileOpen
     .map(section => ({
       ...section,
       items: section.items
-        .filter(item => !PRIMARY_PATHS.has(item.path) && canOpenPath(user, item.path) && (!q || item.label.toLowerCase().includes(q)))
+        .filter(item => !PRIMARY_PATHS.has(item.path) && canOpenPath(user, item.path) && isOfferedInNav(item.path) && (!q || item.label.toLowerCase().includes(q)))
         .map(item => item.path === '/front-desk' ? { ...item, ...frontDeskBadge } : item),
     }))
     .filter(section => section.items.length > 0);

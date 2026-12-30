@@ -91,8 +91,8 @@ describe('Administration role-aware journey', () => {
     renderPage();
 
     expect(screen.getByRole('heading', { name: 'Administration' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Display & Currency' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'My Account' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Display & Currency' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'My Account' })).toHaveAttribute('aria-current', 'page');
     for (const name of ['Workspace Overview', 'Team & Users', 'Roles & Access', 'Notifications', 'Security & Sessions']) {
       expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
     }
@@ -109,14 +109,15 @@ describe('Administration role-aware journey', () => {
     expect(screen.queryByRole('button', { name: 'Workspace Overview' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Team & Users' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Security & Sessions' })).not.toBeInTheDocument();
-    expect(apiRequestMock).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Roles & Access' })).toHaveAttribute('aria-current', 'page');
+    expect(apiRequestMock.mock.calls.map(([path]) => path)).toEqual(['/v1/settings/roles']);
   });
 
   it('shows owners the complete tenant controls and counts all eight security checks', async () => {
     renderPage();
 
     await screen.findByText('Workspace summary');
-    for (const name of ['Workspace Overview', 'Display & Currency', 'Team & Users', 'Roles & Access', 'Notifications', 'My Account', 'Security & Sessions']) {
+    for (const name of ['Workspace Overview', 'Team & Users', 'Roles & Access', 'Notifications', 'My Account', 'Security & Sessions']) {
       expect(screen.getByRole('button', { name })).toBeInTheDocument();
     }
     expect(screen.getByText('Tenant administration')).toBeInTheDocument();
