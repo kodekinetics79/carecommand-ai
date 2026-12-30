@@ -66,7 +66,7 @@ async function seedSide(side: Side) {
   await visit('completed', 'COMPLETED', longAgo);
   const tomorrow = await visit('tomorrow', 'CONFIRMED', new Date(Date.now() + 36 * 3_600_000));
 
-  await make('lead', 'lead', { patientId, name: `${mark} Lead`, phone: '+15550100000', channel: 'EMAIL', service: 'Visit', stage: 'new', source: 'test' });
+  await make('lead', 'lead', { patientId, name: `${mark} Lead`, phone: '+15550100000', channel: 'EMAIL', service: 'Visit', stage: 'new', source: 'test', estimatedValue: side === 'A' ? 1000 : 7000 });
   await make('consent', 'consentEvent', { patientId, purpose: 'SMS', granted: true, source: `${mark} consent` });
   await make('legacyConsent', 'communicationConsent', { patientId, channel: 'voice', source: `${mark} legacy consent` });
   await make('leadConsent', 'communicationConsent', { leadId: mine.lead, channel: 'email', status: 'opted_out', source: `${mark} lead consent` });
@@ -236,6 +236,42 @@ describe('signals and recommendations', () => {
     expect((await call(managerA, 'PATCH', `/recommendations/${ids.B.recommendation}`, { status: 'dismissed' })).status).toBe(404);
     expect((await db.operationalSignal.findUnique({ where: { id: ids.B.cardSignal } })).status).toBe('open');
     expect((await call(managerA, 'PATCH', `/recommendations/${ids.A.recommendation}`, { status: 'accepted' })).status).toBe(200);
+  });
+});
+
+describe('growth, dashboard, automation rules and devices', () => {
+  it('growth leads and metrics cover the caller\'s clinic and unassigned leads', async () => {
+    await expectOnlyA('/growth/leads', ids.A.lead);
+    expect((await call(managerA, 'GET', '/growth/leads')).text).toContain(wideLead);
+    const limited = (await call(managerA, 'GET', '/growth/metrics')).json();
+    expect(limited.basis.leadCount).toBe(2);
+    expect(limited.scope.leads).toBe('assigned_branch');
+    expect((await call(admin, 'GET', '/growth/metrics')).json().basis.leadCount).toBe(3);
+  });
+
+  it('the dashboard opportunity total leaves out another clinic\'s leads', async () => {
+    const limited = (await call(managerA, 'GET', '/dashboard/summary')).json().activeOpportunities;
+    const whole = (await call(admin, 'GET', '/dashboard/summary')).json().activeOpportunities;
+    expect([limited, whole]).toEqual([1000, 8000]);
+  });
+
+  it('automation rules count, name and create tasks for the caller\'s clinic only', async () => {
+    const past = new Date(Date.now() - 86_400_000);
+    await db.lead.updateMany({ where: { id: { in: [ids.A.lead, ids.B.lead] } }, data: { stage: 'contacted', createdAt: past } });
+    const rule = await db.automationRule.create({ data: { tenantId, templateKey: 't', name: 'Hot leads', triggerType: 'hot_lead_not_booked', actionType: 'assign_callback_task', config: {}, enabled: true } });
+    const listed = (await call(managerA, 'GET', '/crm/automation-rules')).json()[0];
+    expect(listed.matchesNow).toBe(1);
+    const run = await call(managerA, 'POST', `/crm/automation-rules/${rule.id}/run`);
+    expect(run.status, run.text).toBe(200);
+    const tasks = await db.staffTask.findMany({ where: { tenantId, title: { startsWith: 'Callback:' } } });
+    expect(tasks.map((task: { title: string; branchId: string }) => [task.title.includes(B_MARK), task.branchId])).toEqual([[false, ids.A.branch]]);
+    // The stored count can come from a tenant-wide run, so a limited user is not shown it.
+    await call(admin, 'POST', `/crm/automation-rules/${rule.id}/run`);
+    expect((await call(managerA, 'GET', '/crm/automation-rules')).json()[0].lastMatchCount).toBeNull();
+  });
+
+  it('the devices overview names only the caller\'s clinic', async () => {
+    await expectOnlyA('/devices/overview', ids.A.branch);
   });
 });
 

@@ -1,6 +1,8 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { db } from '../../lib/db';
 import { branchScope } from '../../lib/scope';
+import { leadScope } from '../operations/clinicScope';
+import { limitedBranch } from '../receptionist/branchScope';
 import { clinicTodayRange } from '../telehealth/routes';
 
 export const dashboardRoutes: FastifyPluginAsync = async app => {
@@ -55,7 +57,7 @@ export const dashboardRoutes: FastifyPluginAsync = async app => {
         where: { tenantId: request.auth.tenantId, ...scope, channel: 'CALL', status: 'unread' },
       }),
       db.lead.aggregate({
-        where: { tenantId: request.auth.tenantId },
+        where: { tenantId: request.auth.tenantId, ...leadScope(await limitedBranch(request)) },
         _sum: { estimatedValue: true },
       }),
       db.conversation.aggregate({

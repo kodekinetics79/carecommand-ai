@@ -765,8 +765,9 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   });
 
   // ----- Automation Rules (trigger → action engine) ----------------------
-  function ruleView(r: { id: string; templateKey: string; name: string; triggerType: string; actionType: string; config: unknown; enabled: boolean; lastRunAt: Date | null; lastMatchCount: number; runCount: number }) {
-    return { id: r.id, templateKey: r.templateKey, name: r.name, triggerType: r.triggerType, actionType: r.actionType, config: r.config ?? {}, enabled: r.enabled, lastRunAt: r.lastRunAt?.toISOString() ?? null, lastMatchCount: r.lastMatchCount, runCount: r.runCount };
+  function ruleView(r: { id: string; templateKey: string; name: string; triggerType: string; actionType: string; config: unknown; enabled: boolean; lastRunAt: Date | null; lastMatchCount: number; runCount: number }, limited: string | null) {
+    // The stored count may come from a tenant-wide run.
+    return { id: r.id, templateKey: r.templateKey, name: r.name, triggerType: r.triggerType, actionType: r.actionType, config: r.config ?? {}, enabled: r.enabled, lastRunAt: r.lastRunAt?.toISOString() ?? null, lastMatchCount: limited ? null : r.lastMatchCount, runCount: r.runCount };
   }
 
   app.get('/automation-rules/catalog', { preHandler: [campaignRead, campaignFeature] }, async () => RULE_CATALOG);
@@ -774,7 +775,8 @@ export const crmRoutes: FastifyPluginAsync = async app => {
   app.get('/automation-rules', { preHandler: [campaignRead, campaignFeature] }, async request => {
     const rows = await db.automationRule.findMany({ where: { tenantId: request.auth.tenantId }, orderBy: { createdAt: 'asc' } });
     // Live match-count so the UI shows how many records each rule currently hits.
-    return Promise.all(rows.map(async r => ({ ...ruleView(r), matchesNow: (await evaluateRule(request.auth.tenantId, r)).matched })));
+    const limited = await limitedBranch(request);
+    return Promise.all(rows.map(async r => ({ ...ruleView(r, limited), matchesNow: (await evaluateRule(request.auth.tenantId, r, limited)).matched })));
   });
 
   app.post('/automation-rules', { preHandler: [campaignManage, campaignFeature] }, async (request, reply) => {
@@ -783,7 +785,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     if (!tpl) throw app.httpErrors.badRequest('Unknown rule template');
     const row = await db.automationRule.create({ data: { tenantId: request.auth.tenantId, templateKey: tpl.key, name: tpl.name, triggerType: tpl.triggerType, actionType: tpl.actionType, config: body.config ?? tpl.config, enabled: body.enabled, createdById: request.auth.userId } });
     await audit(request, { action: 'automation.rule.created', resource: 'automationRule', resourceId: row.id, metadata: { templateKey: tpl.key, enabled: body.enabled } });
-    return reply.code(201).send(ruleView(row));
+    return reply.code(201).send(ruleView(row, await limitedBranch(request)));
   });
 
   app.patch('/automation-rules/:id', { preHandler: [campaignManage, campaignFeature] }, async request => {
@@ -793,7 +795,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     if (!existing) throw app.httpErrors.notFound('Rule not found');
     const row = await db.automationRule.update({ where: { id }, data: { enabled: body.enabled, name: body.name, config: body.config } });
     await audit(request, { action: 'automation.rule.updated', resource: 'automationRule', resourceId: id, metadata: { enabled: row.enabled } });
-    return ruleView(row);
+    return ruleView(row, await limitedBranch(request));
   });
 
   app.delete('/automation-rules/:id', { preHandler: [campaignManage, campaignFeature] }, async (request, reply) => {
@@ -811,7 +813,7 @@ export const crmRoutes: FastifyPluginAsync = async app => {
     const { id } = z.object({ id: uuid }).parse(request.params);
     const rule = await db.automationRule.findFirst({ where: { id, tenantId: request.auth.tenantId } });
     if (!rule) throw app.httpErrors.notFound('Rule not found');
-    const result = await executeRule(request.auth.tenantId, rule, request.auth.userId);
+    const result = await executeRule(request.auth.tenantId, rule, { userId: request.auth.userId, branchId: request.auth.branchId ?? null, limitedTo: await limitedBranch(request) });
     await db.automationRule.update({ where: { id }, data: { lastRunAt: new Date(), lastMatchCount: result.matched, runCount: { increment: 1 } } });
     await audit(request, { action: 'automation.rule.ran', resource: 'automationRule', resourceId: id, metadata: { matched: result.matched, created: result.created, preview: result.preview } });
     return result;
