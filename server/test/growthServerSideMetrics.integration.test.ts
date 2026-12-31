@@ -575,8 +575,8 @@ describe('scope and authorization', () => {
     const branchA = (await getAsBranchAdmin(t, '/v1/growth/metrics')).json();
     expect(branchA.scope.patients).toBe('assigned_branch');
     expect(branchA.scope.branchId).toBe(t.branchA);
-    expect(branchA.scope.leads).toBe('tenant');
-    expect(branchA.scope.note).toContain('no branch');
+    expect(branchA.scope.leads).toBe('assigned_branch');
+    expect(branchA.scope.note).toContain('not yet linked');
     expect(branchA.basis.patientCount).toBe(1);
     expect(branchA.metrics.avgChurnRisk).toBe(80);
     expect(branchA.metrics.avgLtv).toBe(1_000);

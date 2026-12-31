@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Layers, Flame, Trophy, Target, TrendingDown, Users, PhoneMissed, RotateCcw, Megaphone, Building2 } from 'lucide-react';
+import { Layers, Flame, Trophy, Target, TrendingDown, Users, PhoneMissed, RotateCcw, Megaphone } from 'lucide-react';
 import PremiumMetricCard, { type MetricAccent } from '../dashboard/PremiumMetricCard';
 import { formatCurrency } from '../../utils/formatters';
 import type { CommandMetrics } from '../../lib/crmService';
@@ -51,12 +51,6 @@ export default function CRMMetricsStrip({ m, onNavigate }: { m: CommandMetrics; 
         })}
         {metrics.campaignRoi != null && <PremiumMetricCard label="Campaign ROI" value={metrics.campaignRoi} format={n => `${Math.round(n)}×`} subtitle="Blended across recorded campaigns" icon={<Megaphone className="w-4 h-4" />} accent="accent" onClick={() => onNavigate('/campaigner')} />}
       </div>
-
-      {scoped && (
-        <p className="inline-flex items-center gap-1.5 text-[12px] text-t2">
-          <Building2 className="w-3.5 h-3.5" aria-hidden="true" /> Lead figures cover the whole workspace: a lead record carries no branch.
-        </p>
-      )}
     </div>
   );
 }
