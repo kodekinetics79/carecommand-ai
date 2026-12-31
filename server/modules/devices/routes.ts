@@ -109,9 +109,10 @@ export const deviceRoutes: FastifyPluginAsync = async app => {
     // Branch-scoped, matching the detail route. Without this a branch-restricted
     // user was refused GET /:id but had already received every device in every
     // branch — serial numbers included — from this list.
+    const limited = branchScope(request).branchId;
     const [devices, branches] = await Promise.all([
       db.device.findMany({ where: { tenantId, active: true, ...branchScope(request) }, orderBy: [{ status: 'asc' }, { name: 'asc' }], select: DEVICE_SELECT }),
-      db.branch.findMany({ where: { tenantId, active: true }, select: { id: true, name: true } }),
+      db.branch.findMany({ where: { tenantId, active: true, ...(limited ? { id: limited } : {}) }, select: { id: true, name: true } }),
     ]);
     const branchName = new Map(branches.map(b => [b.id, b.name]));
 
