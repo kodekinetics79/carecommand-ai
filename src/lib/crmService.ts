@@ -159,7 +159,7 @@ export interface CrmPatientPage {
 
 export interface AutomationRule {
   id: string; templateKey: string; name: string; triggerType: string; actionType: string;
-  config: Record<string, number>; enabled: boolean; lastRunAt: string | null; lastMatchCount: number; runCount: number; matchesNow?: number;
+  config: Record<string, number>; enabled: boolean; lastRunAt: string | null; lastMatchCount: number | null; runCount: number; matchesNow?: number;
 }
 export interface RuleTemplate { key: string; name: string; triggerType: string; actionType: string; config: Record<string, number>; description: string }
 

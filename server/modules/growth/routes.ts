@@ -4,6 +4,7 @@ import { db } from '../../lib/db';
 import { audit } from '../../lib/audit';
 import { getRequestPermissions, requirePermission } from '../../lib/permissions';
 import { branchScope } from '../../lib/scope';
+import { limitedBranch } from '../receptionist/branchScope';
 import { MONEY_AFFECTING_POLICY_FIELDS } from './defaults';
 import {
   computeGrowthMetrics,
@@ -192,9 +193,9 @@ const leadListQuery = z.object({
  * yields `{ branchId }` only for a branch-restricted user; an unrestricted user
  * reads the whole tenant.
  */
-function requestScope(request: FastifyRequest): GrowthScopeInput {
+async function requestScope(request: FastifyRequest): Promise<GrowthScopeInput> {
   const scope = branchScope(request);
-  return { tenantId: request.auth.tenantId, branchId: scope.branchId ?? null };
+  return { tenantId: request.auth.tenantId, branchId: scope.branchId ?? null, leadBranchId: await limitedBranch(request) };
 }
 
 /** A window whose lower bound is not below its exclusive upper bound is empty. */
@@ -212,14 +213,14 @@ export const growthRoutes: FastifyPluginAsync = async app => {
   // indistinguishable from a wrong figure.
 
   app.get('/metrics', { preHandler: growthRead }, async request => {
-    const scope = requestScope(request);
+    const scope = await requestScope(request);
     const policy = await getEffectiveGrowthPolicy(scope.tenantId);
     return computeGrowthMetrics(scope, policy, new Date());
   });
 
   app.get('/leads', { preHandler: growthRead }, async request => {
     const query = leadListQuery.parse(request.query);
-    const scope = requestScope(request);
+    const scope = await requestScope(request);
     const policy = await getEffectiveGrowthPolicy(scope.tenantId);
     const result = await listScoredLeads(scope, policy, new Date(), {
       limit: query.limit,
@@ -235,7 +236,7 @@ export const growthRoutes: FastifyPluginAsync = async app => {
   });
 
   app.get('/segments/preview', { preHandler: growthRead }, async request => {
-    const scope = requestScope(request);
+    const scope = await requestScope(request);
     const [policy, definitions, channelCosts] = await Promise.all([
       getEffectiveGrowthPolicy(scope.tenantId),
       listEffectiveSegmentDefinitions(scope.tenantId),
