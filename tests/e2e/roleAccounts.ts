@@ -23,6 +23,8 @@ import type { CrawlRole } from './roleAccess';
 export interface RoleAccounts {
   emails: Record<CrawlRole, string>;
   password: string;
+  /** The tenant this run created; absent in external mode. */
+  tenantId?: string;
   /** Removes whatever this run created. A no-op in external mode. */
   dispose(): Promise<void>;
 }
@@ -108,6 +110,7 @@ async function provisionRoleAccounts(roles: readonly CrawlRole[]): Promise<RoleA
   return {
     emails,
     password,
+    tenantId,
     async dispose() {
       await db.tenant.delete({ where: { id: tenantId } }).catch(() => {});
       await db.$disconnect();

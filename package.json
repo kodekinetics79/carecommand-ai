@@ -92,6 +92,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.61.1",
     "@tailwindcss/vite": "^4.3.0",
@@ -106,6 +107,7 @@
     "autoprefixer": "^10.5.0",
     "concurrently": "^10.0.1",
     "eslint": "^10.3.0",
+    "eslint-plugin-jsx-a11y": "^6.10.2",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",
     "globals": "^17.6.0",
@@ -130,6 +132,9 @@
     "cross-spawn": "^7.1.2",
     "bullmq": {
       "semver": "^7.8.6"
+    },
+    "eslint-plugin-jsx-a11y": {
+      "eslint": "$eslint"
     }
   }
 }

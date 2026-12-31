@@ -136,7 +136,7 @@ export default function Dashboard() {
         <div className="today-section-head">
           <div><h2 id="ledger-heading">Live work ledger</h2><p>Recorded priorities with source, ownership, due state and evidence freshness.</p></div>
         </div>
-        {canSeeRevenue && actions.state.status === 'loading' && <div className="today-ledger-loading skeleton" aria-label="Loading work ledger" />}
+        {canSeeRevenue && actions.state.status === 'loading' && <div className="today-ledger-loading skeleton" role="status" aria-label="Loading work ledger" />}
         {canSeeRevenue && actions.state.status === 'error' && <StateMessage error actionLabel="Retry" onAction={actions.reload}>The work ledger could not be loaded.</StateMessage>}
         {canSeeRevenue && actions.state.status === 'ready' && actionRows.length === 0 && <StateMessage>The priority feed loaded successfully and contains no recorded work.</StateMessage>}
         {canSeeRevenue && actionRows.length > 0 && (
@@ -157,7 +157,7 @@ export default function Dashboard() {
           <div className="today-connection-grid">
             <ConnectionStatus icon={<Signal />} label="Application API" status={apiReady ? 'Live' : 'Unavailable'} tone={apiReady ? 'live' : 'off'} detail="Readiness check" />
             {capabilityRows.map(capability => { const status = capabilityStatus(capability.state); return <ConnectionStatus key={capability.key} icon={capability.key === 'eligibility_checks' ? <ShieldCheck /> : <CalendarClock />} label={capability.label} status={status.label} tone={status.tone} detail={capability.detail} />; })}
-            {capabilities.state.status === 'loading' && <div className="today-connection-loading skeleton" aria-label="Loading capability status" />}
+            {capabilities.state.status === 'loading' && <div className="today-connection-loading skeleton" role="status" aria-label="Loading capability status" />}
             {capabilities.state.status === 'error' && <button type="button" className="today-connection-error" onClick={capabilities.reload}>Capability states unavailable · Retry</button>}
           </div>
         </section>
