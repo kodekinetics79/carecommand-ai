@@ -84,7 +84,7 @@ export function KnowledgePanel({ clinic }: { clinic: ClinicRow }) {
     <div className="space-y-4">
       <div className="cc-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><BookOpen className="w-4 h-4 text-indigo" aria-hidden="true" /> Clinic knowledge</h3>
+          <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><BookOpen className="w-4 h-4 text-accent" aria-hidden="true" /> Clinic knowledge</h3>
           {baseline && (
             <span className={`badge ${baseline.approvedRevision && !baseline.dirty && !dirty ? 'badge-emerald' : baseline.approvedRevision ? 'badge-amber' : 'badge-red'}`}>{approvalHeadline()}</span>
           )}
@@ -100,8 +100,8 @@ export function KnowledgePanel({ clinic }: { clinic: ClinicRow }) {
           <>
             <section className="space-y-2" aria-labelledby="knowledge-payers">
               <div className="flex items-center justify-between">
-                <h4 id="knowledge-payers" className="text-xs font-bold uppercase tracking-wide text-t3">Accepted plans</h4>
-                <button type="button" onClick={() => set('acceptedPayers', [...draft.acceptedPayers, { id: newId('payer'), name: '', plans: [], source: 'manual' }])} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s3)]"><Plus className="w-3 h-3" aria-hidden="true" /> Add plan</button>
+                <h4 id="knowledge-payers" className="text-xs font-bold text-t3">Accepted plans</h4>
+                <button type="button" onClick={() => set('acceptedPayers', [...draft.acceptedPayers, { id: newId('payer'), name: '', plans: [], source: 'manual' }])} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-[var(--s3)]"><Plus className="w-3 h-3" aria-hidden="true" /> Add plan</button>
               </div>
               {draft.acceptedPayers.length === 0 && <p className="text-xs text-t3">No plans listed. The agent will say it cannot confirm coverage over the phone.</p>}
               {draft.acceptedPayers.map((payer, index) => (
@@ -125,7 +125,7 @@ export function KnowledgePanel({ clinic }: { clinic: ClinicRow }) {
             </div>
 
             <section className="space-y-2 rounded-xl border border-[var(--b1)] p-3" aria-labelledby="knowledge-urgent">
-              <h4 id="knowledge-urgent" className="text-xs font-bold uppercase tracking-wide text-t3">Urgent care</h4>
+              <h4 id="knowledge-urgent" className="text-xs font-bold text-t3">Urgent care</h4>
               <p className="text-[11px] text-t3">Clinically urgent, not life-threatening. A life-threatening call is routed to the emergency number in the approved locale pack, never to these words.</p>
               <div className="grid gap-3 md:grid-cols-2">
                 <Field label="What counts as urgent" hint="Used to decide whether to offer the soonest slot or the on-call number.">
@@ -142,12 +142,12 @@ export function KnowledgePanel({ clinic }: { clinic: ClinicRow }) {
 
             <section className="space-y-2" aria-labelledby="knowledge-faq">
               <div className="flex items-center justify-between">
-                <h4 id="knowledge-faq" className="text-xs font-bold uppercase tracking-wide text-t3">FAQ ({draft.faq.length}/{faqMax})</h4>
+                <h4 id="knowledge-faq" className="text-xs font-bold text-t3">FAQ ({draft.faq.length}/{faqMax})</h4>
                 <button
                   type="button"
                   disabled={draft.faq.length >= faqMax}
                   onClick={() => set('faq', [...draft.faq, { id: newId('faq'), question: '', answer: '' }])}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s3)] disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-[var(--s3)] disabled:opacity-40"
                 ><Plus className="w-3 h-3" aria-hidden="true" /> Add question</button>
               </div>
               {draft.faq.length === 0 && <p className="text-xs text-t3">No questions yet. The agent will hand off anything it was not taught.</p>}
@@ -191,7 +191,7 @@ export function KnowledgePanel({ clinic }: { clinic: ClinicRow }) {
                 disabled={!validation.ok || dirty || isBusy(approveState.state)}
                 title={!validation.ok ? 'Fix the issues listed above before approving' : dirty ? 'Save the draft before approving it' : undefined}
                 onClick={approve}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
+                className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
               >
                 {isBusy(approveState.state) ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="w-4 h-4" aria-hidden="true" />} Approve
               </button>
@@ -282,14 +282,14 @@ export function VoiceServicesPanel() {
         {services && <span className={`badge ${bookable > 0 ? 'badge-emerald' : 'badge-amber'}`}>{bookable} of {services.length} services</span>}
       </div>
       <p className="text-[11px] text-t3">
-        Services come from the <Link to={SERVICES_HREF} className="text-indigo underline">service catalog</Link> — one source of truth for booking, the prompt and this list. A campaign cannot go live until at least one service is bookable by voice.
+        Services come from the <Link to={SERVICES_HREF} className="text-accent underline">service catalog</Link> — one source of truth for booking, the prompt and this list. A campaign cannot go live until at least one service is bookable by voice.
       </p>
       {resource.state.status === 'loading' && (
         <p className="inline-flex items-center gap-2 text-xs text-t3" aria-live="polite"><Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> Loading services…</p>
       )}
       {failure && <LoadFailureNotice what="The service catalog" message={failure.message} onRetry={resource.reload} />}
       {services && services.length === 0 && (
-        <p className="text-xs text-amber-v">No services in the catalog yet. <Link to={SERVICES_HREF} className="text-indigo underline">Add one</Link> before the agent can book anything.</p>
+        <p className="text-xs text-amber-v">No services in the catalog yet. <Link to={SERVICES_HREF} className="text-accent underline">Add one</Link> before the agent can book anything.</p>
       )}
       <MutationNotice state={saveState.state} showSaved={false} />
       {services?.map(service => (
@@ -299,7 +299,7 @@ export function VoiceServicesPanel() {
               <p className="text-sm font-semibold text-t1 truncate">{service.name} {service.bookableByVoice ? <span className="badge badge-emerald">Bookable by voice</span> : <span className="badge badge-blue">Not offered by voice</span>}</p>
               <p className="text-[11px] text-t3 truncate">{durationLabel(service.voiceDurationMinutes ?? service.defaultDurationMinutes)}{service.spokenDescription ? ` · “${service.spokenDescription}”` : ''}</p>
             </div>
-            <button type="button" onClick={() => editingId === service.id ? setEditingId(null) : beginEdit(service)} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s3)]">{editingId === service.id ? 'Cancel' : 'Edit voice settings'}</button>
+            <button type="button" onClick={() => editingId === service.id ? setEditingId(null) : beginEdit(service)} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-[var(--s3)]">{editingId === service.id ? 'Cancel' : 'Edit voice settings'}</button>
           </div>
           {editingId === service.id && (
             <div className="grid gap-3 rounded-lg border border-dashed border-[var(--b2)] p-3 md:grid-cols-2">
@@ -318,7 +318,7 @@ export function VoiceServicesPanel() {
                 <Toggle checked={form.bookableByVoice} onChange={value => setForm(previous => ({ ...previous, bookableByVoice: value }))} label="Bookable by voice" />
               </div>
               <div className="md:col-span-2 flex justify-end">
-                <button type="button" disabled={isBusy(saveState.state)} onClick={() => save(service.id)} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
+                <button type="button" disabled={isBusy(saveState.state)} onClick={() => save(service.id)} className="inline-flex items-center gap-2 rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
                   {isBusy(saveState.state) && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />} Save voice settings
                 </button>
               </div>

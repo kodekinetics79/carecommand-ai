@@ -91,7 +91,7 @@ export default function ComplianceCenter() {
         title="Compliance Readiness Center"
         subtitle="SOC 2 Readiness, HIPAA Alignment, and internal security baseline — a readiness posture, not a certification."
         badge={canWrite ? 'Read / write' : 'Read only'}
-        badgeColor={canWrite ? 'violet' : 'blue'}
+        badgeColor={canWrite ? 'accent' : 'blue'}
       />
 
       <div className="flex items-center gap-1 overflow-x-auto rounded-xl bg-[var(--s3)] p-1">
@@ -99,7 +99,7 @@ export default function ComplianceCenter() {
           const Icon = t.icon;
           return (
             <button key={t.id} type="button" onClick={() => navigate(`/compliance/${t.id}`)}
-              className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${active === t.id ? 'bg-[var(--s2)] text-t1 shadow-sm' : 'text-t3 hover:text-t2'}`}>
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition ${active === t.id ? 'bg-[var(--s2)] text-t1 shadow-sm' : 'text-t3 hover:text-t2'}`}>
               <Icon className="w-3.5 h-3.5" /> {t.label}
             </button>
           );
@@ -181,7 +181,7 @@ function OverviewSection() {
             </section>
 
             <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
-              <StatCard title="Self-Assessed Overall Readiness" value={data.readinessAvailable ? `${data.overallReadinessScore}%` : '—'} subtitle={data.readinessAvailable ? 'Calculated from recorded internal control status' : 'No eligible controls recorded'} accent="violet" />
+              <StatCard title="Self-Assessed Overall Readiness" value={data.readinessAvailable ? `${data.overallReadinessScore}%` : '—'} subtitle={data.readinessAvailable ? 'Calculated from recorded internal control status' : 'No eligible controls recorded'} accent="accent" />
               <StatCard title="Self-Assessed SOC 2 Readiness" value={data.readinessAvailable ? `${data.soc2ReadinessPct}%` : '—'} subtitle={data.readinessAvailable ? 'Internal mapping · not an audit opinion' : 'Not assessed · not an audit opinion'} accent="blue" />
               <StatCard title="Self-Assessed HIPAA Alignment" value={data.readinessAvailable ? `${data.hipaaAlignmentPct}%` : '—'} subtitle={data.readinessAvailable ? 'Internal mapping · not a legal determination' : 'Not assessed · not a legal determination'} accent="cyan" />
               <StatCard title="Self-Assessed Internal Baseline" value={data.readinessAvailable ? `${data.internalBaselinePct}%` : '—'} subtitle={data.readinessAvailable ? 'Calculated from recorded control status' : 'No eligible controls recorded'} accent="emerald" />
@@ -219,7 +219,7 @@ function OverviewSection() {
               </div>
 
               <div className="cc-card p-5 space-y-2">
-                <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><ScrollText className="w-4 h-4 text-indigo" /> Recent audit events</h3>
+                <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><ScrollText className="w-4 h-4 text-accent" /> Recent audit events</h3>
                 {data.recentAuditEvents.length === 0 ? <p className="text-xs text-t3">No recent events.</p> : (
                   <div className="divide-y divide-[var(--b0)]">
                     {data.recentAuditEvents.map(e => (
@@ -341,7 +341,7 @@ function ControlRow({ control, canWrite, onSaved }: { control: Control; canWrite
           </p>
         </div>
         {canWrite && !editing && (
-          <button type="button" onClick={() => setEditing(true)} className="shrink-0 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s3)]">Edit</button>
+          <button type="button" onClick={() => setEditing(true)} className="shrink-0 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-[var(--s3)]">Edit</button>
         )}
       </div>
       {editing && (
@@ -353,7 +353,7 @@ function ControlRow({ control, canWrite, onSaved }: { control: Control; canWrite
           </Field>
           <Field label="Notes"><TextInput value={notes} onChange={e => setNotes(e.target.value)} /></Field>
           <div className="flex gap-2">
-            <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-indigo px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? '…' : 'Save'}</button>
+            <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? '…' : 'Save'}</button>
             <button type="button" onClick={() => setEditing(false)} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Cancel</button>
           </div>
         </div>
@@ -377,7 +377,7 @@ function EvidenceSection({ canWrite }: { canWrite: boolean }) {
         <Toggle checked={includeDeleted} onChange={setIncludeDeleted} label="Include soft-deleted" />
         <div className="flex items-center gap-2">
           <RefreshButton onClick={reload} />
-          {canWrite && <button type="button" onClick={() => setAdding(a => !a)} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> New evidence</button>}
+          {canWrite && <button type="button" onClick={() => setAdding(a => !a)} className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> New evidence</button>}
         </div>
       </div>
 
@@ -396,7 +396,7 @@ function EvidenceSection({ canWrite }: { canWrite: boolean }) {
                     <span className="badge badge-blue">{ev.sourceType}</span>
                   </div>
                   <p className="text-[11px] text-t3 mt-1 truncate">
-                    {safeEvidenceUrl(ev.externalUrl) ? <a href={safeEvidenceUrl(ev.externalUrl)!} target="_blank" rel="noreferrer" className="text-indigo inline-flex items-center gap-1">{evidenceHostname(ev.externalUrl)} <ExternalLink className="w-3 h-3" /></a> : ev.externalUrl ? 'unsafe legacy link blocked' : 'no external link'}
+                    {safeEvidenceUrl(ev.externalUrl) ? <a href={safeEvidenceUrl(ev.externalUrl)!} target="_blank" rel="noreferrer" className="text-accent inline-flex items-center gap-1">{evidenceHostname(ev.externalUrl)} <ExternalLink className="w-3 h-3" /></a> : ev.externalUrl ? 'unsafe legacy link blocked' : 'no external link'}
                     {ev.contentHash ? ` · hash ${ev.contentHash.slice(0, 12)}…` : ''}
                     {ev.expiresAt ? ` · expires ${new Date(ev.expiresAt).toLocaleDateString()}` : ''}
                     {` · ${ev.controlEvidence.length} linked control(s)`}
@@ -471,7 +471,7 @@ function EvidenceForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
       {err && <p className="text-[11px] font-semibold text-red-v">{err}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Cancel</button>
-        <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
+        <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
       </div>
     </div>
   );
@@ -481,7 +481,7 @@ function EvidenceVersions({ evidenceId }: { evidenceId: string }) {
   const { data, loading, error } = useAsync(useCallback(() => api.listEvidenceVersions(evidenceId), [evidenceId]));
   return (
     <div className="mt-3 rounded-xl border border-[var(--b1)] bg-[var(--s3)] p-3">
-      <p className="text-[10px] font-bold uppercase tracking-widest text-t3 mb-2">Tamper-evident version chain</p>
+      <p className="text-[10px] font-bold text-t3 mb-2">Tamper-evident version chain</p>
       {loading && <p className="text-[11px] text-t3">Loading versions…</p>}
       {error && <p className="text-[11px] text-red-v">{error}</p>}
       <div className="space-y-1.5">
@@ -505,7 +505,7 @@ function RisksSection({ canWrite }: { canWrite: boolean }) {
     <div className="space-y-4">
       <div className="flex items-center justify-end gap-2">
         <RefreshButton onClick={reload} />
-        {canWrite && <button type="button" onClick={() => setAdding(a => !a)} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> New risk</button>}
+        {canWrite && <button type="button" onClick={() => setAdding(a => !a)} className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> New risk</button>}
       </div>
       {adding && canWrite && <RiskForm onClose={() => setAdding(false)} onSaved={() => { setAdding(false); reload(); }} />}
       <StateBlock loading={loading} error={error} empty={(data?.length ?? 0) === 0}>
@@ -568,7 +568,7 @@ function RiskForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => vo
       </div>
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Cancel</button>
-        <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
+        <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
       </div>
     </div>
   );
@@ -583,7 +583,7 @@ function VendorsSection({ canWrite }: { canWrite: boolean }) {
       <Note>Vendor status reflects the recorded value only — it does not assert that a vendor is approved or has a signed BAA unless the data says so.</Note>
       <div className="flex items-center justify-end gap-2">
         <RefreshButton onClick={reload} />
-        {canWrite && <button type="button" onClick={() => setAdding(a => !a)} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> New vendor</button>}
+        {canWrite && <button type="button" onClick={() => setAdding(a => !a)} className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> New vendor</button>}
       </div>
       {adding && canWrite && <VendorForm onClose={() => setAdding(false)} onSaved={() => { setAdding(false); reload(); }} />}
       <StateBlock loading={loading} error={error} empty={(data?.length ?? 0) === 0}>
@@ -595,7 +595,7 @@ function VendorsSection({ canWrite }: { canWrite: boolean }) {
                   <p className="text-sm font-semibold text-t1">{v.vendorName}</p>
                   <span className={`badge ${v.baaStatus === 'signed' ? 'badge-emerald' : 'badge-amber'}`}>BAA: {v.baaStatus}</span>
                   <span className="badge badge-blue">{v.riskTier} risk</span>
-                  <span className="badge badge-violet">{v.status}</span>
+                  <span className="badge badge-accent">{v.status}</span>
                 </div>
                 <p className="text-[11px] text-t3 mt-0.5">{v.category ?? 'uncategorized'} · access: {v.dataAccessLevel ?? 'n/a'} · next review: {v.nextReviewAt ? new Date(v.nextReviewAt).toLocaleDateString() : '—'}</p>
               </div>
@@ -632,7 +632,7 @@ function VendorForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => 
       </div>
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Cancel</button>
-        <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
+        <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
       </div>
     </div>
   );
@@ -646,7 +646,7 @@ function IncidentsSection({ canWrite }: { canWrite: boolean }) {
     <div className="space-y-4">
       <div className="flex items-center justify-end gap-2">
         <RefreshButton onClick={reload} />
-        {canWrite && <button type="button" onClick={() => setAdding(a => !a)} className="inline-flex items-center gap-1.5 rounded-xl bg-indigo px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> Log incident</button>}
+        {canWrite && <button type="button" onClick={() => setAdding(a => !a)} className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> Log incident</button>}
       </div>
       {adding && canWrite && <IncidentForm onClose={() => setAdding(false)} onSaved={() => { setAdding(false); reload(); }} />}
       <StateBlock loading={loading} error={error} empty={(data?.length ?? 0) === 0}>
@@ -697,7 +697,7 @@ function IncidentForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =
       </div>
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Cancel</button>
-        <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
+        <button type="button" disabled={busy} onClick={save} className="rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
       </div>
     </div>
   );
@@ -716,7 +716,7 @@ function AuditLogsSection() {
         <Field label="Resource"><TextInput value={filters.resource} onChange={e => setFilters(f => ({ ...f, resource: e.target.value }))} /></Field>
         <Field label="From"><TextInput type="date" value={filters.from} onChange={e => setFilters(f => ({ ...f, from: e.target.value }))} /></Field>
         <Field label="To"><TextInput type="date" value={filters.to} onChange={e => setFilters(f => ({ ...f, to: e.target.value }))} /></Field>
-        <button type="button" onClick={() => setApplied(filters)} className="rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90">Apply</button>
+        <button type="button" onClick={() => setApplied(filters)} className="rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90">Apply</button>
       </div>
       <div className="flex items-center justify-between gap-3"><p className="text-[11px] text-t3">{data ? `Showing ${data.items.length} of ${data.total} matching events · newest first` : 'Newest 100 matching events · total returned after load'}</p><RefreshButton onClick={reload} /></div>
       <StateBlock loading={loading} error={error} empty={(data?.items.length ?? 0) === 0}>
@@ -773,7 +773,7 @@ function SecurityPolicySection({ canWrite }: { canWrite: boolean }) {
             {canWrite && (
               <div className="flex justify-end gap-2">
                 {draft && <button type="button" onClick={() => setDraft(null)} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm text-t2 hover:bg-[var(--s3)]">Reset</button>}
-                <button type="button" disabled={!draft || busy} onClick={save} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save policy</button>
+                <button type="button" disabled={!draft || busy} onClick={save} className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} Save policy</button>
               </div>
             )}
             {!canWrite && <p className="text-[11px] text-t3 inline-flex items-center gap-1"><Lock className="w-3 h-3" /> Read-only — auditors cannot change the security policy.</p>}
@@ -803,7 +803,7 @@ function ReportCard({ reportKey }: { reportKey: ReportKey }) {
     <div className="cc-card p-4 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-bold text-t1">{REPORT_LABELS[reportKey]}</h3>
-        <button type="button" onClick={reload} aria-label="Refresh report" title="Refresh" className="text-t3 hover:text-indigo"><RefreshCw className="w-3.5 h-3.5" /></button>
+        <button type="button" onClick={reload} aria-label="Refresh report" title="Refresh" className="text-t3 hover:text-accent"><RefreshCw className="w-3.5 h-3.5" /></button>
       </div>
       {loading && <p className="text-[11px] text-t3"><Loader2 className="w-3 h-3 animate-spin inline mr-1" /> Loading…</p>}
       {error && <p className="text-[11px] text-red-v inline-flex items-center gap-1"><X className="w-3 h-3" /> {error}</p>}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { apiAddress, platformAdmin, type PaymentSettingsInput, type TenantPaymentSettings } from '../../lib/platformAdmin';
 
-const fieldCls = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+const fieldCls = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
 const boxCls = 'rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2.5 space-y-2';
 
 const statusLine = ({ active, link }: TenantPaymentSettings) =>
@@ -77,7 +77,7 @@ export default function ClinicPaymentSettings({ tid, canManage, onChanged }: { t
 
   return (
     <section className="space-y-2">
-      <p className="text-[11px] font-bold uppercase tracking-widest text-t3">Payment settings</p>
+      <p className="text-[11px] font-bold text-t3">Payment settings</p>
 
       {error && <div role="alert" className="rounded-lg bg-red-soft border border-[rgba(220,38,38,0.18)] px-3 py-2 text-xs text-red-v">{error}</div>}
 

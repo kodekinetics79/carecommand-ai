@@ -14,7 +14,7 @@ type BranchOption = { id: string; name: string; location: string };
 const advisorMeta: Record<AdvisorType, { icon: ReactNode; accent: string; description: string }> = {
   revenue: { icon: <TrendingUp className="w-4 h-4" />, accent: 'emerald', description: 'Recover value from leaks, missed calls, and dormant patients.' },
   growth: { icon: <Users2 className="w-4 h-4" />, accent: 'blue', description: 'Grow bookings with campaign and lifecycle guidance.' },
-  'front-desk': { icon: <Bot className="w-4 h-4" />, accent: 'violet', description: 'Coach the front desk, queues, and follow-up tasks.' },
+  'front-desk': { icon: <Bot className="w-4 h-4" />, accent: 'accent', description: 'Coach the front desk, queues, and follow-up tasks.' },
   competitor: { icon: <Radar className="w-4 h-4" />, accent: 'amber', description: 'Spot market openings and respond to local competition.' },
   operations: { icon: <ShieldCheck className="w-4 h-4" />, accent: 'cyan', description: 'Balance capacity, staffing, and schedule flow.' },
 };
@@ -113,7 +113,7 @@ export default function AdvisoryRoom() {
         badge={briefLoading ? 'Loading' : brief ? 'Advisory loaded' : 'Data unavailable'}
         badgeColor={brief ? 'emerald' : 'red'}
         actions={
-          <button type="button" onClick={() => navigate('/opportunities')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
+          <button type="button" onClick={() => navigate('/opportunities')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
             <Sparkles className="w-4 h-4" /> Open Revenue Leaks
           </button>
         }
@@ -137,13 +137,13 @@ export default function AdvisoryRoom() {
                     key={advisorType}
                     type="button"
                     onClick={() => focusAdvisor(advisorType)}
-                    className={`rounded-2xl border p-4 text-left transition-all hover:bg-[var(--s3)] ${selected ? 'border-[var(--indigo)] bg-[var(--indigo-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'}`}
+                    className={`rounded-2xl border p-4 text-left transition hover:bg-[var(--s3)] ${selected ? 'border-[var(--accent)] bg-[var(--accent-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'}`}
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${meta.accent === 'emerald' ? 'bg-[var(--emerald-soft)] text-emerald-v' : meta.accent === 'blue' ? 'bg-[var(--blue-soft)] text-blue-v' : meta.accent === 'violet' ? 'bg-[var(--violet-soft)] text-violet-v' : meta.accent === 'amber' ? 'bg-[var(--amber-soft)] text-amber-v' : 'bg-[var(--cyan-soft)] text-cyan-v'}`}>
+                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${meta.accent === 'emerald' ? 'bg-[var(--emerald-soft)] text-emerald-v' : meta.accent === 'blue' ? 'bg-[var(--blue-soft)] text-blue-v' : meta.accent === 'accent' ? 'bg-[var(--accent-soft)] text-accent' : meta.accent === 'amber' ? 'bg-[var(--amber-soft)] text-amber-v' : 'bg-[var(--cyan-soft)] text-cyan-v'}`}>
                         {meta.icon}
                       </div>
-                      <span className={`badge ${selected ? 'badge-indigo' : 'badge-blue'}`}>{advisor ? `${advisor.confidence}% rule score` : '...'}</span>
+                      <span className={`badge ${selected ? 'badge-accent' : 'badge-blue'}`}>{advisor ? `${advisor.confidence}% rule score` : '...'}</span>
                     </div>
                     <p className="mt-3 text-sm font-bold text-t1">{getAdvisorDisplay(advisorType)}</p>
                     <p className="mt-1 text-xs text-t3 leading-relaxed">{meta.description}</p>
@@ -181,7 +181,7 @@ export default function AdvisoryRoom() {
               value={question}
               onChange={e => setQuestion(e.target.value)}
               rows={4}
-              className="w-full rounded-2xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-sm text-t1 outline-none focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo-soft)] transition"
+              className="w-full rounded-2xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-sm text-t1 outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)] transition"
               placeholder="Ask about revenue, growth, front desk, competitors, or operations..."
             />
 
@@ -191,7 +191,7 @@ export default function AdvisoryRoom() {
                   key={sample}
                   type="button"
                   onClick={() => setQuestion(sample)}
-                  className="rounded-full border border-[var(--b1)] bg-[var(--s3)] px-3 py-1.5 text-xs text-t2 hover:bg-[var(--indigo-soft)] hover:text-indigo transition"
+                  className="rounded-full border border-[var(--b1)] bg-[var(--s3)] px-3 py-1.5 text-xs text-t2 hover:bg-[var(--accent-soft)] hover:text-accent transition"
                 >
                   {sample}
                 </button>
@@ -203,7 +203,7 @@ export default function AdvisoryRoom() {
                 type="button"
                 disabled={askLoading}
                 onClick={() => void handleAsk()}
-                className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition disabled:opacity-40"
+                className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition disabled:opacity-40"
               >
                 <BrainCircuit className="w-4 h-4" /> {askLoading ? 'Thinking…' : 'Ask Advisor'}
               </button>
@@ -240,13 +240,13 @@ export default function AdvisoryRoom() {
                 </div>
 
                 <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                  <p className="text-xs font-bold uppercase tracking-widest text-t3 mb-2">Operational assessment</p>
+                  <p className="text-xs font-bold text-t3 mb-2">Operational assessment</p>
                   <p className="text-sm text-t1 leading-relaxed">{currentAnswer.diagnosis}</p>
                 </div>
 
                 <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
                   <div className="flex items-center justify-between gap-3 mb-2">
-                    <p className="text-xs font-bold uppercase tracking-widest text-t3">Rule-based planning estimate</p>
+                    <p className="text-xs font-bold text-t3">Rule-based planning estimate</p>
                     <span className="text-sm font-bold text-emerald-v">{formatCurrency(currentAnswer.expectedImpact)}</span>
                   </div>
                   <ProgressBar value={currentAnswer.confidence} color={currentAnswer.confidence >= 85 ? 'emerald' : currentAnswer.confidence >= 70 ? 'amber' : 'blue'} />
@@ -255,7 +255,7 @@ export default function AdvisoryRoom() {
 
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                    <p className="text-xs font-bold uppercase tracking-widest text-t3 mb-3">Evidence</p>
+                    <p className="text-xs font-bold text-t3 mb-3">Evidence</p>
                     <div className="space-y-2">
                       {currentAnswer.evidence.map(item => (
                         <div key={item} className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t2 leading-relaxed">
@@ -266,11 +266,11 @@ export default function AdvisoryRoom() {
                   </div>
 
                   <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
-                    <p className="text-xs font-bold uppercase tracking-widest text-t3 mb-3">Recommendations</p>
+                    <p className="text-xs font-bold text-t3 mb-3">Recommendations</p>
                     <div className="space-y-2">
                       {currentAnswer.recommendations.map(item => (
                         <div key={item} className="flex items-start gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-xs text-t2 leading-relaxed">
-                          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo" />
+                          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
                           <span>{item}</span>
                         </div>
                       ))}
@@ -290,13 +290,13 @@ export default function AdvisoryRoom() {
                   key={action.label}
                   type="button"
                   onClick={() => navigate(action.path, action.path === '/campaigner' ? { state: currentAnswer ? { advisorType: currentAnswer.advisorType, question, recommendedAction: currentAnswer.recommendedAction, summary: currentAnswer.summary } : undefined } : undefined)}
-                  className={`flex items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition hover:bg-[var(--s3)] ${action.primary ? 'border-[var(--indigo)] bg-[var(--indigo-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'}`}
+                  className={`flex items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition hover:bg-[var(--s3)] ${action.primary ? 'border-[var(--accent)] bg-[var(--accent-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'}`}
                 >
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-t1">{action.label}</p>
                     <p className="mt-1 text-xs text-t3 leading-relaxed">{action.description}</p>
                   </div>
-                  <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-indigo" />
+                  <ArrowRight className="mt-1 h-4 w-4 shrink-0 text-accent" />
                 </button>
               ))}
               <div className="grid grid-cols-2 gap-2 pt-1">

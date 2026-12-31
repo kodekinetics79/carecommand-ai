@@ -178,7 +178,7 @@ export default function Autopilot() {
             : playbooks.state.status === 'error' ? 'Data unavailable'
               : `${liveCount ?? 0} active playbook${liveCount === 1 ? '' : 's'}`
         }
-        badgeColor={playbooks.state.status === 'error' ? 'red' : playbooks.state.status === 'loading' ? 'blue' : (liveCount ?? 0) > 0 ? 'violet' : 'blue'}
+        badgeColor={playbooks.state.status === 'error' ? 'red' : playbooks.state.status === 'loading' ? 'blue' : (liveCount ?? 0) > 0 ? 'accent' : 'blue'}
       />
 
       {error && <div role="alert" className="rounded-2xl border border-[var(--red-soft)] bg-[var(--red-soft)] px-4 py-3 text-sm text-red-v">{error}</div>}
@@ -192,8 +192,8 @@ export default function Autopilot() {
         <div className="relative grid gap-6 lg:grid-cols-[1fr_auto] lg:items-center">
           <div>
             <div className="mb-2 flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-indigo" />
-              <p className="text-xs font-bold uppercase tracking-widest text-indigo">Automation overview</p>
+              <Sparkles className="w-4 h-4 text-accent" />
+              <p className="text-xs font-bold text-accent">Automation overview</p>
             </div>
             {/* The headline used to read "…include N runs and $X in associated
                 outcome value", where both figures were summed straight out of
@@ -220,7 +220,7 @@ export default function Autopilot() {
             </p>
           </div>
           <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-5 py-4">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-indigo">Configured execution level</p>
+            <p className="text-[10px] font-bold text-accent">Configured execution level</p>
             <ResourceSection
               label="Execution level"
               state={playbooks.state}
@@ -256,7 +256,7 @@ export default function Autopilot() {
         >
           {rows => (
             <>
-              <StatCard title="Playbooks configured" value={rows.length} subtitle="Stored in this workspace" icon={<Bot className="w-4 h-4" />} accent="violet" />
+              <StatCard title="Playbooks configured" value={rows.length} subtitle="Stored in this workspace" icon={<Bot className="w-4 h-4" />} accent="accent" />
               <StatCard title="Active playbooks" value={rows.filter(p => p.status === 'LIVE').length} subtitle="Recorded status: live" icon={<Zap className="w-4 h-4" />} accent="emerald" />
             </>
           )}
@@ -288,7 +288,7 @@ export default function Autopilot() {
           <BentoCard
             title="Automation playbooks"
             subtitle="Configured triggers and actions"
-            headerRight={liveCount === null ? undefined : <span className="badge badge-violet">{liveCount} active</span>}
+            headerRight={liveCount === null ? undefined : <span className="badge badge-accent">{liveCount} active</span>}
           >
             <ResourceSection
               label="Automation playbooks"
@@ -313,13 +313,13 @@ export default function Autopilot() {
                         key={pb.id}
                         type="button"
                         onClick={() => setSelectedId(pb.id)}
-                        className={`text-left rounded-2xl border p-4 transition-all ${
-                          isSelected ? 'border-[var(--indigo)] bg-[var(--indigo-soft)] shadow-sm' : 'border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)]'
+                        className={`text-left rounded-2xl border p-4 transition ${
+                          isSelected ? 'border-[var(--accent)] bg-[var(--accent-soft)] shadow-sm' : 'border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)]'
                         }`}
                       >
                         <div className="mb-3 flex items-start justify-between gap-3">
-                          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--s3)] text-indigo"><Icon className="w-4 h-4" /></div>
-                          <span className={pb.status === 'LIVE' ? 'badge badge-violet' : 'badge badge-blue'}>{pb.status === 'LIVE' ? 'active' : pb.status.toLowerCase()}</span>
+                          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--s3)] text-accent"><Icon className="w-4 h-4" /></div>
+                          <span className={pb.status === 'LIVE' ? 'badge badge-accent' : 'badge badge-blue'}>{pb.status === 'LIVE' ? 'active' : pb.status.toLowerCase()}</span>
                         </div>
                         <p className="text-sm font-bold text-t1">{pb.name}</p>
                         <p className="mt-1 text-[11px] leading-relaxed text-t3">{pb.config.action ?? pb.description}</p>
@@ -327,7 +327,7 @@ export default function Autopilot() {
                             typed into the playbook by an operator; no run of
                             this automation ever updates them. */}
                         <div className="mt-3 border-t border-[var(--b1)] pt-3">
-                          <p className="mb-1.5 text-[10px] font-bold uppercase tracking-widest text-t3">Operator settings · not measured results</p>
+                          <p className="mb-1.5 text-[10px] font-bold text-t3">Operator settings · not measured results</p>
                           <div className="grid grid-cols-3 gap-2">
                             <div><p className="text-xs font-bold text-t1">{outcome}</p><p className="text-[10px] text-t3">Value setting</p></div>
                             <div><p className="text-xs font-bold text-t1">{pb.config.runs ?? 'Not set'}</p><p className="text-[10px] text-t3">Runs setting</p></div>
@@ -343,7 +343,7 @@ export default function Autopilot() {
           </BentoCard>
 
           {selected && (
-            <BentoCard title="Playbook decision design" headerRight={<FileCheck2 className="w-4 h-4 text-indigo" />}>
+            <BentoCard title="Playbook decision design" headerRight={<FileCheck2 className="w-4 h-4 text-accent" />}>
               <p className="mb-3 text-[13px] leading-relaxed text-t2">
                 How <span className="font-semibold text-t1">{selected.name}</span> is set up to evaluate an action. These four steps describe the configuration on the record, not a run that has happened.
               </p>
@@ -351,7 +351,7 @@ export default function Autopilot() {
                 {[
                   { label: '1 · Detect', text: selected.config.trigger ?? selected.description, icon: Activity, color: 'text-blue-v bg-[var(--blue-soft)]' },
                   { label: '2 · Verify', text: 'Check communication consent, branch rules, capacity, and suppression windows.', icon: ShieldCheck, color: 'text-emerald-v bg-[var(--emerald-soft)]' },
-                  { label: '3 · Decide', text: 'Rank the next-best action by patient fit, recorded signals, and operational load.', icon: Sparkles, color: 'text-violet-v bg-[var(--violet-soft)]' },
+                  { label: '3 · Decide', text: 'Rank the next-best action by patient fit, recorded signals, and operational load.', icon: Sparkles, color: 'text-accent bg-[var(--accent-soft)]' },
                   { label: '4 · Act or escalate', text: selected.config.action ?? selected.description, icon: Zap, color: 'text-amber-v bg-[var(--amber-soft)]' },
                 ].map(step => {
                   const Icon = step.icon;
@@ -402,14 +402,14 @@ export default function Autopilot() {
                         <p className="text-[11px] leading-relaxed text-t3">{item.reason}</p>
                         <div className="mt-2 flex items-center justify-between gap-2 text-[10px]">
                           <span className="font-semibold text-t2">{item.payload.scope ?? item.playbook?.name ?? 'Governed agent action'}</span>
-                          <span className="font-bold text-violet-v">Stored score {item.confidence}%</span>
+                          <span className="font-bold text-accent">Stored score {item.confidence}%</span>
                         </div>
-                        <div className="mt-2"><ProgressBar value={item.confidence} color="violet" size="xs" /></div>
+                        <div className="mt-2"><ProgressBar value={item.confidence} color="accent" size="xs" /></div>
                         {decision
                           ? <DecisionOutcome decision={decision} busy={busy} onRetry={() => void retryDispatch(item.id)} />
                           : item.status === 'PENDING' ? (
                             <div className="mt-3 flex gap-2">
-                              <button type="button" disabled={busy} onClick={() => void updateApproval(item.id, 'approve')} className="flex-1 rounded-lg bg-[var(--indigo)] px-2 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Working…' : 'Approve'}</button>
+                              <button type="button" disabled={busy} onClick={() => void updateApproval(item.id, 'approve')} className="flex-1 rounded-lg bg-[var(--accent)] px-2 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-40">{busy ? 'Working…' : 'Approve'}</button>
                               <button type="button" disabled={busy} onClick={() => void updateApproval(item.id, 'dismiss')} className="rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t3 hover:bg-[var(--s3)] disabled:opacity-40">Dismiss</button>
                             </div>
                           ) : (
@@ -423,7 +423,7 @@ export default function Autopilot() {
             </ResourceSection>
           </BentoCard>
 
-          <BentoCard title="Recorded approval activity" subtitle="Approved or executed, most recent first" headerRight={<Activity className="w-4 h-4 text-indigo" />}>
+          <BentoCard title="Recorded approval activity" subtitle="Approved or executed, most recent first" headerRight={<Activity className="w-4 h-4 text-accent" />}>
             <ResourceSection
               label="Recorded approval activity"
               state={activity.state}
@@ -442,13 +442,13 @@ export default function Autopilot() {
                     const kind = item.payload.kind ?? 'success';
                     return (
                       <div key={item.id} className="flex items-start gap-2.5">
-                        <div className={`mt-1 h-2 w-2 shrink-0 rounded-full ${kind === 'success' ? 'bg-[var(--emerald)]' : kind === 'guardrail' ? 'bg-[var(--amber)]' : 'bg-[var(--indigo)]'}`} />
+                        <div className={`mt-1 h-2 w-2 shrink-0 rounded-full ${kind === 'success' ? 'bg-[var(--emerald)]' : kind === 'guardrail' ? 'bg-[var(--amber)]' : 'bg-[var(--accent)]'}`} />
                         <div className="min-w-0 flex-1">
                           <p className="text-[11px] font-semibold leading-tight text-t1">{item.title}</p>
                           <p className="mt-0.5 text-[10px] text-t3">{fmtTime(item.reviewedAt)} · {item.playbook?.name ?? 'Autopilot'}</p>
                         </div>
                         {item.payload.value && (
-                          <span className={`text-[10px] font-bold shrink-0 ${kind === 'success' ? 'text-emerald-v' : kind === 'guardrail' ? 'text-amber-v' : 'text-indigo'}`}>{item.payload.value}</span>
+                          <span className={`text-[10px] font-bold shrink-0 ${kind === 'success' ? 'text-emerald-v' : kind === 'guardrail' ? 'text-amber-v' : 'text-accent'}`}>{item.payload.value}</span>
                         )}
                       </div>
                     );
@@ -456,7 +456,7 @@ export default function Autopilot() {
                 </div>
               )}
             </ResourceSection>
-            <button type="button" onClick={() => navigate('/control-plane')} className="mt-4 flex w-full items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--b2)] py-2 text-xs font-semibold text-indigo hover:bg-[var(--s3)]">
+            <button type="button" onClick={() => navigate('/control-plane')} className="mt-4 flex w-full items-center justify-center gap-1 rounded-xl border border-dashed border-[var(--b2)] py-2 text-xs font-semibold text-accent hover:bg-[var(--s3)]">
               View full audit log <ArrowRight className="w-3 h-3" />
             </button>
           </BentoCard>

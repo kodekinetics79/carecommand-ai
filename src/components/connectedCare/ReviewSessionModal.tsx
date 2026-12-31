@@ -131,7 +131,7 @@ export default function ReviewSessionModal({ patientId, patientName, onClose, on
             <div className="mt-3 flex items-center justify-center gap-2">
               {!startedAt && (
                 <button type="button" onClick={() => { setStartedAt(new Date()); setElapsedMs(0); }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90">
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90">
                   <Play className="w-4 h-4" /> Start review
                 </button>
               )}
@@ -185,7 +185,7 @@ export default function ReviewSessionModal({ patientId, patientName, onClose, on
             <div className="flex items-center gap-2">
               <button type="button" onClick={onClose} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-[13px] font-semibold text-t2 hover:bg-[var(--s3)]">Cancel</button>
               <button type="button" disabled={!canSubmit} onClick={() => void submit()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
                 {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
                 Record session
               </button>

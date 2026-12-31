@@ -41,20 +41,19 @@ export default function CommandDeck({
 
   const chips: Array<{ label: string; value: string; dot: string; route: string }> = [
     { label: 'Snapshot recovered amount', value: recorded(summary.revenueRecovered), dot: 'bg-[var(--emerald)]', route: '/revenue-protection' },
-    { label: 'Recorded estimated opportunity value', value: formatCurrency(summary.activeOpportunities), dot: 'bg-[var(--violet)]', route: '/opportunities' },
+    { label: 'Recorded estimated opportunity value', value: formatCurrency(summary.activeOpportunities), dot: 'bg-[var(--accent)]', route: '/opportunities' },
     { label: 'Awaiting approval', value: String(summary.pendingApprovals), dot: 'bg-[var(--blue)]', route: '/autopilot' },
   ];
 
   return (
     <section className="command-deck px-5 py-4 h-full" aria-label="Today's briefing">
-      <div className="command-deck-grid" aria-hidden="true" />
 
       <div className="relative grid gap-x-8 gap-y-4 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-center">
         {/* Narrative + actions */}
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 mb-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-[var(--emerald)] live-dot" aria-hidden="true" />
-            <p className="text-[10.5px] font-bold uppercase tracking-[0.18em] text-indigo">Today's briefing</p>
+            <p className="text-[10.5px] font-bold text-accent">Today's briefing</p>
             <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ring-1 ${riskStyles[risk.level]}`}>
               <RiskIcon className="w-3 h-3" aria-hidden="true" /> Planning signal: {risk.label}
             </span>
@@ -64,7 +63,7 @@ export default function CommandDeck({
           </h2>
           <div className="flex flex-wrap items-center gap-2.5 mt-3">
             <button type="button" onClick={() => onNavigate('/advisory')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3.5 py-1.5 text-[12.5px] font-semibold text-white hover:opacity-90 transition">
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-[12.5px] font-semibold text-white hover:opacity-90 transition">
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" /> Ask Advisors
             </button>
             <button type="button" onClick={() => onNavigate('/campaigns', { state: { source: 'Dashboard' } })}
@@ -78,7 +77,7 @@ export default function CommandDeck({
         <button type="button" onClick={() => onNavigate('/revenue')}
           className="text-left xl:text-right xl:border-l xl:border-[var(--b1)] xl:pl-6 group cursor-pointer"
           aria-label={`Network revenue this month: ${recorded(summary.networkRevenue)} — open full report`}>
-          <p className="text-[10.5px] font-semibold uppercase tracking-wider text-t3 group-hover:text-t2 transition">
+          <p className="text-[10.5px] font-semibold text-t3 group-hover:text-t2 transition">
             Network revenue · this month <ArrowUpRight className="w-3 h-3 inline-block opacity-0 group-hover:opacity-100 transition" aria-hidden="true" />
           </p>
           <div className="flex items-baseline gap-2 xl:justify-end mt-1">
@@ -133,9 +132,9 @@ function Sparkline({ points }: { points: SparkPoint[] }) {
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-10" role="img"
       aria-label={`Monthly revenue trend from ${points[0].label} to ${last.label}, latest ${formatCurrency(last.value)}`}>
-      <path d={`${line} L${x(points.length - 1).toFixed(1)},${h - pad} L${x(0).toFixed(1)},${h - pad} Z`} fill="var(--indigo)" opacity={0.08} />
-      <path d={line} fill="none" stroke="var(--indigo)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx={x(points.length - 1)} cy={y(last.value)} r={4} fill="var(--indigo)" stroke="#FFFFFF" strokeWidth={2} />
+      <path d={`${line} L${x(points.length - 1).toFixed(1)},${h - pad} L${x(0).toFixed(1)},${h - pad} Z`} fill="var(--accent)" opacity={0.08} />
+      <path d={line} fill="none" stroke="var(--accent)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx={x(points.length - 1)} cy={y(last.value)} r={4} fill="var(--accent)" stroke="#FFFFFF" strokeWidth={2} />
     </svg>
   );
 }

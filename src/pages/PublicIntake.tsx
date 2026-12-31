@@ -48,7 +48,7 @@ export default function PublicIntake() {
     }
   }
 
-  if (loading) return <CenterCard><Loader2 className="w-6 h-6 animate-spin text-indigo" /></CenterCard>;
+  if (loading) return <CenterCard><Loader2 className="w-6 h-6 animate-spin text-accent" /></CenterCard>;
   if (error || !view) return <CenterCard><div role="alert" className="text-center"><AlertCircle className="w-8 h-8 text-red-v mx-auto mb-2" /><p className="text-sm text-t2">{error}</p></div></CenterCard>;
   if (submitted) return <CenterCard><div role="status" aria-live="polite" className="text-center"><CheckCircle2 className="w-10 h-10 text-emerald-v mx-auto mb-3" /><p className="text-base font-semibold text-t1 mb-1">Intake submitted for review</p><p className="text-sm text-t3 max-w-sm">{submitted}</p><p className="mt-2 text-xs text-t3">Submission does not confirm clinical review, insurance coverage, or payment.</p></div></CenterCard>;
 
@@ -66,7 +66,7 @@ export default function PublicIntake() {
     <div className="min-h-screen bg-[var(--s1)] py-10 px-4">
       <div className="max-w-xl mx-auto space-y-5">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-indigo grid place-items-center"><ShieldCheck className="w-5 h-5 text-white" /></div>
+          <div className="w-10 h-10 rounded-xl bg-accent grid place-items-center"><ShieldCheck className="w-5 h-5 text-white" /></div>
           <div>
             <h1 className="text-lg font-bold text-t1">{view.clinicName}</h1>
             <p className="text-xs text-t3">Pre-visit intake{view.appointment ? ` · ${view.appointment.service} on ${new Date(view.appointment.startsAt).toLocaleDateString()}` : ''}</p>
@@ -88,7 +88,7 @@ export default function PublicIntake() {
         ))}
 
         {submitError && <p role="alert" aria-live="assertive" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700">{submitError}</p>}
-        <button type="button" disabled={!allDone || submitting} aria-busy={submitting} onClick={finish} className="w-full rounded-xl bg-indigo px-4 py-3 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
+        <button type="button" disabled={!allDone || submitting} aria-busy={submitting} onClick={finish} className="w-full rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
           {submitting ? 'Submitting…' : allDone ? 'Submit to clinic' : 'Complete all sections to submit'}
         </button>
         <p className="text-center text-[10px] text-t3">Your information is submitted to the clinic for review. Do not include information that the form does not request. This is not a medical or emergency service.</p>
@@ -114,7 +114,7 @@ function SectionCard({ section, clinicName, onSave }: { section: PublicIntakeVie
     try { await onSave(section.sectionType, data); } catch (e) { setErr(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); }
   }
 
-  const input = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-sm text-t1 outline-none focus:border-indigo';
+  const input = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-sm text-t1 outline-none focus:border-accent';
   return (
     <div className="cc-card p-4 space-y-3">
       <div className="flex items-center justify-between">
@@ -165,7 +165,7 @@ function SectionCard({ section, clinicName, onSave }: { section: PublicIntakeVie
             <label className="flex items-start gap-2 text-sm text-t2"><input type="checkbox" className="mt-1" onChange={e => set('accepted', e.target.checked)} /> I confirm this section.</label>
           )}
           {err && <p role="alert" aria-live="assertive" className="text-[11px] text-red-v">{err}</p>}
-          <button type="button" disabled={busy || section.sectionType === 'payment_policy' || Boolean(section.acknowledgement && form.accepted !== true)} onClick={save} className="rounded-lg bg-indigo px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? 'Saving…' : 'Save'}</button>
+          <button type="button" disabled={busy || section.sectionType === 'payment_policy' || Boolean(section.acknowledgement && form.accepted !== true)} onClick={save} className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? 'Saving…' : 'Save'}</button>
         </>
       )}
     </div>

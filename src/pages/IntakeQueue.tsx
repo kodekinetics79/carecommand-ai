@@ -195,7 +195,7 @@ export default function IntakeQueue() {
                 {patientsLoadingMore ? 'Loading…' : patientSearch.trim() ? 'Load more matches' : 'Load more patients'}
               </button>
             )}
-            <button type="button" disabled={!originatePatientId || originating} onClick={() => void originateIntake()} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-40">
+            <button type="button" disabled={!originatePatientId || originating} onClick={() => void originateIntake()} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-40">
               <Send className="w-3.5 h-3.5" /> {originating ? 'Creating…' : 'Create & copy link'}
             </button>
           </div>
@@ -264,7 +264,7 @@ function PacketDetail({ id, onChanged, canWrite }: { id: string; onChanged: () =
       <div className="cc-card p-5 space-y-3">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-sm font-bold text-t1 flex items-center gap-2"><ClipboardList className="w-4 h-4 text-indigo" /> {packet.subject.name ?? 'Unidentified intake packet'}</h3>
+            <h3 className="text-sm font-bold text-t1 flex items-center gap-2"><ClipboardList className="w-4 h-4 text-accent" /> {packet.subject.name ?? 'Unidentified intake packet'}</h3>
             <p className="mt-0.5 text-[11px] text-t3">{packet.clinic?.name ?? 'Clinic not resolved'}{packet.visit?.service ? ` · ${packet.visit.service}` : ''}</p>
           </div>
           <span className={`badge ${meta.badge}`}>{meta.label}</span>
@@ -279,7 +279,7 @@ function PacketDetail({ id, onChanged, canWrite }: { id: string; onChanged: () =
         {error && <p className="text-[11px] text-red-v">{error}</p>}
         <div className="flex flex-wrap gap-2">
           {canWrite && packet.allowedActions.includes('approve') && (
-            <button type="button" disabled={busy || !packet.subject.name} title={!packet.subject.name ? 'Resolve the patient or lead identity before approval.' : undefined} onClick={() => run(async () => { await intakeApi.review(id, 'approve'); setNotice('Packet approved.'); await load(); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3.5 h-3.5" /> Approve</button>
+            <button type="button" disabled={busy || !packet.subject.name} title={!packet.subject.name ? 'Resolve the patient or lead identity before approval.' : undefined} onClick={() => run(async () => { await intakeApi.review(id, 'approve'); setNotice('Packet approved.'); await load(); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50"><CheckCircle2 className="w-3.5 h-3.5" /> Approve</button>
           )}
           {canWrite && packet.allowedActions.includes('mark_needs_review') && (
             <button type="button" disabled={busy} onClick={() => run(async () => { await intakeApi.review(id, 'needs_review'); setNotice('Marked needs review.'); await load(); onChanged(); })} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50"><AlertCircle className="w-3.5 h-3.5" /> Needs review</button>
@@ -297,7 +297,7 @@ function PacketDetail({ id, onChanged, canWrite }: { id: string; onChanged: () =
       </div>
 
       <div className="cc-card p-5">
-        <h4 className="text-sm font-bold text-t1 mb-3 flex items-center gap-2"><FileText className="w-4 h-4 text-indigo" /> Sections</h4>
+        <h4 className="text-sm font-bold text-t1 mb-3 flex items-center gap-2"><FileText className="w-4 h-4 text-accent" /> Sections</h4>
         <div className="space-y-1.5">
           {packet.sections.map(s => {
             const done = s.status === 'completed';
@@ -311,7 +311,7 @@ function PacketDetail({ id, onChanged, canWrite }: { id: string; onChanged: () =
         </div>
         {packet.consentRecords.length > 0 && (
           <div className="mt-3 pt-3 border-t border-[var(--b1)]">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-1.5">Consent captured</p>
+            <p className="text-[11px] font-bold text-t3 mb-1.5">Consent captured</p>
             <div className="flex flex-wrap gap-1.5">
               {packet.consentRecords.map((c, i) => <span key={i} className={`badge ${c.status === 'accepted' ? 'badge-emerald' : 'badge-red'}`}>{c.consentType.replace(/_/g, ' ')}: {c.status}</span>)}
             </div>

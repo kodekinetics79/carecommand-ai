@@ -154,7 +154,7 @@ export default function CRM() {
       {/* Slim toolbar — the topbar breadcrumb carries the page title. */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[13px] text-t3">Patient growth, retention &amp; revenue recovery</p>
-        {canManageCampaigns && <button type="button" onClick={() => navigate('/campaigner')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
+        {canManageCampaigns && <button type="button" onClick={() => navigate('/campaigner')} className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
           <Sparkles className="w-4 h-4" /> Create Campaign Draft
         </button>}
       </div>
@@ -214,7 +214,7 @@ export default function CRM() {
                       <p className="text-[11px] text-t3">{formatCurrency(l.estimatedValue)} · {l.source} · {l.ageDays}d</p>
                     </button>
                     {canWrite && l.nextBestAction && (
-                      <button type="button" onClick={() => onAction(l, l.nextBestAction!.cta)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 shrink-0"><Zap className="w-3 h-3" /> {l.nextBestAction.label.slice(0, 22)}</button>
+                      <button type="button" onClick={() => onAction(l, l.nextBestAction!.cta)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 shrink-0"><Zap className="w-3 h-3" /> {l.nextBestAction.label.slice(0, 22)}</button>
                     )}
                   </div>
                 ))}</div>}
@@ -255,8 +255,8 @@ export default function CRM() {
                   <thead>
                     <tr className="bg-[var(--s2)] border-b border-[var(--b1)]">
                       <SortableTh label="Patient" active={sort.key === 'name'} dir={sort.dir} onClick={() => toggleSort('name')} />
-                      <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-t3">Lifecycle</th>
-                      <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-t3">Consent</th>
+                      <th className="px-4 py-2.5 text-[11px] font-semibold text-t3">Lifecycle</th>
+                      <th className="px-4 py-2.5 text-[11px] font-semibold text-t3">Consent</th>
                       <SortableTh label="Lifetime value" align="right" active={sort.key === 'value'} dir={sort.dir} onClick={() => toggleSort('value')} />
                       <SortableTh label="Churn risk" align="right" active={sort.key === 'churn'} dir={sort.dir} onClick={() => toggleSort('churn')} />
                     </tr>
@@ -300,7 +300,7 @@ export default function CRM() {
         )}
 
         {tab === 'automation' && canWrite && (
-          <BentoCard title="Automation Rules" subtitle="Trigger → action rules for patient growth" headerRight={<span className="inline-flex items-center gap-1 text-[11px] font-bold text-violet-v"><Workflow className="w-3.5 h-3.5" /> Configured rules</span>}>
+          <BentoCard title="Automation Rules" subtitle="Trigger → action rules for patient growth" headerRight={<span className="inline-flex items-center gap-1 text-[11px] font-bold text-accent"><Workflow className="w-3.5 h-3.5" /> Configured rules</span>}>
             <AutomationRulesPanel onNavigate={navigate} />
           </BentoCard>
         )}
@@ -318,7 +318,7 @@ export default function CRM() {
         />
       )}
       {commsModal && (
-        <ConfirmationModal title={CTA_LABEL[commsModal.cta] ?? 'Send communication'} message={`Send ${CTA_LABEL[commsModal.cta]?.toLowerCase() ?? 'a message'} to ${commsModal.lead.name}? The consent badges on this record are stored history, not authorization. Before anything leaves, the server re-checks current consent and suppression evidence and blocks the send if this person is not eligible to be contacted.`} confirmLabel="Verify & request send" tone="indigo"
+        <ConfirmationModal title={CTA_LABEL[commsModal.cta] ?? 'Send communication'} message={`Send ${CTA_LABEL[commsModal.cta]?.toLowerCase() ?? 'a message'} to ${commsModal.lead.name}? The consent badges on this record are stored history, not authorization. Before anything leaves, the server re-checks current consent and suppression evidence and blocks the send if this person is not eligible to be contacted.`} confirmLabel="Verify & request send" tone="accent"
           onClose={() => setCommsModal(null)}
           onConfirm={async () => { await crmService.sendComms(commsModal.lead.id, commsModal.cta); }}
         />
@@ -331,7 +331,7 @@ function SortableTh({ label, active, dir, onClick, align = 'left' }: { label: st
   return (
     <th className="px-4 py-2.5">
       <button type="button" onClick={onClick}
-        className={`inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide transition-colors ${active ? 'text-t1' : 'text-t3 hover:text-t2'} ${align === 'right' ? 'flex-row-reverse w-full justify-start' : ''}`}>
+        className={`inline-flex items-center gap-1 text-[11px] font-semibold transition-colors ${active ? 'text-t1' : 'text-t3 hover:text-t2'} ${align === 'right' ? 'flex-row-reverse w-full justify-start' : ''}`}>
         {label}
         {active
           ? (dir === 'asc' ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />)

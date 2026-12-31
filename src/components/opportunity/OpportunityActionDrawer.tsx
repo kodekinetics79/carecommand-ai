@@ -6,15 +6,15 @@ import ConfirmationModal from '../workflow/ConfirmationModal';
 import { opportunityService, type Opportunity, type WorkflowVerb } from '../../lib/opportunityService';
 import type { CampaignHandoff } from '../../lib/crm';
 
-type CtaTone = 'indigo' | 'amber' | 'red';
+type CtaTone = 'accent' | 'amber' | 'red';
 interface Cta { id: string; label: string; icon: typeof Megaphone; tone: CtaTone; confirm: { title: string; message: string }; verb?: WorkflowVerb; route?: string; handoff?: CampaignHandoff }
 
 function ctasFor(o: Opportunity): Cta[] {
   const out: Cta[] = [];
-  if (o.approval === 'pending_approval') out.push({ id: 'approve', label: 'Approve Campaign', icon: CheckCircle2, tone: 'indigo', verb: 'approve_campaign', confirm: { title: 'Approve campaign?', message: `This approves "${o.title}" for execution and removes the approval hold.` } });
-  if (o.category === 'inactive-patients' || o.category === 'reputation') out.push({ id: 'recovery', label: 'Build Recovery Campaign', icon: MessageSquare, tone: 'indigo', route: '/campaigns', handoff: { goal: o.category === 'inactive-patients' ? 'winback' : 'reviews', source: 'Opportunity Center', contextLabel: o.title }, confirm: { title: 'Open Campaigner?', message: 'Build and approve a consent-checked recovery campaign before any message is sent.' } });
-  if (o.category === 'front-desk') out.push({ id: 'callback', label: 'Assign Callback Queue', icon: PhoneCall, tone: 'indigo', verb: 'assign_callback', confirm: { title: 'Assign callback queue?', message: 'This creates a callback task on the branch Staff Tasks queue, due in 4 hours. Nobody is named on it until someone takes it or a manager assigns it.' } });
-  if (o.category === 'no-show' || o.category === 'scheduling') out.push({ id: 'fill', label: 'Build Schedule Fill Campaign', icon: CalendarPlus, tone: 'indigo', route: '/campaigns', handoff: { goal: 'requests', source: 'Opportunity Center', contextLabel: o.title }, confirm: { title: 'Open Campaigner?', message: 'Build and approve a schedule-fill campaign before any outreach occurs.' } });
+  if (o.approval === 'pending_approval') out.push({ id: 'approve', label: 'Approve Campaign', icon: CheckCircle2, tone: 'accent', verb: 'approve_campaign', confirm: { title: 'Approve campaign?', message: `This approves "${o.title}" for execution and removes the approval hold.` } });
+  if (o.category === 'inactive-patients' || o.category === 'reputation') out.push({ id: 'recovery', label: 'Build Recovery Campaign', icon: MessageSquare, tone: 'accent', route: '/campaigns', handoff: { goal: o.category === 'inactive-patients' ? 'winback' : 'reviews', source: 'Opportunity Center', contextLabel: o.title }, confirm: { title: 'Open Campaigner?', message: 'Build and approve a consent-checked recovery campaign before any message is sent.' } });
+  if (o.category === 'front-desk') out.push({ id: 'callback', label: 'Assign Callback Queue', icon: PhoneCall, tone: 'accent', verb: 'assign_callback', confirm: { title: 'Assign callback queue?', message: 'This creates a callback task on the branch Staff Tasks queue, due in 4 hours. Nobody is named on it until someone takes it or a manager assigns it.' } });
+  if (o.category === 'no-show' || o.category === 'scheduling') out.push({ id: 'fill', label: 'Build Schedule Fill Campaign', icon: CalendarPlus, tone: 'accent', route: '/campaigns', handoff: { goal: 'requests', source: 'Opportunity Center', contextLabel: o.title }, confirm: { title: 'Open Campaigner?', message: 'Build and approve a schedule-fill campaign before any outreach occurs.' } });
   out.push({ id: 'frontdesk', label: 'Send to Front Desk', icon: Send, tone: 'amber', verb: 'send_front_desk', confirm: { title: 'Send to front desk?', message: 'This creates a task on the branch Staff Tasks queue, due in 24 hours. Nobody is named on it until someone takes it or a manager assigns it.' } });
   return out;
 }
@@ -44,7 +44,7 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
       <div className="relative w-full max-w-lg glass-surface h-full overflow-y-auto animate-fade-up flex flex-col z-10 shadow-2xl">
         <header className="sticky top-0 z-10 flex items-start justify-between gap-3 px-5 py-4 border-b border-[var(--b1)] glass-surface-head">
           <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-t3">{opportunity.department} · {opportunity.branch}</p>
+            <p className="text-[10px] font-bold text-t3">{opportunity.department} · {opportunity.branch}</p>
             <h2 className="text-base font-bold text-t1 leading-tight mt-0.5">{opportunity.title}</h2>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="text-t3 hover:text-t1 shrink-0 p-1 -mr-1 rounded-lg hover:bg-[var(--s2)] transition"><X className="w-5 h-5" /></button>
@@ -56,13 +56,13 @@ export default function OpportunityActionDrawer({ opportunity, onClose, onChange
 
         <footer className="p-5 border-t border-[var(--b1)] bg-[var(--s1)] space-y-2">
           {outcome && (
-            <p role="status" aria-live="polite" className="rounded-xl border border-[var(--b1)] bg-[var(--indigo-soft)] px-3 py-2 text-[11px] font-semibold text-indigo">
+            <p role="status" aria-live="polite" className="rounded-xl border border-[var(--b1)] bg-[var(--accent-soft)] px-3 py-2 text-[11px] font-semibold text-accent">
               {outcome} <a href="/staff" className="underline">Open Staff Tasks</a>
             </p>
           )}
           {ctas.map(c => {
             const Icon = c.icon;
-            const cls = c.tone === 'amber' ? 'border border-[rgba(217,119,6,0.3)] text-amber-v hover:bg-amber-soft' : 'bg-[var(--indigo)] text-white hover:opacity-90';
+            const cls = c.tone === 'amber' ? 'border border-[rgba(217,119,6,0.3)] text-amber-v hover:bg-amber-soft' : 'bg-[var(--accent)] text-white hover:opacity-90';
             return (
               <button key={c.id} type="button" onClick={() => setConfirm(c)} className={`w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${cls}`}>
                 <Icon className="w-4 h-4" /> {c.label}

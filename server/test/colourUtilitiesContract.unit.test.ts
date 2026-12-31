@@ -30,7 +30,7 @@ const css = readFileSync('src/index.css', 'utf8');
  * why a comment is not a guard. This test is the guard.
  */
 
-const SEMANTIC = /(?<![\w-])((?:border-[ltbr]|border|bg|text|ring)-(?:red|emerald|amber|indigo|blue|cyan|violet)(?:-v)?(?:\/\d{1,3})?)(?![\w-])/g;
+const SEMANTIC = /(?<![\w-])((?:border-[ltbr]|border|bg|text|ring)-(?:red|emerald|amber|accent|blue|cyan)(?:-v)?(?:\/\d{1,3})?)(?![\w-])/g;
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { recursive: true, encoding: 'utf8' })

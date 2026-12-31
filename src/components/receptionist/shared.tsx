@@ -35,7 +35,7 @@ export function EmptyState({ text, onAction, actionLabel }: { text: string; onAc
     <div className="cc-card p-10 text-center">
       <p className="text-sm text-t3 mb-3">{text}</p>
       {onAction && actionLabel && (
-        <button type="button" onClick={onAction} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+        <button type="button" onClick={onAction} className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
           <Plus className="w-4 h-4" /> {actionLabel}
         </button>
       )}
@@ -61,7 +61,7 @@ export function ConfirmedButton({
   dialogTitle: string;
   message: string;
   confirmLabel: string;
-  tone?: 'indigo' | 'red' | 'amber';
+  tone?: 'accent' | 'red' | 'amber';
   requireReason?: boolean;
   reasonLabel?: string;
   disabled?: boolean;
@@ -99,7 +99,7 @@ export function SaveBar({ dirty, busy, onSave, savedAt }: { dirty: boolean; busy
         type="button"
         disabled={!dirty || busy}
         onClick={onSave}
-        className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
+        className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40"
       >
         {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} Save changes
       </button>
@@ -119,7 +119,7 @@ export function SampleCard({ icon, title, text }: { icon: React.ReactNode; title
 export function KV({ label, value, mono = true }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s3)] px-3 py-2">
-      <p className="text-[10px] font-bold uppercase tracking-wide text-t3">{label}</p>
+      <p className="text-[10px] font-bold text-t3">{label}</p>
       <p className={`text-xs text-t1 mt-0.5 break-words ${mono ? 'font-mono' : ''}`}>{value}</p>
     </div>
   );

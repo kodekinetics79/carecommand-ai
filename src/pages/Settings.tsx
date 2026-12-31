@@ -51,7 +51,7 @@ const ROLE_OPTIONS = ['OWNER', 'ADMIN', 'MANAGER', 'BILLING', 'PROVIDER', 'FRONT
 const COMPLIANCE_ROLE_OPTIONS = ['COMPLIANCE_OFFICER', 'AUDITOR'];
 const COMPLIANCE_ROLE_LABEL: Record<string, string> = { COMPLIANCE_OFFICER: 'Compliance Officer', AUDITOR: 'Auditor' };
 const accentBadge: Record<string, string> = {
-  violet: 'badge badge-violet', blue: 'badge badge-blue', emerald: 'badge badge-emerald',
+  accent: 'badge badge-accent', blue: 'badge badge-blue', emerald: 'badge badge-emerald',
   amber: 'badge badge-amber', red: 'badge badge-red',
 };
 const NAV = [
@@ -112,7 +112,7 @@ export default function Settings() {
           ? 'Manage workspace identity, staff access, communication templates, and recorded security controls.'
           : 'Manage your account security within the access assigned to your role.'}
         badge={canAdminister ? 'Tenant administration' : 'Personal settings'}
-        badgeColor="violet"
+        badgeColor="accent"
       />
 
       {canAdminister && <SettingsSummary overview={overview} posture={posture} />}
@@ -130,7 +130,7 @@ export default function Settings() {
                   type="button"
                   onClick={() => setSection(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all ${active ? 'bg-[var(--indigo)] text-white shadow-sm' : 'text-t2 hover:bg-[var(--s3)]'}`}
+                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition ${active ? 'bg-[var(--accent)] text-white shadow-sm' : 'text-t2 hover:bg-[var(--s3)]'}`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
                   {item.label}
@@ -174,7 +174,7 @@ function SettingsSummary({ overview, posture }: {
                 value={`${postureChecks(data).filter(Boolean).length}/${postureChecks(data).length}`}
                 subtitle="Latest recorded checks"
                 icon={<ShieldCheck className="w-4 h-4" />}
-                accent="violet"
+                accent="accent"
               />
             )}
           </ResourceSection>
@@ -186,7 +186,7 @@ function SettingsSummary({ overview, posture }: {
 
         <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-4">
           <div className="mb-3">
-            <p className="text-xs font-bold uppercase tracking-widest text-t3">Operational status</p>
+            <p className="text-xs font-bold text-t3">Operational status</p>
             <ResourceSection label="Workspace identity" state={overview.state} onRetry={overview.reload} compact
               loading={<ResourceSkeleton label="workspace identity" lines={1} rowClassName="h-4 w-44 rounded mt-1" />}>
               {data => <p className="text-sm font-semibold text-t1 mt-1">{data.tenant.name} · {data.tenant.slug}</p>}
@@ -229,7 +229,7 @@ function OverviewSection({ overview, canCreate }: { overview: UseResourceResult<
         <div className="space-y-4">
           <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
             <StatCard title="Team Members" value={data.summary.totalUsers} subtitle={`${data.summary.activeUsers} active`} icon={<Users className="w-4 h-4" />} accent="blue" />
-            <StatCard title="Custom Roles" value={data.summary.totalRoles} subtitle="Tenant-defined" icon={<Lock className="w-4 h-4" />} accent="violet" />
+            <StatCard title="Custom Roles" value={data.summary.totalRoles} subtitle="Tenant-defined" icon={<Lock className="w-4 h-4" />} accent="accent" />
             <StatCard title="Branches" value={data.summary.activeBranches} subtitle="Active locations" icon={<MapPin className="w-4 h-4" />} accent="emerald" />
             <StatCard title="Audit Events" value={data.summary.recentAuditEvents} subtitle="Recent activity" icon={<Activity className="w-4 h-4" />} accent="amber" />
           </div>
@@ -254,9 +254,9 @@ function OverviewSection({ overview, canCreate }: { overview: UseResourceResult<
             ) : (
               <div className="space-y-2.5">
                 {data.branches.map(branch => (
-                  <div key={branch.id} className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-all">
+                  <div key={branch.id} className="flex items-center justify-between gap-3 p-3.5 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-500 to-violet-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">{branch.name.charAt(0)}</div>
+                      <div className="w-8 h-8 rounded-xl bg-[var(--accent)] flex items-center justify-center text-white text-[10px] font-bold shrink-0">{branch.name.charAt(0)}</div>
                       <div>
                         <p className="text-xs font-bold text-t1">{branch.name}</p>
                         <p className="text-[11px] text-t3">{branch.location}</p>
@@ -370,9 +370,9 @@ function TeamSection() {
                     const editingAccess = accessEditor?.userId === user.id;
                     const assignedClinics = user.accessBranches ?? [];
                     return (
-                    <div key={user.id} className="rounded-xl border border-[var(--b1)] p-3 transition-all hover:bg-[var(--s3)]">
+                    <div key={user.id} className="rounded-xl border border-[var(--b1)] p-3 transition hover:bg-[var(--s3)]">
                       <div className="flex flex-wrap items-center gap-3">
-                        <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-400 to-violet-500 flex items-center justify-center text-white text-[11px] font-bold shrink-0">
+                        <div className="w-9 h-9 rounded-full bg-[var(--accent)] flex items-center justify-center text-white text-[11px] font-bold shrink-0">
                           {user.displayName.split(' ').map(n => n[0]).join('').slice(0, 2)}
                         </div>
                         <div className="flex-1 min-w-[170px]">
@@ -382,7 +382,7 @@ function TeamSection() {
                             {assignedClinics.length > 0
                               ? assignedClinics.map(branch => <span key={branch.id} className="badge badge-blue">{branch.name}{branch.isPrimary ? ' · primary' : ''}</span>)
                               : user.role === 'OWNER' || user.role === 'ADMIN'
-                                ? <span className="badge badge-violet">Tenant-wide</span>
+                                ? <span className="badge badge-accent">Tenant-wide</span>
                                 : <span className="badge badge-red">No clinic access recorded</span>}
                           </div>
                         </div>
@@ -405,7 +405,7 @@ function TeamSection() {
                             primaryBranchId: assignedClinics.find(branch => branch.isPrimary)?.id ?? assignedClinics[0]?.id ?? '',
                           })}
                           aria-expanded={editingAccess}
-                          className="text-[10px] font-semibold text-indigo hover:opacity-80 border border-[var(--b1)] px-2.5 py-1 rounded-lg disabled:opacity-40"
+                          className="text-[10px] font-semibold text-accent hover:opacity-80 border border-[var(--b1)] px-2.5 py-1 rounded-lg disabled:opacity-40"
                         >
                           {editingAccess ? 'Close clinic access' : 'Edit clinic access'}
                         </button>
@@ -465,7 +465,7 @@ function TeamSection() {
                           )}
                           <div className="mt-3 flex justify-end gap-2">
                             <button type="button" onClick={() => setAccessEditor(null)} className="px-3 py-2 text-xs font-semibold text-t2">Cancel</button>
-                            <button type="button" disabled={pendingId === user.id} onClick={() => void saveClinicAccess(user)} className="rounded-lg bg-[var(--indigo)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">Save clinic access</button>
+                            <button type="button" disabled={pendingId === user.id} onClick={() => void saveClinicAccess(user)} className="rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">Save clinic access</button>
                           </div>
                         </div>
                       )}
@@ -530,12 +530,12 @@ function RolesSection() {
           <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} aria-label="Role name" placeholder="Role name" className={inputClass} />
           <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} aria-label="Role description" placeholder="Role description" className={inputClass} />
           <div className="flex gap-2">
-            <button type="button" disabled={roles.busy} onClick={add} className="flex-1 py-2 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">Add role</button>
+            <button type="button" disabled={roles.busy} onClick={add} className="flex-1 py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">Add role</button>
             <button type="button" onClick={() => setShow(false)} className="px-3 py-2 rounded-lg border border-[var(--b1)] text-t2 text-xs font-semibold hover:bg-[var(--s3)]">Cancel</button>
           </div>
         </div>
       ) : (
-        <button type="button" onClick={() => setShow(true)} className="mt-3 w-full py-2 border border-dashed border-[var(--b2)] rounded-xl text-xs font-semibold text-t3 hover:text-indigo hover:bg-[var(--s3)] inline-flex items-center justify-center gap-1"><Plus className="w-3.5 h-3.5" /> Add role</button>
+        <button type="button" onClick={() => setShow(true)} className="mt-3 w-full py-2 border border-dashed border-[var(--b2)] rounded-xl text-xs font-semibold text-t3 hover:text-accent hover:bg-[var(--s3)] inline-flex items-center justify-center gap-1"><Plus className="w-3.5 h-3.5" /> Add role</button>
       ))}
     </BentoCard>
   );
@@ -570,14 +570,14 @@ function NotificationsSection() {
         {rows => (
           <div className="space-y-2.5">
             {rows.map(t => (
-              <div key={t.id} className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-all ${t.status === 'PAUSED' ? 'border-[var(--b1)] bg-[var(--s2)]' : 'border-[var(--b1)] hover:border-[var(--b2)]'}`}>
+              <div key={t.id} className={`flex items-center justify-between gap-3 p-3.5 rounded-xl border transition ${t.status === 'PAUSED' ? 'border-[var(--b1)] bg-[var(--s2)]' : 'border-[var(--b1)] hover:border-[var(--b2)]'}`}>
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-t1">{t.name}</p>
                   <p className="text-[10px] text-t3 mt-0.5">Channel: {t.channel}</p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <span className={t.status === 'ACTIVE' ? 'badge badge-emerald' : 'badge badge-blue'}>{t.status.toLowerCase()}</span>
-                  <button type="button" disabled={templates.busy} onClick={() => templates.update(t.id, { status: t.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE' })} className="text-[10px] font-semibold text-indigo hover:text-blue-v disabled:opacity-40">{t.status === 'ACTIVE' ? 'Pause' : 'Activate'}</button>
+                  <button type="button" disabled={templates.busy} onClick={() => templates.update(t.id, { status: t.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE' })} className="text-[10px] font-semibold text-accent hover:text-blue-v disabled:opacity-40">{t.status === 'ACTIVE' ? 'Pause' : 'Activate'}</button>
                   <button type="button" disabled={templates.busy} onClick={() => templates.remove(t.id)} className="text-t3 hover:text-red-v disabled:opacity-40" aria-label="Delete template"><Trash2 className="w-3.5 h-3.5" /></button>
                 </div>
               </div>
@@ -591,12 +591,12 @@ function NotificationsSection() {
           <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} aria-label="Template name" placeholder="Template name" className={inputClass} />
           <input value={form.channel} onChange={e => setForm(f => ({ ...f, channel: e.target.value }))} aria-label="Message channel" placeholder="Channel (for example, SMS)" className={inputClass} />
           <div className="flex gap-2">
-            <button type="button" disabled={templates.busy} onClick={add} className="flex-1 py-2 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">Add template</button>
+            <button type="button" disabled={templates.busy} onClick={add} className="flex-1 py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">Add template</button>
             <button type="button" onClick={() => setShow(false)} className="px-3 py-2 rounded-lg border border-[var(--b1)] text-t2 text-xs font-semibold hover:bg-[var(--s3)]">Cancel</button>
           </div>
         </div>
       ) : (
-        <button type="button" onClick={() => setShow(true)} className="mt-3 w-full py-2 border border-dashed border-[var(--b2)] rounded-xl text-xs font-semibold text-t3 hover:text-indigo hover:bg-[var(--s3)] inline-flex items-center justify-center gap-1"><Plus className="w-3.5 h-3.5" /> Add template</button>
+        <button type="button" onClick={() => setShow(true)} className="mt-3 w-full py-2 border border-dashed border-[var(--b2)] rounded-xl text-xs font-semibold text-t3 hover:text-accent hover:bg-[var(--s3)] inline-flex items-center justify-center gap-1"><Plus className="w-3.5 h-3.5" /> Add template</button>
       ))}
     </BentoCard>
   );
@@ -661,7 +661,7 @@ function ChangePasswordCard() {
           <p role="status" className="rounded-xl border border-[var(--b1)] bg-[var(--emerald-soft)] px-3 py-2.5 text-[11px] font-semibold text-emerald-v">
             Password updated. Every session for your account was ended, so sign in again with the new password.
           </p>
-          <button type="button" onClick={() => void signInAgain()} className="w-full py-2 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90">Sign in again</button>
+          <button type="button" onClick={() => void signInAgain()} className="w-full py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90">Sign in again</button>
         </div>
       ) : (
         <form onSubmit={submit} className="space-y-2 max-w-sm">
@@ -669,7 +669,7 @@ function ChangePasswordCard() {
           <input type="password" value={form.currentPassword} onChange={e => setForm(f => ({ ...f, currentPassword: e.target.value }))} aria-label="Current password" placeholder="Current password" autoComplete="current-password" className={inputClass} required />
           <input type="password" value={form.newPassword} onChange={e => setForm(f => ({ ...f, newPassword: e.target.value }))} aria-label="New password" placeholder="New password" autoComplete="new-password" minLength={8} className={inputClass} required />
           <input type="password" value={form.confirmPassword} onChange={e => setForm(f => ({ ...f, confirmPassword: e.target.value }))} aria-label="Confirm new password" placeholder="Confirm new password" autoComplete="new-password" minLength={8} className={inputClass} required />
-          <button type="submit" disabled={busy} className="w-full py-2 rounded-lg bg-[var(--indigo)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">{busy ? 'Updating…' : 'Update password'}</button>
+          <button type="submit" disabled={busy} className="w-full py-2 rounded-lg bg-[var(--accent)] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40">{busy ? 'Updating…' : 'Update password'}</button>
           <p className="text-[10px] text-t3">Changing your password ends every signed-in session for your account, including this one.</p>
         </form>
       )}
@@ -706,7 +706,7 @@ function SecuritySection({ posture }: { posture: UseResourceResult<SecurityPostu
           {p => <StatCard title="Access Token TTL" value={`${p.accessTokenTtlMinutes}m`} subtitle="Session lifetime" icon={<Clock className="w-4 h-4" />} accent="blue" />}
         </ResourceSection>
         <ResourceSection label="Audit event count" state={posture.state} onRetry={posture.reload} compact loading={<TileSkeleton label="audit event count" />}>
-          {p => <StatCard title="Audit Events" value={p.auditEventCount} subtitle="Total logged" icon={<Activity className="w-4 h-4" />} accent="violet" />}
+          {p => <StatCard title="Audit Events" value={p.auditEventCount} subtitle="Total logged" icon={<Activity className="w-4 h-4" />} accent="accent" />}
         </ResourceSection>
         <ResourceSection label="Login event count" state={posture.state} onRetry={posture.reload} compact loading={<TileSkeleton label="login event count" />}>
           {p => <StatCard title="Login Events" value={p.loginEventCount} subtitle="Recorded" icon={<KeyRound className="w-4 h-4" />} accent="emerald" />}
@@ -786,7 +786,7 @@ function SecuritySection({ posture }: { posture: UseResourceResult<SecurityPostu
 function Field({ label, value }: { label: string; value: string }) {
   return (
     <div className="p-3 rounded-xl border border-[var(--b1)] bg-[var(--s2)]">
-      <p className="text-[10px] font-bold uppercase tracking-widest text-t3">{label}</p>
+      <p className="text-[10px] font-bold text-t3">{label}</p>
       <p className="text-sm font-semibold text-t1 mt-1 truncate">{value}</p>
     </div>
   );

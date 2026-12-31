@@ -131,7 +131,7 @@ function SyncLogDetailDrawer({
       <div className="relative flex h-full w-full max-w-xl flex-col border-l border-[var(--b1)] bg-white dark:bg-slate-900 shadow-2xl animate-fade-up outline-none overflow-hidden z-10">
         <header className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-[var(--b1)] bg-[var(--s2)]/95 px-6 py-4 backdrop-blur-md">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--indigo-soft)] text-indigo">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-accent">
               <FileJson className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
@@ -156,7 +156,7 @@ function SyncLogDetailDrawer({
         <div className="flex-1 overflow-y-auto p-6 space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-t3">Status</p>
+              <p className="text-[10px] font-semibold text-t3">Status</p>
               <div className="mt-1">
                 <span className={`badge ${meta.cls} inline-flex items-center gap-1 text-[11px]`}>
                   <SIcon className="w-3 h-3" />
@@ -166,12 +166,12 @@ function SyncLogDetailDrawer({
             </div>
 
             <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-t3">HTTP Status</p>
+              <p className="text-[10px] font-semibold text-t3">HTTP Status</p>
               <p className="mt-1 text-[13px] font-bold text-t1 font-mono">{detail.httpStatus ?? '—'}</p>
             </div>
 
             <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-t3">Signature</p>
+              <p className="text-[10px] font-semibold text-t3">Signature</p>
               <div className="mt-1 text-[12px] font-semibold">
                 {detail.signatureValid === null ? (
                   <span className="text-t3">n/a</span>
@@ -184,7 +184,7 @@ function SyncLogDetailDrawer({
             </div>
 
             <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-t3">Readings / Alerts</p>
+              <p className="text-[10px] font-semibold text-t3">Readings / Alerts</p>
               <p className="mt-1 text-[13px] font-bold text-t1 tabular-nums">
                 {detail.readingsIngested} <span className="text-t3 font-normal text-xs">/</span> {detail.alertsCreated}
               </p>
@@ -199,8 +199,8 @@ function SyncLogDetailDrawer({
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-t3 inline-flex items-center gap-1.5">
-                <FileJson className="w-3.5 h-3.5 text-indigo" /> Raw payload
+              <p className="text-[11px] font-bold text-t3 inline-flex items-center gap-1.5">
+                <FileJson className="w-3.5 h-3.5 text-accent" /> Raw payload
               </p>
               <button
                 type="button"
@@ -233,4 +233,4 @@ function SyncLogDetailDrawer({
   return createPortal(drawerElement, document.body);
 }
 
-const thCls = 'px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-t3';
+const thCls = 'px-4 py-2 text-[11px] font-semibold text-t3';

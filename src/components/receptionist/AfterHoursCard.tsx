@@ -22,7 +22,7 @@ export function AfterHoursCard({ studioHref = STUDIO_CLINIC_HREF }: { studioHref
   return (
     <section className="cc-card p-5 space-y-3" aria-labelledby="after-hours-card-title">
       <div className="flex items-center justify-between">
-        <h3 id="after-hours-card-title" className="text-sm font-bold text-t1 inline-flex items-center gap-2"><MoonStar className="w-4 h-4 text-indigo" aria-hidden="true" /> After-hours activity</h3>
+        <h3 id="after-hours-card-title" className="text-sm font-bold text-t1 inline-flex items-center gap-2"><MoonStar className="w-4 h-4 text-accent" aria-hidden="true" /> After-hours activity</h3>
         {view && <span className="text-[10px] text-t3">as of {new Date(view.at).toLocaleTimeString()}</span>}
       </div>
       {resource.state.status === 'loading' && (
@@ -30,7 +30,7 @@ export function AfterHoursCard({ studioHref = STUDIO_CLINIC_HREF }: { studioHref
       )}
       {failure && <LoadFailureNotice what="Hours status" message={failure.message} onRetry={resource.reload} />}
       {view && view.clinics.length === 0 && (
-        <p className="text-xs text-t3">No clinics configured yet. <Link to={studioHref} className="text-indigo underline">Create one in the Studio</Link>.</p>
+        <p className="text-xs text-t3">No clinics configured yet. <Link to={studioHref} className="text-accent underline">Create one in the Studio</Link>.</p>
       )}
       {view && view.clinics.map(clinic => <ClinicHoursRow key={clinic.clinicId} clinic={clinic} studioHref={studioHref} />)}
     </section>
@@ -44,7 +44,7 @@ function ClinicHoursRow({ clinic, studioHref }: { clinic: HoursStatusClinic; stu
         <p className="text-sm font-semibold text-t1">{clinic.name}</p>
         <p className="text-xs text-amber-v">Opening hours are not configured, so after-hours calls cannot be counted and the agent cannot say when you reopen.</p>
         {clinic.blockers.length > 0 && <p className="text-[10px] text-t3">{clinic.blockers.map(blockerLabel).join(' · ')}</p>}
-        <Link to={studioHref} className="mt-1 inline-block text-xs font-semibold text-indigo underline">Set hours in the Clinic Profile tab</Link>
+        <Link to={studioHref} className="mt-1 inline-block text-xs font-semibold text-accent underline">Set hours in the Clinic Profile tab</Link>
       </div>
     );
   }

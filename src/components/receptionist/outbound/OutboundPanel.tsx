@@ -153,7 +153,7 @@ export function OutboundPanel({ clinic }: { clinic: Clinic }) {
             <div className="flex flex-wrap items-center gap-2"><h3 className="text-base font-bold text-t1">Automatic appointment reminders</h3><span className="badge badge-amber">Setup required</span></div>
             <p className="mt-1 text-sm leading-6 text-t3">Choose None, Text, Call, or Both on each appointment in Scheduling. The choice stays attached to that exact visit; it will not send until the selected delivery service is connected.</p>
           </div>
-          <Link to="/scheduling" className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white">Open Scheduling</Link>
+          <Link to="/scheduling" className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white">Open Scheduling</Link>
         </div>
         <div>
           <h3 className="text-sm font-bold text-t1">Manual follow-up calls</h3>
@@ -164,10 +164,10 @@ export function OutboundPanel({ clinic }: { clinic: Clinic }) {
         {/* Campaign list */}
         <div className="cc-card p-3 space-y-1.5 h-max">
           <div className="flex items-center justify-between px-1 pb-1">
-            <span className="text-[11px] font-bold uppercase tracking-wide text-t3">{workspace === 'appointments' ? 'Manual reminder lists' : 'Patient call lists'}</span>
-            <button type="button" onClick={() => { setDraftPurpose(workspace === 'appointments' ? 'APPOINTMENT_REMINDER' : 'CARE_COORDINATION'); setCreating(true); setSelectedId(''); }} className="inline-flex min-h-11 items-center gap-1 text-xs font-semibold text-indigo hover:opacity-80"><Plus className="w-4 h-4" /> New list</button>
+            <span className="text-[11px] font-bold text-t3">{workspace === 'appointments' ? 'Manual reminder lists' : 'Patient call lists'}</span>
+            <button type="button" onClick={() => { setDraftPurpose(workspace === 'appointments' ? 'APPOINTMENT_REMINDER' : 'CARE_COORDINATION'); setCreating(true); setSelectedId(''); }} className="inline-flex min-h-11 items-center gap-1 text-xs font-semibold text-accent hover:opacity-80"><Plus className="w-4 h-4" /> New list</button>
           </div>
-          {operationalCampaigns.length === 0 && loadErrors.length === 0 && <div className="px-1 py-4"><p className="text-xs font-semibold text-t2">No {workspace === 'appointments' ? 'appointment reminder lists' : 'calling lists'} yet.</p><button type="button" onClick={() => { setDraftPurpose(workspace === 'appointments' ? 'APPOINTMENT_REMINDER' : 'CARE_COORDINATION'); setCreating(true); setSelectedId(''); }} className="mt-2 min-h-11 text-xs font-semibold text-indigo">Create a list</button></div>}
+          {operationalCampaigns.length === 0 && loadErrors.length === 0 && <div className="px-1 py-4"><p className="text-xs font-semibold text-t2">No {workspace === 'appointments' ? 'appointment reminder lists' : 'calling lists'} yet.</p><button type="button" onClick={() => { setDraftPurpose(workspace === 'appointments' ? 'APPOINTMENT_REMINDER' : 'CARE_COORDINATION'); setCreating(true); setSelectedId(''); }} className="mt-2 min-h-11 text-xs font-semibold text-accent">Create a list</button></div>}
           {operationalCampaigns.map(c => (
             <button
               key={c.id}
@@ -202,10 +202,10 @@ export function OutboundPanel({ clinic }: { clinic: Clinic }) {
       {workspace === 'marketing' && (
         <div id="outreach-panel-marketing" role="tabpanel" aria-labelledby="outreach-tab-marketing" className="cc-card p-6 sm:p-8">
           <div className="max-w-2xl">
-            <Megaphone className="h-8 w-8 text-indigo" aria-hidden="true" />
+            <Megaphone className="h-8 w-8 text-accent" aria-hidden="true" />
             <h3 className="mt-4 text-xl font-bold tracking-[-0.02em] text-t1">Marketing campaigns</h3>
             <p className="mt-2 text-sm leading-6 text-t3">Build a governed audience, preview exclusions, approve the message, and review delivery evidence in the Marketing workspace. Voice stays unavailable there until it is connected to the same safe calling runtime.</p>
-            <Link to="/campaigns" className="mt-5 inline-flex rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white">Open Marketing</Link>
+            <Link to="/campaigns" className="mt-5 inline-flex rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white">Open Marketing</Link>
           </div>
         </div>
       )}
@@ -215,7 +215,7 @@ export function OutboundPanel({ clinic }: { clinic: Clinic }) {
         <OutboundStopCard control={control} result={stopResult} canStop={canStop} stopping={stopping} error={stopError} onStop={stopOutbound} onRetry={reload} />
         <div className="grid gap-5 lg:grid-cols-[260px_1fr]">
           <div className="cc-card h-max space-y-1.5 p-3">
-            <div className="px-1 pb-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Advanced list settings</span></div>
+            <div className="px-1 pb-1"><span className="text-[11px] font-bold text-t3">Advanced list settings</span></div>
             {campaigns.map(campaign => <button key={campaign.id} type="button" onClick={() => { setSelectedId(campaign.id); setCreating(false); }} className={`w-full rounded-lg px-2.5 py-2 text-left text-sm ${selected?.id === campaign.id && !creating ? 'bg-[var(--s2)] text-t1' : 'text-t2 hover:bg-[var(--s2)]'}`}><span className="block truncate font-semibold">{campaign.name}</span><span className="text-[10px] text-t3">{formatEnumLabel(campaign.status)} · {campaign._count?.targets ?? 0} people</span></button>)}
           </div>
           <div className="space-y-5">

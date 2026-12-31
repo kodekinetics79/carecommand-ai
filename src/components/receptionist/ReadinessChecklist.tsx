@@ -8,7 +8,7 @@ import { failingChecks, type ReadinessCheck, type ReadinessResponse, type Readin
  */
 export function FixLink({ href, label, className = '' }: { href: string | null; label: string; className?: string }) {
   if (!href) return null;
-  const base = `inline-flex items-center gap-1 text-[11px] font-semibold text-indigo hover:underline ${className}`;
+  const base = `inline-flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline ${className}`;
   if (/^https?:\/\//i.test(href)) {
     return <a href={href} target="_blank" rel="noreferrer" aria-label={label} className={base}>Fix <ExternalLink className="h-3 w-3" aria-hidden="true" /></a>;
   }
@@ -57,7 +57,7 @@ export function ReadinessChecklist({ readiness }: { readiness: ReadinessResponse
   return (
     <section aria-label="Activation readiness" className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Readiness</p>
+        <p className="text-[11px] font-bold text-t3">Readiness</p>
         <span role="status" className={pill.className}>{pill.text}</span>
       </div>
       {readiness.checks.length === 0

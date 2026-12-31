@@ -69,7 +69,7 @@ export default function PlatformConsole() {
 
   async function logout() { try { await platformAdmin.logout(); } catch { /* ignore */ } setPlatformToken(null); navigate('/platform/login'); }
 
-  if (loading) return <div className="min-h-screen grid place-items-center bg-[var(--bg)]"><Loader2 className="w-6 h-6 animate-spin text-indigo" /></div>;
+  if (loading) return <div className="min-h-screen grid place-items-center bg-[var(--bg)]"><Loader2 className="w-6 h-6 animate-spin text-accent" /></div>;
 
   const canManage = me?.role === 'PLATFORM_OWNER' || me?.role === 'PLATFORM_ADMIN';
   const initials = (me?.name ?? 'OP').split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase();
@@ -82,22 +82,22 @@ export default function PlatformConsole() {
       {/* ── Control Tower nav ──────────────────────────────── */}
       <aside className="platform-tower-nav hidden lg:flex flex-col w-60 shrink-0 sticky top-0 h-screen overflow-y-auto">
         <div className="flex items-center gap-2.5 px-4 h-14 border-b border-[var(--b1)] shrink-0">
-          <div className="w-8 h-8 rounded-lg bg-[var(--indigo-soft)] ring-1 ring-[var(--indigo-mid)] grid place-items-center"><ShieldCheck className="w-4 h-4 text-indigo" /></div>
+          <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] ring-1 ring-[var(--accent-mid)] grid place-items-center"><ShieldCheck className="w-4 h-4 text-accent" /></div>
           <div className="leading-tight">
             <p className="text-[13px] font-bold text-t1 tracking-tight">Control Tower</p>
-            <p className="text-[9px] text-t3 font-semibold uppercase tracking-wider">Superadmin</p>
+            <p className="text-[9px] text-t3 font-semibold">Superadmin</p>
           </div>
         </div>
         <nav className="flex-1 px-2 py-3 space-y-3">
           {groups.map(g => (
             <div key={g}>
-              <p className="px-2.5 mb-1 text-[9px] font-bold uppercase tracking-wider text-t3">{g}</p>
+              <p className="px-2.5 mb-1 text-[9px] font-bold text-t3">{g}</p>
               {SECTIONS.filter(s => s.group === g).map(s => {
                 const on = s.id === section;
                 const badge = s.id === 'requests' ? (overview?.pendingRequests || 0) : 0;
                 return (
                   <button key={s.id} type="button" onClick={() => setSection(s.id)}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[12.5px] font-medium transition-colors ${on ? 'bg-[var(--indigo-soft)] text-indigo' : 'text-t2 hover:bg-[var(--s3)] hover:text-t1'}`}>
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[12.5px] font-medium transition-colors ${on ? 'bg-[var(--accent-soft)] text-accent' : 'text-t2 hover:bg-[var(--s3)] hover:text-t1'}`}>
                     <s.icon className="w-4 h-4 shrink-0" />
                     <span className="flex-1 text-left truncate">{s.label}</span>
                     {s.premium && <Crown className="w-3 h-3 text-[var(--gold-ink)] shrink-0" />}
@@ -122,7 +122,7 @@ export default function PlatformConsole() {
       <div className="flex-1 min-w-0">
         <header className="platform-topbar sticky top-0 z-20 border-b border-[var(--b1)] px-6 h-14 flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
-            <active.icon className="w-4 h-4 text-indigo shrink-0" />
+            <active.icon className="w-4 h-4 text-accent shrink-0" />
             <h1 className="text-sm font-bold text-t1 truncate">{active.label}</h1>
             {active.premium && <span className="badge badge-gold">Premium</span>}
           </div>
@@ -164,24 +164,24 @@ function OverviewSection({ overview, onGo }: { overview: Overview | null; onGo: 
     <div className="space-y-6">
       {overview && (
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-          <Kpi icon={Building2} variant="indigo" label="Total tenants" value={overview.tenants} />
+          <Kpi icon={Building2} variant="accent" label="Total tenants" value={overview.tenants} />
           <Kpi icon={CircleCheck} variant="emerald" label="Active" value={overview.activeTenants} />
           <Kpi icon={CircleSlash} variant="red" label="Suspended" value={overview.suspendedTenants} />
           <Kpi icon={Clock3} variant="amber" label="Pending requests" value={overview.pendingRequests} />
-          <Kpi icon={UserCog} variant="violet" label="Operators" value={overview.platformUsers} />
+          <Kpi icon={UserCog} variant="accent" label="Operators" value={overview.platformUsers} />
         </div>
       )}
       <SystemStatus />
       <Panel title="Quick actions" subtitle="Jump to the most common operator workflows">
         <div className="grid sm:grid-cols-3 gap-3">
           <button type="button" onClick={() => onGo('tenants')} className="flex items-center gap-3 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-left hover:border-[var(--b2)]">
-            <Building2 className="w-5 h-5 text-indigo" /><div><p className="text-sm font-semibold text-t1">Provision a company</p><p className="text-[11px] text-t3">Create a client tenant + owner login</p></div>
+            <Building2 className="w-5 h-5 text-accent" /><div><p className="text-sm font-semibold text-t1">Provision a company</p><p className="text-[11px] text-t3">Create a client tenant + owner login</p></div>
           </button>
           <button type="button" onClick={() => onGo('health')} className="flex items-center gap-3 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-left hover:border-[var(--b2)]">
             <Gauge className="w-5 h-5 text-emerald-v" /><div><p className="text-sm font-semibold text-t1">System health</p><p className="text-[11px] text-t3">API, database, queues and providers</p></div>
           </button>
           <button type="button" onClick={() => onGo('audit')} className="flex items-center gap-3 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-4 py-3 text-left hover:border-[var(--b2)]">
-            <ScrollText className="w-5 h-5 text-violet-v" /><div><p className="text-sm font-semibold text-t1">Audit trail</p><p className="text-[11px] text-t3">Every privileged platform action</p></div>
+            <ScrollText className="w-5 h-5 text-accent" /><div><p className="text-sm font-semibold text-t1">Audit trail</p><p className="text-[11px] text-t3">Every privileged platform action</p></div>
           </button>
         </div>
       </Panel>
@@ -224,7 +224,7 @@ function PlansSection({ canManage }: { canManage: boolean }) {
                 <p className="text-sm font-bold text-t1">{p.name}</p>
                 {/* An unpriced plan says so. Rendering $0 made every tenant's
                     MRR look like a real number that happened to be zero. */}
-                <span className={`text-[11px] font-semibold ${p.monthlyPrice > 0 ? 'text-indigo' : 'text-amber-v'}`}>
+                <span className={`text-[11px] font-semibold ${p.monthlyPrice > 0 ? 'text-accent' : 'text-amber-v'}`}>
                   {p.monthlyPrice > 0 ? `$${p.monthlyPrice}/mo` : 'no price set'}
                 </span>
               </div>
@@ -238,14 +238,14 @@ function PlansSection({ canManage }: { canManage: boolean }) {
                     className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2 py-1 text-xs text-t1 outline-none" />
                   <div className="flex gap-1.5">
                     <button type="button" disabled={busy || reason.trim().length < 3} onClick={() => void savePrice(p.key)}
-                      className="rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50">{busy ? '…' : 'Save price'}</button>
+                      className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50">{busy ? '…' : 'Save price'}</button>
                     <button type="button" onClick={() => { setEditing(null); setReason(''); setPrice(''); }}
                       className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-t2">Cancel</button>
                   </div>
                 </div>
               ) : (
                 <button type="button" onClick={() => { setEditing(p.key); setPrice(p.monthlyPrice ? String(p.monthlyPrice) : ''); setMsg(null); }}
-                  className="mt-3 text-[11px] font-semibold text-indigo hover:underline">Set price</button>
+                  className="mt-3 text-[11px] font-semibold text-accent hover:underline">Set price</button>
               ))}
             </div>
           ))}
@@ -276,7 +276,7 @@ function TenantPicker({ title, subtitle, hint, onOpenTenant }: { title: string; 
           {tenants.map(t => t.tenant && (
             <button key={t.tenant.id} type="button" onClick={() => onOpenTenant(t)} className="w-full flex items-center justify-between gap-3 rounded-lg border border-[var(--b1)] px-3 py-2.5 hover:bg-[var(--s2)] text-left">
               <span className="flex items-center gap-3 min-w-0">
-                <span className="w-8 h-8 rounded-lg bg-indigo-soft grid place-items-center text-[11px] font-bold text-indigo shrink-0">{t.tenant.name.slice(0, 2).toUpperCase()}</span>
+                <span className="w-8 h-8 rounded-lg bg-accent-soft grid place-items-center text-[11px] font-bold text-accent shrink-0">{t.tenant.name.slice(0, 2).toUpperCase()}</span>
                 <span className="text-sm font-semibold text-t1 truncate">{t.tenant.name}</span>
               </span>
               <span className="flex items-center gap-2 shrink-0"><span className="text-[11px] text-t3">Manage {hint}</span><ChevronRight className="w-4 h-4 text-t3" /></span>
@@ -306,12 +306,12 @@ function IntegrationsSection({ canManage }: { canManage: boolean }) {
     <Panel title="Integrations & provider health" subtitle={rows ? `${configured}/${rows.length} providers have a connected status in platform records` : 'Provider credential management and background-job health'}
       action={
         <div className="flex items-center gap-2">
-          {canManage && <button type="button" onClick={() => setAdding(v => !v)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> Add service</button>}
+          {canManage && <button type="button" onClick={() => setAdding(v => !v)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> Add service</button>}
           <button type="button" onClick={() => void load()} className="topbar-icon-btn" title="Refresh" aria-label="Refresh"><RefreshCw className="w-3.5 h-3.5" /></button>
         </div>
       }>
       {adding && canManage && <AddServiceForm onCancel={() => setAdding(false)} onCreated={async () => { setAdding(false); await load(); }} />}
-      {!rows ? <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div> : (
+      {!rows ? <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-accent" /></div> : (
         <div className="space-y-2">
           {rows.map(p => (
             <div key={p.key} className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] overflow-hidden">
@@ -364,7 +364,7 @@ function IntegrationForm({ provider, onChanged }: { provider: IntegrationView; o
   }
   async function test() { setBusy('test'); setErr(null); setResult(null); try { const r = await platformAdmin.testIntegration(provider.key); setResult({ status: r.status, detail: r.detail }); await onChanged(); } catch (e) { setErr(e instanceof Error ? e.message : 'Test failed'); } finally { setBusy(null); } }
   async function disconnect() { setBusy('disc'); setErr(null); try { await platformAdmin.disconnectIntegration(provider.key); await onChanged(); } catch (e) { setErr(e instanceof Error ? e.message : 'Failed'); } finally { setBusy(null); } }
-  const field = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const field = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   return (
     <div className="border-t border-[var(--b1)] bg-[var(--s1)] p-3 space-y-2.5">
       {provider.key === 'email' && (
@@ -388,7 +388,7 @@ function IntegrationForm({ provider, onChanged }: { provider: IntegrationView; o
       {err && <p className="text-[11px] text-red-v">{err}</p>}
       {result && <p className={`text-[11px] font-semibold ${result.status === 'ok' ? 'text-emerald-v' : 'text-red-v'}`}>Test {result.status}: {result.detail}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy !== null || Object.values(vals).every(v => !v.trim())} onClick={save} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === 'save' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />} Save credentials</button>
+        <button type="button" disabled={busy !== null || Object.values(vals).every(v => !v.trim())} onClick={save} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === 'save' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plug className="w-3.5 h-3.5" />} Save credentials</button>
         <button type="button" disabled={busy !== null} onClick={test} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2 hover:bg-[var(--s2)] disabled:opacity-50">{busy === 'test' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wifi className="w-3.5 h-3.5" />} Test connection</button>
         {provider.isCustom && <AddFieldButton serviceKey={provider.key} onChanged={onChanged} />}
         {(provider.source === 'db' || provider.isCustom) && <button type="button" disabled={busy !== null} onClick={disconnect} className="inline-flex items-center gap-1.5 rounded-lg border border-[rgba(220,38,38,0.25)] px-3 py-1.5 text-[11px] font-semibold text-red-v hover:bg-red-soft disabled:opacity-50">{busy === 'disc' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Ban className="w-3.5 h-3.5" />} {provider.isCustom ? 'Delete service' : 'Disconnect'}</button>}
@@ -408,7 +408,7 @@ function AddFieldButton({ serviceKey, onChanged }: { serviceKey: string; onChang
       <input value={label} onChange={e => setLabel(e.target.value)} placeholder="Field name" className="rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2 py-1.5 text-[11px]" />
       <label className="text-[10px] text-t2 flex items-center gap-1"><input type="checkbox" checked={secret} onChange={e => setSecret(e.target.checked)} /> secret</label>
       <label className="text-[10px] text-t2 flex items-center gap-1"><input type="checkbox" checked={required} onChange={e => setRequired(e.target.checked)} /> required</label>
-      <button type="button" disabled={busy || label.trim().length < 1} onClick={add} className="rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50">{busy ? '…' : 'Add'}</button>
+      <button type="button" disabled={busy || label.trim().length < 1} onClick={add} className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50">{busy ? '…' : 'Add'}</button>
       <button type="button" onClick={() => setOpen(false)} className="text-[11px] text-t3">cancel</button>
     </div>
   );
@@ -431,7 +431,7 @@ function AddServiceForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
   const valid = label.trim().length >= 2 && fields.some(f => f.label.trim());
   return (
     <div className="mb-4 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-3">
-      <p className="text-[12px] font-bold uppercase tracking-wide text-t3">New integration service</p>
+      <p className="text-[12px] font-bold text-t3">New integration service</p>
       <label className="block space-y-1"><span className="text-[10px] font-semibold text-t3">Service name</span>
         <input className={`${cell} w-full`} value={label} onChange={e => setLabel(e.target.value)} placeholder="e.g. SendGrid, OpenAI, Slack" /></label>
       <div className="space-y-2">
@@ -445,11 +445,11 @@ function AddServiceForm({ onCancel, onCreated }: { onCancel: () => void; onCreat
             {fields.length > 1 && <button type="button" aria-label="Remove field" title="Remove field" onClick={() => setFields(fs => fs.filter((_, j) => j !== i))} className="text-t3 hover:text-red-v"><X className="w-3.5 h-3.5" /></button>}
           </div>
         ))}
-        <button type="button" onClick={() => setFields(fs => [...fs, { label: '', secret: false, required: false, value: '' }])} className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo hover:opacity-80"><Plus className="w-3.5 h-3.5" /> Add configuration field</button>
+        <button type="button" onClick={() => setFields(fs => [...fs, { label: '', secret: false, required: false, value: '' }])} className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent hover:opacity-80"><Plus className="w-3.5 h-3.5" /> Add configuration field</button>
       </div>
       {err && <p className="text-[11px] text-red-v">{err}</p>}
       <div className="flex gap-2">
-        <button type="button" disabled={busy || !valid} onClick={create} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Create service</button>
+        <button type="button" disabled={busy || !valid} onClick={create} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Create service</button>
         <button type="button" onClick={onCancel} className="rounded-lg border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s1)]">Cancel</button>
       </div>
     </div>
@@ -471,14 +471,14 @@ function AnnouncementsSection({ canManage }: { canManage: boolean }) {
   const sevBadge = (s: string) => s === 'critical' ? 'badge-red' : s === 'warning' ? 'badge-amber' : 'badge-blue';
   return (
     <Panel title="Announcements" subtitle="Operator + tenant-facing platform notices"
-      action={canManage ? <button type="button" onClick={() => setCreating(v => !v)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> New</button> : undefined}>
+      action={canManage ? <button type="button" onClick={() => setCreating(v => !v)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> New</button> : undefined}>
       {creating && (
         <div className="mb-4 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-2">
           <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title" className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm" />
           <textarea value={body} onChange={e => setBody(e.target.value)} placeholder="Message…" className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm min-h-16" />
           <div className="flex items-center gap-2">
             <select aria-label="Severity" value={severity} onChange={e => setSeverity(e.target.value)} className="rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2 py-1.5 text-xs"><option value="info">Info</option><option value="warning">Warning</option><option value="critical">Critical</option></select>
-            <button type="button" disabled={busy || title.trim().length < 2 || body.trim().length < 2} onClick={create} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? 'Posting…' : 'Post'}</button>
+            <button type="button" disabled={busy || title.trim().length < 2 || body.trim().length < 2} onClick={create} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? 'Posting…' : 'Post'}</button>
           </div>
         </div>
       )}
@@ -575,7 +575,7 @@ function TenantDrawer({ tenant, canManage, onClose }: { tenant: TenantSummary; c
 
         <div className="flex gap-1 px-3 pt-3 flex-wrap border-b border-[var(--b1)] bg-[var(--s1)] shrink-0">
           {tabs.map(tb => (
-            <button key={tb.id} type="button" onClick={() => setTab(tb.id)} className={`px-2.5 py-1.5 rounded-t-lg text-[11px] font-semibold ${tab === tb.id ? 'bg-[var(--bg)] text-t1 border-b-2 border-indigo' : 'text-t3 hover:text-t1'}`}>
+            <button key={tb.id} type="button" onClick={() => setTab(tb.id)} className={`px-2.5 py-1.5 rounded-t-lg text-[11px] font-semibold ${tab === tb.id ? 'bg-[var(--bg)] text-t1 border-b-2 border-accent' : 'text-t3 hover:text-t1'}`}>
               {tb.label}{!tb.live && <span className="ml-1 text-[8px] align-top text-amber-v">●</span>}
             </button>
           ))}
@@ -728,7 +728,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
     <div className="space-y-4">
       {/* Account owner: the one identity the platform plane may see by default. */}
       <section className="space-y-1.5">
-        <h4 className="text-[11px] font-semibold text-t3 uppercase tracking-wide">Account owner</h4>
+        <h4 className="text-[11px] font-semibold text-t3">Account owner</h4>
         {account.accountOwner ? (
           <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 space-y-0.5">
             <p className="text-sm font-semibold text-t1">{account.accountOwner.displayName}</p>
@@ -747,7 +747,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
 
       {/* Seats by role: aggregate counts, never identities. */}
       <section className="space-y-1.5">
-        <h4 className="text-[11px] font-semibold text-t3 uppercase tracking-wide">Seats by role</h4>
+        <h4 className="text-[11px] font-semibold text-t3">Seats by role</h4>
         {account.roleBreakdown.length ? (
           <div className="flex flex-wrap gap-1.5">
             {account.roleBreakdown.map(r => (
@@ -763,7 +763,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
       <RosterSection tid={tid} canManage={canManage} />
 
       <section className="space-y-1.5">
-        <h4 className="text-[11px] font-semibold text-t3 uppercase tracking-wide">Branches ({account.branches.length})</h4>
+        <h4 className="text-[11px] font-semibold text-t3">Branches ({account.branches.length})</h4>
         {account.branches.length ? (
           <div className="space-y-1">
             {account.branches.map(b => (
@@ -778,9 +778,9 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
 
       <section className="space-y-2">
         <div className="flex items-center justify-between">
-          <h4 className="text-[11px] font-semibold text-t3 uppercase tracking-wide">Company record</h4>
+          <h4 className="text-[11px] font-semibold text-t3">Company record</h4>
           {canManage && !edit && (
-            <button type="button" onClick={() => { setDraft({ ...c }); setEdit(true); }} className="text-[11px] font-semibold text-indigo hover:underline">Edit</button>
+            <button type="button" onClick={() => { setDraft({ ...c }); setEdit(true); }} className="text-[11px] font-semibold text-accent hover:underline">Edit</button>
           )}
         </div>
 
@@ -793,7 +793,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
           if (!present.length) return null;
           return (
             <div key={g.heading} className="space-y-1">
-              <p className="text-[10px] text-t3 uppercase tracking-wide">{g.heading}</p>
+              <p className="text-[10px] text-t3">{g.heading}</p>
               {present.map(f => (
                 <div key={f.k} className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-1.5">
                   <p className="text-[10px] text-t3">{f.label}</p>
@@ -812,7 +812,7 @@ function CompanyTab({ tid, account, error, canManage, onSaved }: {
           <div className="space-y-3">
             {COMPANY_GROUPS.map(g => (
               <div key={g.heading} className="space-y-1.5">
-                <p className="text-[10px] text-t3 uppercase tracking-wide">{g.heading}</p>
+                <p className="text-[10px] text-t3">{g.heading}</p>
                 {g.fields.map(f => (
                   <label key={f.k} className="block space-y-0.5">
                     <span className="text-[10px] text-t3">{f.label}</span>
@@ -875,11 +875,11 @@ function RosterSection({ tid, canManage }: { tid: string; canManage: boolean }) 
 
   return (
     <section className="space-y-1.5">
-      <h4 className="text-[11px] font-semibold text-t3 uppercase tracking-wide">Staff list</h4>
+      <h4 className="text-[11px] font-semibold text-t3">Staff list</h4>
 
       {!opened && (
         <div className="space-y-1">
-          <button type="button" disabled={busy} onClick={() => void load()} className="text-[11px] font-semibold text-indigo hover:underline disabled:opacity-50">
+          <button type="button" disabled={busy} onClick={() => void load()} className="text-[11px] font-semibold text-accent hover:underline disabled:opacity-50">
             {busy ? 'Checking…' : 'Show staff list'}
           </button>
           <p className="text-[10px] text-t3">Individual staff records stay inside the clinic’s workspace. Viewing them needs an open support session, and the reason is recorded.</p>
@@ -937,9 +937,9 @@ function RosterSection({ tid, canManage }: { tid: string; canManage: boolean }) 
 }
 
 function DCard({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2"><p className="text-[10px] text-t3 uppercase tracking-wide">{label}</p><p className="text-sm font-semibold text-t1 capitalize truncate">{value}</p></div>;
+  return <div className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2"><p className="text-[10px] text-t3">{label}</p><p className="text-sm font-semibold text-t1 capitalize truncate">{value}</p></div>;
 }
-const fieldCls = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+const fieldCls = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
 
 // Reason-required action (inline): the confirm button stays disabled until a
 // reason is entered; on confirm the reason is sent + audited server-side.
@@ -973,8 +973,8 @@ function ReasonAction({ label, desc, action, tone = 'red', onConfirm }: { label:
 function Toggle({ on, onToggle, label }: { on: boolean; onToggle: () => void; label: string }) {
   return (
     <button type="button" role="switch" aria-checked={on ? 'true' : 'false'} aria-label={label} onClick={onToggle}
-      className={`relative w-9 h-5 rounded-full shrink-0 transition-colors ${on ? 'bg-[var(--indigo)]' : 'bg-[var(--b2)]'}`}>
-      <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${on ? 'left-[18px]' : 'left-0.5'}`} />
+      className={`relative w-9 h-5 rounded-full shrink-0 transition-colors ${on ? 'bg-[var(--accent)]' : 'bg-[var(--b2)]'}`}>
+      <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition ${on ? 'left-[18px]' : 'left-0.5'}`} />
     </button>
   );
 }
@@ -992,7 +992,7 @@ function UsageTab({ tid, canManage }: { tid: string; canManage: boolean }) {
     try { await platformAdmin.setUsageLimit(tid, key, limit); await load(); } finally { setBusy(null); }
   }
   const labels: Record<string, string> = { seats: 'Seats', locations: 'Locations', storage_gb: 'Storage (GB)', sms: 'SMS', voice_minutes: 'Voice minutes', ai_credits: 'AI credits', devices: 'Devices' };
-  if (!rows) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
+  if (!rows) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-accent" /></div>;
   return (
     <div className="space-y-2">
       <p className="text-[11px] text-t3">
@@ -1010,11 +1010,11 @@ function UsageTab({ tid, canManage }: { tid: string; canManage: boolean }) {
                 {r.metered ? <>{r.used}{r.limit != null ? ` / ${r.limit}` : ' / ∞'}</> : <span title="No meter records this key yet">not measured{r.limit != null ? ` · limit ${r.limit}` : ''}</span>}
               </span>
             </div>
-            {r.metered && <div className="prog-track md mt-1.5"><div className={`prog-fill ${pct >= 90 ? 'pf-red' : pct >= 70 ? 'pf-amber' : 'pf-indigo'}`} style={{ width: `${pct}%` }} /></div>}
+            {r.metered && <div className="prog-track md mt-1.5"><div className={`prog-fill ${pct >= 90 ? 'pf-red' : pct >= 70 ? 'pf-amber' : 'pf-accent'}`} style={{ width: `${pct}%` }} /></div>}
             {canManage && (
               <div className="mt-2 flex items-center gap-2">
                 <input value={edits[r.key] ?? (r.limit ?? '')} onChange={e => setEdits(s => ({ ...s, [r.key]: e.target.value.replace(/[^0-9]/g, '') }))} placeholder="∞" className="w-24 rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2 py-1 text-xs" />
-                <button type="button" disabled={busy === r.key} onClick={() => save(r.key)} className="rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === r.key ? '…' : 'Set limit'}</button>
+                <button type="button" disabled={busy === r.key} onClick={() => save(r.key)} className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === r.key ? '…' : 'Set limit'}</button>
               </div>
             )}
           </div>
@@ -1058,7 +1058,7 @@ function ProvidersTab({ tid, canManage }: { tid: string; canManage: boolean }) {
   }
 
   if (error) return <div className="rounded-lg bg-red-soft border border-[rgba(220,38,38,0.18)] px-3 py-2 text-xs text-red-v">{error}</div>;
-  if (!view) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
+  if (!view) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-accent" /></div>;
 
   return (
     <div className="space-y-4">
@@ -1074,7 +1074,7 @@ function ProvidersTab({ tid, canManage }: { tid: string; canManage: boolean }) {
       </div>
 
       <section className="space-y-2">
-        <p className="text-[11px] font-bold uppercase tracking-widest text-t3">Provider catalogue</p>
+        <p className="text-[11px] font-bold text-t3">Provider catalogue</p>
         {view.integrations.map(row => (
           <div key={row.key} className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1097,7 +1097,7 @@ function ProvidersTab({ tid, canManage }: { tid: string; canManage: boolean }) {
       </section>
 
       <section className="space-y-2">
-        <p className="text-[11px] font-bold uppercase tracking-widest text-t3">Eligibility rails</p>
+        <p className="text-[11px] font-bold text-t3">Eligibility rails</p>
         {view.insuranceRails.map(rail => (
           <div key={rail.provider} className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1123,7 +1123,7 @@ function ProvidersTab({ tid, canManage }: { tid: string; canManage: boolean }) {
       <ClinicPaymentSettings key={tid} tid={tid} canManage={canManage} onChanged={() => void load()} />
 
       <section className="space-y-2">
-        <p className="text-[11px] font-bold uppercase tracking-widest text-t3">Payment rails</p>
+        <p className="text-[11px] font-bold text-t3">Payment rails</p>
         {view.financeRails.map(rail => (
           <div key={rail.provider} className="rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1168,7 +1168,7 @@ function BillingTab({ tid, canManage }: { tid: string; canManage: boolean }) {
     setBusy(true); setMsg(null);
     try { const r = await platformAdmin.extendTrial(tid, Number(trialDays), reason.trim()); setMsg(`Trial now ends ${new Date(r.trialEndsAt).toLocaleDateString()}.`); await load(); } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed'); } finally { setBusy(false); }
   }
-  if (!b) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
+  if (!b) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-accent" /></div>;
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
@@ -1189,7 +1189,7 @@ function BillingTab({ tid, canManage }: { tid: string; canManage: boolean }) {
           <div className="flex items-center gap-2">
             <input aria-label="Trial extension days" value={trialDays} onChange={e => setTrialDays(e.target.value.replace(/[^0-9]/g, ''))} className="w-16 rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-2 py-1 text-xs" />
             <span className="text-[11px] text-t3">days</span>
-            <button type="button" disabled={busy || !trialDays} onClick={extend} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">Extend trial</button>
+            <button type="button" disabled={busy || !trialDays} onClick={extend} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-50">Extend trial</button>
           </div>
           {msg && <p className="text-[11px] text-emerald-v">{msg}</p>}
         </div>
@@ -1204,7 +1204,7 @@ function AiTab({ tid, canManage }: { tid: string; canManage: boolean }) {
   const load = useCallback(async () => setA(await platformAdmin.getAiUsage(tid)), [tid]);
   useEffect(() => { let a = true; void (async () => { const r = await platformAdmin.getAiUsage(tid); if (a) setA(r); })(); return () => { a = false; }; }, [tid]);
   async function patch(body: { modelTier?: string; overageAllowed?: boolean }) { setBusy(true); try { await platformAdmin.updateAiUsage(tid, body); await load(); } finally { setBusy(false); } }
-  if (!a) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
+  if (!a) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-accent" /></div>;
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-3">
@@ -1240,7 +1240,7 @@ function SecurityTab({ tid, canManage }: { tid: string; canManage: boolean }) {
     setBusy(true); setMsg(null);
     try { await platformAdmin.updateSecurity(tid, { ...body, reason: reason.trim() }); await load(); setMsg('Saved.'); } catch (e) { setMsg(e instanceof Error ? e.message : 'Failed'); } finally { setBusy(false); }
   }
-  if (!s) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
+  if (!s) return <div className="py-6 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-accent" /></div>;
   return (
     <div className="space-y-3">
       <div className="rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-3">
@@ -1318,7 +1318,7 @@ function ModeControl({ tid, current, description, onChanged }: {
           className="flex-1 min-w-[200px] rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-1.5 text-xs text-t1 outline-none" />
         <button type="button" disabled={busy || reason.trim().length < 3 || mode === current}
           onClick={() => void save()}
-          className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50">
+          className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50">
           {busy ? '…' : 'Set mode'}
         </button>
       </div>
@@ -1368,7 +1368,7 @@ function MyAccountSection({ me, onReauthenticated }: { me: PlatformMe | null; on
   const [mfaCode, setMfaCode] = useState('');
   const [mfaMsg, setMfaMsg] = useState<{ tone: 'ok' | 'bad'; text: string } | null>(null);
 
-  const field = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const field = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   const mismatch = confirm.length > 0 && next !== confirm;
   const canSubmitPassword = current.length > 0 && next.length >= 8 && !mismatch && next !== current;
 
@@ -1400,7 +1400,7 @@ function MyAccountSection({ me, onReauthenticated }: { me: PlatformMe | null; on
     } finally { setBusy(null); }
   }
 
-  if (!me) return <div className="py-10 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
+  if (!me) return <div className="py-10 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-accent" /></div>;
   if (me.legacy) {
     return (
       <Panel title="My account" subtitle="Signed in with the legacy operator token">
@@ -1424,7 +1424,7 @@ function MyAccountSection({ me, onReauthenticated }: { me: PlatformMe | null; on
             {mismatch && <span className="text-[10px] text-red-v">Those two do not match.</span>}</label>
         </div>
         <div className="mt-4 flex items-center gap-3">
-          <button type="button" disabled={busy !== null || !canSubmitPassword} onClick={() => void changePassword()} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">
+          <button type="button" disabled={busy !== null || !canSubmitPassword} onClick={() => void changePassword()} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">
             {busy === 'password' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />} Change password
           </button>
           {msg && <span className={`text-[12px] ${msg.tone === 'ok' ? 'text-emerald-v' : 'text-red-v'}`} role="status">{msg.text}</span>}
@@ -1515,10 +1515,10 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
     finally { setBusy(false); }
   }
 
-  const field = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const field = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   const hint = 'text-[10px] text-t3';
   if (loadError) return <Panel title="Platform settings" subtitle="Global configuration applied to new tenant provisioning"><p className="text-sm text-red-v" role="alert">{loadError}</p></Panel>;
-  if (!cfg) return <div className="py-10 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-indigo" /></div>;
+  if (!cfg) return <div className="py-10 text-center"><Loader2 className="inline w-5 h-5 animate-spin text-accent" /></div>;
   return (
     <Panel title="Platform settings" subtitle="Every field here is read when you provision a company. Nothing on this page is decorative.">
       <div className="max-w-3xl space-y-5">
@@ -1532,7 +1532,7 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
         </label>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Provisioning defaults</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Provisioning defaults</p>
           <div className="grid sm:grid-cols-2 gap-4">
             <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Default plan for new companies</span>
               <select aria-label="Default plan" disabled={!canManage || !plans.length} className={field} value={cfg.defaultPlanKey} onChange={e => patch({ defaultPlanKey: e.target.value, presetKey: 'custom' })}>
@@ -1558,7 +1558,7 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
         </div>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Security floor for new companies</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Security floor for new companies</p>
           <p className="text-[11px] text-t3 mb-2">A floor, not a setting: a clinic can make its own security stricter than this, never weaker.</p>
           <div className="grid sm:grid-cols-2 gap-4">
             <label className="flex items-center gap-2 text-sm text-t2">
@@ -1571,7 +1571,7 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
         </div>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Your own operators</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Your own operators</p>
           <div className="grid gap-2">
             <label className="flex items-start gap-2 text-sm text-t2">
               <input type="checkbox" className="mt-1" disabled={!canManage} checked={cfg.requireOperatorMfa} onChange={e => patch({ requireOperatorMfa: e.target.checked })} />
@@ -1587,7 +1587,7 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
         </div>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Operator branding</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Operator branding</p>
           <div className="grid sm:grid-cols-2 gap-4">
             <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Platform name</span>
               <input disabled={!canManage} className={field} value={cfg.platformName} onChange={e => patch({ platformName: e.target.value })} /></label>
@@ -1598,7 +1598,7 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
 
         {canManage ? (
           <div className="flex items-center gap-3">
-            <button type="button" disabled={busy || cfg.platformName.trim().length < 2} onClick={() => void save()} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Settings className="w-4 h-4" />} Save settings</button>
+            <button type="button" disabled={busy || cfg.platformName.trim().length < 2} onClick={() => void save()} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Settings className="w-4 h-4" />} Save settings</button>
             {msg && <span className={`text-[12px] ${msg.tone === 'ok' ? 'text-emerald-v' : 'text-red-v'}`} role="status">{msg.text}</span>}
             <span className={hint}>Last saved {new Date(cfg.updatedAt).toLocaleString()}</span>
           </div>
@@ -1610,7 +1610,7 @@ function PlatformSettingsSection({ canManage }: { canManage: boolean }) {
 
 /* ─────────────────────────────────────────────────────────── */
 const KPI_ICON: Record<string, string> = {
-  indigo: 'stat-icon-indigo', emerald: 'stat-icon-emerald', red: 'stat-icon-red', amber: 'stat-icon-amber', violet: 'stat-icon-violet',
+  accent: 'stat-icon-accent', emerald: 'stat-icon-emerald', red: 'stat-icon-red', amber: 'stat-icon-amber',
 };
 function Kpi({ icon: Icon, variant, label, value }: { icon: React.ElementType; variant: string; label: string; value: number }) {
   return (
@@ -1655,7 +1655,7 @@ function SystemStatus({ expanded }: { expanded?: boolean } = {}) {
     <div className="cc-card p-4">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-indigo" />
+          <Activity className="w-4 h-4 text-accent" />
           <p className="text-sm font-bold text-t1">System status</p>
           {health && <span className="text-[10px] text-t3">checked {new Date(health.checkedAt).toLocaleTimeString()}</span>}
         </div>
@@ -1771,7 +1771,7 @@ function TenantsTab({ canManage, onOpenTenant }: { canManage: boolean; onOpenTen
           </div>
           {canManage
             ? (
-              <button type="button" onClick={() => setCreating(v => !v)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90">
+              <button type="button" onClick={() => setCreating(v => !v)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90">
                 <Building2 className="w-3.5 h-3.5" /> New company
               </button>
             )
@@ -1786,7 +1786,7 @@ function TenantsTab({ canManage, onOpenTenant }: { canManage: boolean; onOpenTen
             <div key={t.tenant.id} className="group px-4 py-3 hover:bg-[var(--s2)] transition-colors">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-lg bg-indigo-soft grid place-items-center shrink-0 text-[12px] font-bold text-indigo">
+                  <div className="w-9 h-9 rounded-lg bg-accent-soft grid place-items-center shrink-0 text-[12px] font-bold text-accent">
                     {t.tenant.name.slice(0, 2).toUpperCase()}
                   </div>
                   <div className="min-w-0">
@@ -1832,7 +1832,7 @@ function TenantsTab({ canManage, onOpenTenant }: { canManage: boolean; onOpenTen
                 </button>
                 {onOpenTenant && (
                   <button type="button" onClick={() => onOpenTenant(t)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--indigo)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90">
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90">
                     <Gauge className="w-3 h-3" /> Open Control Center
                   </button>
                 )}
@@ -1880,7 +1880,7 @@ function CreateCompanyForm({ plans, plansError, onCancel, onCreated }: { plans: 
   const [done, setDone] = useState<{ email: string } | null>(null);
 
   const autoSlug = (v: string) => v.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-  const inputCls = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inputCls = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
 
   async function submit() {
     setBusy(true); setError(null);
@@ -1901,7 +1901,7 @@ function CreateCompanyForm({ plans, plansError, onCancel, onCreated }: { plans: 
         <div className="mt-3 rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-[12px] text-t2">
           <p><span className="font-semibold text-t1">Email:</span> {done.email}</p>
         </div>
-        <button type="button" onClick={onCreated} className="mt-3 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90">Done</button>
+        <button type="button" onClick={onCreated} className="mt-3 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90">Done</button>
       </div>
     );
   }
@@ -1920,7 +1920,7 @@ function CreateCompanyForm({ plans, plansError, onCancel, onCreated }: { plans: 
   const canSubmit = issues.length === 0;
   return (
     <div className="mb-4 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-4 space-y-3">
-      <p className="text-[12px] font-bold uppercase tracking-wide text-t3">Create a client company</p>
+      <p className="text-[12px] font-bold text-t3">Create a client company</p>
       {error && <p className="text-xs text-red-v" role="alert">{error}</p>}
       {plansError && <p className="text-xs text-amber-v" role="alert">{plansError}</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1955,7 +1955,7 @@ function CreateCompanyForm({ plans, plansError, onCancel, onCreated }: { plans: 
       </div>
       <div className="space-y-2">
         <div className="flex gap-2">
-          <button type="button" disabled={busy} onClick={() => { setTouched(true); if (canSubmit) void submit(); }} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Building2 className="w-4 h-4" />} Create company</button>
+          <button type="button" disabled={busy} onClick={() => { setTouched(true); if (canSubmit) void submit(); }} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Building2 className="w-4 h-4" />} Create company</button>
           <button type="button" onClick={onCancel} className="rounded-lg border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s3)]">Cancel</button>
         </div>
         {!canSubmit && (
@@ -2006,11 +2006,11 @@ function TenantFeatureControls({ tenantId, canManage, onChanged }: { tenantId: s
   return (
     <div className="mt-3 ml-12 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3">
       <div className="flex items-center justify-between mb-2">
-        <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Premium feature entitlements</p>
+        <p className="text-[11px] font-bold text-t3">Premium feature entitlements</p>
         {ents && <p className="text-[10px] text-t3">{ents.filter(e => e.enabled).length}/{ents.length} enabled</p>}
       </div>
       {error && <p className="text-[11px] text-red-v mb-2">{error}</p>}
-      {!ents ? <div className="py-4 text-center"><Loader2 className="inline w-4 h-4 animate-spin text-indigo" /></div> : (
+      {!ents ? <div className="py-4 text-center"><Loader2 className="inline w-4 h-4 animate-spin text-accent" /></div> : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
           {keys.map(key => {
             const e = byKey.get(key);
@@ -2030,10 +2030,10 @@ function TenantFeatureControls({ tenantId, canManage, onChanged }: { tenantId: s
                 </div>
                 <button type="button" role="switch" aria-checked={enabled ? 'true' : 'false'} aria-label={`Toggle ${FEATURE_LABELS[key] ?? key}`}
                   disabled={busyKey === key || !canManage} title={canManage ? undefined : 'Your platform role cannot change entitlements'} onClick={() => toggle(key, !enabled)}
-                  className={`relative w-9 h-5 rounded-full shrink-0 transition-colors disabled:opacity-50 ${enabled ? 'bg-[var(--indigo)]' : 'bg-[var(--b2)]'}`}>
+                  className={`relative w-9 h-5 rounded-full shrink-0 transition-colors disabled:opacity-50 ${enabled ? 'bg-[var(--accent)]' : 'bg-[var(--b2)]'}`}>
                   {busyKey === key
                     ? <Loader2 className="w-3 h-3 animate-spin text-white absolute top-1 left-3" />
-                    : <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${enabled ? 'left-[18px]' : 'left-0.5'}`} />}
+                    : <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition ${enabled ? 'left-[18px]' : 'left-0.5'}`} />}
                 </button>
               </div>
             );
@@ -2091,7 +2091,7 @@ function RequestsTab() {
               </div>
               <div className="flex gap-1.5 shrink-0">
                 <button type="button" disabled={busy === r.id} onClick={() => act(r.id, () => platformAdmin.approveRequest(r.id))}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">
                   {busy === r.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <CircleCheck className="w-3.5 h-3.5" />} Approve
                 </button>
                 <button type="button" disabled={busy === r.id} onClick={() => act(r.id, () => platformAdmin.rejectRequest(r.id))}
@@ -2126,12 +2126,12 @@ function UsersTab({ canManage }: { canManage: boolean }) {
     try { await platformAdmin.createUser({ ...form, email: form.email.trim().toLowerCase(), name: form.name.trim() }); setForm({ email: '', name: '', password: '', role: 'PLATFORM_SUPPORT' }); setInviting(false); await reload(); }
     catch (e) { setError(e instanceof Error ? e.message : 'Invite failed'); } finally { setBusy(null); }
   }
-  const field = 'rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const field = 'rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   const inviteValid = /.+@.+\..+/.test(form.email) && form.name.trim().length >= 2 && form.password.length >= 8;
 
   return (
     <Panel title="Platform operators" subtitle={canManage ? 'Invite operators and manage roles, status, and access' : 'Read-only — only owners/admins can manage operators'}
-      action={canManage ? <button type="button" onClick={() => setInviting(v => !v)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> Invite operator</button> : undefined}>
+      action={canManage ? <button type="button" onClick={() => setInviting(v => !v)} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90"><Plus className="w-3.5 h-3.5" /> Invite operator</button> : undefined}>
       {error && <div className="mb-3 rounded-lg bg-red-soft border border-[rgba(220,38,38,0.18)] px-3 py-2 text-xs text-red-v">{error}</div>}
       {inviting && canManage && (
         <div className="mb-4 rounded-xl border border-[var(--b1)] bg-[var(--s2)] p-3 space-y-2">
@@ -2142,7 +2142,7 @@ function UsersTab({ canManage }: { canManage: boolean }) {
             <select aria-label="Role" className={field} value={form.role} onChange={e => setForm(f => ({ ...f, role: e.target.value }))}>{PLATFORM_ROLE_OPTIONS.map(r => <option key={r} value={r}>{r.replace('PLATFORM_', '')}</option>)}</select>
           </div>
           <div className="flex gap-2">
-            <button type="button" disabled={busy === 'invite' || !inviteValid} onClick={invite} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === 'invite' ? 'Inviting…' : 'Create operator'}</button>
+            <button type="button" disabled={busy === 'invite' || !inviteValid} onClick={invite} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === 'invite' ? 'Inviting…' : 'Create operator'}</button>
             <button type="button" onClick={() => setInviting(false)} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-t2 hover:bg-[var(--s1)]">Cancel</button>
           </div>
         </div>
@@ -2162,7 +2162,7 @@ function UsersTab({ canManage }: { canManage: boolean }) {
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                {u.mfaEnabled && <span className="badge badge-violet">MFA</span>}
+                {u.mfaEnabled && <span className="badge badge-accent">MFA</span>}
                 {canManage ? (
                   <>
                     <select aria-label={`Role for ${u.name}`} disabled={busy === u.id} value={u.role} onChange={e => run(u.id, () => platformAdmin.updateUser(u.id, { role: e.target.value }))}
@@ -2176,7 +2176,7 @@ function UsersTab({ canManage }: { canManage: boolean }) {
                   </>
                 ) : (
                   <>
-                    <span className="badge badge-indigo">{u.role.replace('PLATFORM_', '')}</span>
+                    <span className="badge badge-accent">{u.role.replace('PLATFORM_', '')}</span>
                     <span className={`badge ${u.status === 'active' ? 'badge-emerald' : 'badge-red'}`}>{u.status}</span>
                   </>
                 )}

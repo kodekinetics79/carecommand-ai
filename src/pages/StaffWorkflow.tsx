@@ -255,7 +255,7 @@ export default function StaffWorkflow() {
         badgeColor={tasksState === 'error' ? 'red' : counts.overdue > 0 ? 'red' : 'blue'}
         actions={canAssignOthers ? (
           <button type="button" onClick={() => setComposerOpen(open => !open)} aria-expanded={composerOpen}
-            className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
+            className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 transition">
             <Plus className="w-4 h-4" /> New task
           </button>
         ) : undefined}
@@ -284,7 +284,7 @@ export default function StaffWorkflow() {
         <StatCard title="Open" value={tasksReady ? counts.open : '—'} subtitle={tasksReady ? 'Loaded task records' : 'Unavailable'} icon={<AlertCircle className="w-4 h-4" />} accent="blue" />
         <StatCard title="In Progress" value={tasksReady ? counts.inProgress : '—'} subtitle={tasksReady ? 'Loaded task records' : 'Unavailable'} icon={<PlayCircle className="w-4 h-4" />} accent="amber" />
         <StatCard title="Overdue" value={tasksReady ? counts.overdue : '—'} subtitle={tasksReady ? 'Past due and still live' : 'Unavailable'} icon={<Clock className="w-4 h-4" />} accent="red" />
-        <StatCard title="Unassigned" value={tasksReady ? counts.unassigned : '—'} subtitle={tasksReady ? 'Live work with no owner' : 'Unavailable'} icon={<UserPlus className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Unassigned" value={tasksReady ? counts.unassigned : '—'} subtitle={tasksReady ? 'Live work with no owner' : 'Unavailable'} icon={<UserPlus className="w-4 h-4" />} accent="accent" />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-[1fr_360px]">
@@ -296,7 +296,7 @@ export default function StaffWorkflow() {
               <div className="flex flex-wrap gap-1">
                 {QUEUE_FILTERS.map(f => (
                   <button key={f.id} type="button" onClick={() => setFilter(f.id)} aria-pressed={filter === f.id}
-                    className={`rounded-lg px-2 py-1 text-[10px] font-bold uppercase tracking-wide transition ${filter === f.id ? 'bg-[var(--indigo)] text-white' : 'text-t3 hover:bg-[var(--s3)]'}`}>
+                    className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${filter === f.id ? 'bg-[var(--accent)] text-white' : 'text-t3 hover:bg-[var(--s3)]'}`}>
                     {f.label}
                   </button>
                 ))}
@@ -358,7 +358,7 @@ export default function StaffWorkflow() {
                       <div className="flex flex-wrap items-center gap-2 mt-2.5">
                         {task.status === 'open' && (
                           <button type="button" disabled={busy} onClick={() => void setStatus(task.id, 'IN_PROGRESS')}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--indigo-soft)] px-2.5 py-1 text-[10px] font-semibold text-indigo hover:bg-[var(--s3)] transition disabled:opacity-50">
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-[10px] font-semibold text-accent hover:bg-[var(--s3)] transition disabled:opacity-50">
                             <PlayCircle className="w-3 h-3" /> Start
                           </button>
                         )}
@@ -407,7 +407,7 @@ export default function StaffWorkflow() {
                             placeholder="Optional handoff note" className="rounded-lg border border-[var(--b1)] bg-white px-2.5 py-2 text-xs text-t1 outline-none" />
                         </div>
                         <div className="mt-2 flex gap-2">
-                          <button type="button" disabled={!completionOutcome || busy} onClick={() => void completeGenericTask()} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Confirm completion</button>
+                          <button type="button" disabled={!completionOutcome || busy} onClick={() => void completeGenericTask()} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[10px] font-semibold text-white disabled:opacity-50">Confirm completion</button>
                           <button type="button" onClick={() => setCompletionTask(null)} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[10px] font-semibold text-t2">Keep open</button>
                         </div>
                       </div>
@@ -437,7 +437,7 @@ export default function StaffWorkflow() {
                 <thead>
                   <tr className="border-b border-[var(--b1)]">
                     {['Staff Member', 'Clinic', 'Response Time', 'Conversion', 'Missed Calls', 'Follow-up', 'Last stored'].map(header => (
-                      <th key={header} className="text-left py-2 px-2 text-[10px] font-bold uppercase tracking-widest text-t3 whitespace-nowrap">{header}</th>
+                      <th key={header} className="text-left py-2 px-2 text-[10px] font-bold text-t3 whitespace-nowrap">{header}</th>
                     ))}
                   </tr>
                 </thead>
@@ -448,11 +448,11 @@ export default function StaffWorkflow() {
                       <tr key={member.id} className="hover:bg-[var(--s3)] transition-colors group">
                         <td className="py-2.5 px-2">
                           <div className="flex items-center gap-2">
-                            <div className="w-7 h-7 rounded-full bg-[var(--indigo-soft)] flex items-center justify-center text-indigo text-[10px] font-bold shrink-0">
+                            <div className="w-7 h-7 rounded-full bg-[var(--accent-soft)] flex items-center justify-center text-accent text-[10px] font-bold shrink-0">
                               {member.name.split(' ').map(n => n[0]).join('')}
                             </div>
                             <div>
-                              <p className="text-xs font-bold text-t1 group-hover:text-indigo transition-colors">{member.name}</p>
+                              <p className="text-xs font-bold text-t1 group-hover:text-accent transition-colors">{member.name}</p>
                               <p className="text-[10px] text-t3">{member.role}</p>
                             </div>
                           </div>
@@ -576,18 +576,18 @@ function NewTaskForm({ assignees: initialAssignees, branches, initialBranchId, o
   return (
     <form onSubmit={submit} className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 space-y-3">
       <div className="flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t2">
-        <MapPin className="h-4 w-4 shrink-0 text-indigo" />
+        <MapPin className="h-4 w-4 shrink-0 text-accent" />
         <span className="font-semibold">Clinic-owned work</span>
         <span className="text-t3">A clinic is required; unscoped tasks are not shared across locations.</span>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[2fr_1fr_1fr_1fr_1fr]">
         <label className="block">
-          <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Task</span>
+          <span className="text-[10px] font-bold text-t3">Task</span>
           <input value={title} onChange={e => setTitle(e.target.value)} maxLength={240} placeholder="Call back the Tuesday no-shows"
-            className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none focus:border-indigo" />
+            className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none focus:border-accent" />
         </label>
         <label className="block">
-          <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Priority</span>
+          <span className="text-[10px] font-bold text-t3">Priority</span>
           <select value={priority} onChange={e => setPriority(e.target.value)}
             className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none">
             <option value="high">high</option>
@@ -596,7 +596,7 @@ function NewTaskForm({ assignees: initialAssignees, branches, initialBranchId, o
           </select>
         </label>
         <label className="block">
-          <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Clinic</span>
+          <span className="text-[10px] font-bold text-t3">Clinic</span>
           <select value={branchId} onChange={e => void changeBranch(e.target.value)} required
             className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none">
             <option value="">Select clinic</option>
@@ -604,7 +604,7 @@ function NewTaskForm({ assignees: initialAssignees, branches, initialBranchId, o
           </select>
         </label>
         <label className="block">
-          <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Assign to</span>
+          <span className="text-[10px] font-bold text-t3">Assign to</span>
           <select value={assignedToId} onChange={e => setAssignedToId(e.target.value)}
             className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none">
             <option value="">Leave unassigned</option>
@@ -612,7 +612,7 @@ function NewTaskForm({ assignees: initialAssignees, branches, initialBranchId, o
           </select>
         </label>
         <label className="block">
-          <span className="text-[10px] font-bold uppercase tracking-wide text-t3">Due</span>
+          <span className="text-[10px] font-bold text-t3">Due</span>
           <input type="datetime-local" value={dueAt} onChange={e => setDueAt(e.target.value)}
             className="mt-1 w-full rounded-lg border border-[var(--b1)] bg-white px-3 py-2 text-sm text-t1 outline-none" />
           {selectedBranch && <span className="mt-1 block text-[9.5px] text-t3">{selectedBranch.timezone}</span>}
@@ -621,7 +621,7 @@ function NewTaskForm({ assignees: initialAssignees, branches, initialBranchId, o
       {error && <p role="alert" className="text-[11px] font-semibold text-red-v">{error}</p>}
       <div className="flex items-center gap-2">
         <button type="submit" disabled={saving}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-60">
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 transition disabled:opacity-60">
           <Plus className="w-3.5 h-3.5" /> {saving ? 'Creating…' : 'Create task'}
         </button>
         <button type="button" onClick={onCancel} className="rounded-xl border border-[var(--b1)] px-4 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s2)] transition">Cancel</button>

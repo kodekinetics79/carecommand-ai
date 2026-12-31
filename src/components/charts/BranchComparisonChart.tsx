@@ -1,7 +1,7 @@
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { formatCurrency } from '../../utils/formatters';
 
-const colors = ['#4F46E5', '#D97706', '#059669', '#DC2626'];
+const colors = ['#0F766E', '#D97706', '#475569', '#DC2626'];
 
 export interface BranchComparisonRow {
   name: string;

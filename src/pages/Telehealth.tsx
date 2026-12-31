@@ -13,7 +13,7 @@ const statusColors: Record<string, { dot: string; text: string; bg: string }> = 
   Arrived: { dot: 'bg-blue-500', text: 'text-blue-v', bg: 'badge badge-blue' },
   'No-show': { dot: 'bg-red-500', text: 'text-red-v', bg: 'badge badge-red' },
   Canceled: { dot: 'bg-slate-400', text: 'text-t3', bg: 'badge' },
-  Completed: { dot: 'bg-violet-500', text: 'text-violet-v', bg: 'badge badge-violet' },
+  Completed: { dot: 'bg-teal-500', text: 'text-accent', bg: 'badge badge-accent' },
   Waitlist: { dot: 'bg-slate-400', text: 'text-t3', bg: 'badge' },
 };
 
@@ -40,7 +40,7 @@ export default function Telehealth() {
         badge={loadError ? 'Data unavailable' : metricsReady ? `${sessions.length} today` : 'Loading'}
         badgeColor={loadError ? 'red' : 'blue'}
         actions={
-          <button type="button" onClick={() => navigate('/scheduling')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--indigo-mid)] transition">
+          <button type="button" onClick={() => navigate('/scheduling')} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--accent-mid)] transition">
             <Video className="w-4 h-4" /> Schedule video appointment
           </button>
         }
@@ -49,7 +49,7 @@ export default function Telehealth() {
       <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
         <StatCard title="Virtual Sessions" value={metricsReady ? sessions.length : '—'} subtitle={metricsReady ? 'Booked today' : loading ? 'Loading' : 'Unavailable'} icon={<Video className="w-4 h-4" />} accent="blue" />
         <StatCard title="Confirmed" value={metricsReady ? confirmedCount : '—'} subtitle={metricsReady ? 'Appointment record confirmed' : loading ? 'Loading' : 'Unavailable'} icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-        <StatCard title="Intake Complete" value={metricsReady ? `${intakePercent}%` : '—'} subtitle={metricsReady ? 'Pre-visit forms' : loading ? 'Loading' : 'Unavailable'} icon={<Users className="w-4 h-4" />} accent="violet" />
+        <StatCard title="Intake Complete" value={metricsReady ? `${intakePercent}%` : '—'} subtitle={metricsReady ? 'Pre-visit forms' : loading ? 'Loading' : 'Unavailable'} icon={<Users className="w-4 h-4" />} accent="accent" />
         <StatCard title="Scheduled Value" value={metricsReady ? formatCurrency(totalValue) : '—'} subtitle={metricsReady ? 'Not collected revenue' : loading ? 'Loading' : 'Unavailable'} icon={<CalendarDays className="w-4 h-4" />} accent="amber" />
       </div>
 
@@ -78,12 +78,12 @@ export default function Telehealth() {
             ) : sessions.map((session) => {
               const sc = statusColors[session.status];
               return (
-                <div key={session.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
+                <div key={session.id} className={`p-4 rounded-2xl border transition hover:bg-[var(--s3)] ${
                   session.status === 'Confirmed' ? 'border-[var(--b1)] bg-[var(--emerald-soft)]' : 'border-[var(--b1)] bg-[var(--s2)]'
                 }`}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-400 to-violet-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-[var(--accent)] flex items-center justify-center text-white text-[10px] font-bold shrink-0">
                         {session.initials}
                       </div>
                       <div>
@@ -125,7 +125,7 @@ export default function Telehealth() {
             <div className="space-y-2.5">
               {[
                 { step: 1, title: 'Pre-visit checks', desc: 'Verify required intake, telehealth consent, payment status, and contact details.', color: 'bg-blue-500' },
-                { step: 2, title: 'Video visit', desc: 'Confirm provider availability and use the clinic-approved video and documentation workflow.', color: 'bg-violet-500' },
+                { step: 2, title: 'Video visit', desc: 'Confirm provider availability and use the clinic-approved video and documentation workflow.', color: 'bg-teal-500' },
                 { step: 3, title: 'Post-visit follow-up', desc: 'Send only approved reminders or requests and confirm each delivery state separately.', color: 'bg-emerald-500' },
               ].map((item) => (
                 <div key={item.step} className="flex items-start gap-3 p-3 rounded-xl border border-[var(--b1)] hover:bg-[var(--s3)] transition-colors">

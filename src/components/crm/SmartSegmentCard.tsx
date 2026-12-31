@@ -47,7 +47,7 @@ export default function SmartSegmentCard({
       {s.costUnavailableReason && <p className="text-[11px] text-t2 mt-1">{s.costUnavailableReason}</p>}
 
       <div className="mt-3 rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2">
-        <p className="text-[10px] uppercase tracking-wide text-t3">Suggested offer</p>
+        <p className="text-[10px] text-t3">Suggested offer</p>
         <p className="text-[12px] font-semibold text-t1">{s.planningOffer}</p>
         <p className="text-[11px] leading-snug text-amber-v mt-1">{s.assumptionNotice}</p>
       </div>
@@ -63,7 +63,7 @@ export default function SmartSegmentCard({
       <div className="flex items-center justify-between gap-2 mt-3">
         <span className="text-[11px] font-semibold leading-snug text-amber-v">Consent, suppression, and purpose-specific authority are all checked in the governed campaign workflow before anything is sent.</span>
         {canCreateCampaign && <button type="button" onClick={() => onCreateCampaign(s)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 transition">
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 transition">
           <Megaphone className="w-3.5 h-3.5" aria-hidden="true" /> Create campaign
         </button>}
       </div>
@@ -81,7 +81,7 @@ function formatMinor(minor: number, currency: string | null): string {
 function Stat({ label, value, accent, muted, icon }: { label: string; value: string; accent?: boolean; muted?: boolean; icon?: React.ReactNode }) {
   return (
     <div>
-      <p className="text-[10px] uppercase tracking-wide text-t3 flex items-center gap-1">{icon}{label}</p>
+      <p className="text-[10px] text-t3 flex items-center gap-1">{icon}{label}</p>
       <p className={`text-[12px] font-bold ${muted ? 'text-t3' : accent ? 'text-emerald-v' : 'text-t1'}`}>{value}</p>
     </div>
   );

@@ -33,7 +33,7 @@ export default function ClinicCreateForm({ canCreate, onCreated }: { canCreate: 
   }
 
   if (!canCreate) return null;
-  const fieldClass = 'mt-1 block w-full rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500';
+  const fieldClass = 'mt-1 block w-full rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500';
   return <section className="mb-4 space-y-3" aria-label="Add a practice clinic">
     {success ? <p role="status" className="text-sm text-t2">{success}</p> : null}
     <button type="button" aria-expanded={open} aria-controls={`${id}-form`} disabled={busy} onClick={() => { setOpen(!open); setError(null); }} className="btn-primary inline-flex items-center gap-2">

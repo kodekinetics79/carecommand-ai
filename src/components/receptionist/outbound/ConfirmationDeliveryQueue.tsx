@@ -15,7 +15,7 @@ const confirmationPresentation: Record<string, { badge: string; label: string; g
 export function ConfirmationDeliveryQueue({ deliveries, loadFailed, onRetry }: { deliveries: ConfirmationDelivery[]; loadFailed: boolean; onRetry: () => Promise<void> }) {
   return (
     <div className="cc-card p-5">
-      <h3 className="text-sm font-bold text-t1 mb-1 flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-indigo" /> Appointment messages ({deliveries.length})</h3>
+      <h3 className="text-sm font-bold text-t1 mb-1 flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-accent" /> Appointment messages ({deliveries.length})</h3>
       <p className="text-xs text-t3 mb-3">See which reminders are waiting, sent, delivered, or need attention. Uncertain messages are not resent automatically.</p>
       {loadFailed ? (
         <div role="alert" className="rounded-lg border border-red-v/40 bg-[var(--red-soft)] p-3 flex items-center justify-between gap-3">

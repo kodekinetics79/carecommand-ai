@@ -77,9 +77,9 @@ export function GoLiveCard({
   return (
     <section aria-label="Go live" className="cc-card space-y-3 p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="inline-flex items-center gap-2 text-sm font-bold text-t1"><Rocket className="h-4 w-4 text-indigo" aria-hidden="true" /> Go live</h3>
+        <h3 className="inline-flex items-center gap-2 text-sm font-bold text-t1"><Rocket className="h-4 w-4 text-accent" aria-hidden="true" /> Go live</h3>
         <div className="flex items-center gap-2">
-          {mode === 'mock' && <span className="badge badge-violet">mock mode</span>}
+          {mode === 'mock' && <span className="badge badge-accent">mock mode</span>}
           {mode === 'unconfigured' && <span className="badge badge-amber">provider unconfigured</span>}
           <span className="badge badge-blue">{rail.done}/{rail.total} steps</span>
         </div>
@@ -94,8 +94,8 @@ export function GoLiveCard({
       )}
 
       {rail.next && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-indigo/40 bg-[var(--indigo-soft)] px-3 py-2" data-testid="next-action">
-          <ArrowRight className="h-3.5 w-3.5 shrink-0 text-indigo" aria-hidden="true" />
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/40 bg-[var(--accent-soft)] px-3 py-2" data-testid="next-action">
+          <ArrowRight className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
           <p className="min-w-0 flex-1 text-xs"><span className="font-semibold text-t1">Next: {rail.next.label}</span> <span className="text-t2">{rail.next.detail}</span></p>
           <FixLink href={rail.next.fixHref} label={`Fix ${rail.next.label}`} />
         </div>
@@ -103,7 +103,7 @@ export function GoLiveCard({
 
       {rail.prerequisites.length > 0 && (
         <div className="space-y-1.5" data-testid="clinic-prerequisites">
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3">Clinic prerequisites</p>
+          <p className="text-[11px] font-bold text-t3">Clinic prerequisites</p>
           <ul className="space-y-1.5" aria-label="Clinic prerequisites">
             {rail.prerequisites.map(item => (
               <li key={item.code} className="flex items-start gap-2.5 rounded-lg border border-amber-v/40 bg-[var(--s3)] px-3 py-2" data-prerequisite={item.code}>
@@ -121,7 +121,7 @@ export function GoLiveCard({
           const { Icon, className, word } = STEP_ICON[step.status];
           return (
             <li key={step.key} className="flex items-start gap-2.5 rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2" data-step={step.key} data-status={step.status}>
-              <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--indigo-soft)] text-[10px] font-bold text-indigo">{index + 1}</span>
+              <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[10px] font-bold text-accent">{index + 1}</span>
               <div className="min-w-0 flex-1">
                 <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-t1">
                   <Icon className={`h-3.5 w-3.5 ${className}`} aria-hidden="true" /><span className="sr-only">{word}:</span> {step.label}
@@ -136,7 +136,7 @@ export function GoLiveCard({
       </ol>
 
       <div className="rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2" data-testid="dial-this-number">
-        <p className="text-[10px] font-bold uppercase tracking-widest text-t3">The number a patient dials</p>
+        <p className="text-[10px] font-bold text-t3">The number a patient dials</p>
         {rail.boundNumber
           ? (
             <p className="mt-0.5 inline-flex items-center gap-2 text-2xl font-bold tabular-nums tracking-tight text-t1">

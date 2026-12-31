@@ -46,7 +46,7 @@ interface NavItem {
   path: RoutePath;
   icon: React.ElementType;
   badge?: string | number;
-  badgeColor?: 'red' | 'amber' | 'indigo';
+  badgeColor?: 'red' | 'amber' | 'accent';
 }
 
 interface NavSection {
@@ -157,7 +157,7 @@ const PRIMARY_PATHS = new Set(nav.flatMap(section => section.items.map(item => i
 const badgeCls: Record<string, string> = {
   red: 'badge badge-red',
   amber: 'badge badge-amber',
-  indigo: 'badge badge-indigo',
+  accent: 'badge badge-accent',
 };
 
 function initials(name?: string): string {
@@ -255,7 +255,7 @@ export default function Sidebar({ mobileOpen = false, onNavigate }: { mobileOpen
             <input
               type="text" value={filter} onChange={e => setFilter(e.target.value)}
               placeholder="Filter modules…" aria-label="Filter navigation"
-              className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s2)] pl-8 pr-7 py-1.5 text-[12px] text-t1 placeholder:text-t3 outline-none focus:border-[var(--indigo)] transition"
+              className="w-full rounded-lg border border-[var(--b1)] bg-[var(--s2)] pl-8 pr-7 py-1.5 text-[12px] text-t1 placeholder:text-t3 outline-none focus:border-[var(--accent)] transition"
             />
             {filter && (
               <button type="button" onClick={() => setFilter('')} aria-label="Clear filter"
@@ -312,10 +312,10 @@ export default function Sidebar({ mobileOpen = false, onNavigate }: { mobileOpen
                 }
                 return (
                   <Link key={item.path} to={item.path} title={item.label} className={`nav-item ${active ? 'active' : ''}`}>
-                    <Icon className={`w-[15px] h-[15px] shrink-0 ${active ? 'text-indigo' : 'text-t3'}`} />
+                    <Icon className={`w-[15px] h-[15px] shrink-0 ${active ? 'text-accent' : 'text-t3'}`} />
                     <span className="flex-1 truncate">{item.label}</span>
                     {item.badge !== undefined && (
-                      <span className={`${badgeCls[item.badgeColor ?? 'indigo']} shrink-0`}>{item.badge}</span>
+                      <span className={`${badgeCls[item.badgeColor ?? 'accent']} shrink-0`}>{item.badge}</span>
                     )}
                   </Link>
                 );

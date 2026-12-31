@@ -17,7 +17,7 @@ import { clinicDateOffset, clinicLocalDateTimeToIso, formatClinicDateTime, forma
 
 function Skel({ n = 3 }: { n?: number }) { return <div className="space-y-2">{Array.from({ length: n }).map((_, i) => <div key={i} className="skeleton-line h-16 rounded-xl" />)}</div>; }
 function H({ icon: Icon, title, sub }: { icon: React.ElementType; title: string; sub?: string }) {
-  return <div className="mb-4"><h1 className="text-lg font-bold text-t1 flex items-center gap-2"><Icon className="w-5 h-5 text-indigo" /> {title}</h1>{sub && <p className="text-[13px] text-t3 mt-0.5">{sub}</p>}</div>;
+  return <div className="mb-4"><h1 className="text-lg font-bold text-t1 flex items-center gap-2"><Icon className="w-5 h-5 text-accent" /> {title}</h1>{sub && <p className="text-[13px] text-t3 mt-0.5">{sub}</p>}</div>;
 }
 function StateBadge({ state }: { state: string }) {
   const m = STATE_META[state] ?? { label: state, badge: 'badge-blue' };
@@ -27,7 +27,7 @@ function StateBadge({ state }: { state: string }) {
 function StatPill({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-2xl border border-[var(--b1)] bg-white/70 px-4 py-3 shadow-sm backdrop-blur">
-      <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-t3">{label}</p>
+      <p className="text-[10px] font-bold text-t3">{label}</p>
       <p className="mt-1 text-sm font-semibold text-t1 break-words">{value}</p>
     </div>
   );
@@ -81,7 +81,7 @@ export function ClientDashboard() {
     <div>
       <div className="rounded-[2rem] border border-[var(--b1)] bg-[linear-gradient(135deg,rgba(255,255,255,0.92),rgba(245,247,255,0.88))] p-5 sm:p-6 mb-5 shadow-[0_18px_55px_rgba(15,23,42,0.08)]">
         <div className="max-w-2xl">
-          <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-t3">Patient dashboard</p>
+          <p className="text-[11px] font-bold text-t3">Patient dashboard</p>
           <h1 className="mt-1 text-2xl sm:text-[2rem] font-black tracking-tight text-t1">Hi {d.displayName.split(' ')[0]}, your care is in one place.</h1>
           <p className="mt-2 text-[13px] text-t2 leading-relaxed">Review appointments, request visits, update your insurance and choose your reminders here.</p>
         </div>
@@ -110,7 +110,7 @@ export function ClientDashboard() {
         {CARDS.map(c => {
           const card = d.cards[c.key] ?? { state: 'unavailable' };
           return (
-            <Link key={c.key} to={c.to} className="hover-lift rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 flex items-center justify-between gap-3 focus-visible:outline-2 focus-visible:outline-[var(--indigo)]">
+            <Link key={c.key} to={c.to} className="hover-lift rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 flex items-center justify-between gap-3 focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
               <div className="min-w-0">
                 <p className="text-[13px] font-bold text-t1">{c.label}</p>
                 <p className="text-[12px] text-t3 mt-0.5">
@@ -170,7 +170,7 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
     catch (e) { setErr(e instanceof Error ? e.message : 'Could not reschedule'); setBusy(false); }
   }
 
-  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   return (
     <div className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5">
       <div className="flex items-center justify-between gap-3">
@@ -200,8 +200,8 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
         <div className="mt-3 rounded-lg border border-[var(--b1)] bg-[var(--s2)] px-3 py-2.5 space-y-2">
           {providerId ? (
             <>
-              <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">New date</span><input className={inp} type="date" value={date} onChange={e => { setSlots([]); setSelectedSlot(''); setDate(e.target.value); }} /></label>
-              <label className="block space-y-1"><span className="text-[11px] font-bold uppercase tracking-wide text-t3">Open slots</span>
+              <label className="block space-y-1"><span className="text-[11px] font-bold text-t3">New date</span><input className={inp} type="date" value={date} onChange={e => { setSlots([]); setSelectedSlot(''); setDate(e.target.value); }} /></label>
+              <label className="block space-y-1"><span className="text-[11px] font-bold text-t3">Open slots</span>
                 <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots">
                   {slots.length === 0 ? <option value="">{slotsUnavailable ? 'Times unavailable' : 'No open slots on this date'}</option> : slots.map(s => <option key={s.startsAt} value={s.startsAt}>{formatClinicTime(s.startsAt, appt.clinicTimezone)}</option>)}
                 </select>
@@ -211,7 +211,7 @@ function UpcomingApptRow({ appt, onChanged }: { appt: PortalAppt; onChanged: () 
             </>
           ) : <p className="text-[12px] text-t2">This appointment needs clinic review before it can be moved. Submit a request and the front desk will confirm an available time.</p>}
           <div className="flex gap-2">
-            <button type="button" disabled={busy || !providerId || !selectedSlot} onClick={doReschedule} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Confirm new time'}</button>
+            <button type="button" disabled={busy || !providerId || !selectedSlot} onClick={doReschedule} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Confirm new time'}</button>
             <button type="button" disabled={busy} onClick={() => setMode('idle')} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[12px] font-semibold text-t2">Back</button>
           </div>
         </div>
@@ -251,9 +251,9 @@ export function ClientAppointments() {
   return (
     <div>
       <H icon={CalendarDays} title="Appointments" sub="Your upcoming and past visits" />
-      <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Upcoming</p>
+      <p className="text-[11px] font-bold text-t3 mb-2">Upcoming</p>
       {data.upcoming.length ? <div className="space-y-2">{data.upcoming.map(a => <UpcomingApptRow key={a.id} appt={a} onChanged={load} />)}</div> : <EmptyStatePremium icon={<CalendarDays className="w-5 h-5" />} title="No upcoming appointments" description="Request one and the clinic will confirm a time." cta={{ label: 'Request appointment', onClick: () => navigate('/client/requests') }} />}
-      {data.past.length > 0 && <><p className="text-[11px] font-bold uppercase tracking-wide text-t3 mt-5 mb-2">Past</p><div className="space-y-2">{data.past.map(PastRow)}</div></>}
+      {data.past.length > 0 && <><p className="text-[11px] font-bold text-t3 mt-5 mb-2">Past</p><div className="space-y-2">{data.past.map(PastRow)}</div></>}
     </div>
   );
 }
@@ -352,7 +352,7 @@ export function ClientRequests() {
       setBookingBusy(false);
     }
   }
-  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   return (
     <div>
       <H icon={ClipboardList} title="Appointments" sub="Book an available slot or ask staff to find a time" />
@@ -370,7 +370,7 @@ export function ClientRequests() {
           <>
             {services.length > 0 && (
               <label className="block space-y-1">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Service</span>
+                <span className="text-[11px] font-bold text-t3">Service</span>
                 <select className={inp} value={serviceId} onChange={e => { setSlots([]); setSelectedSlot(''); setBookingMsg(null); setServiceId(e.target.value); }} aria-label="Service">
                   {services.map(item => <option key={item.id} value={item.id}>{item.name} · {item.durationMin} min</option>)}
                 </select>
@@ -378,7 +378,7 @@ export function ClientRequests() {
             )}
             <div className="grid gap-2.5 sm:grid-cols-2">
               <label className="block space-y-1">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Provider</span>
+                <span className="text-[11px] font-bold text-t3">Provider</span>
                 <select
                   className={inp}
                   value={providerId}
@@ -389,12 +389,12 @@ export function ClientRequests() {
                 </select>
               </label>
               <label className="block space-y-1">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Date</span>
+                <span className="text-[11px] font-bold text-t3">Date</span>
                 <input className={inp} type="date" value={bookingDate} onChange={e => { setSlots([]); setSelectedSlot(''); setBookingDate(e.target.value); }} />
               </label>
             </div>
             <label className="block space-y-1">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Open slots</span>
+              <span className="text-[11px] font-bold text-t3">Open slots</span>
               <select className={inp} value={selectedSlot} onChange={e => setSelectedSlot(e.target.value)} aria-label="Open slots">
                 {slots.length === 0 ? <option value="">No open slots on this date</option> : slots.map(s => (
                   <option key={s.startsAt} value={s.startsAt}>{clinicTimezone ? formatClinicTime(s.startsAt, clinicTimezone) : 'Time unavailable'}</option>
@@ -404,7 +404,7 @@ export function ClientRequests() {
             {selectedProvider && <p className="text-[11px] text-t3">Times shown in {selectedProvider.clinicTimezone} for {selectedProvider.branchName}.</p>}
             {services.length === 0 && (
               <label className="block space-y-1">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">Reason for visit</span>
+                <span className="text-[11px] font-bold text-t3">Reason for visit</span>
                 <input className={inp} value={bookingReason} onChange={e => setBookingReason(e.target.value)} placeholder="e.g. Annual physical" />
               </label>
             )}
@@ -412,7 +412,7 @@ export function ClientRequests() {
               type="button"
               disabled={bookingBusy || !providerId || !selectedSlot || (!selectedService && bookingReason.trim().length < 2)}
               onClick={book}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
             >
               {bookingBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <CalendarDays className="w-4 h-4" />} Book appointment
             </button>
@@ -428,7 +428,7 @@ export function ClientRequests() {
           <input className={inp} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Notes (optional)" />
         </div>
         {clinicTimezone && <p className="text-[11px] text-t3">Preferred time is interpreted in {clinicTimezone} for {selectedProvider?.branchName ?? clinicContext?.name ?? 'your clinic'}.</p>}
-        <button type="button" disabled={busy || service.trim().length < 2} onClick={submit} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"><Plus className="w-4 h-4" /> Submit request</button>
+        <button type="button" disabled={busy || service.trim().length < 2} onClick={submit} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"><Plus className="w-4 h-4" /> Submit request</button>
         {msg && <p role={msgIsError ? 'alert' : 'status'} aria-live={msgIsError ? 'assertive' : 'polite'} className={`text-[12px] ${msgIsError ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</p>}
       </div>
       {loadError ? <LoadError title="Appointment requests unavailable" message={loadError} /> : !rows ? <Skel /> : rows.length === 0 ? <EmptyStatePremium icon={<ClipboardList className="w-5 h-5" />} title="No requests yet" description="Submit a request above and track its status here." /> :
@@ -512,7 +512,7 @@ function IntakePacketDetail({ packetId, onClose }: { packetId: string; onClose: 
       </div>
       {!submitted ? (
         <div className="mt-4 flex items-center gap-3">
-          <button type="button" disabled={submitting} onClick={submitPacket} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Submit for review</button>
+          <button type="button" disabled={submitting} onClick={submitPacket} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">{submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Submit for review</button>
           {msg && <span className="text-[12px] text-emerald-v">{msg}</span>}
         </div>
       ) : <p className="mt-4 text-[12px] text-emerald-v flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4" /> {msg ?? 'This form has been submitted for review.'}</p>}
@@ -530,7 +530,7 @@ function IntakeSection({ packetId, section, disabled, onSaved }: { packetId: str
   const [err, setErr] = useState<string | null>(null);
   const done = section.status === 'completed';
   const label = section.sectionType.replace(/_/g, ' ');
-  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
 
   async function save() {
     setBusy(true); setErr(null);
@@ -569,7 +569,7 @@ function IntakeSection({ packetId, section, disabled, onSaved }: { packetId: str
               </label>
             ) : (
               <label key={f.key} className="block space-y-1">
-                <span className="text-[11px] font-bold uppercase tracking-wide text-t3">{f.label}</span>
+                <span className="text-[11px] font-bold text-t3">{f.label}</span>
                 <input className={inp} type={f.type} value={String(values[f.key] ?? '')} onChange={e => setValues(v => ({ ...v, [f.key]: e.target.value }))} />
               </label>
             )
@@ -582,7 +582,7 @@ function IntakeSection({ packetId, section, disabled, onSaved }: { packetId: str
               <input type="checkbox" checked={ack} onChange={e => setAck(e.target.checked)} /> I confirm this section.
             </label>
           )}
-          <button type="button" disabled={busy || (isAck && !ack)} onClick={save} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Save section'}</button>
+          <button type="button" disabled={busy || (isAck && !ack)} onClick={save} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Save section'}</button>
           {err && <p className="text-[12px] text-red-v">{err}</p>}
         </div>
       )}
@@ -625,7 +625,7 @@ export function ClientIntake() {
               </div>
               <div className="prog-track md mt-2"><div className={`prog-fill ${p.readinessScore >= 80 ? 'pf-emerald' : 'pf-amber'}`} style={{ width: `${p.readinessScore}%` }} /></div>
               <p className="text-[11px] text-t3 mt-1.5">{p.readinessScore}% complete · started {new Date(p.createdAt).toLocaleDateString()}</p>
-              <button type="button" onClick={() => setOpenId(p.id)} className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">
+              <button type="button" onClick={() => setOpenId(p.id)} className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">
                 <FileText className="w-3.5 h-3.5" /> {p.label === 'completed' ? 'View form' : 'Complete form'}
               </button>
             </div>
@@ -659,7 +659,7 @@ export function ClientInsurance() {
     return () => { a = false; };
   }, []);
   async function save() { setBusy(true); setMsg(null); setMsgIsError(false); try { await portalClient.saveInsurance(form); setMsg('Policy details saved for clinic review. This does not confirm eligibility, coverage, or payment.'); setAdding(false); setForm({ planName: '', memberId: '', groupNumber: '', subscriberName: '' }); await load(); } catch (e) { setMsgIsError(true); setMsg(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); } }
-  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   if (loadError) return <LoadError title="Insurance unavailable" message={loadError} />;
   if (!rows) return <Skel />;
   return (
@@ -683,7 +683,7 @@ export function ClientInsurance() {
             <input aria-label="Group number" className={inp} value={form.groupNumber} onChange={e => setForm(f => ({ ...f, groupNumber: e.target.value }))} placeholder="Group # (optional)" />
             <input aria-label="Subscriber name" className={inp} value={form.subscriberName} onChange={e => setForm(f => ({ ...f, subscriberName: e.target.value }))} placeholder="Subscriber name (optional)" />
           </div>
-          <div className="flex gap-2"><button type="button" disabled={busy || form.planName.trim().length < 1 || form.memberId.trim().length < 2} onClick={save} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save</button><button type="button" onClick={() => setAdding(false)} className="rounded-lg border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2">Cancel</button></div>
+          <div className="flex gap-2"><button type="button" disabled={busy || form.planName.trim().length < 1 || form.memberId.trim().length < 2} onClick={save} className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save</button><button type="button" onClick={() => setAdding(false)} className="rounded-lg border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2">Cancel</button></div>
         </div>
       )}
       {msg && <p role={msgIsError ? 'alert' : 'status'} aria-live={msgIsError ? 'assertive' : 'polite'} className={`text-[12px] mt-2 ${msgIsError ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</p>}
@@ -721,21 +721,21 @@ export function ClientPayments() {
         <p className="text-[13px] font-semibold text-t1">Payment policy</p>
         <p className="text-[12px] text-t3 mt-0.5">Your clinic has not added its payment policy here, so there is nothing to sign. Ask your clinic if you have questions.</p>
       </div>
-      <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Balances</p>
+      <p className="text-[11px] font-bold text-t3 mb-2">Balances</p>
       {payments.length === 0 ? <p className="text-[13px] text-t3">No payment requests are currently shown in this portal.</p> :
         <div className="space-y-2">{payments.map(p => (
           <div key={p.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5 flex items-center justify-between gap-3">
             <div><p className="text-[13px] font-bold text-t1">{formatCurrency(p.amount)} <span className="text-[11px] font-normal text-t3">{p.currency}</span></p><p className="text-[12px] text-t3">{p.reason} · {p.status}</p></div>
             {p.payLink
               // payLink is the provider-hosted checkout page (absolute URL) — open it directly.
-              ? <a href={p.payLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">Open payment page <ExternalLink className="w-3.5 h-3.5" /></a>
+              ? <a href={p.payLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90">Open payment page <ExternalLink className="w-3.5 h-3.5" /></a>
               : p.payLinkUnavailable
                 // A payment request exists, but a provider-hosted page is unavailable.
                 ? <span className="text-[11px] text-t3 text-right max-w-[10rem]">Payment page unavailable — please contact the clinic.</span>
                 : <span className="badge badge-blue">{p.status}</span>}
           </div>
         ))}</div>}
-      <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mt-5 mb-2">Cost estimates</p>
+      <p className="text-[11px] font-bold text-t3 mt-5 mb-2">Cost estimates</p>
       {estimates.length === 0 ? <p className="text-[13px] text-t3">No estimates available.</p> :
         <div className="space-y-2">{estimates.map(e => (
           <div key={e.id} className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5">
@@ -772,16 +772,16 @@ export function ClientProfile() {
   }, []);
   if (loadError) return <LoadError title="Profile unavailable" message={loadError} />;
   async function save() { setBusy(true); setMsg(null); setMsgIsError(false); try { await portalClient.saveProfile({ email: email.trim() || undefined, phone: phone.trim() || undefined }); setMsg('Contact details saved.'); } catch (e) { setMsgIsError(true); setMsg(e instanceof Error ? e.message : 'Could not save'); } finally { setBusy(false); } }
-  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--indigo)]';
+  const inp = 'w-full rounded-lg border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm text-t1 outline-none focus:border-[var(--accent)]';
   if (!p) return <Skel n={2} />;
   return (
     <div>
       <H icon={User} title="Profile" sub="Your contact details" />
       <div className="rounded-2xl border border-[var(--b1)] bg-[var(--s1)] p-4 space-y-3 max-w-md">
-        <div><p className="text-[11px] uppercase tracking-wide text-t3">Name</p><p className="text-sm font-semibold text-t1">{p.firstName} {p.lastName}</p></div>
+        <div><p className="text-[11px] text-t3">Name</p><p className="text-sm font-semibold text-t1">{p.firstName} {p.lastName}</p></div>
         <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Email</span><input className={inp} type="email" value={email} onChange={e => setEmail(e.target.value)} /></label>
         <label className="block space-y-1"><span className="text-[11px] font-semibold text-t3">Phone</span><input className={inp} value={phone} onChange={e => setPhone(e.target.value)} /></label>
-        <div className="flex items-center gap-3"><button type="button" disabled={busy} onClick={save} className="rounded-lg bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save changes</button>{msg && <span role={msgIsError ? 'alert' : 'status'} aria-live={msgIsError ? 'assertive' : 'polite'} className={`text-[12px] ${msgIsError ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</span>}</div>
+        <div className="flex items-center gap-3"><button type="button" disabled={busy} onClick={save} className="rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50">Save changes</button>{msg && <span role={msgIsError ? 'alert' : 'status'} aria-live={msgIsError ? 'assertive' : 'polite'} className={`text-[12px] ${msgIsError ? 'text-red-v' : 'text-emerald-v'}`}>{msg}</span>}</div>
       </div>
     </div>
   );
@@ -847,7 +847,7 @@ export function ClientPreferences() {
         </div>
         <p className="text-[11px] text-t3 mt-2">You can only turn calls off here. Nothing on this page gives or restores permission to call you; ask your clinic if you want that.</p>
       </div>
-      <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Preference and opt-out history</p>
+      <p className="text-[11px] font-bold text-t3 mb-2">Preference and opt-out history</p>
       {history.length === 0 ? <p className="text-[12px] text-t3">No preference or opt-out changes recorded yet.</p> :
         <div className="space-y-1">{history.slice(0, 12).map((h, i) => (
           <div key={i} className="flex items-center justify-between text-[11px] rounded-lg border border-[var(--b1)] px-3 py-1.5"><span className="text-t2 capitalize">{h.purpose.toLowerCase()} {h.granted ? 'agreed earlier (may no longer apply)' : 'opted out'}</span><span className="text-t3">{new Date(h.at).toLocaleDateString()}</span></div>

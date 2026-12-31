@@ -10,7 +10,7 @@ import { MutationNotice } from '../MutationNotice';
 
 const requestBadge: Record<BookingRequestStatus, string> = {
   PENDING_REVIEW: 'badge badge-amber', BOOKED: 'badge badge-emerald', REJECTED: 'badge badge-red',
-  MISSING_INFO: 'badge badge-violet', DUPLICATE: 'badge badge-blue',
+  MISSING_INFO: 'badge badge-accent', DUPLICATE: 'badge badge-blue',
 };
 
 type CanonicalBookingDisplay = {
@@ -67,7 +67,7 @@ export function BookingRequestQueue({ requests, onChanged }: { requests: Booking
   }
   return (
     <div className="cc-card p-5">
-      <h3 className="text-sm font-bold text-t1 mb-3 flex items-center gap-2"><CalendarClock className="w-4 h-4 text-indigo" /> Appointment requests ({requests.length})</h3>
+      <h3 className="text-sm font-bold text-t1 mb-3 flex items-center gap-2"><CalendarClock className="w-4 h-4 text-accent" /> Appointment requests ({requests.length})</h3>
       {requests.length === 0 ? <p className="text-xs text-t3">No appointment requests collected yet. They appear here after calls complete.</p> : (
         <div className="space-y-2">
           {requests.map(r => {
@@ -83,7 +83,7 @@ export function BookingRequestQueue({ requests, onChanged }: { requests: Booking
                 <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
                   {['PENDING_REVIEW', 'MISSING_INFO'].includes(r.status) && (
                     <>
-                      <button type="button" disabled={busy} onClick={() => window.open('/scheduling', '_blank', 'noopener,noreferrer')} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s2)]">Open scheduler</button>
+                      <button type="button" disabled={busy} onClick={() => window.open('/scheduling', '_blank', 'noopener,noreferrer')} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-[var(--s2)]">Open scheduler</button>
                       <button type="button" disabled={busy} onClick={() => { setReconcilingId(r.id); setAppointmentId(''); setReason(''); setAcknowledged(false); action.reset(); }} className="rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-emerald-v hover:bg-[var(--s2)]">Link canonical appointment</button>
                       <ConfirmedButton
                         dialogTitle="Reject appointment request?"
@@ -125,7 +125,7 @@ export function BookingRequestQueue({ requests, onChanged }: { requests: Booking
                     I reviewed any requested service/time differences and confirm this is the exact canonical appointment for this request.
                   </label>
                   <div className="flex gap-2">
-                    <button type="button" disabled={busy || !acknowledged || reason.trim().length < 5 || !/^[0-9a-f-]{36}$/i.test(appointmentId.trim())} onClick={() => void reconcile(r.id)} className="rounded-lg bg-indigo px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Linking…' : 'Link appointment'}</button>
+                    <button type="button" disabled={busy || !acknowledged || reason.trim().length < 5 || !/^[0-9a-f-]{36}$/i.test(appointmentId.trim())} onClick={() => void reconcile(r.id)} className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">{busy ? 'Linking…' : 'Link appointment'}</button>
                     <button type="button" disabled={busy} onClick={() => { setReconcilingId(null); action.reset(); }} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-t2">Cancel</button>
                   </div>
                 </div>

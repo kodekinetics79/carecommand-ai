@@ -266,7 +266,7 @@ function AddServiceModal({ firstService, onClose, onSaved }: {
       >
         <div className="flex items-start justify-between gap-3 border-b border-[var(--b1)] p-5 shrink-0">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--indigo-soft)] text-indigo">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-accent">
               <ListChecks className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
@@ -278,7 +278,7 @@ function AddServiceModal({ firstService, onClose, onSaved }: {
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="rounded-lg p-1.5 text-t3 hover:bg-[var(--s2)] hover:text-t1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--indigo)]"
+            className="rounded-lg p-1.5 text-t3 hover:bg-[var(--s2)] hover:text-t1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -315,7 +315,7 @@ function AddServiceModal({ firstService, onClose, onSaved }: {
               onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
               placeholder="e.g. Annual Health Check, Routine Consultation"
               required
-              className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3 font-medium"
+              className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3 font-medium"
             />
           </div>
 
@@ -330,7 +330,7 @@ function AddServiceModal({ firstService, onClose, onSaved }: {
                 value={form.category}
                 onChange={e => setForm(f => ({ ...f, category: e.target.value }))}
                 placeholder="general, follow-up, procedure"
-                className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3"
+                className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3"
               />
             </div>
             <div>
@@ -346,7 +346,7 @@ function AddServiceModal({ firstService, onClose, onSaved }: {
                 step={5}
                 value={form.defaultDurationMinutes}
                 onChange={e => setForm(f => ({ ...f, defaultDurationMinutes: Number(e.target.value) }))}
-                className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20"
+                className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
               />
             </div>
           </div>
@@ -364,7 +364,7 @@ function AddServiceModal({ firstService, onClose, onSaved }: {
               value={form.defaultAppointmentValue}
               onChange={e => setForm(f => ({ ...f, defaultAppointmentValue: e.target.value }))}
               placeholder="e.g. 150 (optional)"
-              className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3"
+              className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3"
             />
           </div>
 
@@ -378,7 +378,7 @@ function AddServiceModal({ firstService, onClose, onSaved }: {
               value={form.spokenDescription}
               onChange={e => setForm(f => ({ ...f, spokenDescription: e.target.value }))}
               placeholder="How the voice agent explains this to callers (optional)"
-              className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none transition focus:border-[var(--indigo)] focus:ring-2 focus:ring-[var(--indigo)]/20 placeholder:text-t3"
+              className="w-full px-3 py-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs text-t1 outline-none transition focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 placeholder:text-t3"
             />
           </div>
 
@@ -388,7 +388,7 @@ function AddServiceModal({ firstService, onClose, onSaved }: {
               type="checkbox"
               checked={form.bookableByVoice}
               onChange={e => setForm(f => ({ ...f, bookableByVoice: e.target.checked }))}
-              className="mt-1 h-4 w-4 rounded border-[var(--b2)] text-[var(--indigo)] focus:ring-[var(--indigo)]"
+              className="mt-1 h-4 w-4 rounded border-[var(--b2)] text-[var(--accent)] focus:ring-[var(--accent)]"
             />
             <div className="text-xs">
               <span className="font-semibold text-t1">Allow AI receptionist booking</span>
@@ -407,7 +407,7 @@ function AddServiceModal({ firstService, onClose, onSaved }: {
             <button
               type="submit"
               disabled={saving || form.name.trim().length < 2}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo)] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 transition disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 transition disabled:opacity-40"
             >
               {saving ? 'Saving…' : 'Add service'}
             </button>

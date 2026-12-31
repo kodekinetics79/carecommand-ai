@@ -217,7 +217,7 @@ export function BookItDialog({ request, timezone, onClose, onBooked }: {
         className="w-full max-w-lg rounded-2xl border border-[var(--b1)] bg-[var(--s2)] p-5 shadow-xl space-y-4 outline-none max-h-[90vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 id={titleId} className="text-base font-bold text-t1 inline-flex items-center gap-2"><CalendarPlus className="h-4 w-4 text-indigo" aria-hidden="true" /> Book it</h2>
+            <h2 id={titleId} className="text-base font-bold text-t1 inline-flex items-center gap-2"><CalendarPlus className="h-4 w-4 text-accent" aria-hidden="true" /> Book it</h2>
             <p className="text-xs text-t3 mt-0.5">
               {request.collectedName ?? request.callLog?.callerName ?? 'Unknown caller'} asked for {request.requestedService ?? 'an appointment'} · {requestedLabel}
               {request.missingFields.length > 0 && <span className="block text-amber-v">Missing from the call: {request.missingFields.join(', ')}</span>}
@@ -227,7 +227,7 @@ export function BookItDialog({ request, timezone, onClose, onBooked }: {
         </div>
 
         <fieldset className="space-y-2">
-          <legend className="text-[11px] font-bold uppercase tracking-wide text-t3">Patient</legend>
+          <legend className="text-[11px] font-bold text-t3">Patient</legend>
           {request.patientId && (
             <label className="flex items-center gap-2 text-xs text-t2">
               <input type="radio" name="patient-mode" checked={patientMode === 'linked'} onChange={() => { setPatientMode('linked'); setSelectedPatientId(request.patientId ?? ''); }} />
@@ -324,7 +324,7 @@ export function BookItDialog({ request, timezone, onClose, onBooked }: {
                 {providers.status === 'ready' && providers.data.some(row => !hasAvailability(row)) && (
                   <p className="text-[10px] text-t3">
                     A provider with no working hours can never have an open slot.{' '}
-                    <a href="/scheduling" className="font-semibold text-indigo hover:underline">Set availability in Scheduling</a>.
+                    <a href="/scheduling" className="font-semibold text-accent hover:underline">Set availability in Scheduling</a>.
                   </p>
                 )}
                 {providers.status === 'ready' && providers.data.length > 0 && providers.data.every(row => !hasAvailability(row)) && (
@@ -367,7 +367,7 @@ export function BookItDialog({ request, timezone, onClose, onBooked }: {
         <div className="flex flex-wrap items-center justify-end gap-2">
           {blockedBecause && <p className="mr-auto text-[10px] text-t3">{blockedBecause}</p>}
           <button type="button" disabled={busy} onClick={onClose} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-xs font-semibold text-t2">Cancel</button>
-          <button type="button" disabled={!canSubmit} onClick={() => void submit()} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50">
+          <button type="button" disabled={!canSubmit} onClick={() => void submit()} className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-50">
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CalendarPlus className="h-3.5 w-3.5" />} Confirm booking
           </button>
         </div>

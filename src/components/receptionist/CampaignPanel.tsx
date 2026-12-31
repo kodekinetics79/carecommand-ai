@@ -20,7 +20,7 @@ import { CampaignActions } from './CampaignActions';
 // ===== Campaign Panel (agent + campaign) ===================================
 
 const CHANNEL_BADGE: Record<ChannelStatus['status'], string> = {
-  live: 'badge badge-emerald', mock: 'badge badge-violet', configured_pending: 'badge badge-amber', unconfigured: 'badge badge-amber',
+  live: 'badge badge-emerald', mock: 'badge badge-accent', configured_pending: 'badge badge-amber', unconfigured: 'badge badge-amber',
 };
 
 function ChannelToggle({ label, channel, checked, onChange }: {
@@ -226,7 +226,7 @@ export function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic;
 
       {/* Agent */}
       <div className="cc-card p-5 space-y-4">
-        <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Bot className="w-4 h-4 text-violet-v" /> Agent</h3>
+        <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Bot className="w-4 h-4 text-accent" /> Agent</h3>
         {agentsFailure && <LoadFailureNotice what="Agents" message={agentsFailure.message} onRetry={() => void loadAgents()} />}
         <Field label="Campaign agent" hint="Runnable campaigns require a fresh verified provider deployment.">
           <Select value={draft.agentId ?? ''} disabled={Boolean(agentsFailure)} onChange={e => set('agentId', e.target.value || null)}>
@@ -257,7 +257,7 @@ export function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic;
             </div>
             <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
               <TextInput aria-label="New agent name" placeholder="Enter a receptionist name" value={newAgentName} onChange={e => setNewAgentName(e.target.value)} />
-              <button type="button" disabled={!newAgentName.trim() || busy || Boolean(agentsFailure)} onClick={createNamedAgent} className="rounded-xl bg-indigo px-3 py-2 text-sm font-semibold text-white disabled:opacity-40">Create agent</button>
+              <button type="button" disabled={!newAgentName.trim() || busy || Boolean(agentsFailure)} onClick={createNamedAgent} className="rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-white disabled:opacity-40">Create agent</button>
             </div>
             <MutationNotice state={createAgentState.state} onRetry={newAgentName.trim() ? createNamedAgent : undefined} />
           </div>
@@ -267,7 +267,7 @@ export function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic;
       {/* Campaign */}
       <div className="cc-card p-5 space-y-4">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Megaphone className="w-4 h-4 text-indigo" /> Campaign</h3>
+          <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Megaphone className="w-4 h-4 text-accent" /> Campaign</h3>
           <ConfirmedButton
             dialogTitle="Delete receptionist campaign?"
             message={`Delete ${campaign.name} and its configuration? This action cannot be undone.`}
@@ -298,7 +298,7 @@ export function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic;
         </Field>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Eligible locations</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Eligible locations</p>
           <div className="flex flex-wrap gap-2">
             {locations.length === 0 && <p className="text-xs text-t3">Add locations in the Clinic Profile tab first.</p>}
             {staleLocationIds.map(id => (
@@ -311,7 +311,7 @@ export function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic;
               const on = draft.eligibleLocationIds.includes(loc.id);
               return (
                 <button key={loc.id} type="button" onClick={() => toggleLocation(loc.id)}
-                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${on ? 'border-indigo bg-[var(--indigo-soft)] text-indigo' : 'border-[var(--b1)] bg-[var(--s3)] text-t3'}`}>
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors ${on ? 'border-accent bg-[var(--accent-soft)] text-accent' : 'border-[var(--b1)] bg-[var(--s3)] text-t3'}`}>
                   {on ? <Check className="w-3 h-3 inline mr-1" /> : null}{loc.name}
                 </button>
               );
@@ -320,7 +320,7 @@ export function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic;
         </div>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Booking rules</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Booking rules</p>
           <div className="grid gap-3 md:grid-cols-3">
             <Field label="Slot length (min)"><TextInput type="number" value={rules.slotDurationMinutes ?? ''} onChange={e => setRule('slotDurationMinutes', e.target.value ? Number(e.target.value) : undefined)} /></Field>
             <Field label="Lead time (hrs)"><TextInput type="number" value={rules.leadTimeHours ?? ''} onChange={e => setRule('leadTimeHours', e.target.value ? Number(e.target.value) : undefined)} /></Field>
@@ -334,7 +334,7 @@ export function CampaignPanel({ clinic, campaign, onChanged }: { clinic: Clinic;
         </div>
 
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t3 mb-2">Confirmations</p>
+          <p className="text-[11px] font-bold text-t3 mb-2">Confirmations</p>
           {channelsResource.state.status === 'error' && (
             <LoadFailureNotice what="Confirmation channel status" message={channelsResource.state.failure.message} onRetry={channelsResource.reload} className="mb-2" />
           )}

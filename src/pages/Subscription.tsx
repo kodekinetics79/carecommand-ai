@@ -64,9 +64,9 @@ export default function Subscription() {
       {/* Current plan */}
       <div className="cc-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-500 to-violet-600 flex items-center justify-center text-white shrink-0"><CreditCard className="w-5 h-5" /></div>
+          <div className="w-11 h-11 rounded-2xl bg-[var(--accent)] flex items-center justify-center text-white shrink-0"><CreditCard className="w-5 h-5" /></div>
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Current plan</p>
+            <p className="text-[10px] font-bold text-t3">Current plan</p>
             <p className="text-lg font-bold text-t1">{current?.plan?.name ?? 'No plan assigned'}</p>
             <p className="text-xs text-t3">{current?.plan?.description ?? current?.note ?? ''}</p>
           </div>
@@ -76,13 +76,13 @@ export default function Subscription() {
 
       {/* Add-ons */}
       <div className="cc-card p-5 space-y-3">
-        <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Boxes className="w-4 h-4 text-violet-v" /> Add-ons</h3>
+        <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><Boxes className="w-4 h-4 text-accent" /> Add-ons</h3>
         {(current?.addons ?? []).filter(a => a.active).length === 0 ? (
           <p className="text-xs text-t3">No add-ons active on this plan.</p>
         ) : (
           <div className="flex flex-wrap gap-2">
             {current!.addons.filter(a => a.active).map(a => (
-              <span key={a.key} className="badge badge-violet inline-flex items-center gap-1"><Sparkles className="w-3 h-3" /> {a.name}{a.quantity > 1 ? ` ×${a.quantity}` : ''}</span>
+              <span key={a.key} className="badge badge-accent inline-flex items-center gap-1"><Sparkles className="w-3 h-3" /> {a.name}{a.quantity > 1 ? ` ×${a.quantity}` : ''}</span>
             ))}
           </div>
         )}
@@ -93,7 +93,7 @@ export default function Subscription() {
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold text-t1">Feature availability</h3>
           <div className="flex items-center gap-1.5 text-[10px] text-t3">
-            <span className="badge badge-emerald">Included</span><span className="badge badge-violet">Add-on</span><span className="badge badge-amber">Usage limited</span><span className="badge badge-red">Locked</span>
+            <span className="badge badge-emerald">Included</span><span className="badge badge-accent">Add-on</span><span className="badge badge-amber">Usage limited</span><span className="badge badge-red">Locked</span>
           </div>
         </div>
         <div className="divide-y divide-[var(--b0)]">
@@ -135,10 +135,10 @@ export default function Subscription() {
             {overview.plans.map(plan => {
               const isCurrent = overview.current?.planKey === plan.key;
               return (
-                <div key={plan.key} className={`rounded-2xl border p-4 ${isCurrent ? 'border-indigo bg-[var(--indigo-soft)]' : 'border-[var(--b1)]'}`}>
+                <div key={plan.key} className={`rounded-2xl border p-4 ${isCurrent ? 'border-accent bg-[var(--accent-soft)]' : 'border-[var(--b1)]'}`}>
                   <div className="flex items-center justify-between">
                     <p className="text-sm font-bold text-t1">{plan.name}</p>
-                    {isCurrent && <span className="badge badge-indigo">Current</span>}
+                    {isCurrent && <span className="badge badge-accent">Current</span>}
                   </div>
                   <p className="text-[11px] text-t3 mt-0.5 mb-2">{plan.description}</p>
                   <p className="text-[10px] text-t3 mb-3">{plan.featureKeys.length} features</p>
@@ -146,7 +146,7 @@ export default function Subscription() {
                     type="button"
                     disabled={isCurrent || requesting === plan.key}
                     onClick={() => requestPlan(plan.key)}
-                    className="w-full rounded-xl bg-indigo px-3 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40"
+                    className="w-full rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-40"
                   >
                     {requesting === plan.key ? 'Submitting…' : isCurrent ? 'Current plan' : 'Request this plan'}
                   </button>

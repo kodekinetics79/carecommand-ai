@@ -9,7 +9,7 @@ const CTA_ICON: Record<CtaId, typeof Phone> = {
   mark_retained: Trophy, mark_lost: Ban,
 };
 const STAGE_DOT: Record<Stage, string> = {
-  'new-inquiry': 'bg-blue-500', contacted: 'bg-cyan-500', booked: 'bg-violet-500', visited: 'bg-emerald-500',
+  'new-inquiry': 'bg-blue-500', contacted: 'bg-cyan-500', booked: 'bg-teal-500', visited: 'bg-emerald-500',
   'follow-up': 'bg-amber-500', retained: 'bg-emerald-600', lost: 'bg-red-500',
 };
 
@@ -44,7 +44,7 @@ export function PipelineLeadCard({ lead, canAct = true, ...h }: { lead: CrmLead;
   return (
     <div className="hover-lift rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3">
       <div className="flex items-start justify-between gap-2">
-        <button type="button" onClick={() => h.onOpenProfile(lead)} className="text-left min-w-0 flex-1 focus-visible:outline-2 focus-visible:outline-[var(--indigo)] rounded">
+        <button type="button" onClick={() => h.onOpenProfile(lead)} className="text-left min-w-0 flex-1 focus-visible:outline-2 focus-visible:outline-[var(--accent)] rounded">
           <p className="text-[13px] font-bold text-t1 leading-tight truncate">{lead.name}</p>
           <p className="text-[11px] text-t3 truncate">{lead.service || '—'}</p>
         </button>
@@ -70,7 +70,7 @@ export function PipelineLeadCard({ lead, canAct = true, ...h }: { lead: CrmLead;
       <div className="mt-2.5 flex items-center gap-1.5">
         {canAct && action && CtaIcon ? (
           <button type="button" onClick={() => h.onAction(lead, action.cta)}
-            className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[var(--indigo)] px-2 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 transition">
+            className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[var(--accent)] px-2 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 transition">
             <CtaIcon className="w-3 h-3" aria-hidden="true" /> {action.label.length > 22 ? action.label.slice(0, 20) + '…' : action.label}
           </button>
         ) : (
@@ -103,7 +103,7 @@ function PipelineColumn({ stage, label, dot, leads, total, ...h }: {
       <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--b1)] glass-lane-head">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className={`w-1.5 h-1.5 rounded-full ${dot}`} aria-hidden="true" />
-          <p className="text-[11px] font-bold uppercase tracking-wide text-t2 truncate" title={label}>{label}</p>
+          <p className="text-[11px] font-bold text-t2 truncate" title={label}>{label}</p>
           <span className="text-[10px] font-bold text-t2 bg-[var(--s4)] rounded-full px-1.5 py-0.5 tabular-nums shrink-0">{total.count}</span>
         </div>
         <span className="text-[10px] font-semibold text-t3 tabular-nums shrink-0">{formatCurrency(total.value)}</span>

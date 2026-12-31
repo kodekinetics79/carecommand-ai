@@ -116,7 +116,7 @@ export default function PatientEnrollments() {
               <RefreshCw className="w-3.5 h-3.5 text-t3" /> Refresh
             </button>
             {canManage && (
-              <button type="button" onClick={() => setShowForm(v => !v)} className="inline-flex items-center gap-2 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
+              <button type="button" onClick={() => setShowForm(v => !v)} className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 transition">
                 <Plus className="w-4 h-4" /> Enrol patient
               </button>
             )}
@@ -194,7 +194,7 @@ export default function PatientEnrollments() {
 
           <div className="flex gap-2">
             <button type="button" disabled={busy === 'new' || !canEnroll} onClick={() => void enroll()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--indigo)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-[13px] font-semibold text-white hover:opacity-90 disabled:opacity-50">
               {busy === 'new' ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />} Enrol
             </button>
             <button type="button" onClick={() => setShowForm(false)} className="rounded-lg border border-[var(--b1)] px-3 py-2 text-[13px] font-semibold text-t2 hover:bg-[var(--s3)]">Cancel</button>

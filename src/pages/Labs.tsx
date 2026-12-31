@@ -13,7 +13,7 @@ interface ApiBranchOption { id: string; name: string }
 
 const statusConfig: Record<string, { label: string; color: string; bg: string; icon: React.ReactNode }> = {
   'ordered':         { label: 'Ordered',       color: 'text-blue-v',    bg: 'badge badge-blue',    icon: <Clock className="w-3 h-3" /> },
-  'sample-collected':{ label: 'Collected',      color: 'text-violet-v',  bg: 'badge badge-violet',  icon: <FileText className="w-3 h-3" /> },
+  'sample-collected':{ label: 'Collected',      color: 'text-accent',  bg: 'badge badge-accent',  icon: <FileText className="w-3 h-3" /> },
   'pending-result':  { label: 'Pending',        color: 'text-amber-v',   bg: 'badge badge-amber',   icon: <Clock className="w-3 h-3" /> },
   'result-received': { label: 'Received',       color: 'text-emerald-v', bg: 'badge badge-emerald', icon: <CheckCircle2 className="w-3 h-3" /> },
   'doctor-reviewed': { label: 'Review recorded', color: 'text-t2',       bg: 'badge badge-blue',    icon: <Archive className="w-3 h-3" /> },
@@ -91,7 +91,7 @@ export default function Labs() {
               const branch = branchOptions.find(b => b.id === order.branchId);
               const isUrgent = order.urgency === 'urgent';
               return (
-                <div key={order.id} className={`p-4 rounded-2xl border transition-all hover:bg-[var(--s3)] ${
+                <div key={order.id} className={`p-4 rounded-2xl border transition hover:bg-[var(--s3)] ${
                   isUrgent ? 'border-[var(--b2)] bg-[var(--red-soft)]' :
                   order.status === 'result-received' ? 'border-[var(--b1)] bg-[var(--emerald-soft)]' :
                   'border-[var(--b1)]'
@@ -127,7 +127,7 @@ export default function Labs() {
                           type="button"
                           disabled={busyId === order.id}
                           onClick={() => markReviewed(order.id, order.resultSummary)}
-                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo bg-[var(--indigo-soft)] px-2.5 py-1 rounded-lg hover:bg-[var(--s3)] transition-colors disabled:opacity-60"
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-accent bg-[var(--accent-soft)] px-2.5 py-1 rounded-lg hover:bg-[var(--s3)] transition-colors disabled:opacity-60"
                         >
                           <CheckCircle2 className="w-3 h-3" /> Record review complete
                         </button>
@@ -144,11 +144,11 @@ export default function Labs() {
         {/* Right sidebar */}
         <div className="space-y-4">
           {/* AI Notes */}
-          <BentoCard title="Workflow Action Notes" subtitle="Status-based summaries · not clinical interpretation" headerRight={<Sparkles className="w-4 h-4 text-violet-500" />}>
+          <BentoCard title="Workflow Action Notes" subtitle="Status-based summaries · not clinical interpretation" headerRight={<Sparkles className="w-4 h-4 text-teal-500" />}>
             <div className="space-y-3">
               {actionNotes.length === 0 && <p className="text-xs text-t3">{metricsReady ? 'No report workflow actions require attention.' : 'Workflow action notes are unavailable.'}</p>}
               {actionNotes.map((note) => (
-                <div key={note.title} className={`p-3.5 rounded-xl border transition-all ${note.urgency === 'high' ? 'border-[var(--b2)] bg-[var(--red-soft)]' : 'border-[var(--b1)] bg-[var(--amber-soft)]'}`}>
+                <div key={note.title} className={`p-3.5 rounded-xl border transition ${note.urgency === 'high' ? 'border-[var(--b2)] bg-[var(--red-soft)]' : 'border-[var(--b1)] bg-[var(--amber-soft)]'}`}>
                   <p className="text-xs font-bold text-t1 mb-1 leading-tight">{note.title}</p>
                   <p className="text-[11px] text-t3 mb-2">{note.desc}</p>
                 </div>

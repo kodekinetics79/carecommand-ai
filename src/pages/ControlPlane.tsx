@@ -352,12 +352,12 @@ export default function ControlPlane() {
         title="Control Plane"
         subtitle="Review access, recorded controls, audit events, provider connectivity, and system health for this workspace."
         badge={headerBadge}
-        badgeColor={overview.state.status === 'error' ? 'red' : 'violet'}
+        badgeColor={overview.state.status === 'error' ? 'red' : 'accent'}
         actions={
           <button
             type="button"
             onClick={refreshAll}
-            className="inline-flex items-center gap-2 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--indigo-mid)] transition"
+            className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--accent-mid)] transition"
           >
             <RefreshCw className="w-4 h-4" /> Refresh
           </button>
@@ -379,7 +379,7 @@ export default function ControlPlane() {
               key={tab.key}
               type="button"
               onClick={() => setActiveTab(tab.key)}
-              className={`inline-flex items-center gap-2 rounded-full px-3 py-2 text-xs font-semibold transition ${active ? 'bg-[var(--indigo)] text-white' : 'border border-[var(--b1)] text-t2 hover:bg-[var(--s3)]'}`}
+              className={`inline-flex items-center gap-2 rounded-full px-3 py-2 text-xs font-semibold transition ${active ? 'bg-[var(--accent)] text-white' : 'border border-[var(--b1)] text-t2 hover:bg-[var(--s3)]'}`}
             >
               <Icon className="w-3.5 h-3.5" />
               {tab.label}
@@ -401,7 +401,7 @@ export default function ControlPlane() {
                 <div className="grid gap-3 grid-cols-2 xl:grid-cols-5">
                   <StatCard title="Users" value={data.summary.totalUsers} subtitle="Tenant accounts" icon={<Users2 className="w-4 h-4" />} accent="blue" />
                   <StatCard title="Active users" value={data.summary.activeUsers} subtitle="Enabled accounts" icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
-                  <StatCard title="Admin users" value={data.summary.adminUsers} subtitle="OWNER / ADMIN" icon={<ShieldCheck className="w-4 h-4" />} accent="violet" />
+                  <StatCard title="Admin users" value={data.summary.adminUsers} subtitle="OWNER / ADMIN" icon={<ShieldCheck className="w-4 h-4" />} accent="accent" />
                   <StatCard title="Clinics" value={data.summary.clinics} subtitle="Branches in tenant" icon={<Building2 className="w-4 h-4" />} accent="amber" />
                   <StatCard title="Configured checks" value={`${data.summary.productionReadinessScore}%`} subtitle="Live controls only" icon={<BadgeCheck className="w-4 h-4" />} accent="emerald" />
                 </div>
@@ -574,7 +574,7 @@ export default function ControlPlane() {
                           type="button"
                           disabled={!inviteValid || inviteBusy}
                           onClick={() => void createUserInvite()}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--indigo-mid)] transition disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--accent-mid)] transition disabled:opacity-50"
                         >
                           {inviteBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
                           Create user
@@ -595,7 +595,7 @@ export default function ControlPlane() {
                           <span className={`badge shrink-0 ${userRecord.active ? 'badge-emerald' : 'badge-red'}`}>{userRecord.active ? 'Active' : 'Inactive'}</span>
                         </div>
                         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                          <label className="text-[11px] font-semibold uppercase tracking-[0.08em] text-t3">
+                          <label className="text-[11px] font-semibold text-t3">
                             Role
                             {roleOptions ? (
                               <select
@@ -609,13 +609,13 @@ export default function ControlPlane() {
                             ) : <span className="mt-1.5 block text-xs normal-case tracking-normal text-t1">{userRecord.role}</span>}
                           </label>
                           <div>
-                            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-t3">Session</p>
+                            <p className="text-[11px] font-semibold text-t3">Session</p>
                             <p className="mt-1.5 text-xs font-semibold text-t1">{userRecord.sessionActive ? 'Active session' : 'No active session'}</p>
                             <p className="mt-0.5 text-[11px] text-t3">Last login {formatDateTime(userRecord.lastLoginAt)}</p>
                           </div>
                         </div>
                         <div className="mt-3 rounded-xl bg-[var(--s2)] px-3 py-2.5">
-                          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-t3">Clinic access</p>
+                          <p className="text-[11px] font-semibold text-t3">Clinic access</p>
                           <p className={`mt-1 text-xs ${userRecord.accessBranches.length === 0 && roleRequiresClinic(userRecord.role) ? 'font-semibold text-red-v' : 'text-t1'}`}>
                                   {roleRequiresClinic(userRecord.role)
                                     ? userRecord.accessBranches.map(branch => branch.name).join(', ') || 'Assignment missing — sign-in blocked'
@@ -692,7 +692,7 @@ export default function ControlPlane() {
                                       primaryBranchId: userRecord.accessBranches.find(branch => branch.isPrimary)?.id,
                                     });
                                   }}
-                                  className="text-xs font-semibold text-indigo hover:underline"
+                                  className="text-xs font-semibold text-accent hover:underline"
                                 >
                                   Update clinic access
                                 </button>
@@ -782,7 +782,7 @@ export default function ControlPlane() {
                         <p className="mt-3 text-xs font-semibold text-red-v" role="alert">Select at least one clinic. To remove access entirely, deactivate the account.</p>
                       )}
                       <div className="mt-4 flex gap-2">
-                        <button type="button" onClick={() => void saveUserAccess(editingAccessUserId)} disabled={(editingRequiresClinic && accessDraft.branchIds.length === 0) || savingAction === `access:${editingAccessUserId}`} className="rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--indigo-mid)] transition disabled:opacity-50">Save clinic access</button>
+                        <button type="button" onClick={() => void saveUserAccess(editingAccessUserId)} disabled={(editingRequiresClinic && accessDraft.branchIds.length === 0) || savingAction === `access:${editingAccessUserId}`} className="rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--accent-mid)] transition disabled:opacity-50">Save clinic access</button>
                         <button type="button" onClick={() => setEditingAccessUserId(null)} className="rounded-xl border border-[var(--b1)] px-4 py-2 text-sm font-semibold text-t2 hover:bg-[var(--s3)] transition">Cancel</button>
                       </div>
                     </div>
@@ -812,7 +812,7 @@ export default function ControlPlane() {
                           type="button"
                           onClick={() => void resetUserPassword(resettingPasswordUserId)}
                           disabled={temporaryPassword.length < 8 || savingAction === `password:${resettingPasswordUserId}`}
-                          className="rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--indigo-mid)] transition disabled:opacity-50"
+                          className="rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--accent-mid)] transition disabled:opacity-50"
                         >
                           Set password and revoke session
                         </button>
@@ -898,9 +898,9 @@ export default function ControlPlane() {
                       <div key={row.role} className="rounded-2xl border border-[var(--b1)] p-4">
                         <p className="text-sm font-semibold text-t1">{row.role}</p>
                         <p className="mt-1 text-xs text-t3">{row.scope}</p>
-                        <p className="mt-2 text-[10px] font-bold uppercase tracking-widest text-t3">{row.permissionSource === 'tenant-override' ? 'Tenant override' : 'Built-in default'}</p>
+                        <p className="mt-2 text-[10px] font-bold text-t3">{row.permissionSource === 'tenant-override' ? 'Tenant override' : 'Built-in default'}</p>
                         <div className="mt-2 flex flex-wrap gap-1.5">
-                          {row.modules.map(module => <span key={module} className="badge badge-indigo">{module}</span>)}
+                          {row.modules.map(module => <span key={module} className="badge badge-accent">{module}</span>)}
                         </div>
                         <p className="mt-3 break-words text-[10.5px] leading-relaxed text-t3">{row.effectivePermissions.length ? row.effectivePermissions.join(' · ') : 'No effective permissions'}</p>
                       </div>
@@ -1063,7 +1063,7 @@ export default function ControlPlane() {
               <input value={auditFilters.to} onChange={event => setAuditFilters(current => ({ ...current, to: event.target.value }))} placeholder="To" type="date" className="rounded-xl border border-[var(--b1)] bg-[var(--s1)] px-3 py-2 text-sm" />
             </div>
           <div className="flex gap-2">
-            <button type="button" onClick={() => setAppliedAuditFilters(auditFilters)} className="rounded-xl bg-[var(--indigo)] px-4 py-2 text-sm font-semibold text-white">Apply filters</button>
+            <button type="button" onClick={() => setAppliedAuditFilters(auditFilters)} className="rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white">Apply filters</button>
             <button
               type="button"
               onClick={() => void downloadCsv(`/v1/control-plane/audit-logs/export.csv?${new URLSearchParams({
@@ -1145,7 +1145,7 @@ export default function ControlPlane() {
                     {overviewData => <StatCard title="Configured checks" value={`${overviewData.summary.productionReadinessScore}%`} subtitle="Application and provider checks" icon={<ShieldCheck className="w-4 h-4" />} accent="emerald" />}
                   </ResourceSection>
                   <StatCard title="Alerts" value={data.alerts.length} subtitle="Security warnings" icon={<AlertTriangle className="w-4 h-4" />} accent="amber" />
-                  <StatCard title="Access TTL" value={`${data.accessTokenTtlMinutes}m`} subtitle="Short-lived access tokens" icon={<Lock className="w-4 h-4" />} accent="violet" />
+                  <StatCard title="Access TTL" value={`${data.accessTokenTtlMinutes}m`} subtitle="Short-lived access tokens" icon={<Lock className="w-4 h-4" />} accent="accent" />
                 </div>
                 <div className="grid gap-4 xl:grid-cols-[1fr_1fr]">
                   <BentoCard title="Application-declared security controls" subtitle="Reported application configuration—not independent infrastructure attestation">
@@ -1254,7 +1254,7 @@ export default function ControlPlane() {
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 <StatCard title="API" value={data.apiStatus} subtitle="Service status" icon={<ServerCog className="w-4 h-4" />} accent="blue" />
                 <StatCard title="Database" value={data.databaseStatus} subtitle={data.dbLatencyMs != null ? `${data.dbLatencyMs}ms latency` : 'Connectivity'} icon={<Database className="w-4 h-4" />} accent={data.databaseStatus === 'healthy' ? 'emerald' : 'red'} />
-                <StatCard title="Auth" value={data.authStatus} subtitle="Secrets and sessions" icon={<Lock className="w-4 h-4" />} accent="violet" />
+                <StatCard title="Auth" value={data.authStatus} subtitle="Secrets and sessions" icon={<Lock className="w-4 h-4" />} accent="accent" />
                 <StatCard title="Environment" value={data.environmentMode} subtitle="Running mode" icon={<Globe2 className="w-4 h-4" />} accent="amber" />
               </div>
               <BentoCard title="System Health" subtitle="Deployment and runtime signals">
@@ -1308,7 +1308,7 @@ function UserAuditTrail({ userId, onClose }: { userId: string; onClose: () => vo
               <div key={log.id} className="rounded-xl border border-[var(--b1)] p-3">
                 <div className="flex items-center justify-between gap-3">
                   <p className="text-sm font-semibold text-t1">{log.action}</p>
-                  <span className="badge badge-indigo">{formatDateTime(log.occurredAt)}</span>
+                  <span className="badge badge-accent">{formatDateTime(log.occurredAt)}</span>
                 </div>
                 <p className="mt-1 text-[11px] text-t3">{log.resource}</p>
               </div>

@@ -64,14 +64,14 @@ export default function ModuleTabs({ tabs, activeTab, onChange, variant = 'pills
             {...tabButtonProps(tab, index)}
             className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors ${
               activeTab === tab.id
-                ? 'border-[var(--indigo)] text-indigo'
+                ? 'border-[var(--accent)] text-accent'
                 : 'border-transparent text-t3 hover:text-t1 hover:border-[var(--b2)]'
             }`}
           >
             {tab.label}
             {tab.count !== undefined && (
               <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                activeTab === tab.id ? 'badge badge-indigo' : 'badge badge-blue'
+                activeTab === tab.id ? 'badge badge-accent' : 'badge badge-blue'
               }`}>
                 {tab.count}
               </span>
@@ -88,7 +88,7 @@ export default function ModuleTabs({ tabs, activeTab, onChange, variant = 'pills
         <button
           key={tab.id}
           {...tabButtonProps(tab, index)}
-          className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-semibold transition-all ${
+          className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-sm font-semibold transition ${
             activeTab === tab.id
               ? 'bg-[var(--s2)] text-t1 shadow-sm'
               : 'text-t3 hover:text-t2'
@@ -97,7 +97,7 @@ export default function ModuleTabs({ tabs, activeTab, onChange, variant = 'pills
           {tab.label}
           {tab.count !== undefined && (
             <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded-full ${
-              activeTab === tab.id ? 'badge badge-indigo' : 'badge badge-blue'
+              activeTab === tab.id ? 'badge badge-accent' : 'badge badge-blue'
             }`}>
               {tab.count}
             </span>

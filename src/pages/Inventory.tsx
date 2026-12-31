@@ -99,7 +99,7 @@ export default function Inventory() {
               const stockPct = Math.min(100, Math.round((item.currentStock / (item.reorderLevel * 2)) * 100));
               const weeksLeft = Math.round(item.currentStock / Math.max(item.usagePerWeek, 0.1));
               return (
-                <div key={item.id} className={`p-4 rounded-2xl border transition-all ${sc.border} ${sc.bg}`}>
+                <div key={item.id} className={`p-4 rounded-2xl border transition ${sc.border} ${sc.bg}`}>
                   <div className="flex items-start justify-between gap-3 mb-2">
                     <div>
                       <div className="flex items-center gap-2">
@@ -131,7 +131,7 @@ export default function Inventory() {
                       {receiveItemId === item.id ? (
                         <>
                           <label className="text-[11px] font-semibold text-t2">Received quantity <input aria-label={`Received quantity for ${item.name}`} inputMode="numeric" value={receiveQuantity} onChange={event => setReceiveQuantity(event.target.value)} className="ml-2 w-24 rounded-lg border border-[var(--b1)] bg-white px-2.5 py-1.5 text-xs text-t1" /></label>
-                          <button type="button" disabled={busyItemId === item.id} onClick={() => void recordReceipt(item.id)} className="rounded-lg bg-[var(--indigo)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50">Save receipt</button>
+                          <button type="button" disabled={busyItemId === item.id} onClick={() => void recordReceipt(item.id)} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50">Save receipt</button>
                           <button type="button" onClick={() => { setReceiveItemId(null); setReceiveQuantity(''); }} className="rounded-lg border border-[var(--b1)] px-3 py-1.5 text-[11px] font-semibold text-t2">Cancel</button>
                         </>
                       ) : (
@@ -151,7 +151,7 @@ export default function Inventory() {
             <div className="space-y-3">
               {!loadError && supplyRecommendations.length === 0 && <p className="text-xs text-t3">No stock or expiry alerts are recorded.</p>}
               {supplyRecommendations.map((rec) => (
-                <div key={rec.id} className="p-3.5 rounded-xl border border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)] transition-all">
+                <div key={rec.id} className="p-3.5 rounded-xl border border-[var(--b1)] hover:border-[var(--b2)] hover:bg-[var(--s3)] transition">
                   <div className="flex items-start justify-between gap-2 mb-1.5">
                     <p className="text-xs font-bold text-t1 leading-tight">{rec.name} needs attention</p>
                     <span className={`badge shrink-0 ${rec.status === 'critical' ? 'badge-red' : 'badge-amber'}`}>{statusConfig[rec.status]?.label ?? rec.status}</span>

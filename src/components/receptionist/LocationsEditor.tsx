@@ -111,8 +111,8 @@ export function LocationsEditor({ clinic, onChanged }: { clinic: ClinicRow; onCh
   return (
     <div className="cc-card p-5 space-y-3">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><MapPin className="w-4 h-4 text-indigo" aria-hidden="true" /> Locations</h3>
-        <button type="button" onClick={editingId === 'new' ? () => setEditingId(null) : beginCreate} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-indigo hover:bg-[var(--s3)]">
+        <h3 className="text-sm font-bold text-t1 inline-flex items-center gap-2"><MapPin className="w-4 h-4 text-accent" aria-hidden="true" /> Locations</h3>
+        <button type="button" onClick={editingId === 'new' ? () => setEditingId(null) : beginCreate} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--b1)] px-2.5 py-1 text-[11px] font-semibold text-accent hover:bg-[var(--s3)]">
           <Plus className="w-3 h-3" aria-hidden="true" /> Add location
         </button>
       </div>
@@ -131,7 +131,7 @@ export function LocationsEditor({ clinic, onChanged }: { clinic: ClinicRow; onCh
               <p className="text-[10px] text-t3 truncate">Hours: {loc.workingHours ? 'custom (set via API)' : 'uses clinic hours'}{loc.accessNotes ? ` · Access: ${loc.accessNotes}` : ''}</p>
             </div>
             <div className="flex gap-2">
-              <button type="button" aria-label="Edit location" title="Edit location" onClick={() => beginEdit(loc)} className="text-t3 hover:text-indigo shrink-0"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
+              <button type="button" aria-label="Edit location" title="Edit location" onClick={() => beginEdit(loc)} className="text-t3 hover:text-accent shrink-0"><Pencil className="w-3.5 h-3.5" aria-hidden="true" /></button>
               <ConfirmedButton
                 dialogTitle="Remove location?"
                 message={`Remove ${loc.name} from this receptionist configuration? Existing scheduling records are not changed.`}
@@ -159,8 +159,8 @@ export function LocationsEditor({ clinic, onChanged }: { clinic: ClinicRow; onCh
           <Field label="Address" required><TextInput value={form.address} onChange={e => setFormValue('address', e.target.value)} /></Field>
           <Field label="Phone (E.164)" hint={fieldErrors.phone?.[0]}><TextInput placeholder="+12125550100" value={form.phone} aria-invalid={Boolean(fieldErrors.phone)} onChange={e => setFormValue('phone', e.target.value)} /></Field>
           <div className="md:col-span-2 rounded-lg border border-[var(--b1)] bg-[var(--s3)] px-3 py-2 text-[11px] text-t3">
-            <p><span className="font-bold uppercase tracking-wide">Timezone</span> · {selectedBranch ? `Derived from branch ${selectedBranch.name}: ${selectedBranch.timezone}` : 'Derived from the selected scheduling branch'}</p>
-            <p><span className="font-bold uppercase tracking-wide">Hours</span> · Uses clinic hours.</p>
+            <p><span className="font-bold">Timezone</span> · {selectedBranch ? `Derived from branch ${selectedBranch.name}: ${selectedBranch.timezone}` : 'Derived from the selected scheduling branch'}</p>
+            <p><span className="font-bold">Hours</span> · Uses clinic hours.</p>
           </div>
           <div className="md:col-span-2">
             <Field label="Access notes" hint="Spoken to callers who ask about parking or how to get in.">
@@ -170,7 +170,7 @@ export function LocationsEditor({ clinic, onChanged }: { clinic: ClinicRow; onCh
           <Toggle checked={form.active} onChange={value => setFormValue('active', value)} label="Location active" />
           <div className="flex items-end justify-end gap-2">
             <button type="button" onClick={() => setEditingId(null)} className="rounded-xl border border-[var(--b1)] px-3 py-2 text-sm font-semibold text-t2">Cancel</button>
-            <button type="button" disabled={isBusy(saveState.state)} onClick={saveLocation} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
+            <button type="button" disabled={isBusy(saveState.state)} onClick={saveLocation} className="inline-flex items-center gap-2 rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-40">
               {isBusy(saveState.state) && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}{isBusy(saveState.state) ? 'Saving…' : 'Save location'}
             </button>
           </div>

@@ -42,6 +42,6 @@ export function maskedProviderId(value: string | null | undefined): string {
 
 export const outcomeBadge: Record<string, string> = {
   BOOKED: 'badge badge-emerald', NOT_INTERESTED: 'badge badge-amber', NO_ANSWER: 'badge badge-blue',
-  VOICEMAIL: 'badge badge-blue', ESCALATED: 'badge badge-red', OPTED_OUT: 'badge badge-violet',
+  VOICEMAIL: 'badge badge-blue', ESCALATED: 'badge badge-red', OPTED_OUT: 'badge badge-accent',
   FAILED: 'badge badge-red', IN_PROGRESS: 'badge badge-blue',
 };

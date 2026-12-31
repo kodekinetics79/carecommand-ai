@@ -13,10 +13,10 @@ interface InsightCardProps {
 }
 
 const variants = {
-  default:     { border: 'border-[var(--b1)]',                     bg: 'bg-[var(--s2)]',                         accent: 'bg-[var(--indigo)]',   badge: 'badge badge-blue' },
+  default:     { border: 'border-[var(--b1)]',                     bg: 'bg-[var(--s2)]',                         accent: 'bg-[var(--accent)]',   badge: 'badge badge-blue' },
   opportunity: { border: 'border-[rgba(52,211,153,0.2)]',           bg: 'bg-[rgba(52,211,153,0.04)]',             accent: 'bg-[var(--emerald)]',  badge: 'badge badge-emerald' },
   risk:        { border: 'border-[rgba(248,113,113,0.2)]',          bg: 'bg-[rgba(248,113,113,0.04)]',            accent: 'bg-[var(--red)]',      badge: 'badge badge-red' },
-  info:        { border: 'border-[rgba(96,165,250,0.2)]',           bg: 'bg-[rgba(96,165,250,0.04)]',             accent: 'bg-[var(--indigo)]',   badge: 'badge badge-blue' },
+  info:        { border: 'border-[rgba(96,165,250,0.2)]',           bg: 'bg-[rgba(96,165,250,0.04)]',             accent: 'bg-[var(--accent)]',   badge: 'badge badge-blue' },
 };
 
 export default function InsightCard({
@@ -43,7 +43,7 @@ export default function InsightCard({
             {action && (
               <button
                 onClick={onAction}
-                className="ml-auto inline-flex items-center gap-1.5 text-xs font-semibold text-indigo hover:opacity-75 transition-opacity"
+                className="ml-auto inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:opacity-75 transition-opacity"
               >
                 {action}
                 <ArrowRight className="w-3 h-3" />

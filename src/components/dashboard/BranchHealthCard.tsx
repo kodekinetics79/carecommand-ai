@@ -18,7 +18,7 @@ export default function BranchHealthCard({ branch, onOpen }: { branch: BranchHea
       onClick={() => onOpen(branch)}
       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(branch); } }}
       aria-label={`Open ${branch.name} command center — unvalidated capacity planning index ${branch.healthScore}, ${t.label}`}
-      className="hover-lift group cursor-pointer rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--indigo)] focus-visible:outline-offset-2"
+      className="hover-lift group cursor-pointer rounded-xl border border-[var(--b1)] bg-[var(--s1)] p-3.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-2"
     >
       <div className="flex items-center gap-3.5">
         <div className="shrink-0"><HealthRing value={branch.healthScore} tone={t.tone} /></div>

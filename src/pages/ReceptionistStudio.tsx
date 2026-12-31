@@ -56,7 +56,7 @@ const TABS: Array<{ id: Tab; label: string; icon: React.ElementType }> = [
 /** A KPI tile that prints the server's definition beside the number and an em dash when it has none. */
 function KpiCard({ title, value, subtitle, definition, icon, accent }: {
   title: string; value: string; subtitle?: string; definition?: string;
-  icon: React.ReactNode; accent: 'blue' | 'emerald' | 'violet' | 'amber' | 'red' | 'cyan' | 'indigo';
+  icon: React.ReactNode; accent: 'blue' | 'emerald' | 'accent' | 'amber' | 'red' | 'cyan';
 }) {
   return (
     <div title={definition} data-kpi={title}>
@@ -234,9 +234,9 @@ export default function ReceptionistStudio() {
         title="Receptionist Studio"
         subtitle="Configure the clinic's AI receptionist, publish it to the voice line, and prove it can answer a real call."
         badge={`${clinics.length} clinic${clinics.length === 1 ? '' : 's'}`}
-        badgeColor="violet"
+        badgeColor="accent"
         actions={
-          <button type="button" onClick={handleCreateClinic} className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+          <button type="button" onClick={handleCreateClinic} className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
             <Plus className="w-4 h-4" /> New Clinic
           </button>
         }
@@ -317,7 +317,7 @@ export default function ReceptionistStudio() {
           <KpiCard
             title="Contained" value={formatRate(overview.rates.containedPct)}
             subtitle={overview.rates.containedPct === null ? 'Not enough data' : undefined}
-            definition={definitions.containedPct} icon={<Bot className="w-4 h-4" />} accent="violet"
+            definition={definitions.containedPct} icon={<Bot className="w-4 h-4" />} accent="accent"
           />
           <KpiCard
             title="Avg call" value={formatSeconds(overview.aht)}
@@ -336,7 +336,7 @@ export default function ReceptionistStudio() {
           <Bot className="w-8 h-8 text-t3 mx-auto mb-3" />
           <p className="text-sm font-semibold text-t1 mb-1">No clinics configured yet</p>
           <p className="text-xs text-t3 mb-4">Create your first clinic to start building an AI receptionist.</p>
-          <button type="button" onClick={handleCreateClinic} className="inline-flex items-center gap-2 rounded-xl bg-indigo px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+          <button type="button" onClick={handleCreateClinic} className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
             <Plus className="w-4 h-4" /> Create Clinic
           </button>
         </div>
@@ -346,17 +346,17 @@ export default function ReceptionistStudio() {
           <div className="min-w-0 space-y-4">
             <div className="cc-card p-3 space-y-2">
               <div className="flex items-center justify-between px-1">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Clinics</p>
-                <button type="button" aria-label="Add clinic" title="Add clinic" onClick={handleCreateClinic} className="text-t3 hover:text-indigo"><Plus className="w-3.5 h-3.5" /></button>
+                <p className="text-[10px] font-bold text-t3">Clinics</p>
+                <button type="button" aria-label="Add clinic" title="Add clinic" onClick={handleCreateClinic} className="text-t3 hover:text-accent"><Plus className="w-3.5 h-3.5" /></button>
               </div>
               {clinics.map(clinic => (
                 <button
                   key={clinic.id}
                   type="button"
                   onClick={() => setActiveClinicId(clinic.id)}
-                  className={`w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${clinic.id === activeClinicId ? 'bg-[var(--violet-soft)] border border-[var(--b1)]' : 'hover:bg-[var(--s3)]'}`}
+                  className={`w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${clinic.id === activeClinicId ? 'bg-[var(--accent-soft)] border border-[var(--b1)]' : 'hover:bg-[var(--s3)]'}`}
                 >
-                  <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-400 to-violet-500 flex items-center justify-center text-white shrink-0">
+                  <div className="w-7 h-7 rounded-lg bg-[var(--accent)] flex items-center justify-center text-white shrink-0">
                     <Building2 className="w-3.5 h-3.5" />
                   </div>
                   <div className="min-w-0">
@@ -376,8 +376,8 @@ export default function ReceptionistStudio() {
 
             <div className="cc-card p-3 space-y-2">
               <div className="flex items-center justify-between px-1">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-t3">Campaigns</p>
-                <button type="button" aria-label="Add campaign" title="Add campaign" onClick={handleCreateCampaign} className="text-t3 hover:text-indigo"><Plus className="w-3.5 h-3.5" /></button>
+                <p className="text-[10px] font-bold text-t3">Campaigns</p>
+                <button type="button" aria-label="Add campaign" title="Add campaign" onClick={handleCreateCampaign} className="text-t3 hover:text-accent"><Plus className="w-3.5 h-3.5" /></button>
               </div>
               {campaigns.length === 0 && !error && <p className="px-1 text-[11px] text-t3">No campaigns yet.</p>}
               {campaigns.map(campaign => (
@@ -436,7 +436,7 @@ export default function ReceptionistStudio() {
                     className="prog-fill"
                     style={{
                       width: `${Math.round((readyFraction.passed / readyFraction.total) * 100)}%`,
-                      background: readyFraction.passed === readyFraction.total ? 'var(--emerald)' : 'var(--indigo)',
+                      background: readyFraction.passed === readyFraction.total ? 'var(--emerald)' : 'var(--accent)',
                     }}
                   />
                 </div>
@@ -475,7 +475,7 @@ export default function ReceptionistStudio() {
                       selectTab(TABS[nextIndex].id);
                       tabRefs.current[nextIndex]?.focus();
                     }}
-                    className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--indigo-glow)] ${tab === t.id ? 'bg-[var(--s0)] text-t1 shadow-[0_1px_2px_rgba(15,23,42,0.06),0_4px_10px_rgba(15,23,42,0.05)]' : 'text-t3 hover:bg-[var(--s2)] hover:text-t2'}`}
+                    className={`relative flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-glow)] ${tab === t.id ? 'bg-[var(--s0)] text-t1 shadow-[0_1px_2px_rgba(15,23,42,0.06),0_4px_10px_rgba(15,23,42,0.05)]' : 'text-t3 hover:bg-[var(--s2)] hover:text-t2'}`}
                   >
                     <Icon className="w-3.5 h-3.5" /> {t.label}
                     {/*
