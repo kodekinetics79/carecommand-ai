@@ -59,7 +59,7 @@ const PROVISIONING_BUDGET = { timeout: 30_000, maxWait: 10_000 };
 export const PLATFORM_SETTING_PRESETS = [
   {
     key: 'us_pilot',
-    label: 'US clinic - pilot',
+    label: 'US clinic - trial',
     description: 'Two-week trial, Eastern time, modest voice allowance, MFA optional while the clinic onboards.',
     values: { defaultTrialDays: 14, defaultPlanKey: 'starter', defaultTimezone: 'America/New_York', defaultCountry: 'US', defaultVoiceMinutes: 300, requireMfaFloor: false, sessionTimeoutMaxMinutes: 480 },
   },
@@ -71,7 +71,7 @@ export const PLATFORM_SETTING_PRESETS = [
   },
   {
     key: 'uk_pilot',
-    label: 'UK clinic - pilot',
+    label: 'UK clinic - trial',
     description: 'Two-week trial, London time, modest voice allowance, MFA optional while the clinic onboards.',
     values: { defaultTrialDays: 14, defaultPlanKey: 'starter', defaultTimezone: 'Europe/London', defaultCountry: 'GB', defaultVoiceMinutes: 300, requireMfaFloor: false, sessionTimeoutMaxMinutes: 480 },
   },

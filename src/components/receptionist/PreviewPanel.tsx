@@ -68,7 +68,7 @@ export function PreviewPanel({ campaignId }: { campaignId: string }) {
           type="button"
           disabled
           aria-disabled="true"
-          title="Web calls arrive after pilot hardening — place a real test call from a staff phone instead."
+          title="Web calls are not available yet. Place a test call from a staff phone instead."
           className="inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] px-3 py-2 text-xs font-semibold text-t3 opacity-60"
         >
           <Mic className="h-3.5 w-3.5" aria-hidden="true" /> Talk to your receptionist

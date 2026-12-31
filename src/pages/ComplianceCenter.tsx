@@ -17,7 +17,7 @@ import {
   type Risk, type Vendor, type Incident, type SecurityPolicy, type ReportBase, type ReportKey,
 } from '../lib/compliance';
 
-type Section = 'proof' | 'overview' | 'controls' | 'evidence' | 'risks' | 'vendors' | 'incidents' | 'audit-logs' | 'security-policy' | 'reports';
+type Section = 'overview' | 'controls' | 'evidence' | 'risks' | 'vendors' | 'incidents' | 'audit-logs' | 'security-policy' | 'reports';
 
 const TABS: Array<{ id: Section; label: string; icon: React.ElementType }> = [
   { id: 'overview', label: 'Overview', icon: ShieldCheck },
@@ -83,19 +83,18 @@ export default function ComplianceCenter() {
   const navigate = useNavigate();
   const { user } = useSession();
   const canWrite = canWriteCompliance(user?.role);
-  const proofMode = section === 'proof';
   const active: Section = (TABS.find(t => t.id === section)?.id) ?? 'overview';
 
   return (
     <div className="space-y-6 pb-10">
       <PageHeader
-        title={proofMode ? 'Pilot Readiness Snapshot' : 'Compliance Readiness Center'}
-        subtitle={proofMode ? 'Aggregate-only evidence prepared for safe buyer review and screen sharing.' : 'SOC 2 Readiness, HIPAA Alignment, and internal security baseline — a readiness posture, not a certification.'}
-        badge={proofMode ? 'PHI-safe summary' : canWrite ? 'Read / write' : 'Read only'}
-        badgeColor={proofMode ? 'emerald' : canWrite ? 'violet' : 'blue'}
+        title="Compliance Readiness Center"
+        subtitle="SOC 2 Readiness, HIPAA Alignment, and internal security baseline — a readiness posture, not a certification."
+        badge={canWrite ? 'Read / write' : 'Read only'}
+        badgeColor={canWrite ? 'violet' : 'blue'}
       />
 
-      {!proofMode && <div className="flex items-center gap-1 overflow-x-auto rounded-xl bg-[var(--s3)] p-1">
+      <div className="flex items-center gap-1 overflow-x-auto rounded-xl bg-[var(--s3)] p-1">
         {TABS.map(t => {
           const Icon = t.icon;
           return (
@@ -105,70 +104,18 @@ export default function ComplianceCenter() {
             </button>
           );
         })}
-      </div>}
+      </div>
 
-      {proofMode ? <BuyerProofSection onOpenInternal={() => navigate('/compliance')} /> : (
-        <>
-          {active === 'overview' && <OverviewSection />}
-          {active === 'controls' && <ControlsSection canWrite={canWrite} />}
-          {active === 'evidence' && <EvidenceSection canWrite={canWrite} />}
-          {active === 'risks' && <RisksSection canWrite={canWrite} />}
-          {active === 'vendors' && <VendorsSection canWrite={canWrite} />}
-          {active === 'incidents' && <IncidentsSection canWrite={canWrite} />}
-          {active === 'audit-logs' && <AuditLogsSection />}
-          {active === 'security-policy' && <SecurityPolicySection canWrite={canWrite} />}
-          {active === 'reports' && <ReportsSection />}
-        </>
-      )}
+      {active === 'overview' && <OverviewSection />}
+      {active === 'controls' && <ControlsSection canWrite={canWrite} />}
+      {active === 'evidence' && <EvidenceSection canWrite={canWrite} />}
+      {active === 'risks' && <RisksSection canWrite={canWrite} />}
+      {active === 'vendors' && <VendorsSection canWrite={canWrite} />}
+      {active === 'incidents' && <IncidentsSection canWrite={canWrite} />}
+      {active === 'audit-logs' && <AuditLogsSection />}
+      {active === 'security-policy' && <SecurityPolicySection canWrite={canWrite} />}
+      {active === 'reports' && <ReportsSection />}
     </div>
-  );
-}
-
-function BuyerProofSection({ onOpenInternal }: { onOpenInternal: () => void }) {
-  const { data, loading, error, reload } = useAsync(useCallback(() => api.buyerProof(), []));
-  return (
-    <StateBlock loading={loading} error={error}>
-      {data && (
-        <div className="space-y-4">
-          <section className="compliance-brief glass-card" aria-labelledby="buyer-proof-heading">
-            <div className="compliance-brief-heading">
-              <div>
-                <span className="compliance-proof-label"><ShieldCheck aria-hidden="true" /> Aggregate-only · no patient records</span>
-                <h2 id="buyer-proof-heading">{data.tenantName} pilot evidence</h2>
-                <p>A screen-share-safe snapshot of recorded control status, approved evidence coverage, access protection, recovery verification, accountability, and unresolved gaps.</p>
-              </div>
-              <div className="compliance-brief-freshness"><span>Generated</span><strong>{new Date(data.generatedAt).toLocaleString()}</strong><RefreshButton onClick={reload} /></div>
-            </div>
-            <div className="compliance-evidence-grid">
-              <EvidenceSignal icon={<ListChecks />} label="Recorded status completion" value={data.controlStatus.available ? `${data.controlStatus.completionPct}%` : 'Not assessed'} detail="Self-recorded · not an audit opinion" tone={data.controlStatus.available ? 'neutral' : 'warn'} />
-              <EvidenceSignal icon={<FileText />} label="Approved evidence coverage" value={data.controlStatus.available ? `${data.controlStatus.evidenceBackedControls} of ${data.controlStatus.eligibleControls}` : 'Not assessed'} detail={data.controlStatus.available ? 'Current approved evidence only' : 'No eligible control baseline recorded'} tone={data.controlStatus.eligibleControls > 0 && data.controlStatus.evidenceBackedControls === data.controlStatus.eligibleControls ? 'good' : 'warn'} />
-              <EvidenceSignal icon={<Lock />} label="MFA policy" value={data.accessProtection.mfaEnforced ? 'Enforced' : 'Not enforced'} detail={`${data.accessProtection.adoptionPct}% active-user enrollment`} tone={data.accessProtection.mfaEnforced ? 'good' : 'warn'} />
-              <EvidenceSignal icon={<History />} label="Latest backup check" value={data.recoveryEvidence.latestStatus.replace(/_/g, ' ')} detail={data.recoveryEvidence.latestRunAt ? new Date(data.recoveryEvidence.latestRunAt).toLocaleString() : 'No verification record'} tone={data.recoveryEvidence.latestVerified ? 'good' : 'warn'} />
-            </div>
-          </section>
-
-          <div className="grid gap-4 lg:grid-cols-[1.15fr_.85fr]">
-            <section className="cc-card p-5" aria-labelledby="open-gaps-heading">
-              <div className="flex items-start justify-between gap-3"><div><h3 id="open-gaps-heading" className="text-sm font-bold text-t1">Open evidence gaps</h3><p className="mt-1 text-[11px] text-t3">A zero is shown only when the underlying aggregate was queried successfully.</p></div><span className="badge badge-amber">Action register</span></div>
-              {!data.controlStatus.available && <div className="compliance-decision is-blocked" role="status"><AlertTriangle aria-hidden="true" /><div><strong>Missing control baseline</strong><span>Control and evidence-gap counts remain unassessed until an eligible baseline exists.</span></div></div>}
-              <div className="mt-4 grid grid-cols-2 gap-3">
-                <StatCard title="Controls without current approved evidence" value={data.controlStatus.available ? data.openGaps.controlsWithoutCurrentApprovedEvidence : '—'} accent="amber" size="sm" />
-                <StatCard title="Not implemented controls" value={data.controlStatus.available ? data.openGaps.notImplementedControls : '—'} accent="red" size="sm" />
-                <StatCard title="Open or mitigating risks" value={data.openGaps.risks} accent="amber" size="sm" />
-                <StatCard title="Open security incidents" value={data.openGaps.incidents} accent="red" size="sm" />
-              </div>
-            </section>
-            <section className="cc-card p-5" aria-labelledby="proof-limits-heading">
-              <div className="flex items-start justify-between gap-3"><div><h3 id="proof-limits-heading" className="text-sm font-bold text-t1">Scope and limitations</h3><p className="mt-1 text-[11px] text-t3">What a buyer may safely conclude from this snapshot.</p></div><span className="badge badge-blue">{data.accountability.auditEventsLast30Days} audit events · 30d</span></div>
-              <ul className="mt-4 space-y-3">
-                {data.limitations.map(limit => <li key={limit} className="flex items-start gap-2 text-[11px] leading-relaxed text-t2"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-v" />{limit}</li>)}
-              </ul>
-              <button type="button" onClick={onOpenInternal} className="mt-5 inline-flex items-center gap-2 rounded-xl border border-[var(--b1)] bg-[var(--s2)] px-3 py-2 text-xs font-semibold text-t2 hover:bg-[var(--s3)]">Open internal control workspace <ExternalLink className="h-3.5 w-3.5" /></button>
-            </section>
-          </div>
-        </div>
-      )}
-    </StateBlock>
   );
 }
 
@@ -184,7 +131,7 @@ function OverviewSection() {
               <div className="compliance-brief-heading">
                 <div>
                   <span className="compliance-proof-label"><ShieldCheck aria-hidden="true" /> PHI-safe readiness summary</span>
-                  <h2 id="readiness-brief-heading">Evidence for a pilot decision—not a compliance certificate.</h2>
+                  <h2 id="readiness-brief-heading">Recorded evidence, not a compliance certificate.</h2>
                   <p>This view summarizes tenant-scoped records and connected control signals. It contains no patient data and does not replace a legal review, external audit, or deployment-specific verification.</p>
                 </div>
                 <div className="compliance-brief-freshness">

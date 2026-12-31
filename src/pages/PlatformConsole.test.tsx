@@ -185,7 +185,7 @@ describe('Control Tower — operating mode', () => {
   const TENANT = {
     tenant: {
       id: 't-1', name: 'Demo Workspace', slug: 'demo-workspace', status: 'active',
-      mode: 'demo', modeDescription: 'Demonstration only. Live calls are refused, so nothing here can reach a real patient.',
+      mode: 'demo', modeDescription: 'Test workspace. Live calls are refused, so nothing here can reach a real patient.',
       liveCallingAllowed: false, createdAt: '2026-08-01T00:00:00.000Z', lastActivityAt: '2026-08-29T00:00:00.000Z',
     },
     subscription: { planKey: 'starter', planName: 'Starter', status: 'TRIAL', trialEndsAt: null, addons: [] },
@@ -198,7 +198,7 @@ describe('Control Tower — operating mode', () => {
     await openSection('tenants');
     // Silence about which mode a clinic is in is how a demo ends up dialling
     // a patient, so the badge is present for all of them.
-    expect((await screen.findAllByText('demo')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('Test only')).length).toBeGreaterThan(0);
   });
 });
 

@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { db } from '../../lib/db';
-import { buildPilotChecklist, createPilotShareToken } from '../../lib/pilotStatus';
+import { buildPilotChecklist } from '../../lib/pilotStatus';
 import { ownOpenSupportSession, platformAuditEvent, requirePlatformAccess } from '../../lib/platformAuth';
 import { platformDb } from '../../lib/platformDb';
 import { runWithPlatformDatabaseRequest } from '../../lib/platformContextStore';
@@ -29,10 +29,6 @@ const presetBodySchema = z.object({
   name: z.string().trim().min(2).max(80),
   mapping: z.record(z.string(), z.string()).default({}),
   isDefault: z.boolean().default(false),
-});
-const shareBodySchema = z.object({
-  label: z.string().trim().min(2).max(120).optional(),
-  expiresInDays: z.coerce.number().int().min(1).max(90).default(14),
 });
 const patientLifecycleStages = new Set(['NEW', 'ACTIVE', 'AT_RISK', 'INACTIVE', 'LOST', 'RETAINED']);
 const appointmentStatuses = new Set(['CONFIRMED', 'RISKY', 'ARRIVED', 'NO_SHOW', 'CANCELED', 'COMPLETED', 'WAITLIST']);
@@ -292,122 +288,6 @@ export const pilotRoutes: FastifyPluginAsync = async app => {
     await db.pilotImportPreset.delete({ where: { id: presetId } });
     await platformAuditEvent(request, 'pilot.import.preset.deleted', { type: 'tenant', id: tenantId, tenantId }, { entityType: preset.entityType, name: preset.name });
     return reply.code(204).send();
-  });
-
-  app.get('/tenants/:tenantId/pilot-status-links', async (request, reply) => {
-    const { tenantId } = z.object({ tenantId: uuid }).parse(request.params);
-    const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { id: true } });
-    if (!tenant) return reply.code(404).send({ error: 'not_found', message: 'Tenant not found' });
-    const rows = await db.pilotStatusShare.findMany({ where: { tenantId }, orderBy: { createdAt: 'desc' }, take: 20 });
-    return rows.map((row: { id: string; tenantId: string; label: string | null; expiresAt: Date; lastViewedAt: Date | null; createdAt: Date; updatedAt: Date }) => ({
-      id: row.id,
-      tenantId: row.tenantId,
-      label: row.label,
-      expiresAt: row.expiresAt.toISOString(),
-      lastViewedAt: row.lastViewedAt?.toISOString() ?? null,
-      createdAt: row.createdAt.toISOString(),
-      updatedAt: row.updatedAt.toISOString(),
-      active: row.expiresAt.getTime() > Date.now(),
-      // Two truths this list used to get wrong. The share token is stored only
-      // as a hash, so it cannot be rebuilt here - a link made from the row id
-      // would not open. And with no PUBLIC_APP_URL configured the old value was
-      // a bare path pretending to be a shareable address. Say plainly whether a
-      // public URL exists rather than emitting one that does not work.
-      publicUrlAvailable: Boolean(process.env.PUBLIC_APP_URL),
-      url: null as string | null,
-    }));
-  });
-
-  app.post('/tenants/:tenantId/pilot-status-links', async (request, reply) => {
-    const { tenantId } = z.object({ tenantId: uuid }).parse(request.params);
-    const body = shareBodySchema.parse(request.body);
-    const tenant = await db.tenant.findUnique({ where: { id: tenantId }, select: { id: true, name: true, slug: true } });
-    if (!tenant) return reply.code(404).send({ error: 'not_found', message: 'Tenant not found' });
-
-    // A share link is a credential: issuing a second one because a retry lost
-    // its response means a token nobody is tracking. The stored response is
-    // returned instead - including the clinic name as it was when the link was
-    // issued, not as it reads now.
-    const issued = await withIdempotency({
-      scope: `pilot.status_link:${tenantId}`,
-      key: idempotencyKeyFrom(request.headers as Record<string, unknown>),
-      tenantId,
-      fingerprint: requestFingerprint(body),
-    }, async ({ firstAttempt }) => {
-    // Durable intent on the platform plane, recorded BEFORE the token exists
-    // and in the past-conditional - the same order the import commit uses. The
-    // share row is written on the tenant plane, on a different connection, so
-    // this cannot be atomic with it and must not assert an outcome it cannot
-    // guarantee. Written once per key: a retry of an attempt that never
-    // completed is the same intent, not a second one.
-    if (firstAttempt) {
-      await platformAuditEvent(request, 'pilot.status_link.created.requested', { type: 'tenant', id: tenantId, tenantId }, {
-        label: body.label?.trim() || null, expiresInDays: body.expiresInDays,
-      });
-    }
-    const { token, hash } = createPilotShareToken();
-    const expiresAt = new Date(Date.now() + body.expiresInDays * 86400000);
-    const row = await db.pilotStatusShare.create({
-      data: {
-        tenantId,
-        tokenHash: hash,
-        label: body.label?.trim() || null,
-        expiresAt,
-        createdById: request.platformUser?.legacy ? null : request.platformUser?.id,
-      },
-    });
-    await platformAuditEvent(request, 'pilot.status_link.created', { type: 'tenant', id: tenantId, tenantId }, { label: row.label, expiresAt: row.expiresAt.toISOString() });
-    return {
-      id: row.id,
-      tenantId: row.tenantId,
-      label: row.label,
-      expiresAt: row.expiresAt.toISOString(),
-      token,
-      url: `${process.env.PUBLIC_APP_URL ?? ''}/pilot/${token}`,
-      clinicName: tenant.name,
-      clinicSlug: tenant.slug,
-    };
-    });
-    if (issued.status === 'conflict') {
-      return reply.code(409).send({
-        error: 'pilot_idempotency_conflict',
-        message: 'That Idempotency-Key was already used for a different share link. Send a new key, or resend the original request.',
-      });
-    }
-    return reply.code(201).send(issued.value);
-  });
-
-  app.delete('/tenants/:tenantId/pilot-status-links/:shareId', async (request, reply) => {
-    const { tenantId, shareId } = z.object({ tenantId: uuid, shareId: uuid }).parse(request.params);
-    const share = await db.pilotStatusShare.findFirst({ where: { id: shareId, tenantId }, select: { id: true, label: true, expiresAt: true } });
-    if (!share) return reply.code(404).send({ error: 'not_found', message: 'Pilot status link not found' });
-
-    const revokedAt = new Date();
-    await platformAuditEvent(request, 'pilot.status_link.revocation.requested', { type: 'tenant', id: tenantId, tenantId }, { shareId, label: share.label });
-    const changed = await db.$transaction(async tx => {
-      const update = await tx.pilotStatusShare.updateMany({
-        where: { id: shareId, tenantId, expiresAt: { gt: revokedAt } },
-        data: { expiresAt: revokedAt },
-      });
-      if (update.count === 1) {
-        await tx.auditEvent.create({
-          data: {
-            tenantId,
-            actorUserId: null,
-            action: 'pilot.status_link.revoked',
-            resource: 'pilotStatusShare',
-            resourceId: shareId,
-            requestId: request.id,
-            ipAddress: request.ip,
-            userAgent: request.headers['user-agent'],
-            metadata: { label: share.label, revokedAt: revokedAt.toISOString() },
-          },
-        });
-      }
-      return update.count === 1;
-    });
-    await platformAuditEvent(request, 'pilot.status_link.revoked', { type: 'tenant', id: tenantId, tenantId }, { shareId, changed, revokedAt: revokedAt.toISOString() });
-    return { id: shareId, active: false, alreadyInactive: !changed, revokedAt: revokedAt.toISOString() };
   });
 
   app.post('/tenants/:tenantId/pilot-import/:entityType/preview', async request => {

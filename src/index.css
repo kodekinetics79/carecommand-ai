@@ -139,8 +139,7 @@
 
 .today-brief,
 .today-ledger,
-.today-connections,
-.today-proof {
+.today-connections {
   border: 1px solid rgba(255,255,255,.76);
   background: rgba(255,255,255,.84);
   -webkit-backdrop-filter: blur(18px) saturate(125%);
@@ -160,13 +159,10 @@
 }
 .today-brief-head { align-items: center; min-height: 36px; padding-block: 8px; border-bottom: 1px solid var(--b1); }
 .today-brief-head h2,
-.today-section-head h2,
-.today-proof h2 { font-size: 17px; line-height: 1.25; font-weight: 800; letter-spacing: -.01em; }
+.today-section-head h2 { font-size: 17px; line-height: 1.25; font-weight: 800; letter-spacing: -.01em; }
 .today-brief-head h2 { font-weight: 850; }
-.today-proof h2 { font-size: 18px; }
 .today-brief-head p,
-.today-section-head p,
-.today-proof p { margin-top: 3px; color: var(--t3); font-size: 11px; line-height: 1.45; }
+.today-section-head p { margin-top: 3px; color: var(--t3); font-size: 11px; line-height: 1.45; }
 .today-freshness { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--t3); font-size: 14px; }
 .today-freshness svg { width: 14px; height: 14px; }
 
@@ -195,8 +191,7 @@
 .today-priority > button { position: absolute; right: 12px; bottom: 9px; min-height: 29px; max-width: 46%; padding: 5px 10px; border-radius: 6px; background: var(--indigo); color: #fff; font-size: 10px; font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .today-priority > button:hover { background: #4338ca; box-shadow: 0 5px 13px rgba(79, 70, 229, .2); }
 .today-priority > button:disabled,
-.today-ledger-row button:disabled,
-.today-proof > button:disabled { cursor: not-allowed; color: var(--t3); border-color: var(--b1); background: var(--s3); box-shadow: none; }
+.today-ledger-row button:disabled { cursor: not-allowed; color: var(--t3); border-color: var(--b1); background: var(--s3); box-shadow: none; }
 
 .today-state-message { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 92px; padding: 18px; color: var(--t2); font-size: 12px; text-align: center; }
 .today-state-message > span svg { width: 18px; height: 18px; color: var(--emerald); }
@@ -232,7 +227,7 @@
 .tone-warning { color: #b45309 !important; }
 .tone-neutral { color: var(--t2) !important; }
 
-.today-evidence-row { display: grid; grid-template-columns: 1.22fr .98fr; gap: 14px; margin-top: 14px; }
+.today-evidence-row { margin-top: 14px; }
 .today-connection-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0 14px 15px; }
 .today-connection-item { min-height: 58px; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-right: 1px solid var(--b1); }
 .today-connection-item:last-child { border-right: 0; }
@@ -247,12 +242,6 @@
 .connection-off { color: #6b7280; }
 .today-connection-loading { min-height: 46px; margin: 6px; }
 .today-connection-error { padding: 8px; color: #991b1b; font-size: 10px; }
-.today-proof { min-height: 107px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 16px; }
-.today-proof-mark { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 10px; color: var(--indigo); background: #eef2ff; }
-.today-proof-mark svg { width: 24px; height: 24px; }
-.today-proof > button { min-height: 35px; display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border: 1px solid #a5b4fc; border-radius: 7px; color: #4338ca; font-size: 10.5px; font-weight: 800; }
-.today-proof > button:hover { border-color: var(--indigo); background: #eef2ff; }
-.today-proof > button svg { width: 13px; height: 13px; }
 
 /* One restrained signature motion: the briefing assembles in reading order,
    then all operational surfaces remain still. */
@@ -313,10 +302,7 @@
   .today-ledger-row > span:nth-child(2), .today-ledger-row > span:last-child { grid-column: 1 / -1; }
   .today-connection-grid { grid-template-columns: 1fr; }
   .today-connection-item { border-right: 0; border-bottom: 1px solid var(--b1); }
-  .today-proof { grid-template-columns: auto 1fr; }
-  .today-proof > button { grid-column: 1 / -1; justify-content: center; }
   .today-ledger-row button,
-  .today-proof > button,
   .today-secondary-action { min-height: 44px; }
 }
 
@@ -613,13 +599,6 @@ button, a, [role="button"] {
 .sidebar-capabilities > summary svg { width: 14px; height: 14px; color: #94a3b8; }
 .sidebar-capabilities > summary span { margin-left: auto; min-width: 22px; padding: 1px 5px; border-radius: 999px; color: #c7d2fe; background: rgba(99,102,241,.22); font-size: 9.5px; text-align: center; }
 .sidebar-capability-list { padding-bottom: 8px; }
-.sidebar-proof-card { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 8px; margin: 8px 10px; padding: 9px; border: 1px solid rgba(129,140,248,.32); border-radius: 8px; color: #e0e7ff; background: linear-gradient(135deg,rgba(79,70,229,.18),rgba(14,165,233,.08)); text-align: left; }
-.sidebar-proof-card:hover { border-color: rgba(165,180,252,.58); background: linear-gradient(135deg,rgba(79,70,229,.27),rgba(14,165,233,.12)); }
-.sidebar-proof-card > svg { width: 16px; height: 16px; color: #a5b4fc; }
-.sidebar-proof-card > svg:last-child { width: 12px; height: 12px; }
-.sidebar-proof-card span { min-width: 0; display: grid; gap: 2px; }
-.sidebar-proof-card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; }
-.sidebar-proof-card small { color: #94a3b8; font-size: 9.5px; }
 
 /* ═══════════════════════════════════════════════════════
    TOPBAR

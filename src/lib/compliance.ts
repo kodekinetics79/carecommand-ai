@@ -51,18 +51,6 @@ export interface Dashboard {
   mfaStatus: { integrated: boolean; enforced: boolean; adoptionPct: number; note: string };
 }
 
-export interface BuyerProof {
-  generatedAt: string;
-  tenantName: string;
-  dataClassification: 'aggregate_only';
-  controlStatus: { available: boolean; completionPct: number; eligibleControls: number; evidenceBackedControls: number };
-  accessProtection: { mfaEnforced: boolean; adoptionPct: number };
-  recoveryEvidence: { latestStatus: string; latestRunAt: string | null; latestVerified: boolean };
-  accountability: { auditEventsLast30Days: number };
-  openGaps: { risks: number; incidents: number; notImplementedControls: number; controlsWithoutCurrentApprovedEvidence: number };
-  limitations: string[];
-}
-
 export interface Control {
   id: string;
   frameworkId: string;
@@ -202,7 +190,6 @@ export const REPORT_LABELS: Record<ReportKey, string> = {
 };
 
 export const complianceApi = {
-  buyerProof: () => apiRequest<BuyerProof>(`${base}/buyer-proof`),
   dashboard: () => apiRequest<Dashboard>(`${base}/dashboard`),
 
   listControls: () => apiRequest<Control[]>(`${base}/controls`),

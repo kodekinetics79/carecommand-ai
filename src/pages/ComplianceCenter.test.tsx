@@ -51,11 +51,11 @@ beforeEach(() => {
   apiRequestMock.mockResolvedValue(DASHBOARD);
 });
 
-describe('Compliance Readiness buyer-safe overview', () => {
+describe('Compliance Readiness overview', () => {
   it('shows evidence provenance and action-required states without claiming certification', async () => {
     renderPage();
 
-    expect(await screen.findByRole('heading', { name: 'Evidence for a pilot decision—not a compliance certificate.' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Recorded evidence, not a compliance certificate.' })).toBeInTheDocument();
     expect(screen.getByText('15 eligible controls')).toBeInTheDocument();
     expect(screen.getByText('9 of 15')).toBeInTheDocument();
     expect(screen.getByText('Action required')).toBeInTheDocument();
@@ -92,44 +92,11 @@ describe('Compliance Readiness buyer-safe overview', () => {
     expect(screen.getByText('15 eligible controls')).toBeInTheDocument();
   });
 
-  it('renders the shareable pilot snapshot from aggregate-only fields', async () => {
-    apiRequestMock.mockResolvedValue({
-      generatedAt: '2026-09-01T18:00:00.000Z',
-      tenantName: 'Bright Health LLC',
-      dataClassification: 'aggregate_only',
-      controlStatus: { available: true, completionPct: 62, eligibleControls: 15, evidenceBackedControls: 9 },
-      accessProtection: { mfaEnforced: false, adoptionPct: 40 },
-      recoveryEvidence: { latestStatus: 'failed', latestRunAt: '2026-09-01T17:00:00.000Z', latestVerified: false },
-      accountability: { auditEventsLast30Days: 84 },
-      openGaps: { risks: 2, incidents: 1, notImplementedControls: 3, controlsWithoutCurrentApprovedEvidence: 6 },
-      limitations: ['Control status is self-recorded.'],
-    });
+  it('shows the overview, not a shareable snapshot, at the retired proof address', async () => {
     renderPage('/compliance/proof');
 
-    expect(await screen.findByRole('heading', { name: 'Pilot Readiness Snapshot' })).toBeInTheDocument();
-    expect(screen.getByText('Bright Health LLC pilot evidence')).toBeInTheDocument();
-    expect(screen.getByText('Aggregate-only · no patient records')).toBeInTheDocument();
-    expect(screen.getByText('9 of 15')).toBeInTheDocument();
-    expect(screen.getByText('84 audit events · 30d')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Audit Logs' })).not.toBeInTheDocument();
-    expect(apiRequestMock).toHaveBeenCalledWith('/v1/compliance/buyer-proof');
-  });
-
-  it('keeps every control-coverage value unassessed when the proof has no baseline', async () => {
-    apiRequestMock.mockResolvedValue({
-      generatedAt: '2026-09-01T18:00:00.000Z', tenantName: 'Bright Health LLC', dataClassification: 'aggregate_only',
-      controlStatus: { available: false, completionPct: 0, eligibleControls: 0, evidenceBackedControls: 0 },
-      accessProtection: { mfaEnforced: false, adoptionPct: 0 },
-      recoveryEvidence: { latestStatus: 'unverified', latestRunAt: null, latestVerified: false },
-      accountability: { auditEventsLast30Days: 0 },
-      openGaps: { risks: 0, incidents: 0, notImplementedControls: 0, controlsWithoutCurrentApprovedEvidence: 0 },
-      limitations: ['No baseline.'],
-    });
-    renderPage('/compliance/proof');
-
-    expect(await screen.findAllByText('Not assessed')).toHaveLength(2);
-    expect(screen.getByText('Missing control baseline')).toBeInTheDocument();
-    expect(screen.getAllByText('—')).toHaveLength(2);
-    expect(screen.queryByText('0 of 0')).not.toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Compliance Readiness Center' })).toBeInTheDocument();
+    expect(screen.queryByText(/pilot/i)).not.toBeInTheDocument();
+    expect(apiRequestMock).not.toHaveBeenCalledWith('/v1/compliance/buyer-proof');
   });
 });

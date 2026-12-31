@@ -83,7 +83,7 @@ describe('PreviewPanel — what the receptionist will actually say', () => {
 
     const button = await screen.findByRole('button', { name: /Talk to your receptionist/ });
     expect(button).toBeDisabled();
-    expect(button).toHaveAttribute('title', expect.stringContaining('after pilot hardening'));
+    expect(button).toHaveAttribute('title', expect.stringContaining('not available yet'));
   });
 
   it('names a failed load instead of rendering an empty preview', async () => {

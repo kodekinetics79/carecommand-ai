@@ -125,33 +125,19 @@ afterAll(async () => {
 });
 
 describe('cross-module endpoint authorization', () => {
-  it('keeps the buyer-proof payload aggregate-only and restricted to compliance roles', async () => {
+  it('serves no buyer-proof or public pilot-status endpoint', async () => {
     const tenant = await makeTenant();
     await db.tenantFeatureEntitlement.create({ data: { tenantId: tenant.id, featureKey: 'compliance_readiness', enabled: true, source: 'test' } });
-    const [scoredFramework, notApplicableFramework] = await Promise.all([
-      db.complianceFramework.create({ data: { tenantId: tenant.id, key: 'scored', name: 'Scored', description: 'Scored controls', weight: 1 } }),
-      db.complianceFramework.create({ data: { tenantId: tenant.id, key: 'not-applicable', name: 'Not applicable', description: 'N/A controls', weight: 20 } }),
-    ]);
-    await db.complianceControl.createMany({ data: [
-      { tenantId: tenant.id, frameworkId: scoredFramework.id, categoryKey: 'access', controlKey: 'implemented', title: 'Implemented', description: 'Implemented', status: 'IMPLEMENTED' },
-      { tenantId: tenant.id, frameworkId: notApplicableFramework.id, categoryKey: 'scope', controlKey: 'not-applicable', title: 'Not applicable', description: 'Not applicable', status: 'NOT_APPLICABLE' },
-    ] });
+    const proof = await app.inject({ method: 'GET', url: '/v1/compliance/buyer-proof', headers: headers(tenant, 'OWNER') });
+    expect(proof.statusCode).toBe(404);
+    const share = await app.inject({ method: 'GET', url: `/v1/pilot/share/${'a'.repeat(48)}` });
+    expect(share.statusCode).toBe(404);
+    expect(share.json()).not.toHaveProperty('clinic');
+  });
 
-    for (const role of ['OWNER', 'ADMIN', 'COMPLIANCE_OFFICER', 'AUDITOR'] as const) {
-      const response = await app.inject({ method: 'GET', url: '/v1/compliance/buyer-proof', headers: headers(tenant, role) });
-      expect(response.statusCode, role).toBe(200);
-      const payload = response.json();
-      expect(payload).toMatchObject({ dataClassification: 'aggregate_only', tenantName: expect.any(String) });
-      expect(payload.controlStatus).toMatchObject({ available: true, completionPct: 100, eligibleControls: 1 });
-      expect(Object.keys(payload).sort()).toEqual([
-        'accessProtection', 'accountability', 'controlStatus', 'dataClassification', 'generatedAt',
-        'limitations', 'openGaps', 'recoveryEvidence', 'tenantName',
-      ]);
-      expect(JSON.stringify(payload)).not.toMatch(/patient|vendorName|ipAddress|actorUser|incident title/i);
-    }
-    for (const role of ['MANAGER', 'BILLING', 'PROVIDER', 'FRONT_DESK', 'ANALYST'] as const) {
-      expect((await app.inject({ method: 'GET', url: '/v1/compliance/buyer-proof', headers: headers(tenant, role) })).statusCode, role).toBe(403);
-    }
+  it('rejects unsafe evidence links and counts every incident in the report', async () => {
+    const tenant = await makeTenant();
+    await db.tenantFeatureEntitlement.create({ data: { tenantId: tenant.id, featureKey: 'compliance_readiness', enabled: true, source: 'test' } });
 
     for (const externalUrl of ['javascript:alert(1)', 'data:text/plain,unsafe', 'http://evidence.example.test/file']) {
       const response = await app.inject({

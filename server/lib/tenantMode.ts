@@ -21,9 +21,9 @@ export function isTenantMode(value: unknown): value is TenantMode {
 
 /** Human-facing description, used by the console so the copy lives in one place. */
 export const TENANT_MODE_DESCRIPTION: Record<TenantMode, string> = {
-  demo: 'Demonstration only. Live calls are refused, so nothing here can reach a real patient.',
-  pilot: 'A real clinic, operated attended. Live calling is allowed.',
-  production: 'A real clinic, operated unattended. Live calling is allowed.',
+  demo: 'Test workspace. Live calls are refused, so nothing here can reach a real patient.',
+  pilot: 'A real clinic with staff watching calls. Live calling is allowed.',
+  production: 'A real clinic running without supervision. Live calling is allowed.',
 };
 
 /** The single reason string the call-admission gates return. Keep it stable: the

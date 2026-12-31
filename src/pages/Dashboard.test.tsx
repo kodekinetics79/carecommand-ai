@@ -131,6 +131,6 @@ describe('Operational Briefing', () => {
     renderDashboard();
     expect(await screen.findByText('Test data')).toBeInTheDocument();
     expect(screen.getByText('Not configured')).toBeInTheDocument();
-    expect(screen.getByText(/does not claim certification or customer outcomes/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /proof/i })).not.toBeInTheDocument();
   });
 });

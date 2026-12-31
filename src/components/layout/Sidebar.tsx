@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Radar, Users2, Megaphone, TrendingUp,
   CalendarDays, ClipboardList, Settings,
   Star, Orbit, Target, UserCircle2, ShieldCheck, Sparkles, BadgeCheck, Bot, FileText, CreditCard, Lock, Cpu, Activity, SlidersHorizontal,
-  ChevronsLeft, ChevronsRight, ChevronDown, Search, X, PhoneCall, ArrowRight,
+  ChevronsLeft, ChevronsRight, ChevronDown, Search, X, PhoneCall,
 } from 'lucide-react';
 import { useSession } from '../../hooks/useSession';
 import { useEntitlements } from '../../hooks/useEntitlements';
@@ -351,14 +351,6 @@ export default function Sidebar({ mobileOpen = false, onNavigate }: { mobileOpen
           </details>
         )}
       </nav>
-
-      {!collapsed && canOpenPath(user, '/compliance') && (
-        <button type="button" className="sidebar-proof-card collapse-hide" onClick={() => { onNavigate?.(); navigate('/compliance/proof'); }}>
-          <ShieldCheck aria-hidden="true" />
-          <span><strong>Open PHI-safe proof</strong><small>Readiness evidence</small></span>
-          <ArrowRight aria-hidden="true" />
-        </button>
-      )}
 
       {/* Collapse control */}
       <div className="px-3 py-2 border-t-b1">
